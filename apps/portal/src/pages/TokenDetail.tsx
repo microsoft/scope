@@ -53,6 +53,9 @@ export function TokenDetail() {
   const [enabled, setEnabled] = useState(true);
   const [expiresAt, setExpiresAt] = useState("");
   const [comment, setComment] = useState("");
+    // Foundry only. The current model lives inside the encrypted secret and is
+  // never sent to the browser, so blank means "keep the current model".
+  const [foundryModel, setFoundryModel] = useState("");
 
   useEffect(() => {
     if (token) {
@@ -68,6 +71,7 @@ export function TokenDetail() {
       queryClient.invalidateQueries({ queryKey: ["token", id] });
       queryClient.invalidateQueries({ queryKey: ["tokens"] });
       setEditing(false);
+      setFoundryModel("");
       toast.success("Key updated");
     },
   });
@@ -95,6 +99,9 @@ export function TokenDetail() {
       enabled,
       expiresAt: expiresAt ? new Date(expiresAt).toISOString() : null,
       comment: comment.trim() || null,
+      ...(token?.type === "azure-ai-foundry" && foundryModel.trim()
+        ? { model: foundryModel.trim() }
+        : {}),
     });
   };
 
@@ -324,6 +331,21 @@ export function TokenDetail() {
                 </Badge>
               )}
             </div>
+            {token.type === "azure-ai-foundry" && editing && (
+              <div className="space-y-1">
+                <Label htmlFor="foundry-model">Deployment / Model name</Label>
+                <Input
+                  id="foundry-model"
+                  value={foundryModel}
+                  onChange={(e) => setFoundryModel(e.target.value)}
+                  placeholder="Leave blank to keep the current model"
+                  maxLength={200}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Changes the model used by this Foundry key without re-entering the endpoint or API key.
+                </p>
+              </div>
+            )}
             <div className="space-y-1">
               <Label>Expires At</Label>
               {editing ? (
