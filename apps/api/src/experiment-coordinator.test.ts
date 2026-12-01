@@ -1,7 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+import { readFileSync } from "node:fs";
 import type { Collection, Document } from "mongodb";
+import { parse as parseYaml } from "yaml";
 import {
   EXPERIMENT_STORAGE_PROFILE_VERSION,
   ExperimentStore,
@@ -20,6 +22,10 @@ import {
 } from "./experiment-coordinator.js";
 
 const now = new Date("2026-01-01T00:00:00.000Z");
+// Load the documents the scheduler actually registers, including the ATIF dependency.
+const runHandlers: ServiceHandlerDocument[] = ["handler.yaml", "handler.taxonomy.yaml"].map(
+  (file) => parseYaml(readFileSync(new URL(`../../workers/post-processor/${file}`, import.meta.url), "utf8")),
+);
 
 function experiment(
   requests: ExperimentRequestState[],
@@ -116,7 +122,7 @@ describe("ExperimentCoordinator", () => {
       ...initialRequest,
       dependencies: [
         {
-          handlerId: "pp-observations",
+          handlerId: "pp-taxonomy",
           state: "ready",
           version: 3,
           updatedAt: now,
@@ -167,7 +173,7 @@ describe("ExperimentCoordinator", () => {
               status: "done",
               logsUrl: "https://logs",
               handlerStatus: {
-                "pp-observations": {
+                "pp-taxonomy": {
                   status: "done",
                   version: 3,
                   updatedAt: now,
@@ -177,15 +183,7 @@ describe("ExperimentCoordinator", () => {
           },
         ],
         services: [
-          {
-            _id: "pp-observations",
-            type: "post-process-handler",
-            version: 3,
-            queue: "queue-pp-observations",
-            selector: "observations",
-            autoBackfill: false,
-            dependsOn: [],
-          },
+          ...runHandlers,
           {
             _id: "experiment-processing",
             type: "experiment-handler",
@@ -193,7 +191,7 @@ describe("ExperimentCoordinator", () => {
             queue: "queue-experiment-processing",
             selector: "experiment-processing",
             autoBackfill: false,
-            dependsOn: ["pp-observations"],
+            dependsOn: ["pp-taxonomy"],
             dependencyMode: "all-runs",
           },
         ],
@@ -235,7 +233,7 @@ describe("ExperimentCoordinator", () => {
         ...request,
         dependencies: [
           {
-            handlerId: "pp-observations",
+            handlerId: "pp-taxonomy",
             state: "waiting",
           },
         ],
@@ -243,7 +241,7 @@ describe("ExperimentCoordinator", () => {
           {
             requestId: request.requestId,
             runId: request.runId,
-            handlerId: "pp-observations",
+            handlerId: "pp-taxonomy",
             reason: "dependency-not-ready",
           },
         ],
@@ -288,17 +286,7 @@ describe("ExperimentCoordinator", () => {
           handlerStatus: {},
         },
       })),
-      services: [
-        {
-          _id: "pp-observations",
-          type: "post-process-handler",
-          version: 1,
-          queue: "queue-pp-observations",
-          selector: "observations",
-          autoBackfill: false,
-          dependsOn: [],
-        },
-      ],
+      services: runHandlers,
       updatedExperiments: [bounded],
     });
     const coordinator = new ExperimentCoordinator(coordinatorCollections);
@@ -326,7 +314,7 @@ describe("ExperimentCoordinator", () => {
       runId: "run-1",
       dependencies: [
         {
-          handlerId: "pp-observations",
+          handlerId: "pp-taxonomy",
           state: "ready",
           updatedAt: now,
         },
@@ -367,7 +355,7 @@ describe("ExperimentCoordinator", () => {
               status: "done",
               logsUrl: "https://logs",
               handlerStatus: {
-                "pp-observations": {
+                "pp-taxonomy": {
                   status: "done",
                   updatedAt: now,
                 },
@@ -376,15 +364,7 @@ describe("ExperimentCoordinator", () => {
           },
         ],
         services: [
-          {
-            _id: "pp-observations",
-            type: "post-process-handler",
-            version: 1,
-            queue: "queue-pp-observations",
-            selector: "observations",
-            autoBackfill: false,
-            dependsOn: [],
-          },
+          ...runHandlers,
           {
             _id: "experiment-processing",
             type: "experiment-handler",
@@ -392,7 +372,7 @@ describe("ExperimentCoordinator", () => {
             queue: "queue-experiment-processing",
             selector: "experiment-processing",
             autoBackfill: false,
-            dependsOn: ["pp-observations"],
+            dependsOn: ["pp-taxonomy"],
             dependencyMode: "all-runs",
           },
         ],

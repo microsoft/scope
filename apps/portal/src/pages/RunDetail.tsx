@@ -531,7 +531,7 @@ export function RunDetail() {
     (activeRun?.observationResults?.length ?? 0) > 0;
   const hasConfiguredObservations = (run?.observations?.length ?? 0) > 0;
   // Aggregate enrichment status across the whole post-processing DAG so the
-  // "Enriched" badge waits for pp-observations instead of flipping after pp-atif.
+  // "Enriched" badge waits for pp-taxonomy instead of flipping after pp-atif.
   const enrichmentStatus = useMemo(
     () => deriveEnrichmentStatus(activeRun, hasConfiguredObservations),
     [activeRun, hasConfiguredObservations],

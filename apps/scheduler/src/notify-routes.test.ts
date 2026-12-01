@@ -363,7 +363,7 @@ describe("createHttpServer", () => {
       queue: "experiment-processing-queue",
       selector: "experiment-processing",
       autoBackfill: false,
-      dependsOn: ["pp-observations"],
+      dependsOn: ["pp-taxonomy"],
       dependencyMode: "all-runs",
     };
 
