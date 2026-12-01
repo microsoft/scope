@@ -39,6 +39,7 @@ function createMockDb(handlers: HandlerServiceDocument[]) {
   return {
     collection: vi.fn().mockReturnValue({
       find: vi.fn().mockReturnValue({ toArray: vi.fn().mockResolvedValue(handlers) }),
+      findOne: vi.fn().mockResolvedValue({ finishedAtFrom: new Date(1) }),
       updateOne: vi.fn().mockResolvedValue(undefined),
     }),
   } as any;
@@ -118,8 +119,8 @@ describe("HandlerDispatcher — drain detection", () => {
     ).toBe(true);
   });
 
-  it("is vacuously drained when there are no handlers", () => {
-    expect(isDrained([], undefined)).toBe(true);
+  it("holds reports until a topology is registered", () => {
+    expect(isDrained([], undefined)).toBe(false);
   });
 });
 
@@ -143,6 +144,7 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
       projectId: "proj",
       run: {
         _id: "run-1",
+        finishedAt: new Date(),
         status: "done",
         handlerStatus: { "pp-atif": { status: "done" }, "pp-example": { status: "done" } },
       },
@@ -179,7 +181,7 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
     collection.findOne.mockResolvedValue({
       _id: "req-1",
       projectId: "proj",
-      run: { _id: "run-1", status: "done", handlerStatus: { "pp-atif": { status: "done" } } },
+      run: { _id: "run-1", status: "done", finishedAt: new Date(), handlerStatus: { "pp-atif": { status: "done" } } },
     });
 
     const d = makeDispatcher(collection) as any;
@@ -226,6 +228,7 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
       _id: "req-1",
       projectId: "proj",
       run: {
+        finishedAt: new Date(),
         _id: "run-1",
         status: "done",
         handlerStatus: { "pp-atif": { status: "done" }, "pp-example": { status: "done" } },
@@ -244,6 +247,7 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
       _id: "req-1",
       projectId: "proj",
       run: {
+        finishedAt: new Date(),
         _id: "run-1",
         status: "done",
         handlerStatus: { "pp-atif": { status: "done" }, "pp-example": { status: "done" } },

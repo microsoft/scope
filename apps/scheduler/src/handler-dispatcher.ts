@@ -27,6 +27,7 @@ export class HandlerDispatcher implements NotifyHandler {
   private queueClients = new Map<string, QueueClient>();
   /** A finite _id range per sweep: even a growing tail cannot postpone wrap forever. */
   private reportScan?: { through: string; after?: string };
+  private reportCutover?: Date;
 
   /** Cached handler topology. The `services` collection changes only on deploys
    *  (via registerHandler), yet loadHandlers() sits on the notify/poll hot path
@@ -94,7 +95,7 @@ export class HandlerDispatcher implements NotifyHandler {
       }
     }
 
-    // A run with no handlers (or an already-drained DAG) triggers reports now.
+    // A non-empty, already-drained DAG can trigger reports immediately.
     await this.maybeTriggerReports(requestId, runId);
   }
 
@@ -209,16 +210,29 @@ export class HandlerDispatcher implements NotifyHandler {
 
   /**
    * The DAG is drained for a run when every registered handler is terminal.
-   * Vacuously true when there are no handlers.
+   * An empty registry is a deployment state, not evidence that work is complete.
    */
   private isDagDrained(
     handlers: HandlerServiceDocument[],
     graph: DependencyGraph,
     handlerStatus: Record<string, HandlerRunStatus> | undefined,
   ): boolean {
-    return handlers.every((h) =>
+    return handlers.length > 0 && handlers.every((h) =>
       this.isHandlerTerminal(h._id, graph, handlerStatus),
     );
+  }
+
+  /** Migration 038 is insert-once; absence or corrupt data must never open the historical backlog. */
+  private async getReportCutover(): Promise<Date> {
+    if (!this.reportCutover) {
+      const doc = await this.db.collection<{ _id: string; finishedAtFrom: Date }>("services")
+        .findOne({ _id: "dag-report-cutover" });
+      if (!(doc?.finishedAtFrom instanceof Date) || !Number.isFinite(doc.finishedAtFrom.getTime())) {
+        throw new Error("DAG report cutover is not available; apply migration 038 before enabling report delivery");
+      }
+      this.reportCutover = doc.finishedAtFrom;
+    }
+    return this.reportCutover;
   }
 
   /**
@@ -232,10 +246,16 @@ export class HandlerDispatcher implements NotifyHandler {
     if (run.reportsTriggeredAt || !doc.projectId) return;
 
     const handlers = await this.loadHandlers();
+    if (!handlers.length) return;
+    const cutoff = await this.getReportCutover();
+    if (!run.finishedAt || run.finishedAt < cutoff) return;
     const graph = this.buildGraph(handlers);
     if (!run.reportTriggerClaim && !this.isDagDrained(handlers, graph, run.handlerStatus)) return;
     const claimId = randomUUID();
-    const attempt = { _id: requestId, projectId: doc.projectId, "run._id": runId, "run.status": "done" };
+    const attempt = {
+      _id: requestId, projectId: doc.projectId, "run._id": runId, "run.status": "done",
+      "run.finishedAt": { $gte: cutoff },
+    };
     // Fence the first drain decision against concurrent handler reruns.
     // Retries deliver the already-decided intent regardless of topology changes.
     const claimed = await this.collection.findOneAndUpdate(
@@ -313,7 +333,7 @@ export class HandlerDispatcher implements NotifyHandler {
 
       // Safety net: trigger reports for any done run whose DAG has drained but
       // whose report trigger was missed (e.g. a dropped notify).
-      await this.pollTriggerReports();
+      if (handlers.length) await this.pollTriggerReports();
     } catch (err) {
       console.error("[HandlerDispatcher] Error during poll dispatch:", err);
     } finally {
@@ -328,6 +348,7 @@ export class HandlerDispatcher implements NotifyHandler {
   private async pollTriggerReports(): Promise<void> {
     const filter = {
       "run.status": "done", "run.reportsTriggeredAt": { $exists: false }, deletedAt: { $exists: false },
+      "run.finishedAt": { $gte: await this.getReportCutover() },
     };
     if (!this.reportScan) {
       const last = await this.collection.findOne(filter, { sort: { _id: -1 }, projection: { _id: 1 } });
