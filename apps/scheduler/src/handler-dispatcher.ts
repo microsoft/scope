@@ -189,17 +189,19 @@ export class HandlerDispatcher implements NotifyHandler {
    * because one of its transitive dependencies failed (so it can never run).
    */
   private isHandlerTerminal(
-    handlerId: string,
+    handler: HandlerServiceDocument,
     graph: DependencyGraph,
     handlerStatus: Record<string, HandlerRunStatus> | undefined,
   ): boolean {
-    const status = handlerStatus?.[handlerId]?.status;
-    if (status === "done" || status === "failed") return true;
+    const state = handlerStatus?.[handler._id];
+    const status = state?.status;
+    if (status === "failed") return true;
+    if (status === "done") return !handler.autoBackfill || (state?.version ?? 0) >= handler.version;
 
     // Not yet dispatched/processed — terminal only if blocked by a failed
     // ancestor (any transitive dependency that failed).
     if (status === undefined) {
-      for (const ancestorId of graph.getAncestors(handlerId)) {
+      for (const ancestorId of graph.getAncestors(handler._id)) {
         if (handlerStatus?.[ancestorId]?.status === "failed") return true;
       }
     }
@@ -218,7 +220,7 @@ export class HandlerDispatcher implements NotifyHandler {
     handlerStatus: Record<string, HandlerRunStatus> | undefined,
   ): boolean {
     return handlers.length > 0 && handlers.every((h) =>
-      this.isHandlerTerminal(h._id, graph, handlerStatus),
+      this.isHandlerTerminal(h, graph, handlerStatus),
     );
   }
 
@@ -378,15 +380,14 @@ export class HandlerDispatcher implements NotifyHandler {
     if (!doc?.run || doc.run.status !== "done") return;
     if (doc.run._id !== runId) return;
 
-    const handlerStatus = (doc.run as any).handlerStatus as
-      | Record<string, HandlerRunStatus>
-      | undefined;
+    const handlerStatus = doc.run.handlerStatus;
 
     // Check dependencies are all "done"
     if (handler.dependsOn && handler.dependsOn.length > 0) {
       for (const depId of handler.dependsOn) {
-        const depStatus = handlerStatus?.[depId]?.status;
-        if (depStatus !== "done") return; // Dependency not satisfied
+        const dep = allHandlers.find(h => h._id === depId);
+        const state = handlerStatus?.[depId];
+        if (!dep || state?.status !== "done" || (dep.autoBackfill && (state.version ?? 0) < dep.version)) return;
       }
     }
 
@@ -476,6 +477,8 @@ export class HandlerDispatcher implements NotifyHandler {
     if (handler.dependsOn && handler.dependsOn.length > 0) {
       for (const depId of handler.dependsOn) {
         filter[`run.handlerStatus.${depId}.status`] = "done";
+        const dep = allHandlers.find(h => h._id === depId);
+        if (dep?.autoBackfill) filter[`run.handlerStatus.${depId}.version`] = { $gte: dep.version };
       }
     }
 

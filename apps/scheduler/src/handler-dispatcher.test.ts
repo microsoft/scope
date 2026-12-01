@@ -79,7 +79,7 @@ describe("HandlerDispatcher — drain detection", () => {
 
   function isDrained(
     handlers: HandlerServiceDocument[],
-    handlerStatus: Record<string, { status: string }> | undefined,
+    handlerStatus: Record<string, { status: string; version?: number }> | undefined,
   ): boolean {
     const d = makeDispatcher(collection, handlers) as any;
     const graph = d.buildGraph(handlers);
@@ -88,18 +88,22 @@ describe("HandlerDispatcher — drain detection", () => {
 
   it("is drained when all handlers are done", () => {
     expect(
-      isDrained(HANDLERS, { "pp-atif": { status: "done" }, "pp-example": { status: "done" } }),
+      isDrained(HANDLERS, { "pp-atif": { status: "done", version: 1 }, "pp-example": { status: "done" } }),
     ).toBe(true);
   });
 
   it("is NOT drained when the leaf is still pending", () => {
-    expect(isDrained(HANDLERS, { "pp-atif": { status: "done" } })).toBe(false);
+    expect(isDrained(HANDLERS, { "pp-atif": { status: "done", version: 1 } })).toBe(false);
+  });
+
+  it("does not drain during a metadata upgrade until the requested version finishes", () => {
+    expect(isDrained([{ ...HANDLERS[0], version: 2 }], { "pp-atif": { status: "done", version: 1 } })).toBe(false);
   });
 
   it("is NOT drained when a handler is processing", () => {
     expect(
       isDrained(HANDLERS, {
-        "pp-atif": { status: "done" },
+        "pp-atif": { status: "done", version: 1 },
         "pp-example": { status: "processing" },
       }),
     ).toBe(false);
@@ -113,7 +117,7 @@ describe("HandlerDispatcher — drain detection", () => {
   it("is drained when the leaf itself failed", () => {
     expect(
       isDrained(HANDLERS, {
-        "pp-atif": { status: "done" },
+        "pp-atif": { status: "done", version: 1 },
         "pp-example": { status: "failed" },
       }),
     ).toBe(true);
@@ -146,7 +150,7 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
         _id: "run-1",
         finishedAt: new Date(),
         status: "done",
-        handlerStatus: { "pp-atif": { status: "done" }, "pp-example": { status: "done" } },
+        handlerStatus: { "pp-atif": { status: "done", version: 1 }, "pp-example": { status: "done" } },
       },
     });
     collection.findOneAndUpdate.mockResolvedValue({ _id: "req-1" }); // claim succeeds
@@ -181,7 +185,7 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
     collection.findOne.mockResolvedValue({
       _id: "req-1",
       projectId: "proj",
-      run: { _id: "run-1", status: "done", finishedAt: new Date(), handlerStatus: { "pp-atif": { status: "done" } } },
+      run: { _id: "run-1", status: "done", finishedAt: new Date(), handlerStatus: { "pp-atif": { status: "done", version: 1 } } },
     });
 
     const d = makeDispatcher(collection) as any;
@@ -212,7 +216,7 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
       run: {
         _id: "run-2",
         status: "done",
-        handlerStatus: { "pp-atif": { status: "done" }, "pp-example": { status: "done" } },
+        handlerStatus: { "pp-atif": { status: "done", version: 1 }, "pp-example": { status: "done" } },
       },
     });
 
@@ -231,7 +235,7 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
         finishedAt: new Date(),
         _id: "run-1",
         status: "done",
-        handlerStatus: { "pp-atif": { status: "done" }, "pp-example": { status: "done" } },
+        handlerStatus: { "pp-atif": { status: "done", version: 1 }, "pp-example": { status: "done" } },
       },
     });
     collection.findOneAndUpdate.mockResolvedValue(null); // another path claimed it first
@@ -250,7 +254,7 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
         finishedAt: new Date(),
         _id: "run-1",
         status: "done",
-        handlerStatus: { "pp-atif": { status: "done" }, "pp-example": { status: "done" } },
+        handlerStatus: { "pp-atif": { status: "done", version: 1 }, "pp-example": { status: "done" } },
       },
     });
     collection.findOneAndUpdate.mockResolvedValue({ _id: "req-1" });
