@@ -231,8 +231,8 @@ describe("handler DAG delivery with a disposable store", () => {
     await first.registerHandler(metadata);
     const a = latch(), b = latch(), releaseA = latch(), releaseB = latch();
     const deliver = vi.fn()
-      .mockImplementationOnce(async () => { a.release(); await releaseA.wait; return new Response(); })
-      .mockImplementationOnce(async () => { b.release(); await releaseB.wait; return new Response(); });
+      .mockImplementationOnce(async () => { a.release(); await releaseA.wait; return new Response(null, { status: 201 }); })
+      .mockImplementationOnce(async () => { b.release(); await releaseB.wait; return new Response(null, { status: 201 }); });
     vi.stubGlobal("fetch", deliver);
 
     // Both deliveries have reached the API boundary, but neither caller has an ack.

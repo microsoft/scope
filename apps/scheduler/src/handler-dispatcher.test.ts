@@ -246,7 +246,7 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("leaves a recoverable intent without a completion marker on transport failure", async () => {
+  it.each([500, 202])("leaves a recoverable intent without a completion marker on HTTP %i", async status => {
     collection.findOne.mockResolvedValue({
       _id: "req-1",
       projectId: "proj",
@@ -258,7 +258,7 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
       },
     });
     collection.findOneAndUpdate.mockResolvedValue({ _id: "req-1" });
-    fetchMock.mockResolvedValue({ ok: false, status: 500, text: async () => "boom" });
+    fetchMock.mockResolvedValue({ ok: status < 300, status, text: async () => "not confirmed" });
 
     const d = makeDispatcher(collection) as any;
     d.reportRetryOptions = { maxRetries: 1, baseDelayMs: 1, isRetryable: () => true };

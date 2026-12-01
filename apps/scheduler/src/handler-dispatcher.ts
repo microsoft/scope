@@ -293,8 +293,11 @@ export class HandlerDispatcher implements NotifyHandler {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ requestId, runId, projectId }),
         signal: AbortSignal.timeout(15_000),
+        redirect: "error",
       });
-      if (!res.ok) {
+      // Only the trigger endpoint's completed response acknowledges the plan,
+      // not a redirect to a health/login page or a merely accepted (202) job.
+      if (res.status !== 201) {
         const text = await res.text().catch(() => "");
         throw new Error(`POST ${url}: HTTP ${res.status} ${text}`.trim());
       }
