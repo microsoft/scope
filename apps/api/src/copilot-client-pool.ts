@@ -10,7 +10,7 @@ import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { Pool } from "tarn";
+import { Pool, TimeoutError as PoolTimeoutError } from "tarn";
 import { TokenManagerClient, withRetry } from "shared";
 
 const DEFAULT_POOL_SIZE = 2;
@@ -99,7 +99,8 @@ function errorText(error: unknown): string {
 }
 
 function isRetryableCopilotError(error: unknown): boolean {
-  if (error instanceof CopilotCredentialUnavailableError) return false;
+  // Tarn may attach a transport-related message to an expired acquisition.
+  if (error instanceof PoolTimeoutError || error instanceof CopilotCredentialUnavailableError) return false;
   const text = errorText(error).toLowerCase();
   if (
     text.includes("authentication") ||
@@ -111,9 +112,6 @@ function isRetryableCopilotError(error: unknown): boolean {
     return false;
   }
   return [
-    "timeout",
-    "timed out",
-    "aborted",
     "fetch failed",
     "econnreset",
     "econnrefused",

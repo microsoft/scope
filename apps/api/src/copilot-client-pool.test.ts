@@ -61,9 +61,9 @@ vi.mock("node:os", () => ({
   tmpdir: () => "/scope-tests",
 }));
 
-vi.mock("shared", () => ({
+vi.mock("shared", async () => ({
   TokenManagerClient: class {},
-  withRetry: <T>(operation: () => Promise<T>) => operation(),
+  withRetry: (await import("shared/retry")).withRetry,
 }));
 
 import {
@@ -99,6 +99,12 @@ function makePool(): PortalCopilotClientPool {
   return pool;
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
 async function complete(pool: PortalCopilotClientPool, suffix = ""): Promise<string> {
   return pool.complete({
     systemPrompt: `system${suffix}`,
@@ -131,12 +137,51 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await Promise.allSettled(pools.map((pool) => pool.shutdown()));
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 
 describe("PortalCopilotClientPool", () => {
+  it("fails a queued request at its first acquisition deadline", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("PORTAL_COPILOT_ACQUIRE_TIMEOUT_MS", "40");
+    const hold = deferred<MockSession>();
+    mocks.sessionFactory.mockReturnValueOnce(hold.promise);
+    const pool = makePool();
+
+    // Keep the sole lease occupied; a retry would still be waiting at 40 ms.
+    const first = complete(pool);
+    await vi.advanceTimersByTimeAsync(0);
+    const second = expect(complete(pool)).rejects.toThrow("timed out");
+    await vi.advanceTimersByTimeAsync(40);
+    await second;
+    expect(pool.stats().pendingAcquires).toBe(0);
+    hold.resolve(makeSession());
+    await first;
+  });
+
+  it("does not retry the SDK's session.idle deadline", async () => {
+    const session = makeSession({
+      sendAndWait: vi.fn().mockRejectedValue(new Error("Timeout after 300000ms waiting for session.idle")),
+    });
+    mocks.sessionFactory.mockResolvedValueOnce(session);
+    const pool = makePool();
+    await expect(complete(pool)).rejects.toThrow("waiting for session.idle");
+    expect(mocks.sessionFactory).toHaveBeenCalledOnce();
+  });
+
+  it("still retries transport timeouts, but at most twice", async () => {
+    vi.useFakeTimers();
+    mocks.sessionFactory.mockRejectedValue(new Error("connect ETIMEDOUT"));
+    const pool = makePool();
+    const failed = expect(complete(pool)).rejects.toThrow("ETIMEDOUT");
+    await vi.advanceTimersByTimeAsync(20_000);
+    await failed;
+    expect(mocks.sessionFactory).toHaveBeenCalledTimes(3);
+  });
+
   it("starts an empty, sanitized runtime and creates a tool-free denied-permission session", async () => {
     const pool = makePool();
 

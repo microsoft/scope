@@ -189,7 +189,8 @@ concurrently. Additional requests wait for a pooled client until
 **Type:** positive integer (milliseconds)
 
 Maximum time a Portal AI request waits for an available Copilot SDK client.
-Expiration fails the request; it does not trigger the GitHub Models fallback.
+Expiration fails the request without retry or GitHub Models fallback. Transient
+transport failures can still be retried up to twice.
 
 ### PORTAL_COPILOT_STARTUP_TIMEOUT_MS
 **Default:** `30000` (30 seconds)
