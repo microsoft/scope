@@ -16,7 +16,9 @@ This README covers phases 2 and 3.
 - Phase 1 infrastructure already deployed (AKS with Key Vault Secrets
   Provider CSI driver + workload identity, Key Vault, Storage, Cosmos DB,
   Redis, ACR).
-- `helm` and `kubectl`, configured against the target cluster.
+- `helm` 3.14 or later (worker bootstrap uses
+  `helm upgrade --reset-then-reuse-values`) and `kubectl`, configured
+  against the target cluster.
 - ACP workers require the Kubernetes `SidecarContainers` feature (enabled
   by default since 1.29, stable since 1.33).
 
@@ -91,6 +93,15 @@ Builds + pushes both worker images, enables their Deployments, and
 registers both agents with the API. Register the GitHub token/Anthropic
 API key they need yourself via the Portal's **Secrets** tab (or
 `POST /api/v1/keys`) — see [Workers](./WORKERS.md) for flags and details.
+
+Bootstrap keeps the release's earlier settings, so you can enable one
+worker at a time with `--skip-copilot` or `--skip-claude-code`. It stores
+worker settings in the release, not in `my-values.yaml`: once workers are
+enabled, add `--reset-then-reuse-values` to the Phase 2 command when you
+upgrade the core app. Without it, that upgrade disables both workers and
+deletes their Deployments. See
+[How bootstrap merges values](./WORKERS.md#how-bootstrap-merges-values)
+for precedence and caveats.
 
 ## Verify
 

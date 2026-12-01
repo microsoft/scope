@@ -849,6 +849,8 @@ jobs:
               - 'scripts/install-cli.test.ts'
               - 'scripts/build-windows-worker.test.ts'
               - 'scripts/build-windows-worker.ps1'
+              - 'scripts/bootstrap-workers.test.ts'
+              - 'scripts/bootstrap-workers.sh'
               - 'install-cli.sh'
               - 'website/install-cli.sh'
               - '.dockerignore'
