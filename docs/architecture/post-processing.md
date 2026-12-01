@@ -218,12 +218,17 @@ on the exact project/request/run. Each match upserts one stable `reportId` for
 intent. A partial batch resumes the same plan. `enqueuedAt` is set only after
 the send is acknowledged, under its own `enqueueLease.claimId`. An ambiguous
 send can redeliver `{reportId}` after lease expiry, but cannot create another
-logical report. This does **not** make report-worker execution exactly once:
-consumers must fence their own model work and result publication separately.
-Manual `{requestId}` triggers intentionally create fresh reports.
+logical report. The report worker claims `pending` (or an expired `generating`
+row) before running the model. Its renewable `generationLease.claimId` fences
+reporter, content and error writes. Live duplicates defer; terminal duplicates
+ack without model work. Temporary snapshots are claim-specific, and automatic
+reports read evidence from their pinned run. A crash can repeat model work, not
+replace a successor's published content. This lease does not provide a
+transaction across separate insight records. Manual `{requestId}` triggers
+intentionally create fresh reports.
 
-Deploy the exact-attempt trigger API before starting this scheduler; an older
-API does not implement this idempotency contract.
+Drain old, unfenced consumers and deploy the exact-attempt trigger API before
+starting this scheduler; an older API does not implement this idempotency contract.
 
 **Where it fires.** `maybeTriggerReports(requestId, runId)` runs at the end of
 `onRunTerminal` (handles already-drained runs), both branches of

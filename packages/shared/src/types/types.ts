@@ -750,6 +750,8 @@ export interface ReportDocument {
   status: ReportStatus;
   /** API delivery claim; an expired claim is recoverable on the next trigger POST. */
   enqueueLease?: { claimId: string; expiresAt: Date };
+  /** Renewable execution claim. Only this owner may publish the report result. */
+  generationLease?: { claimId: string; expiresAt: Date };
   /** Written only after the queue acknowledges the send for this logical report. */
   enqueuedAt?: Date;
   error?: string;
