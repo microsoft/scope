@@ -10,9 +10,9 @@ export class BackfillCriterionMetadata implements MigrationInterface {
   async up(db: Db): Promise<void> {
     const criteria = db.collection("criteria");
     // Mongo equality to null matches both absent fields and explicit nulls.
-    await batchUpdate(criteria, { kind: null }, { $set: { kind: "gate" } }, "[039] legacy gates", true);
+    await batchUpdate(criteria, { kind: null }, { $set: { kind: "gate" } }, "[040] legacy gates", true);
     for (const [kind, subject] of [["gate", "iteration"], ["observation", "run"]]) {
-      await batchUpdate(criteria, { kind, subject: null }, { $set: { subject } }, `[039] ${kind} subjects`, true);
+      await batchUpdate(criteria, { kind, subject: null }, { $set: { subject } }, `[040] ${kind} subjects`, true);
     }
   }
 

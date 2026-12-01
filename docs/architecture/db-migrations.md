@@ -170,9 +170,9 @@ exercise actual uniqueness, concurrency, reruns, and non-destructive failures.
 required.** See the [shared infrastructure guide](../shared-dev-infra.md) for
 selecting a real account; use isolated test data for acceptance checks.
 
-### Migration 039: criterion kind and subject
+### Migration 040: criterion kind and subject
 
-`039-backfill-criterion-metadata` assigns legacy criteria `kind: gate` and fills
+`040-backfill-criterion-metadata` assigns legacy criteria `kind: gate` and fills
 missing subjects (`iteration` for gates, `run` for observations) in batches.
 It preserves explicit subjects. Rolling back leaves the metadata intact rather
 than removing user-authored selections; older code ignores these fields.

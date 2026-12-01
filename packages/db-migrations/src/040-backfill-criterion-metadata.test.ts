@@ -3,7 +3,7 @@
 
 import type { Db } from "mongodb";
 import { describe, expect, it } from "vitest";
-import { BackfillCriterionMetadata } from "./migrations/039-backfill-criterion-metadata.js";
+import { BackfillCriterionMetadata } from "./migrations/040-backfill-criterion-metadata.js";
 
 describe("criterion metadata backfill", () => {
   it("preserves authored subjects across repeats, rollback and a concurrent edit", async () => {

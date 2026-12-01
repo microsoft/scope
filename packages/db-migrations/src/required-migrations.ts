@@ -47,5 +47,5 @@ export const REQUIRED_MIGRATIONS: readonly string[] = [
   "032-add-handler-status-index.ts",
   "033-backfill-handler-status.ts",
   "038-establish-dag-report-cutover.ts",
-  "039-backfill-criterion-metadata.ts",
+  "040-backfill-criterion-metadata.ts",
 ];
