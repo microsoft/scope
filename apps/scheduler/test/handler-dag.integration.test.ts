@@ -4,13 +4,15 @@
 import { MongoClient, type Collection, type Db } from "mongodb";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { DequeuedMessageItem, QueueClient } from "@azure/storage-queue";
-import { readHandlerDocument, type RequestDocument } from "shared";
+import { readHandlerDocument, type ReportDocument, type RequestDocument } from "shared";
 import { EstablishDagReportCutover } from "../../../packages/db-migrations/src/migrations/038-establish-dag-report-cutover.js";
 import { MigrateServicesToHandlerDag } from "../../../packages/db-migrations/src/migrations/031-migrate-services-to-handler-dag.js";
 import { AtifHandler } from "../../workers/post-processor/src/handlers/atif-handler.js";
 import { PostProcessor } from "../../workers/post-processor/src/post-processor.js";
 import type { HandlerContext } from "../../workers/post-processor/src/types.js";
 import { HandlerDispatcher } from "../src/handler-dispatcher.js";
+import { triggerReports } from "../../api/src/routes/report-trigger.js";
+import { ReportQueueProcessor } from "../../workers/report-generator/src/report-queue-processor.js";
 import { startMongo, type StartedMongo } from "../src/testing/integration-infra.js";
 
 /** Drive the real dequeue path with injected queue receipts; no remote queue, blob or model. */
@@ -141,7 +143,7 @@ describe("handler DAG delivery with a disposable store", () => {
       await worker.deliver(delivery);
       expect(worker.defer).toHaveBeenCalledTimes(2);
       await requests.updateOne({ _id: "new", "run.handlerStatus.pp-atif.claimId": owner.claimId },
-        { $set: { "run.handlerStatus.pp-atif.leaseExpiresAt": new Date(0) } });
+        { $set: { "run.handlerStatus.pp-atif.leaseExpiresAt": new Date(0), "run.handlerStatus.pp-atif.version": 2 } });
 
       const successor = new TestWorker(requests);
       successor.registerHandler(new AtifHandler(atifV2));
@@ -157,7 +159,15 @@ describe("handler DAG delivery with a disposable store", () => {
       expect(messages).toHaveLength(3);
 
       successor.registerHandler({ type: "child", version: 1, autoBackfill: true, process: async () => {} });
+      // Force another parent generation between child send and pickup. A stale
+      // child can withdraw only its own queued marker; the new wake-up can run.
+      await requests.updateOne({ _id: "new", "run.handlerStatus.pp-atif.claimId": done.claimId },
+        { $set: { "run.handlerStatus.pp-atif.claimId": "new-parent-claim" } });
       await successor.deliver(messages[2]);
+      expect(posted).toEqual([]);
+      expect((await requests.findOne({ _id: "new" }))?.run?.handlerStatus?.["pp-child"]).toBeUndefined();
+      await dispatcher.onHandlerComplete("new", "run-new", "pp-atif", "done", "new-parent-claim");
+      await successor.deliver(messages[3]);
       expect(posted).toEqual([{ projectId: "project", requestId: "new", runId: "run-new" }]);
     } finally {
       resume.release();
@@ -168,6 +178,35 @@ describe("handler DAG delivery with a disposable store", () => {
     expect((await requests.findOne({ _id: "old" }))?.run?.reportsTriggeredAt).toBeUndefined();
   });
 
+  it("finds the ready 31st row and wraps for an earlier insertion while 30 live DAGs stay blocked", async () => {
+    const isolated = client.db("report_fairness_test");
+    const requests = isolated.collection<RequestDocument>("requests");
+    await new EstablishDagReportCutover().up(isolated);
+    const dispatcher = new HandlerDispatcher(requests, isolated, () => {
+      throw new Error("none of these handler claims are eligible");
+    });
+    await dispatcher.registerHandler(readHandlerDocument(new URL("../../workers/post-processor/handler.yaml", import.meta.url)));
+    const now = new Date();
+    const blocked = Array.from({ length: 30 }, (_, i) => {
+      const doc = request(`blocked-${i}`, now);
+      doc.run!.handlerStatus = { "pp-atif": { status: "processing", claimId: `${i}`, leaseExpiresAt: new Date(+now + 120_000) } };
+      return doc;
+    });
+    await requests.insertMany([...blocked, request("ready", now)]);
+    const posted: string[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      posted.push(JSON.parse(String(init.body)).requestId);
+      return new Response(null, { status: 201 });
+    });
+    await dispatcher["pollDispatch"]();
+    expect(posted).toEqual([]);
+    await requests.insertOne(request("ahead", now));
+    await dispatcher["pollDispatch"]();
+    expect(posted).toEqual(["ready"]);
+    await dispatcher["pollDispatch"]();
+    expect(posted).toEqual(["ready", "ahead"]);
+  });
+
   it("recovers an expired report intent after restart; a late acknowledgement cannot finish the successor's claim", async () => {
     const isolated = client.db("report_restart_test");
     const requests = isolated.collection<RequestDocument>("requests");
@@ -176,6 +215,7 @@ describe("handler DAG delivery with a disposable store", () => {
     const createDispatcher = () => new HandlerDispatcher(requests, isolated, () => {
       throw new Error("a completed leaf must not enqueue more handler work");
     });
+
     const first = createDispatcher();
     const metadata = readHandlerDocument(new URL("../../workers/post-processor/handler.yaml", import.meta.url));
     await first.registerHandler(metadata);
@@ -207,5 +247,78 @@ describe("handler DAG delivery with a disposable store", () => {
     expect(state.reportTriggerClaim).toBeUndefined();
     await replacement.onRunTerminal("leaf", "run-leaf");
     expect(deliver).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["success", "failure"])("fences a late report %s after duplicate delivery and takeover", async lateOutcome => {
+    const isolated = client.db(`report_consumer_${lateOutcome}`);
+    const requests = isolated.collection<RequestDocument>("requests");
+    const reports = isolated.collection<ReportDocument>("reports");
+    const templates = isolated.collection("report-templates");
+    const payloads: string[] = [];
+    const attempt = { projectId: "project", requestId: "leaf", runId: "run-leaf" };
+    await requests.insertOne(request("leaf", new Date()));
+    await templates.insertOne({ projectId: "project", id: "summary" });
+    const api = {
+      requestCollection: requests, reportCollection: reports, reportTemplateCollection: templates,
+      taskPromptCollection: isolated.collection("task-prompts"), reportQueueClient: {
+        async sendMessage(message: string) {
+          payloads.push(message);
+          if (payloads.length === 1) throw new Error("injected send acknowledged by queue only");
+        },
+      },
+    } as unknown as Parameters<typeof triggerReports>[0];
+
+    // An ambiguous send produces two real API messages but just one report document.
+    await expect(triggerReports(api, attempt)).rejects.toThrow("injected send");
+    await reports.updateOne(attempt, { $set: { "enqueueLease.expiresAt": new Date(0) } });
+    const replay = await triggerReports(api, attempt);
+    const id = replay.reports[0].id;
+    expect(await reports.countDocuments(attempt)).toBe(1);
+    expect(payloads).toEqual([payloads[0], payloads[0]]);
+    expect(JSON.parse(Buffer.from(payloads[0], "base64").toString())).toEqual({ reportId: id });
+
+    const processor = new ReportQueueProcessor({ mongoUri: mongo.uri, mongoDatabase: isolated.databaseName,
+      mongoCollection: "reports", storageAccountName: "devstoreaccount1", storageConnectionString: "UseDevelopmentStorage=true",
+      queueName: "report-queue", batchSize: 1, pollIntervalMs: 1000, redisHost: "localhost", redisPort: 6379,
+      redisPassword: "", apiBaseUrl: "http://injected.invalid", reportModel: "injected" });
+    const defer = vi.fn(), ack = vi.fn();
+    Object.assign(processor, { collection: reports, queueClient: { updateMessage: defer, deleteMessage: ack },
+      logPublisher: { publish: async () => {}, evictRun: () => {} } });
+    vi.spyOn(processor as any, "fetchReportTemplate").mockResolvedValue({ id: "summary", userPrompt: "test" });
+    const entered = latch(), resume = latch();
+    const model = vi.spyOn(processor as any, "runCopilotSession")
+      .mockImplementationOnce(async () => {
+        entered.release();
+        await resume.wait;
+        if (lateOutcome === "failure") throw new Error("old owner");
+        return "late output";
+      })
+      .mockResolvedValue("winning output");
+    const deliver = (index: number) => processor["processMessage"]({
+      messageText: payloads[index], messageId: `msg-${index}`, popReceipt: "receipt",
+    } as DequeuedMessageItem);
+
+    const slow = deliver(0);
+    await entered.wait;
+    try {
+      await deliver(1);
+      expect(defer).toHaveBeenCalledOnce();
+      expect(model).toHaveBeenCalledOnce();
+      await reports.updateOne({ _id: id, status: "generating" }, { $set: { "generationLease.expiresAt": new Date(0) } });
+      await deliver(1);
+      expect(await reports.findOne({ _id: id })).toMatchObject({ status: "completed", content: "winning output" });
+    } finally {
+      resume.release();
+      await slow;
+    }
+
+    // Even an exception before handleRequest gets its claim must not invoke
+    // the base class's unconditional legacy top-level failure writer.
+    vi.spyOn(reports, "findOne").mockRejectedValueOnce(new Error("injected read outage"));
+    await deliver(0);
+    expect(defer).toHaveBeenCalledTimes(2);
+    await deliver(1);
+    expect(model).toHaveBeenCalledTimes(2);
+    expect(await reports.findOne({ _id: id })).toMatchObject({ status: "completed", content: "winning output" });
   });
 });
