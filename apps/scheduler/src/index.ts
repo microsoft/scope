@@ -241,7 +241,8 @@ async function main(): Promise<void> {
     await handlerDispatcher.stop();
     if (stuckRunReaper) await stuckRunReaper.stop();
     if (heartbeatStore) await heartbeatStore.close();
-    httpServer.close();
+    await new Promise<void>((resolve, reject) =>
+      httpServer.close(err => err ? reject(err) : resolve()));
     await mongoClient.close();
     await shutdownTelemetry();
     console.log("[Scheduler] Shutdown complete");

@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import { Collection, Db } from "mongodb";
+import { randomUUID } from "node:crypto";
 import { QueueClient } from "@azure/storage-queue";
 import type { RequestDocument, HandlerServiceDocument, HandlerRunStatus } from "shared";
 import { DependencyGraph, withRetry } from "shared";
@@ -45,7 +46,8 @@ export class HandlerDispatcher implements NotifyHandler {
     maxRetries: 4,
     baseDelayMs: 250,
     maxDelayMs: 2_000,
-    isRetryable: () => true,
+    isRetryable: err => err instanceof TypeError || (err instanceof Error &&
+      (err.name === "TimeoutError" || /HTTP (429|5\d\d)\b/.test(err.message))),
   };
 
   constructor(
@@ -218,73 +220,60 @@ export class HandlerDispatcher implements NotifyHandler {
   }
 
   /**
-   * If the run's handler DAG has drained and reports have not yet been
-   * triggered, atomically claim the exactly-once guard and POST to the API's
-   * report-trigger endpoint. Rolls the guard back on failure so the poll
-   * safety net retries.
-   *
-   * All reads/writes are scoped to the specific attempt (`run._id === runId`)
-   * so a stale notify or a concurrent retry can never trigger reports for, or
-   * roll back the guard of, a different attempt.
+   * Lease delivery of the report intent; only API acknowledgement completes it.
+   * A lost HTTP response or process death leaves a recoverable, attempt-scoped intent.
    */
   private async maybeTriggerReports(requestId: string, runId: string): Promise<void> {
-    const doc = await this.collection.findOne({ _id: requestId } as any);
+    const doc = await this.collection.findOne({ _id: requestId, "run._id": runId });
     const run = doc?.run;
     if (!run || run._id !== runId || run.status !== "done") return;
-    if ((run as any).reportsTriggeredAt) return;
+    if (run.reportsTriggeredAt || !doc.projectId) return;
 
     const handlers = await this.loadHandlers();
     const graph = this.buildGraph(handlers);
-    const handlerStatus = (run as any).handlerStatus as
-      | Record<string, HandlerRunStatus>
-      | undefined;
-
-    if (!this.isDagDrained(handlers, graph, handlerStatus)) return;
-
-    // Atomically claim the trigger so concurrent notify/poll paths fire once.
+    if (!run.reportTriggerClaim && !this.isDagDrained(handlers, graph, run.handlerStatus)) return;
+    const claimId = randomUUID();
+    const attempt = { _id: requestId, projectId: doc.projectId, "run._id": runId, "run.status": "done" };
+    // Fence the first drain decision against concurrent handler reruns.
+    // Retries deliver the already-decided intent regardless of topology changes.
     const claimed = await this.collection.findOneAndUpdate(
       {
-        _id: requestId,
-        "run._id": runId,
-        "run.status": "done",
+        ...attempt,
         "run.reportsTriggeredAt": { $exists: false },
-      } as any,
-      { $set: { "run.reportsTriggeredAt": new Date() } } as any,
+        ...(run.reportTriggerClaim
+          ? { "run.reportTriggerClaim.leaseExpiresAt": { $lte: new Date() } }
+          : { "run.reportTriggerClaim": { $exists: false },
+              "run.handlerStatus": run.handlerStatus ?? { $exists: false } }),
+      },
+      { $set: { "run.reportTriggerClaim": { claimId, leaseExpiresAt: new Date(Date.now() + 120_000) } } },
       { returnDocument: "after" },
     );
     if (!claimed) return; // Another path already claimed it.
 
     try {
-      await this.triggerReports(requestId);
-      console.log(
-        `[HandlerDispatcher] Triggered report generation for ${requestId} (DAG drained)`,
+      await this.triggerReports(requestId, runId, doc.projectId);
+      await this.collection.updateOne(
+        { ...attempt, "run.reportTriggerClaim.claimId": claimId },
+        { $set: { "run.reportsTriggeredAt": new Date() }, $unset: { "run.reportTriggerClaim": "" } },
       );
     } catch (err) {
-      // Roll back the guard so a later poll retries — scoped to this attempt so
-      // a concurrent retry's valid guard is never cleared.
-      await this.collection.updateOne(
-        { _id: requestId, "run._id": runId } as any,
-        { $unset: { "run.reportsTriggeredAt": "" } } as any,
-      );
-      console.error(
-        `[HandlerDispatcher] Report trigger failed for ${requestId}, rolled back guard:`,
-        err,
-      );
+      console.error(`[HandlerDispatcher] Report intent pending retry for ${requestId}/${runId}:`, err);
     }
   }
 
   /** POSTs to the API's report-trigger endpoint with retry on transient errors. */
-  private async triggerReports(requestId: string): Promise<void> {
+  private async triggerReports(requestId: string, runId: string, projectId: string): Promise<void> {
     const url = `${this.apiUrl}/api/v1/reports/trigger`;
     await withRetry(async () => {
       const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ requestId }),
+        body: JSON.stringify({ requestId, runId, projectId }),
+        signal: AbortSignal.timeout(15_000),
       });
       if (!res.ok) {
         const text = await res.text().catch(() => "");
-        throw new Error(`POST ${url} -> ${res.status} ${text}`.trim());
+        throw new Error(`POST ${url}: HTTP ${res.status} ${text}`.trim());
       }
     }, this.reportRetryOptions);
   }

@@ -466,10 +466,9 @@ export interface RunState {
   rawChatFormat?: string;
   /** Per-handler post-processing status. Keys are handler IDs (e.g. "pp-atif"). */
   handlerStatus?: Record<string, HandlerRunStatus>;
-  /** Set once the scheduler has triggered report generation for this run after
-   *  the handler DAG drained (every handler reached a terminal state). Acts as
-   *  an exactly-once guard so the scheduler POSTs /api/v1/reports/trigger at
-   *  most once per run, even under notify/poll races. */
+  /** Durable DAG-drain intent. Delivery can be retried after the current lease expires. */
+  reportTriggerClaim?: { claimId: string; leaseExpiresAt: Date };
+  /** Set only after the API confirms publication for all matching templates. */
   reportsTriggeredAt?: Date;
   /** @deprecated Use handlerStatus["pp-atif"].version instead. Kept for migration compatibility. */
   postProcessorVersion?: number;

@@ -140,6 +140,7 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
   it("POSTs to /api/v1/reports/trigger once the DAG drains", async () => {
     collection.findOne.mockResolvedValue({
       _id: "req-1",
+      projectId: "proj",
       run: {
         _id: "run-1",
         status: "done",
@@ -159,19 +160,25 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
         "run.status": "done",
         "run.reportsTriggeredAt": { $exists: false },
       }),
-      expect.objectContaining({ $set: expect.objectContaining({ "run.reportsTriggeredAt": expect.any(Date) }) }),
+      { $set: { "run.reportTriggerClaim": { claimId: expect.any(String), leaseExpiresAt: expect.any(Date) } } },
       expect.objectContaining({ returnDocument: "after" }),
     );
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("http://api.test/api/v1/reports/trigger");
     expect(init.method).toBe("POST");
-    expect(JSON.parse(init.body)).toEqual({ requestId: "req-1" });
+    expect(JSON.parse(init.body)).toEqual({ projectId: "proj", requestId: "req-1", runId: "run-1" });
+    const claim = collection.findOneAndUpdate.mock.calls[0][1].$set["run.reportTriggerClaim"];
+    expect(collection.updateOne).toHaveBeenCalledWith(
+      expect.objectContaining({ "run._id": "run-1", "run.reportTriggerClaim.claimId": claim.claimId }),
+      { $set: { "run.reportsTriggeredAt": expect.any(Date) }, $unset: { "run.reportTriggerClaim": "" } },
+    );
   });
 
   it("does not trigger when the DAG has not drained", async () => {
     collection.findOne.mockResolvedValue({
       _id: "req-1",
+      projectId: "proj",
       run: { _id: "run-1", status: "done", handlerStatus: { "pp-atif": { status: "done" } } },
     });
 
@@ -217,6 +224,7 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
   it("does not POST twice when the guard claim is lost to a concurrent path", async () => {
     collection.findOne.mockResolvedValue({
       _id: "req-1",
+      projectId: "proj",
       run: {
         _id: "run-1",
         status: "done",
@@ -231,9 +239,10 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("rolls back the guard when the trigger POST fails", async () => {
+  it("leaves a recoverable intent without a completion marker on transport failure", async () => {
     collection.findOne.mockResolvedValue({
       _id: "req-1",
+      projectId: "proj",
       run: {
         _id: "run-1",
         status: "done",
@@ -247,11 +256,8 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
     d.reportRetryOptions = { maxRetries: 1, baseDelayMs: 1, isRetryable: () => true };
     await d.maybeTriggerReports("req-1", "run-1");
 
-    // Guard rolled back via $unset (scoped to the attempt) so the poll net retries.
-    expect(collection.updateOne).toHaveBeenCalledWith(
-      { _id: "req-1", "run._id": "run-1" },
-      { $unset: { "run.reportsTriggeredAt": "" } },
-    );
+    expect(fetchMock).toHaveBeenCalled();
+    expect(collection.updateOne).not.toHaveBeenCalled();
   });
 
   it("ignores runs that are not done", async () => {
