@@ -84,6 +84,15 @@ function fixture(templateIds: string[] = ["default"]) {
 describe("POST /api/v1/reports/trigger", () => {
   afterEach(() => vi.useRealTimers());
 
+  it("does not trigger scheduled or manual reports for a soft-deleted request", async () => {
+    const f = fixture();
+    Object.assign(f.parent, { deletedAt: new Date() });
+    await f.post().expect(404);
+    await f.post({ requestId: attempt.requestId }).expect(404);
+    expect(f.reports.rows).toHaveLength(0);
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
   it("rejects partial, stale, non-terminal or wrong-project deliveries without falling back to manual creation", async () => {
     const f = fixture();
     await f.post({ requestId: attempt.requestId, projectId: attempt.projectId }).expect(400);

@@ -105,7 +105,7 @@ export async function triggerReports(ctx: TriggerContext, input: Attempt | { req
     for (const templateId of templateIds) reports.push(await deliverReport(ctx, input, templateId));
   } else {
     // A user-triggered run intentionally re-evaluates today's templates and creates new jobs.
-    const request = await ctx.requestCollection.findOne({ _id: requestId });
+    const request = await ctx.requestCollection.findOne({ _id: requestId, deletedAt: { $exists: false } });
     if (!request) throw new ReportTriggerError(404, `Run ${requestId} not found`);
     for (const templateId of await matchTemplates(ctx, request)) {
       const report: ReportDocument = {

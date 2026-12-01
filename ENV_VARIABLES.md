@@ -140,9 +140,9 @@ fallback, and the rest of the API works unchanged.
 
 The Copilot SDK provider uses a bounded client pool. Each Portal AI operation
 waits only for the configured pool-acquisition timeout and then runs under a
-separate response timeout. Each request creates a one-shot SDK session and
-destroys it in `finally`, including after errors and timeouts, before the client
-returns to the pool.
+separate response timeout. Each request creates a one-shot SDK session.
+Only clients whose sessions were cleaned up and whose health check passed
+can be reused.
 
 Sessions are created with an empty tool set and receive no MCP servers, skills,
 or repository/workspace context. The Copilot CLI child process receives a
@@ -173,8 +173,9 @@ providers.
 Optional Portal AI model override for the Copilot SDK provider. Resolution is:
 explicit request override → `PORTAL_COPILOT_MODEL` → `LLM_MODEL` → automatic
 available-model preference (`gpt-5.4-mini`, `gpt-5.4`, `gpt-5.1`,
-`gpt-5-mini`, then the first listed model). Do not assume the REST default
-`gpt-4.1` is available to the Copilot account.
+`gpt-5-mini`, then the first listed model). Overrides must match an ID from
+the account's model list, cached when the client starts. An unsupported ID
+fails before inference; no other model or provider is substituted.
 
 ### PORTAL_COPILOT_POOL_SIZE
 **Default:** `2`
@@ -189,7 +190,8 @@ concurrently. Additional requests wait for a pooled client until
 **Type:** positive integer (milliseconds)
 
 Maximum time a Portal AI request waits for an available Copilot SDK client.
-Expiration fails the request; it does not trigger the GitHub Models fallback.
+Expiration fails the request without retry or GitHub Models fallback. Transient
+transport failures can still be retried up to twice.
 
 ### PORTAL_COPILOT_STARTUP_TIMEOUT_MS
 **Default:** `30000` (30 seconds)
@@ -202,17 +204,20 @@ that cannot become ready in time is destroyed and is not added to the pool.
 **Default:** `300000` (5 minutes)
 **Type:** positive integer (milliseconds)
 
-Maximum time for the one-shot Copilot SDK session to produce a response.
-Expiration destroys the session, returns the client to the pool, and fails the
-request without runtime provider failover.
+One deadline covers session creation, send acknowledgement, and the wait for
+`session.idle` after a client is acquired. Expiration fails the caller without
+retry or provider failover. The client is retired, never reused, and its
+teardown runs separately from the response deadline.
 
 ### PORTAL_COPILOT_SHUTDOWN_TIMEOUT_MS
 **Default:** `10000` (10 seconds)
 **Type:** positive integer (milliseconds)
 
-Maximum graceful shutdown time for an individual pooled Copilot CLI runtime and
-for draining the pool during API shutdown. Scope force-stops runtimes that do
-not stop within this limit.
+Time budget for pool drain and for waiting on runtime cleanup. Idle, drained,
+and unhealthy clients are force-stopped once. A timeout does not confirm
+exit: the runtime stays quarantined, with its directory and capacity slot
+retained until exit and cleanup succeed. Exhausted capacity fails a request
+rather than starting an extra CLI.
 
 ### PORTAL_COPILOT_IDLE_TIMEOUT_MS
 **Default:** `60000` (1 minute)
