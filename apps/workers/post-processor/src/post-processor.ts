@@ -3,7 +3,7 @@
 
 import type { DequeuedMessageItem } from "@azure/storage-queue";
 import { randomUUID } from "node:crypto";
-import { BaseQueueProcessor, BlobStorage, type BaseQueueProcessorConfig, type LogEvent, type VisibilityHeartbeat } from "shared";
+import { BaseQueueProcessor, BlobStorage, schedulerControlHeaders, type BaseQueueProcessorConfig, type LogEvent, type VisibilityHeartbeat } from "shared";
 import type { RequestDocument } from "shared";
 import { trackMetric, trackEvent } from "telemetry";
 import type { PostProcessHandler, PostProcessorMessage, HandlerContext } from "./types.js";
@@ -286,7 +286,9 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
     try {
       const response = await fetch(`${schedulerUrl}/notify/handler-complete`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: schedulerControlHeaders(),
+        redirect: "error",
+        signal: AbortSignal.timeout(10_000),
         body: JSON.stringify({ requestId, runId, handlerId, status, claimId }),
       });
       if (response.ok) {

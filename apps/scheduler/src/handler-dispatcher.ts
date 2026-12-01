@@ -312,21 +312,17 @@ export class HandlerDispatcher implements NotifyHandler {
         const graph = this.buildGraph(handlers);
 
         for (const handler of handlers) {
-          const filter = this.buildDispatchFilter(handler, handlers, graph);
-          if (!filter) continue;
-
-          const candidates = await this.collection
-            .find(filter as any, {
-              projection: { _id: 1, "run._id": 1 },
-              sort: { updatedAt: -1 },
-              limit: this.batchSize,
-            })
-            .toArray();
-
-          for (const candidate of candidates) {
-            const runId = (candidate as any).run?._id as string | undefined;
-            if (!runId) continue;
-            await this.dispatchIfEligible(candidate._id, runId, handler, graph, handlers);
+          try {
+            const filter = this.buildDispatchFilter(handler, handlers, graph);
+            if (!filter) continue;
+            const candidates = await this.collection.find(filter, {
+              projection: { _id: 1, "run._id": 1 }, sort: { updatedAt: -1 }, limit: this.batchSize,
+            }).toArray();
+            for (const candidate of candidates) {
+              if (candidate.run?._id) await this.dispatchIfEligible(candidate._id, candidate.run._id, handler, graph, handlers);
+            }
+          } catch (err) {
+            console.error(`[HandlerDispatcher] Poll failed for handler ${handler._id}:`, err);
           }
         }
       }
@@ -502,7 +498,6 @@ export class HandlerDispatcher implements NotifyHandler {
     requestId: string,
     runId: string,
   ): Promise<boolean> {
-    const queueClient = await this.getOrCreateQueueClient(handler.queue);
     const message = Buffer.from(
       JSON.stringify({
         type: handler.selector,
@@ -513,6 +508,7 @@ export class HandlerDispatcher implements NotifyHandler {
     ).toString("base64");
 
     try {
+      const queueClient = await this.getOrCreateQueueClient(handler.queue);
       await queueClient.sendMessage(message);
       return true;
     } catch (err) {

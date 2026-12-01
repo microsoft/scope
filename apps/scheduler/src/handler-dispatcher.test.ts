@@ -363,6 +363,17 @@ describe("HandlerDispatcher — handler topology caching", () => {
     expect(toArray).toHaveBeenCalledTimes(1);
   });
 
+  it("continues root dispatch when a handler queue cannot be opened", async () => {
+    const collection = createMockCollection();
+    collection.findOne.mockResolvedValue({ _id: "req-1", run: { _id: "run-1", status: "done" } });
+    const roots = HANDLERS.map(handler => ({ ...handler, dependsOn: [] }));
+    const { dispatcher, createQueueClient, queueClient } = makeDispatcherWithQueue(collection, roots);
+    createQueueClient.mockImplementationOnce(() => { throw new Error("queue unavailable"); });
+    await dispatcher.onRunTerminal("req-1", "run-1");
+    expect(queueClient.sendMessage).toHaveBeenCalledOnce();
+    expect(collection.updateOne.mock.calls[0][1].$set).toHaveProperty("run.handlerStatus.pp-example.status", "queued");
+  });
+
   it("re-reads topology once the TTL has elapsed", async () => {
     const { dispatcher, toArray } = makeWithSpies(0); // TTL 0 → every read is stale
 
