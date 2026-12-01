@@ -6,21 +6,22 @@ import {
   CreateCriteriaInputSchema,
   CriteriaGraphSchema,
   CriteriaResponseSchema,
+  CriterionKindSchema,
   CriterionSubjectSchema,
+  GateIdSchema,
   UpdateCriteriaInputSchema,
   CriteriaStore,
   CriteriaStoreError,
   CriteriaHasDependentsError,
-  type GateId,
 } from "shared";
 import { apiRoute } from "../openapi/api-route.js";
 import type { RouteContext } from "../route-context.js";
 import { computeMdp } from "../criteria-mdp.js";
 import type { MdpAnalyzableRun } from "../criteria-mdp.js";
-import { generateCriteriaPrompt, isLlmAvailable } from "../llm.js";
+import { generateCriteriaPrompt, isLlmAvailable, type ExistingCriterion } from "../llm.js";
 import { isInferenceError } from "../llm-token.js";
 import { PORTAL_AI_NOT_CONFIGURED_ERROR } from "../portal-ai-copy.js";
-import { ProjectIdQuerySchema, OptionalProjectIdQuerySchema, getQueryProjectId, getOptionalQueryProjectId } from "../utils/project-scope.js";
+import { ProjectIdQuerySchema, getQueryProjectId, getOptionalQueryProjectId } from "../utils/project-scope.js";
 
 /**
  * Map a thrown {@link CriteriaStoreError} to an HTTP response. Returns true when
@@ -62,11 +63,14 @@ apiRoute(ctx.app, ctx.registry, {
   tags: ["Criteria"],
   successStatus: 200,
   summary: "Generate criterion prompt from behavior",
-  query: OptionalProjectIdQuerySchema,
+  query: z.object({
+    projectId: z.string().min(1).optional().describe("Scope for dependency suggestions. Without a project, only the prompt is authored."),
+  }),
   body: z.object({
     behavior: z.string(),
     currentId: z.string().optional(),
-    gates: z.array(z.string()).optional(),
+    gates: z.array(GateIdSchema).optional(),
+    kind: CriterionKindSchema.default("gate"),
   }),
   response: z.object({
     prompt: z.string(),
@@ -80,7 +84,7 @@ apiRoute(ctx.app, ctx.registry, {
     503: { description: "LLM not configured" },
   },
   handler: async (req, res, next) => {
-    const { behavior, currentId, gates } = req.body;
+    const { behavior, currentId, gates, kind } = req.body;
     if (!behavior.trim()) {
       res.status(400).json({ error: "Body must contain a non-empty 'behavior' string" });
       return;
@@ -91,21 +95,23 @@ apiRoute(ctx.app, ctx.registry, {
       return;
     }
 
-    const generateProjectId = getOptionalQueryProjectId(req);
-    const allCriteria = await ctx.criteriaCollection
-      .find({ ...(generateProjectId ? { projectId: generateProjectId } : {}), deletedAt: { $exists: false } })
-      .project({ id: 1, prompt: 1, dependsOn: 1, gates: 1, _id: 0 })
-      .toArray();
-
-    const existingCriteria = currentId
-      ? allCriteria.filter((c: any) => c.id !== currentId)
-      : allCriteria;
+    // Unscoped legacy callers can still author a prompt, but must never read
+    // another project's criteria to generate suggestions.
+    const projectId = getOptionalQueryProjectId(req);
+    const existingCriteria = projectId
+      ? await ctx.criteriaCollection
+          .find({ projectId, deletedAt: { $exists: false }, ...(currentId && { id: { $ne: currentId } }) })
+          .project<ExistingCriterion>({ id: 1, prompt: 1, dependsOn: 1, gates: 1, kind: 1, _id: 0 })
+          .toArray()
+      : [];
 
     try {
       const result = await generateCriteriaPrompt(
         behavior.trim(),
-        existingCriteria as { id: string; prompt: string; dependsOn?: string[]; gates?: GateId[] }[],
-        gates as GateId[] | undefined,
+        existingCriteria,
+        gates,
+        undefined,
+        kind,
       );
       console.log("[generate-prompt] LLM result:", JSON.stringify(result));
       res.json(result);

@@ -100,7 +100,7 @@ export function CriterionDetail() {
   });
 
   const aiSuggestMutation = useMutation({
-    mutationFn: (behavior: string) => api.generateCriteriaPrompt(behavior, id),
+    mutationFn: (behavior: string) => api.generateCriteriaPrompt(behavior, id, editKind === "gate" ? editGates : undefined, editKind),
     onSuccess: (data) => {
       setSuggestedPrompt(data.prompt);
       setSuggestedParents(data.suggestedParents);

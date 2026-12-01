@@ -490,10 +490,10 @@ export const api = {
    * children stay within the active project (never leak criteria from other
    * projects). Matches the project scoping of the manual `listCriteria` picker.
    */
-  generateCriteriaPrompt: (behavior: string, currentId?: string, gates?: string[]): Promise<GeneratePromptResponse> => {
+  generateCriteriaPrompt: (behavior: string, currentId?: string, gates?: GateId[], kind: CriterionKind = "gate"): Promise<GeneratePromptResponse> => {
     return request("/criteria/generate-prompt", {
       method: "POST",
-      body: JSON.stringify({ behavior, ...(currentId && { currentId }), ...(gates && gates.length > 0 && { gates }) }),
+      body: JSON.stringify({ behavior, kind, ...(currentId && { currentId }), ...(gates && gates.length > 0 && { gates }) }),
     }, { scoped: true });
   },
 

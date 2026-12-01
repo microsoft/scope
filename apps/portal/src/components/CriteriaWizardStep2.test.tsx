@@ -6,7 +6,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { composeStories } from "@storybook/react-vite";
 import { CriteriaWizardStep2 } from "./CriteriaWizardStep2";
+import * as stories from "./CriteriaWizardStep2.stories";
 import type { CriteriaWizardState } from "@/hooks/useCriteriaWizard";
 import type { CriteriaDocument } from "@/types";
 import { PORTAL_AI_REGISTRATION_GUIDANCE } from "@/lib/portal-ai-copy";
@@ -65,8 +67,8 @@ function Harness({
     suggestedChildren: [],
     acceptedChildren,
     setAcceptedChildren,
-    hasCompatibleParentCandidates: parentCandidates,
-    hasCompatibleChildCandidates: childCandidates,
+    compatibleParents: new Set(parentCandidates ? CRITERIA.map(c => c.id) : []),
+    compatibleChildren: new Set(childCandidates ? CRITERIA.map(c => c.id) : []),
     handleRegenerate: () => {},
     generateMutation: generationError
       ? { isPending: false, isError: true, error: generationError }
@@ -127,6 +129,15 @@ describe("CriteriaWizardStep2 — parent/child cross-exclusion", () => {
 });
 
 describe("CriteriaWizardStep2 — honest empty-pool notes", () => {
+  it("explains an observation-only picker in a project containing only gates", async () => {
+    const { NoObservationCandidates } = composeStories(stories);
+    render(<NoObservationCandidates />);
+    expect(await screen.findByText("No observation criteria available as parents.")).toBeTruthy();
+    expect(screen.getByText("No observation criteria available as children.")).toBeTruthy();
+    fireEvent.focus(pickerInputs()[0]);
+    expect(openDropdownText()).not.toContain("has_tests");
+  });
+
   it("explains why no parents are available when no candidate is gate-compatible", async () => {
     renderStep2({ parentCandidates: false, childCandidates: true });
     await screen.findAllByPlaceholderText("Type to search criteria…");

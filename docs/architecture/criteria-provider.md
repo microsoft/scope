@@ -262,4 +262,9 @@ threads the run's `projectId` into `getCriteriaProvider(projectId)` /
 `getCriteriaStore(projectId)`. A by-id criteria route called **without** a resolvable `projectId`
 fails **400** rather than falling back to a global `findOne({ id })`. `POST /generate-prompt`
 (criteria and prompt-features) is intentionally left with an *optional* `projectId` — it generates
-rather than acting on a single stored entity — and is called out as such in the OpenAPI schema.
+rather than acting on a single stored entity. For criterion authoring, no
+project means **no candidate lookup and no dependency suggestions**. With a
+project, the API considers only its active criteria (excluding `currentId`)
+and filters both parent and child pools to the requested `kind`; omitted kind
+means `gate`, including on legacy stored rows. Gate candidates also respect
+the directional gate-compatibility check; observations form a separate DAG.

@@ -3,6 +3,7 @@
 
 import {
   gatesSatisfyInvariant,
+  type CriterionKind,
   type CriterionSubject,
   type GateId,
 } from "shared";
@@ -164,6 +165,8 @@ export interface ExistingCriterion {
   prompt: string;
   dependsOn?: string[];
   gates?: GateId[];
+  /** Stored criteria predating observations are gates. */
+  kind?: CriterionKind;
 }
 
 export interface GenerateResult {
@@ -298,15 +301,16 @@ export function selectCriteriaDependencyPool(
   direction: SuggestDirection,
   existingCriteria: ExistingCriterion[],
   newGates?: GateId[],
+  kind: CriterionKind = "gate",
 ): ExistingCriterion[] {
-  if (!newGates) return existingCriteria;
-  return direction === "parents"
-    ? existingCriteria.filter((criterion) =>
-        gatesSatisfyInvariant(criterion.gates, newGates),
-      )
-    : existingCriteria.filter((criterion) =>
-        gatesSatisfyInvariant(newGates, criterion.gates),
-      );
+  return existingCriteria.filter((candidate) => {
+    if ((candidate.kind ?? "gate") !== kind) return false;
+    // Observations form a separate DAG. A missing gate list is not a kind.
+    if (kind === "observation" || !newGates) return true;
+    return direction === "parents"
+      ? gatesSatisfyInvariant(candidate.gates, newGates)
+      : gatesSatisfyInvariant(newGates, candidate.gates);
+  });
 }
 
 async function chat(
@@ -387,21 +391,22 @@ async function suggestDeps(
  * Generate a criterion's prompt and gate-aware parent/child suggestions.
  *
  * Issues three single-responsibility calls in parallel:
- *  - author      → {prompt, suggestedId}
+ *  - author      → {prompt, suggestedId, suggestedSubject}
  *  - suggestDeps("parents", parentPool)   → suggestedParents
  *  - suggestDeps("children", childPool)   → suggestedChildren
  *
  * The candidate pools are pre-filtered by the gate-compatibility invariant so no
  * gate wording is ever sent to the model: a parent must satisfy the invariant
  * over the new criterion's gates, and a child must have the new criterion as a
- * compatible parent. When `newGates` is omitted both pools are the full list
- * (backward compatible).
+ * compatible parent. Both pools always exclude cross-kind edges; observations
+ * and legacy calls without gates need no further gate filtering.
  */
 export async function generateCriteriaPrompt(
   behavior: string,
   existingCriteria: ExistingCriterion[] = [],
   newGates?: GateId[],
   model?: string,
+  kind: CriterionKind = "gate",
 ): Promise<GenerateResult> {
   const modelName = model || process.env.LLM_MODEL || "gpt-4.1";
 
@@ -409,15 +414,17 @@ export async function generateCriteriaPrompt(
     "parents",
     existingCriteria,
     newGates,
+    kind,
   );
   const childPool = selectCriteriaDependencyPool(
     "children",
     existingCriteria,
     newGates,
+    kind,
   );
 
   const [authored, suggestedParents, suggestedChildrenRaw] = await Promise.all([
-    author(modelName, behavior, newGates, model),
+    author(modelName, behavior, kind === "gate" ? newGates : undefined, model),
     suggestDeps(
       "parents",
       modelName,

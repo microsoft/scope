@@ -70,6 +70,7 @@ interface Criterion {
   prompt: string;
   dependsOn?: string[];
   gates?: string[];
+  kind?: "gate" | "observation";
   projectId: string;
 }
 
@@ -754,7 +755,7 @@ function candidateCriteria(criteria: Criterion[], excludeId: string, seed: strin
     seed,
     (criterion) => criterion.id,
   );
-  return [...required, ...rest].map(({ id, prompt, dependsOn, gates }) => ({ id, prompt, dependsOn, gates, projectId: "" }));
+  return [...required, ...rest].map(({ id, prompt, dependsOn, gates, kind }) => ({ id, prompt, dependsOn, gates, ...(kind && { kind }), projectId: "" }));
 }
 
 function taskCategory(task: TaskPrompt): string {
@@ -850,6 +851,7 @@ function criteriaCases(criteria: Criterion[], options: CurateOptions): DatasetCa
       "default",
       {
         behavior: describeCriterion(criterion),
+        ...(criterion.kind && { kind: criterion.kind }),
         gates: criterion.gates ?? [],
         existingCriteria: candidateCriteria(criteria, criterion.id, `${options.seed}:author:${criterion.id}`, criterion.dependsOn),
       },
@@ -884,6 +886,7 @@ function criteriaCases(criteria: Criterion[], options: CurateOptions): DatasetCa
       "default",
       {
         behavior: describeCriterion(criterion),
+        ...(criterion.kind && { kind: criterion.kind }),
         gates: criterion.gates ?? [],
         existingCriteria: candidateCriteria(criteria, criterion.id, `${options.seed}:parent-candidates:${criterion.id}`, criterion.dependsOn),
         candidates: candidateCriteria(criteria, criterion.id, `${options.seed}:parent-candidates:${criterion.id}`, criterion.dependsOn),
@@ -910,6 +913,7 @@ function criteriaCases(criteria: Criterion[], options: CurateOptions): DatasetCa
       "default",
       {
         behavior: describeCriterion(criterion),
+        ...(criterion.kind && { kind: criterion.kind }),
         gates: criterion.gates ?? [],
         existingCriteria: candidateCriteria(criteria, criterion.id, `${options.seed}:child-candidates:${criterion.id}`, expectedChildren),
         candidates: candidateCriteria(criteria, criterion.id, `${options.seed}:child-candidates:${criterion.id}`, expectedChildren),

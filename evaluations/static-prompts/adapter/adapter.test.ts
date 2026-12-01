@@ -144,18 +144,20 @@ describe("API prompt production contracts", () => {
       behavior: string;
       existingCriteria: ExistingCriterion[];
       gates: ["select"];
+      kind: "observation";
     } = {
       behavior: "Has unit tests",
+      kind: "observation",
       existingCriteria: [
         {
           id: "has_tests",
           prompt: "Tests exist.",
+          kind: "observation",
           gates: ["select"],
         },
         {
           id: "builds",
           prompt: "Build succeeds.",
-          gates: ["build"],
         },
       ],
       gates: ["select"],
@@ -164,12 +166,13 @@ describe("API prompt production contracts", () => {
     const result = await adapter.run(
       input,
       "default",
-      fakeContext(() => '{"suggestions":["has_tests","not_supplied"]}'),
+      fakeContext(() => '{"suggestions":["has_tests","builds","not_supplied"]}'),
     );
     const pool = selectCriteriaDependencyPool(
       direction,
       input.existingCriteria,
       ["select"],
+      input.kind,
     );
     const production = buildCriteriaDependencySuggestionRequest(
       direction,
