@@ -524,6 +524,7 @@ A single value compiles to an equality clause; multiple values compile to `$in`.
 | `profileId` | `profileId` |
 | `taskPromptId` | `taskPromptId` |
 | `experimentId` | `experimentId` (prefix match) |
+| `submissionId` | Legacy `submissionId` (prefix match; independent of `experimentId`) |
 | `criteria` | `scenario.criteria` |
 | `turns` / `maxIterations` | `run.turns` size / `maxIterations` |
 
@@ -587,7 +588,7 @@ than a single `$facet`.
 
 ### Grouping
 
-When `groupBy` is set (e.g. `task`, `profile`, `submissionId`), the endpoint returns
+When `groupBy` is set (e.g. `task`, `profile`, `submissionId`, `experimentId`), the endpoint returns
 `RunGroup[]` (via `buildGroupingPipeline`) using the **same** `filter` object, so all filters
 compose with grouping. The Portal consumes this through `api.listRunGroups` (flat list gated
 on `groupBy === "none"`, groups gated otherwise) and **lazily fetches each expanded group's

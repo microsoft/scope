@@ -751,7 +751,11 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "requests": {
             "default": [],
             "items": {
+              "additionalProperties": false,
               "properties": {
+                "agentVersion": {
+                  "type": "string",
+                },
                 "agentsMd": {
                   "type": "string",
                 },
@@ -761,8 +765,17 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                   },
                   "type": "array",
                 },
+                "codebase": {
+                  "type": "string",
+                },
                 "codebaseRevisionId": {
                   "type": "string",
+                },
+                "count": {
+                  "default": 1,
+                  "maximum": 10,
+                  "minimum": 1,
+                  "type": "integer",
                 },
                 "extensions": {
                   "items": {
@@ -806,7 +819,16 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                   "type": "integer",
                 },
                 "profileId": {
+                  "minLength": 1,
                   "type": "string",
+                },
+                "profileVariations": {
+                  "items": {
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "maxItems": 24,
+                  "type": "array",
                 },
                 "reasoningEffort": {
                   "type": "string",
@@ -826,6 +848,12 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                   },
                   "type": "array",
                 },
+                "skills": {
+                  "items": {
+                    "type": "string",
+                  },
+                  "type": "array",
+                },
                 "workerType": {
                   "minLength": 1,
                   "type": "string",
@@ -833,7 +861,6 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
               },
               "required": [
                 "scenario",
-                "workerType",
               ],
               "type": "object",
             },
@@ -1614,6 +1641,53 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             ],
             "type": "string",
           },
+          "requestCount": {
+            "minimum": 0,
+            "type": "integer",
+          },
+          "requestOffset": {
+            "minimum": 0,
+            "type": "integer",
+          },
+          "requests": {
+            "items": {
+              "properties": {
+                "model": {
+                  "type": "string",
+                },
+                "outcome": {
+                  "type": "string",
+                },
+                "profileId": {
+                  "type": "string",
+                },
+                "requestId": {
+                  "type": "string",
+                },
+                "runId": {
+                  "type": "string",
+                },
+                "status": {
+                  "type": "string",
+                },
+                "task": {
+                  "description": "Task preview, up to 256 Unicode code points",
+                  "type": "string",
+                },
+                "workerType": {
+                  "type": "string",
+                },
+              },
+              "required": [
+                "requestId",
+                "runId",
+                "status",
+              ],
+              "type": "object",
+            },
+            "maxItems": 100,
+            "type": "array",
+          },
           "startedAt": {
             "format": "date-time",
             "type": [
@@ -1647,6 +1721,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
         },
         "required": [
+          "requestCount",
           "experimentExecutionId",
           "attemptNumber",
           "readiness",
@@ -1803,6 +1878,53 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                 },
                 "type": "object",
               },
+              "requestCount": {
+                "minimum": 0,
+                "type": "integer",
+              },
+              "requestOffset": {
+                "minimum": 0,
+                "type": "integer",
+              },
+              "requests": {
+                "items": {
+                  "properties": {
+                    "model": {
+                      "type": "string",
+                    },
+                    "outcome": {
+                      "type": "string",
+                    },
+                    "profileId": {
+                      "type": "string",
+                    },
+                    "requestId": {
+                      "type": "string",
+                    },
+                    "runId": {
+                      "type": "string",
+                    },
+                    "status": {
+                      "type": "string",
+                    },
+                    "task": {
+                      "description": "Task preview, up to 256 Unicode code points",
+                      "type": "string",
+                    },
+                    "workerType": {
+                      "type": "string",
+                    },
+                  },
+                  "required": [
+                    "requestId",
+                    "runId",
+                    "status",
+                  ],
+                  "type": "object",
+                },
+                "maxItems": 100,
+                "type": "array",
+              },
               "startedAt": {
                 "format": "date-time",
                 "type": [
@@ -1819,6 +1941,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
               },
             },
             "required": [
+              "requestCount",
               "experimentExecutionId",
               "attemptNumber",
               "readiness",
@@ -6330,6 +6453,34 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
               "type": "string",
             },
           },
+          {
+            "in": "query",
+            "name": "requestOffset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 2147483647,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null",
+              ],
+            },
+          },
+          {
+            "in": "query",
+            "name": "requestLimit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 100,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null",
+              ],
+            },
+          },
         ],
         "responses": {
           "200": {
@@ -6449,6 +6600,34 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
               "example": "00000000-0000-0000-0000-000000000000",
               "minLength": 1,
               "type": "string",
+            },
+          },
+          {
+            "in": "query",
+            "name": "requestOffset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 2147483647,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null",
+              ],
+            },
+          },
+          {
+            "in": "query",
+            "name": "requestLimit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 100,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null",
+              ],
             },
           },
         ],
@@ -10157,6 +10336,15 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "schema": {
               "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
               "example": "00000000-0000-0000-0000-000000000000",
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "query",
+            "name": "worker",
+            "required": false,
+            "schema": {
               "minLength": 1,
               "type": "string",
             },
