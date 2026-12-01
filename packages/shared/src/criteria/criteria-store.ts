@@ -12,6 +12,36 @@ import {
   CriteriaValidationError,
 } from './criteria-errors.js';
 
+/** Apply kind-dependent defaults and reject observation-only fields on gates. */
+function criterionMetadata(config: CriteriaConfig) {
+  const kind = config.kind ?? 'gate';
+  const subject = config.subject ?? (kind === 'observation' ? 'run' : 'iteration');
+  if (kind !== 'observation' && config.taxonomyElementId !== undefined) {
+    throw new CriteriaValidationError(
+      `taxonomyElementId can only be set on observation criteria (got kind '${kind}')`,
+    );
+  }
+  if (kind !== 'observation' && subject !== 'iteration') {
+    throw new CriteriaValidationError(
+      `subject '${subject}' is not allowed for ${kind} criteria; gate criteria are always evaluated per iteration`,
+    );
+  }
+  return {
+    kind, subject,
+    ...(config.taxonomyElementId !== undefined && { taxonomyElementId: config.taxonomyElementId }),
+  };
+}
+
+/** Both ends of a resolved dependency must belong to the same DAG. */
+function assertSameKind(child: Pick<CriteriaConfig, 'id' | 'kind'>, parent: Pick<CriteriaConfig, 'id' | 'kind'>): void {
+  if ((child.kind ?? 'gate') !== (parent.kind ?? 'gate')) {
+    throw new CriteriaValidationError(
+      `'${child.id}' (kind '${child.kind ?? 'gate'}') cannot depend on '${parent.id}' ` +
+      `(kind '${parent.kind ?? 'gate'}'). A criterion may only depend on same-kind criteria.`,
+    );
+  }
+}
+
 /**
  * MongoDB-backed criteria store for CRUD operations on criteria definitions.
  *
@@ -73,12 +103,8 @@ export class CriteriaStore {
       prompt,
       dependsOn = [],
       gates,
-      taxonomyElementId,
     } = input;
-    const kind: CriterionKind = input.kind ?? 'gate';
-    // Kind-dependent default: observation ⇒ "run" (whole-run), gate/legacy ⇒
-    // "iteration". Applied here (where kind is known) — not a flat schema default.
-    const subject: CriterionSubject = input.subject ?? (kind === 'observation' ? 'run' : 'iteration');
+    const metadata = criterionMetadata(input);
     // Guard against scope confusion: the uniqueness/dedup checks below run
     // through `scoped()` (i.e. against `this.projectId`), but the row is written
     // with the project id resolved here. If a caller ever constructs the store
@@ -106,21 +132,6 @@ export class CriteriaStore {
       );
     }
 
-    // taxonomyElementId only applies to observation criteria.
-    if (taxonomyElementId !== undefined && kind !== 'observation') {
-      throw new CriteriaValidationError(
-        `taxonomyElementId can only be set on observation criteria (got kind '${kind}')`
-      );
-    }
-
-    // subject "run" is only valid for observation criteria — gate criteria are
-    // always evaluated per iteration (their pass/fail feeds the per-turn loop).
-    if (subject !== 'iteration' && kind !== 'observation') {
-      throw new CriteriaValidationError(
-        `subject '${subject}' is not allowed for ${kind} criteria; gate criteria are always evaluated per iteration`
-      );
-    }
-
     // Check for duplicates among *active* criteria — scoped to this project so
     // the same id can exist in another project without a cross-project 409.
     const existing = await this.collection.findOne(this.scoped({ id, deletedAt: { $exists: false } }));
@@ -145,7 +156,7 @@ export class CriteriaStore {
 
     // Validate same-kind dependencies (gate↔gate, observation↔observation).
     if (dependsOn.length > 0) {
-      await this.validateSameKindDependencies(id, dependsOn, kind);
+      await this.validateSameKindDependencies(id, dependsOn, metadata.kind);
     }
 
     // Validate the downward-closed gate-compatibility invariant.
@@ -157,9 +168,7 @@ export class CriteriaStore {
       prompt: prompt.trim(),
       dependsOn,
       ...(gates !== undefined && { gates }),
-      kind,
-      ...(taxonomyElementId !== undefined && { taxonomyElementId }),
-      subject,
+      ...metadata,
       createdAt: new Date(),
     };
 
@@ -375,30 +384,82 @@ export class CriteriaStore {
   }
 
   /**
-   * Seed criteria from YAML-loaded configs (upsert — skip existing).
-   * Returns the number of newly inserted criteria.
+   * Import an insert-if-missing batch within one project. Validate the resulting
+   * graph before writing, including forward references and revived tombstones.
+   * `seeded` counts successful upserts, including unchanged existing rows.
    */
-  async seed(configs: CriteriaConfig[]): Promise<number> {
-    let inserted = 0;
+  async seed(configs: CriteriaConfig[]): Promise<{ seeded: number; errors: string[] }> {
+    const projectId = this.projectId;
+    if (!projectId) throw new CriteriaValidationError('Seeding criteria requires a projectId');
+    const errors: string[] = [];
+    const inputs: CriteriaConfig[] = [];
     for (const config of configs) {
-      const existing = await this.collection.findOne(this.scoped({ id: config.id }));
-      if (!existing) {
-        const seedKind: CriterionKind = config.kind ?? 'gate';
-        await this.collection.insertOne({
-          ...(this.projectId ? { projectId: this.projectId } : {}),
-          id: config.id,
-          prompt: config.prompt,
-          dependsOn: config.dependsOn || [],
-          ...(config.gates !== undefined && { gates: config.gates }),
-          kind: seedKind,
-          ...(config.taxonomyElementId !== undefined && { taxonomyElementId: config.taxonomyElementId }),
-          subject: config.subject ?? (seedKind === 'observation' ? 'run' : 'iteration'),
-          createdAt: new Date(),
-        } as any);
-        inserted++;
+      if (!config.id || !config.prompt.trim()) {
+        errors.push('Skipping entry without id or prompt');
+        continue;
+      }
+      inputs.push({
+        id: config.id, prompt: config.prompt.trim(),
+        dependsOn: (config.dependsOn ?? []).map(dep => dep.trim()),
+        ...(config.gates !== undefined && { gates: config.gates }),
+        ...criterionMetadata(config),
+      });
+    }
+    if (!inputs.length) return { seeded: 0, errors };
+
+    // Existing content wins on upsert, even for tombstones that this import
+    // revives. Unrelated tombstones are neither loaded nor considered as parents.
+    const stored = await this.collection.find({
+      projectId,
+      $or: [{ deletedAt: { $exists: false } }, { id: { $in: inputs.map(c => c.id) } }],
+    }).toArray();
+    const resulting = new Map<string, CriteriaConfig>(stored.map(c => [c.id, c]));
+    const activated = new Set(stored.filter(c => c.deletedAt !== undefined).map(c => c.id));
+    for (const config of inputs) {
+      if (!resulting.has(config.id)) {
+        resulting.set(config.id, config);
+        activated.add(config.id);
       }
     }
-    return inserted;
+
+    // Partial imports may reference missing rows. For known edges, both the
+    // cycle guard and the kind/gate partition must hold regardless of input order.
+    const nodes = Array.from(resulting.values(), child => {
+      if (activated.has(child.id)) criterionMetadata(child);
+      const dependsOn = (child.dependsOn ?? []).filter(id => resulting.has(id));
+      for (const id of dependsOn) {
+        if (!activated.has(child.id) && !activated.has(id)) continue;
+        const parent = resulting.get(id)!;
+        assertSameKind(child, parent);
+        if (!gatesSatisfyInvariant(parent.gates, child.gates)) {
+          throw new CriteriaValidationError(`Dependency '${id}' is not compatible with every gate of '${child.id}'`);
+        }
+      }
+      return { id: child.id, dependsOn };
+    });
+    try {
+      new DependencyGraph(nodes);
+    } catch (err) {
+      throw new CriteriaValidationError(`Seed rejected: ${err instanceof Error ? err.message : err}`);
+    }
+
+    let seeded = 0;
+    for (const config of inputs) {
+      try {
+        await this.collection.updateOne(
+          { projectId, id: config.id },
+          {
+            $setOnInsert: { ...config, projectId, createdAt: new Date() },
+            $unset: { deletedAt: '' },
+          },
+          { upsert: true },
+        );
+        seeded++;
+      } catch (err) {
+        errors.push(`Failed to seed ${config.id}: ${err}`);
+      }
+    }
+    return { seeded, errors };
   }
 
   // --- Private helpers ---
@@ -427,13 +488,7 @@ export class CriteriaStore {
     for (const parentId of dependsOn) {
       const parent = await this.get(parentId);
       if (!parent) continue;
-      const parentKind = parent.kind ?? 'gate';
-      if (parentKind !== kind) {
-        throw new CriteriaValidationError(
-          `'${criterionId}' (kind '${kind}') cannot depend on '${parentId}' (kind '${parentKind}'). ` +
-            `A criterion may only depend on same-kind criteria.`,
-        );
-      }
+      assertSameKind({ id: criterionId, kind }, parent);
     }
   }
 

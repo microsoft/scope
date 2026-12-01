@@ -225,11 +225,16 @@ They preserve `depends_on`, gate compatibility (`gates`), and observation
 metadata (`kind`, `subject`, and optional `taxonomy_element_id`). Gate
 defaults do not need to be written into legacy YAML.
 
-Seeding keeps its insert-if-missing semantics (existing ids are skipped, not
-overwritten) but first validates that the **resulting** active set is acyclic by
-constructing a `DependencyGraph` over the merge of existing criteria and the new
-batch. Edges to ids not present in the set are tolerated (partial/forward
-references), so only a genuine cycle rejects the whole batch with `400`.
+`scope criteria import <path> --project <id>` sends the parsed YAML to the same
+project-scoped `CriteriaStore` used for CRUD. New rows retain `kind`, `subject`,
+`taxonomyElementId`, and `gates` with the same observation/gate defaults as
+create. Existing ids are not overwritten; a matching tombstone is revived with
+its stored content. `seeded` counts successful upserts, including unchanged ids.
+
+Before any writes the store validates metadata, same-kind and compatible known
+edges, and cycles against the **resulting active set in that project**. Missing
+parents are tolerated for partial imports; when a later seed supplies the parent,
+its newly resolved edges are checked. Batch validation failures return `400`.
 
 > Reads (`GET /api/v1/criteria`, `/graph`, `/:id`) and unrelated endpoints
 > (`/generate-prompt`, `/mdp`) remain inline — they carry no write-time

@@ -458,12 +458,12 @@ criteria
     }
   });
 
-criteria
+withProjectOption(criteria
   .command("import")
   .description("Import criteria from YAML file(s) into the database (upsert — won't overwrite existing)")
   .argument("<path>", "Path to a .yaml file or a directory of .yaml files")
   .option("--dry-run", "Preview what would be imported without sending to API")
-  .option("-u, --url <url>", "API base URL", getDefaultApiUrl())
+  .option("-u, --url <url>", "API base URL", getDefaultApiUrl()))
   .action(async (inputPath: string, options) => {
     try {
       const absPath = resolve(process.env.INIT_CWD || process.cwd(), inputPath);
@@ -550,6 +550,7 @@ criteria
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ criteria: allCriteria }),
+        projectId: requireProjectId(options.project),
       });
 
       if (!response.ok) {
@@ -560,9 +561,6 @@ criteria
 
       const result = await response.json() as { seeded: number; errors: string[] };
       console.log(`${successText('Seeded:')} ${value(String(result.seeded))} criteria`);
-      if (result.seeded < allCriteria.length) {
-        console.log(`${dimTimestamp(`(${allCriteria.length - result.seeded} already existed — skipped)`)}`);
-      }
       if (result.errors.length > 0) {
         console.log(`\n${warnBanner('Seed errors:')}`);
         for (const err of result.errors) {

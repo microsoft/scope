@@ -11,7 +11,6 @@ import {
   CriteriaStore,
   CriteriaStoreError,
   CriteriaHasDependentsError,
-  DependencyGraph,
   type GateId,
 } from "shared";
 import { apiRoute } from "../openapi/api-route.js";
@@ -126,6 +125,7 @@ apiRoute(ctx.app, ctx.registry, {
   path: "/api/v1/criteria/seed",
   tags: ["Criteria"],
   summary: "Seed criteria in bulk",
+  successStatus: 200,
   query: ProjectIdQuerySchema,
   body: z.object({
     criteria: z.array(CreateCriteriaInputSchema),
@@ -135,85 +135,15 @@ apiRoute(ctx.app, ctx.registry, {
     errors: z.array(z.string()),
   }),
   errorResponses: {
-    400: { description: "Seed batch would introduce a dependency cycle" },
+    400: { description: "Invalid criterion metadata or incompatible dependencies in seed batch" },
   },
   handler: async (req, res) => {
     const projectId = getQueryProjectId(req);
-    const { criteria } = req.body;
-    let seeded = 0;
-    const errors: string[] = [];
-
-    // Batch cycle guard (D1): validate the set that would result from this seed
-    // (existing active criteria + newly inserted ones; existing ids win) has no
-    // dependency cycle. Edges to ids absent from the set are filtered out so the
-    // seed stays permissive about partial/forward references — only cycles among
-    // present nodes reject the whole batch.
-    const existingDocs = await ctx.criteriaCollection
-      .find({ projectId, deletedAt: { $exists: false } })
-      .toArray();
-    const merged = new Map<string, { id: string; prompt: string; dependsOn: string[] }>();
-    for (const d of existingDocs) {
-      merged.set(d.id, { id: d.id, prompt: d.prompt, dependsOn: d.dependsOn ?? [] });
-    }
-    for (const config of criteria) {
-      const id = String(config.id ?? "").trim();
-      if (!id || merged.has(id)) continue;
-      merged.set(id, {
-        id,
-        prompt: String(config.prompt ?? "").trim(),
-        dependsOn: Array.isArray(config.dependsOn)
-          ? config.dependsOn.map((d: unknown) => String(d).trim())
-          : [],
-      });
-    }
-    const known = new Set(merged.keys());
-    const nodes = Array.from(merged.values()).map((n) => ({
-      ...n,
-      dependsOn: n.dependsOn.filter((d) => known.has(d)),
-    }));
     try {
-      new DependencyGraph(nodes);
+      res.json(await getCriteriaStore(projectId).seed(req.body.criteria));
     } catch (err) {
-      if (err instanceof Error && err.message.includes("ycle")) {
-        res.status(400).json({
-          error: `Seed rejected: the resulting criteria set would contain a dependency cycle (${err.message})`,
-        });
-        return;
-      }
-      // Other graph errors (e.g. unknown-node refs) are tolerated — seed is
-      // intentionally permissive about references that aren't present yet.
+      if (!sendStoreError(res, err)) throw err;
     }
-
-    for (const config of criteria) {
-      if (!config.id || !config.prompt) {
-        errors.push("Skipping entry without id or prompt");
-        continue;
-      }
-      try {
-        await ctx.criteriaCollection.updateOne(
-          { projectId, id: config.id.trim() },
-          {
-            $setOnInsert: {
-              projectId,
-              id: config.id.trim(),
-              prompt: config.prompt.trim(),
-              dependsOn: Array.isArray(config.dependsOn)
-                ? config.dependsOn.map((d: any) => String(d).trim())
-                : [],
-              ...(Array.isArray(config.gates) ? { gates: config.gates } : {}),
-              createdAt: new Date(),
-            },
-            $unset: { deletedAt: "" },
-          },
-          { upsert: true },
-        );
-        seeded++;
-      } catch (err) {
-        errors.push(`Failed to seed ${config.id}: ${err}`);
-      }
-    }
-
-    res.json({ seeded, errors });
   },
 });
 
