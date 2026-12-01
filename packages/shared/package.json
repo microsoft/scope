@@ -15,6 +15,11 @@
       "types": "./dist/types/index.d.ts",
       "import": "./dist/types/index.js"
     },
+    "./copilot-runtime": {
+      "source": "./src/copilot-runtime.ts",
+      "types": "./dist/copilot-runtime.d.ts",
+      "import": "./dist/copilot-runtime.js"
+    },
     "./gates": {
       "source": "./src/gates/index.ts",
       "types": "./dist/gates/index.d.ts",

@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import { CopilotClient, defineTool, SessionEvent } from "@github/copilot-sdk";
+import { copilotCliConnection, CopilotRuntimeExitError, withCopilotRuntime } from "shared/copilot-runtime";
 import { readFileSync, readdirSync, statSync, existsSync } from "fs";
 import { join, resolve, sep } from "path";
 import { execFileSync } from "child_process";
@@ -818,6 +819,7 @@ export abstract class JudgeStrategy {
         baseDelayMs: 10_000,
         maxDelayMs: 30_000,
         isRetryable: (error) => {
+          if (error instanceof CopilotRuntimeExitError) return false;
           const msg = error instanceof Error ? error.message : String(error);
           return (
             msg.includes("timeout") ||
@@ -859,10 +861,13 @@ export abstract class JudgeStrategy {
     userPrompt: string
   ): Promise<string> {
     const githubToken = await this.tokenClient.acquireToken("copilot-sdk");
-    const client = new CopilotClient({ gitHubToken: githubToken });
+    const client = new CopilotClient({
+      gitHubToken: githubToken,
+      connection: copilotCliConnection(import.meta.resolve),
+    });
     let fullResponse = "";
 
-    try {
+    return withCopilotRuntime(client, async () => {
       const session = await client.createSession(
         this.buildSessionConfig(tools, systemPrompt) as any
       );
@@ -874,17 +879,15 @@ export abstract class JudgeStrategy {
       });
 
       await session.sendAndWait({ prompt: userPrompt }, this.timeout);
-      await client.stop();
 
       return fullResponse;
-    } catch (error) {
-      // Ensure client is stopped even on failure
-      try { await client.stop(); } catch { /* ignore cleanup errors */ }
+    }).catch((error: unknown) => {
+      if (error instanceof CopilotRuntimeExitError) throw error;
       console.error("[judge-strategy] Copilot SDK error:", error);
       throw new Error(
         `Judge evaluation failed: ${error instanceof Error ? error.message : String(error)}`
       );
-    }
+    });
   }
 }
 
@@ -1273,6 +1276,7 @@ export class IndependentStrategy extends JudgeStrategy {
         evaluated: true,
       };
     } catch (error) {
+      if (error instanceof CopilotRuntimeExitError) throw error;
       return {
         criterionId: criterion.id,
         passed: false,

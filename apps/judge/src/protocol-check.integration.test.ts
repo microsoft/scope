@@ -18,6 +18,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { CopilotClient } from "@github/copilot-sdk";
+import { copilotCliConnection, withCopilotRuntime } from "shared/copilot-runtime";
 import { verifyCopilotProtocol } from "./protocol-check.js";
 
 describe("judge Copilot SDK<->CLI protocol (integration)", () => {
@@ -28,8 +29,8 @@ describe("judge Copilot SDK<->CLI protocol (integration)", () => {
   }, 120_000);
 
   it("reports a concrete CLI version and a positive protocol version", async () => {
-    const client = new CopilotClient();
-    try {
+    const client = new CopilotClient({ connection: copilotCliConnection(import.meta.resolve), useLoggedInUser: false });
+    await withCopilotRuntime(client, async () => {
       await client.start();
       const status = await client.getStatus();
 
@@ -37,9 +38,6 @@ describe("judge Copilot SDK<->CLI protocol (integration)", () => {
       expect(status.version.length).toBeGreaterThan(0);
       expect(typeof status.protocolVersion).toBe("number");
       expect(status.protocolVersion).toBeGreaterThan(0);
-    } finally {
-      // stop() resolves with collected errors rather than throwing.
-      await client.stop().catch(() => undefined);
-    }
+    });
   }, 120_000);
 });

@@ -3,6 +3,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { SessionEvent } from "@github/copilot-sdk";
+import { existsSync, rmSync } from "fs";
 
 // ---------------------------------------------------------------------------
 // Mocks – must be declared before importing the module under test
@@ -20,12 +21,12 @@ const mockCreateSession = vi.fn().mockResolvedValue({
   on: mockSessionOn,
   sendAndWait: mockSendAndWait,
 });
-const mockClientStop = vi.fn().mockResolvedValue([]);
+const mockClientStop = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("@github/copilot-sdk", () => {
   class StubCopilotClient {
     createSession = mockCreateSession;
-    stop = mockClientStop;
+    forceStop = mockClientStop;
   }
   return { CopilotClient: StubCopilotClient };
 });
@@ -43,6 +44,7 @@ vi.mock("shared", () => {
   return {
     BaseQueueProcessor: StubBaseQueueProcessor,
     TokenManagerClient: StubTokenManagerClient,
+    REPORT_SYSTEM_PROMPT: "You are a test prompt.",
     withRetry: vi.fn((fn: () => Promise<unknown>) => fn()),
   };
 });
@@ -51,12 +53,8 @@ vi.mock("./tools.js", () => ({
   createReportTools: vi.fn(() => []),
 }));
 
-vi.mock("./prompt.js", () => ({
-  REPORT_SYSTEM_PROMPT: "You are a test prompt.",
-}));
-
 vi.mock("fs", () => ({
-  mkdirSync: vi.fn(),
+  mkdtempSync: vi.fn(() => "/tmp/report-test-attempt"),
   rmSync: vi.fn(),
   existsSync: vi.fn(() => false),
   readFileSync: vi.fn(() => '{"version":"0.0.0-test"}'),
@@ -359,7 +357,12 @@ describe("ReportQueueProcessor – session event logging", () => {
     );
   });
 
-  it("calls client.stop() even if session throws", async () => {
+  it("does not return report content when runtime exit is uncertain", async () => {
+    mockClientStop.mockRejectedValueOnce(new Error("still running"));
+    await expect(callRunCopilotSession(processor, log)).rejects.toThrow(/could not confirm.*still running/i);
+  });
+
+  it("calls client.forceStop() even if session throws", async () => {
     mockSendAndWait.mockRejectedValue(new Error("session boom"));
 
     await expect(callRunCopilotSession(processor, log)).rejects.toThrow("session boom");
@@ -381,6 +384,8 @@ describe("ReportQueueProcessor – handleRequest template validation", () => {
     log = vi.fn().mockResolvedValue(undefined);
     processor = new ReportQueueProcessor(makeConfig());
     mockUpdateOne = (processor as any).collection.updateOne;
+    vi.mocked(rmSync).mockClear();
+    vi.mocked(existsSync).mockReturnValue(true);
 
     // Reset fetch mock
     vi.stubGlobal("fetch", vi.fn());
@@ -414,6 +419,20 @@ describe("ReportQueueProcessor – handleRequest template validation", () => {
       ...overrides,
     } as import("shared").ReportDocument;
   }
+
+  it("retains attempt snapshots and does not complete the report on uncertain exit", async () => {
+    vi.mocked(fetch).mockResolvedValue(Response.json({ id: "template", userPrompt: "report" }));
+    mockClientStop.mockRejectedValueOnce(new Error("still running"));
+
+    await expect(
+      processor["handleRequest"](
+        makeReportDoc({ templateId: "template" }), makeMessage(),
+        { stop: () => "pop-1", popReceipt: "pop-1" }, async () => {},
+      ),
+    ).rejects.toThrow(/could not confirm.*still running/i);
+    expect(rmSync).not.toHaveBeenCalledWith("/tmp/report-test-attempt", expect.anything());
+    expect(mockUpdateOne).toHaveBeenCalledTimes(1); // generating, never completed
+  });
 
   it("throws when report has no templateId", async () => {
     const doc = makeReportDoc({ templateId: undefined });

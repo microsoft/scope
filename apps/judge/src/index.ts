@@ -4,6 +4,7 @@
 import express, { Request, Response, NextFunction } from "express";
 import dotenv from "dotenv";
 import { evaluateWorkspace } from "./judge-agent.js";
+import { CopilotRuntimeExitError } from "shared/copilot-runtime";
 import { verifyCopilotProtocol } from "./protocol-check.js";
 import { resolveCurrentIteration, mapIterationToolCallUrls } from "./tool-call-history.js";
 import { BlobStorage, RedisLogPublisher } from "shared";
@@ -102,6 +103,7 @@ app.post(
 
       // Download and extract workspace snapshot to temp directory
       const workDir = mkdtempSync(join(tmpdir(), "judge-workspace-"));
+      let retainWorkspace = false;
 
       try {
         const downloadStart = Date.now();
@@ -208,9 +210,12 @@ app.post(
         });
 
         res.json(result);
+      } catch (error) {
+        retainWorkspace = error instanceof CopilotRuntimeExitError;
+        if (retainWorkspace) console.error(`[judge] Runtime exit uncertain; retaining ${workDir}`);
+        throw error;
       } finally {
-        // Clean up extracted workspace
-        rmSync(workDir, { recursive: true, force: true });
+        if (!retainWorkspace) rmSync(workDir, { recursive: true, force: true });
       }
     } catch (error) {
       console.error("[judge] Evaluation error:", error);
@@ -235,8 +240,7 @@ async function main(): Promise<void> {
       const msg = error instanceof Error ? error.message : String(error);
       console.error(
         "[judge] FATAL: Copilot SDK<->CLI protocol self-check failed — refusing to start.\n" +
-          "[judge] The installed @github/copilot-sdk and the bundled @github/copilot CLI disagree on the ACP protocol version.\n" +
-          "[judge] Fix: align @github/copilot-sdk with the @github/copilot override in package.json, then rebuild the judge image.\n" +
+          "[judge] Check the pinned @github/copilot CLI and @github/copilot-sdk in the judge image, including any COPILOT_CLI_PATH override.\n" +
           "[judge] (Set JUDGE_SKIP_PROTOCOL_CHECK=true to bypass — not recommended.)\n" +
           `[judge] Detail: ${msg}`
       );

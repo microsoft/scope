@@ -576,7 +576,7 @@ install its tool with `cargo install cargo-about --features cli`. Set
 `SKIP_CARGO=1` to reuse the cached Rust section when it hasn't changed.
 
 Both notice files are platform-independent. Per-platform native binaries
-(`@os-theme/*` and `@github/copilot-<os>-<arch>`) and macOS-only `fsevents` are
+(`@os-theme/*`, `@koromix/koffi-*`, and `@github/copilot-<os>-<arch>`) and macOS-only `fsevents` are
 excluded so macOS and Linux produce the same output. Attributions for excluded
 native binaries are carried by their platform-independent parent packages.
 The `notice-check` job in [CI](./.github/workflows/ci.yml) checks for drift from
