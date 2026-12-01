@@ -140,9 +140,9 @@ fallback, and the rest of the API works unchanged.
 
 The Copilot SDK provider uses a bounded client pool. Each Portal AI operation
 waits only for the configured pool-acquisition timeout and then runs under a
-separate response timeout. Each request creates a one-shot SDK session and
-destroys it in `finally`, including after errors and timeouts, before the client
-returns to the pool.
+separate response timeout. Each request creates a one-shot SDK session.
+Only clients whose sessions were cleaned up and whose health check passed
+can be reused.
 
 Sessions are created with an empty tool set and receive no MCP servers, skills,
 or repository/workspace context. The Copilot CLI child process receives a
@@ -203,9 +203,10 @@ that cannot become ready in time is destroyed and is not added to the pool.
 **Default:** `300000` (5 minutes)
 **Type:** positive integer (milliseconds)
 
-Maximum time for the one-shot Copilot SDK session to produce a response.
-Expiration destroys the session, returns the client to the pool, and fails the
-request without runtime provider failover.
+One deadline covers session creation, send acknowledgement, and the wait for
+`session.idle` after a client is acquired. Expiration fails the caller without
+retry or provider failover. The client is retired, never reused, and its
+teardown runs separately from the response deadline.
 
 ### PORTAL_COPILOT_SHUTDOWN_TIMEOUT_MS
 **Default:** `10000` (10 seconds)

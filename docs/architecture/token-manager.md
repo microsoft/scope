@@ -289,8 +289,9 @@ maximum: two clients; minimum: zero). Pool acquisition, runtime startup,
 response generation, idle reaping, and shutdown all have explicit timeouts so
 requests and child processes do not wait indefinitely. A request borrows one
 client, creates a **one-shot** session, sends one prompt, then disconnects and
-deletes the session in `finally` before returning the client to the pool.
-Session cleanup therefore runs after success, provider errors, and timeouts.
+deletes the session before returning a healthy client to the pool. One response
+deadline spans session creation through the final reply; expiration rejects
+the caller and retires the client instead of waiting for session cleanup RPCs.
 
 The pool exists because the SDK runtime is not in-process: every pooled client
 owns a Copilot CLI child process. This tradeoff streamlines desktop setup, but

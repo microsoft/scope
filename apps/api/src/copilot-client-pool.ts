@@ -140,14 +140,21 @@ function isCopilotCredentialFailure(error: unknown): boolean {
   ].some((pattern) => text.includes(pattern));
 }
 
+class CopilotResponseDeadlineError extends Error {}
+
+function isResponseDeadline(error: unknown): boolean {
+  return error instanceof CopilotResponseDeadlineError ||
+    (error instanceof Error && /^Timeout after \d+ms waiting for session\.idle$/.test(error.message));
+}
+
 async function withTimeout<T>(
   operation: Promise<T>,
   timeoutMs: number,
-  message: string,
+  failure: string | Error,
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    timer = setTimeout(() => reject(typeof failure === "string" ? new Error(failure) : failure), timeoutMs);
   });
   return Promise.race([operation, timeout]).finally(() => {
     if (timer) clearTimeout(timer);
@@ -371,7 +378,7 @@ export class PortalCopilotClientPool {
     let reusable = true;
     let fullResponse = "";
 
-    try {
+    const respond = async (): Promise<string> => {
       session = await resource.client.createSession({
         sessionId: randomUUID(),
         model: request.model || resource.defaultModel,
@@ -393,6 +400,8 @@ export class PortalCopilotClientPool {
         mcpOAuthTokenStorage: "in-memory",
         onPermissionRequest: denyPermissions,
       });
+      // Creation can settle after the caller timed out. Never send that prompt.
+      if (!resource.healthy) throw new Error("Copilot SDK lease was retired");
       this.sessionsCreated += 1;
 
       unsubscribe = session.on("assistant.message_delta", (event) => {
@@ -408,25 +417,28 @@ export class PortalCopilotClientPool {
         throw new Error("Copilot SDK returned an empty response");
       }
       return content;
+    };
+
+    let expired = false;
+    try {
+      return await withTimeout(
+        respond(),
+        this.requestTimeoutMs,
+        new CopilotResponseDeadlineError(`Copilot SDK response deadline exceeded (${this.requestTimeoutMs}ms)`),
+      );
     } catch (error) {
-      reusable = !(
+      expired = isResponseDeadline(error);
+      reusable = !expired && !(
         errorText(error).toLowerCase().includes("authentication") ||
         errorText(error).toLowerCase().includes("protocol") ||
         errorText(error).toLowerCase().includes("connection") ||
         errorText(error).toLowerCase().includes("process exited")
       );
-      if (session && errorText(error).toLowerCase().includes("timeout")) {
-        await withTimeout(
-          session.abort(),
-          5_000,
-          "Copilot session abort timed out",
-        ).catch(() => undefined);
-      }
       throw error;
     } finally {
       unsubscribe?.();
 
-      if (session) {
+      if (!expired && session) {
         try {
           await withTimeout(
             session.disconnect(),
@@ -458,7 +470,14 @@ export class PortalCopilotClientPool {
         }
       }
 
-      if (reusable) {
+      if (expired) {
+        // Quarantine synchronously. The caller does not wait on another RPC or
+        // on teardown; Tarn cannot validate this lease for a subsequent caller.
+        resource.healthy = false;
+        void this.destroyResource(resource, true)
+          .catch((error: unknown) => console.warn(`[portal-copilot] deadline cleanup failed: ${errorText(error)}`))
+          .finally(() => this.pool.release(resource));
+      } else if (reusable) {
         this.pool.release(resource);
       } else {
         resource.healthy = false;

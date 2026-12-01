@@ -144,6 +144,66 @@ afterEach(async () => {
 });
 
 describe("PortalCopilotClientPool", () => {
+  it("fails a hung create on time and never sends on a late-created session", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("PORTAL_COPILOT_REQUEST_TIMEOUT_MS", "40");
+    const creation = deferred<MockSession>();
+    const teardown = deferred<void>();
+    mocks.sessionFactory.mockReturnValueOnce(creation.promise);
+    const pool = makePool();
+
+    // Keep teardown outstanding past the deadline to distinguish rejection
+    // of the caller from retirement of its lease.
+    const failed = expect(complete(pool)).rejects.toThrow("response deadline exceeded (40ms)");
+    await vi.advanceTimersByTimeAsync(0);
+    mocks.clients[0].forceStop.mockReturnValueOnce(teardown.promise);
+    await vi.advanceTimersByTimeAsync(40);
+    await failed;
+    expect(pool.stats().used).toBe(1);
+
+    const next = complete(pool);
+    const late = makeSession();
+    creation.resolve(late);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(late.sendAndWait).not.toHaveBeenCalled();
+    expect(mocks.clients).toHaveLength(1);
+
+    teardown.resolve();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(next).resolves.toBe("response-session-2");
+    expect(mocks.clients).toHaveLength(2);
+    expect(mocks.clients[0].ping).not.toHaveBeenCalledWith("scope-portal-ai-health");
+  });
+
+  it("uses one response budget across creation and the entire send, even before acknowledgement", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("PORTAL_COPILOT_REQUEST_TIMEOUT_MS", "40");
+    const creation = deferred<MockSession>();
+    const ack = deferred<{ data: { content: string } }>();
+    const session = makeSession({ sendAndWait: vi.fn(() => ack.promise) });
+    mocks.sessionFactory.mockReturnValueOnce(creation.promise);
+    const pool = makePool();
+
+    const failed = expect(complete(pool)).rejects.toThrow("response deadline exceeded");
+    await vi.advanceTimersByTimeAsync(30);
+    creation.resolve(session);
+    await vi.advanceTimersByTimeAsync(9);
+    expect(session.sendAndWait).toHaveBeenCalledOnce();
+    expect(mocks.clients[0].forceStop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await failed;
+
+    // A reply from the expired operation cannot release the old lease twice
+    // or make it available for a new prompt.
+    ack.resolve({ data: { content: "too late" } });
+    const next = complete(pool);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(next).resolves.toBe("response-session-2");
+    expect(mocks.clients[0].forceStop).toHaveBeenCalledOnce();
+    expect(mocks.clients[0].createSession).toHaveBeenCalledOnce();
+    expect(mocks.clients[1].createSession).toHaveBeenCalledOnce();
+  });
+
   it("fails a queued request at its first acquisition deadline", async () => {
     vi.useFakeTimers();
     vi.stubEnv("PORTAL_COPILOT_ACQUIRE_TIMEOUT_MS", "40");
