@@ -73,7 +73,7 @@ describe("experiment commands", () => {
     process.exitCode = undefined;
   });
 
-  it("does not expose removed Experiment tags", () => {
+  it("does not expose tags or Judge Observations on Experiment creation", () => {
     const experimentCommand = makeProgram().commands.find(
       (command) => command.name() === "experiment",
     );
@@ -82,9 +82,9 @@ describe("experiment commands", () => {
     );
 
     expect(createCommand).toBeDefined();
-    expect(createCommand?.options.map((option) => option.long)).not.toContain(
-      "--tags",
-    );
+    const options = createCommand?.options.map((option) => option.long);
+    expect(options).not.toContain("--tags");
+    expect(options).not.toContain("--observations");
   });
 
   it("previews composition without calling the API or warning", async () => {

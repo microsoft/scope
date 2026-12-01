@@ -60,25 +60,47 @@ export interface ReconcileExperimentResult {
   dispatched: boolean;
 }
 
+/** Undefined ancestors mean the named producer or part of its registered DAG is absent. */
+interface RequiredProducer {
+  id: string;
+  ancestors?: ReadonlySet<string>;
+}
+
+/** Resolve the declared run dependencies once per registry read, in stable vector order. */
+function requiredProducers(
+  consumers: readonly ExperimentHandlerServiceDocument[],
+  registrations: readonly HandlerServiceDocument[],
+): RequiredProducer[] {
+  const ids = [...new Set(consumers.flatMap((handler) => handler.dependsOn))].sort();
+  if (!ids.length) return [];
+  const registeredIds = new Set(registrations.map((handler) => handler._id));
+  const missing = new Set(
+    registrations.flatMap((handler) => handler.dependsOn).filter((id) => !registeredIds.has(id)),
+  );
+  // Keep unresolved edges in the graph: an incomplete registration should
+  // defer its consumers, not break a different handler's complete topology.
+  const graph = new DependencyGraph([
+    ...registrations.map((handler) => ({ id: handler._id, dependsOn: handler.dependsOn })),
+    ...[...missing].map((id) => ({ id, dependsOn: [] })),
+  ]);
+  return ids.map((id) => {
+    const ancestors = graph.getAncestors(id);
+    return registeredIds.has(id) && [...ancestors].every((ancestor) => registeredIds.has(ancestor))
+      ? { id, ancestors } : { id };
+  });
+}
+
 function namedHandlerState(
-  handlerId: string,
-  handlers: readonly HandlerServiceDocument[],
+  producer: RequiredProducer,
   status: Record<string, HandlerRunStatus> | undefined,
 ): "waiting" | "ready" | "failed" | "blocked" {
-  const direct = status?.[handlerId]?.status;
-  if (direct === "done") return "ready";
+  if (!producer.ancestors) return "waiting";
+  const direct = status?.[producer.id]?.status;
   if (direct === "failed") return "failed";
-  if (!handlers.some((handler) => handler._id === handlerId)) return "waiting";
-  const graph = new DependencyGraph(
-    handlers.map((handler) => ({
-      id: handler._id,
-      dependsOn: handler.dependsOn,
-    })),
-  );
-  for (const ancestorId of graph.getAncestors(handlerId)) {
+  for (const ancestorId of producer.ancestors) {
     if (status?.[ancestorId]?.status === "failed") return "blocked";
   }
-  return "waiting";
+  return direct === "done" ? "ready" : "waiting";
 }
 
 function currentReadiness(
@@ -177,7 +199,11 @@ export class ExperimentCoordinator {
         // A missing/deleted member blocks this exact attempt; it cannot supply a new run.
         return current?.run !== undefined && current.run._id !== request.runId;
       });
-      const handlers = await this.loadRunHandlers();
+      const registrations = await this.collections.services.find({
+        type: { $in: ["post-process-handler", "experiment-handler"] },
+      }).toArray();
+      const consumers = registrations.filter((doc) => doc.type === "experiment-handler");
+      const producers = requiredProducers(consumers, registrations.filter((doc) => doc.type === "post-process-handler"));
 
       if (runVectorChanged) {
         const nextRequests = requests.map((request) => {
@@ -187,7 +213,7 @@ export class ExperimentCoordinator {
             request.requestId,
             current.run._id,
             current,
-            handlers,
+            producers,
           );
         });
         const next = await this.store.rollover({
@@ -210,12 +236,19 @@ export class ExperimentCoordinator {
           request.requestId,
           request.runId,
           byId.get(request.requestId),
-          handlers,
+          producers,
         ),
       );
       const blockers = projected
         .flatMap((request) => request.blockers)
         .slice(0, 32);
+      if (projected.length && !consumers.length && !blockers.length) {
+        // Execution-level registration wait; no imaginary per-run producer.
+        blockers.push({
+          handlerId: "experiment-handler", reason: "dependency-not-ready",
+          error: "No experiment handlers registered",
+        });
+      }
       if (!sameProjection(requests, projected)) {
         const projectionFingerprint = fingerprintExperimentPayload(projected);
         const updated = await this.store.casUpdateRequestStates({
@@ -268,7 +301,7 @@ export class ExperimentCoordinator {
         experiment = updated;
       }
 
-      const dispatch = await this.dispatchReadyHandlers(experiment, projected);
+      const dispatch = await this.dispatchReadyHandlers(experiment, projected, consumers);
       const latest =
         (await this.store.get(projectId, experimentId)) ?? experiment;
       return {
@@ -301,33 +334,11 @@ export class ExperimentCoordinator {
     );
   }
 
-  private async loadRunHandlers(): Promise<HandlerServiceDocument[]> {
-    const docs = await this.collections.services
-      .find({ type: "post-process-handler" } as Document)
-      .toArray();
-    return docs.filter(
-      (doc): doc is HandlerServiceDocument =>
-        doc.type === "post-process-handler",
-    );
-  }
-
-  private async loadExperimentHandlers(): Promise<
-    ExperimentHandlerServiceDocument[]
-  > {
-    const docs = await this.collections.services
-      .find({ type: "experiment-handler" } as Document)
-      .toArray();
-    return docs.filter(
-      (doc): doc is ExperimentHandlerServiceDocument =>
-        doc.type === "experiment-handler",
-    );
-  }
-
   private projectRequest(
     requestId: string,
     runId: string,
     request: RequestDocument | undefined,
-    handlers: readonly HandlerServiceDocument[],
+    producers: readonly RequiredProducer[],
   ): ExperimentRequestState {
     if (!request?.run) {
       return {
@@ -344,21 +355,12 @@ export class ExperimentCoordinator {
         ],
       };
     }
-    const experimentHandlers = request.run.handlerStatus ?? {};
-    const dependencyIds = handlers
-      .filter((handler) => handler.selector === "taxonomy")
-      .map((handler) => handler._id);
-    const effectiveDependencyIds =
-      dependencyIds.length > 0 ? dependencyIds : ["pp-taxonomy"];
-    const dependencies = effectiveDependencyIds.map((handlerId) => {
-      const source = experimentHandlers[handlerId];
-      const state = namedHandlerState(
-        handlerId,
-        handlers,
-        request.run?.handlerStatus,
-      );
+    const status = request.run.handlerStatus;
+    const dependencies = producers.map((producer) => {
+      const source = status?.[producer.id];
+      const state = namedHandlerState(producer, status);
       return {
-        handlerId,
+        handlerId: producer.id,
         state,
         ...(source?.version !== undefined ? { version: source.version } : {}),
         ...(source?.updatedAt ? { updatedAt: source.updatedAt } : {}),
@@ -389,9 +391,12 @@ export class ExperimentCoordinator {
   private async dispatchReadyHandlers(
     experiment: ExperimentDocument,
     requests: readonly ExperimentRequestState[],
+    services: readonly ExperimentHandlerServiceDocument[],
   ): Promise<boolean> {
-    if (!this.enqueue || requests.length === 0) return false;
-    const services = await this.loadExperimentHandlers();
+    if (!this.enqueue || requests.length === 0 ||
+        requests.some((entry) => entry.blockers.some((blocker) => blocker.reason === "request-missing"))) {
+      return false;
+    }
     let dispatched = false;
     for (const service of services) {
       const existing = experiment.execution.handlerSummary[service._id];
@@ -406,7 +411,7 @@ export class ExperimentCoordinator {
       const retryDroppedNotice =
         existing?.status === "queued" &&
         Date.now() - existing.updatedAt.getTime() >= 30_000;
-      if ((!existing && !allReady) || (existing && !retryDroppedNotice)) continue;
+      if (!allReady || (existing && !retryDroppedNotice)) continue;
 
       const claimToken = existing?.claimToken ?? randomUUID();
       const now = new Date();

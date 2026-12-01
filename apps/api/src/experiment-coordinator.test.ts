@@ -22,10 +22,14 @@ import {
 } from "./experiment-coordinator.js";
 
 const now = new Date("2026-01-01T00:00:00.000Z");
-// Load the documents the scheduler actually registers, including the ATIF dependency.
-const runHandlers: ServiceHandlerDocument[] = ["handler.yaml", "handler.taxonomy.yaml"].map(
-  (file) => parseYaml(readFileSync(new URL(`../../workers/post-processor/${file}`, import.meta.url), "utf8")),
-);
+const atif: ServiceHandlerDocument = parseYaml(readFileSync(
+  new URL("../../workers/post-processor/handler.yaml", import.meta.url), "utf8",
+));
+const consumer: ServiceHandlerDocument = {
+  _id: "experiment-processing", type: "experiment-handler", version: 2,
+  queue: "queue-experiment-processing", selector: "experiment-processing", autoBackfill: false,
+  dependsOn: ["pp-atif"], dependencyMode: "all-runs",
+};
 
 function experiment(
   requests: ExperimentRequestState[],
@@ -105,10 +109,7 @@ function collections(input: {
     executions: {} as Collection<ExperimentExecutionHistoryDocument>,
     chunks: {} as Collection,
     services: {
-      find: vi.fn().mockImplementation((filter: Document) => {
-        const type = filter.type;
-        return cursor(input.services.filter((service) => service.type === type));
-      }),
+      find: vi.fn().mockReturnValue(cursor(input.services)),
     } as unknown as Collection<ServiceHandlerDocument>,
   };
 }
@@ -155,7 +156,7 @@ describe("ExperimentCoordinator", () => {
       ...initialRequest,
       dependencies: [
         {
-          handlerId: "pp-taxonomy",
+          handlerId: "pp-atif",
           state: "ready",
           version: 3,
           updatedAt: now,
@@ -206,7 +207,7 @@ describe("ExperimentCoordinator", () => {
               status: "done",
               logsUrl: "https://logs",
               handlerStatus: {
-                "pp-taxonomy": {
+                "pp-atif": {
                   status: "done",
                   version: 3,
                   updatedAt: now,
@@ -215,19 +216,7 @@ describe("ExperimentCoordinator", () => {
             },
           },
         ],
-        services: [
-          ...runHandlers,
-          {
-            _id: "experiment-processing",
-            type: "experiment-handler",
-            version: 2,
-            queue: "queue-experiment-processing",
-            selector: "experiment-processing",
-            autoBackfill: false,
-            dependsOn: ["pp-taxonomy"],
-            dependencyMode: "all-runs",
-          },
-        ],
+        services: [atif, consumer],
         updatedExperiments: [queued],
       }),
       enqueue,
@@ -266,7 +255,7 @@ describe("ExperimentCoordinator", () => {
         ...request,
         dependencies: [
           {
-            handlerId: "pp-taxonomy",
+            handlerId: "pp-atif",
             state: "waiting",
           },
         ],
@@ -274,7 +263,7 @@ describe("ExperimentCoordinator", () => {
           {
             requestId: request.requestId,
             runId: request.runId,
-            handlerId: "pp-taxonomy",
+            handlerId: "pp-atif",
             reason: "dependency-not-ready",
           },
         ],
@@ -319,7 +308,7 @@ describe("ExperimentCoordinator", () => {
           handlerStatus: {},
         },
       })),
-      services: runHandlers,
+      services: [atif, consumer],
       updatedExperiments: [bounded],
     });
     const coordinator = new ExperimentCoordinator(coordinatorCollections);
@@ -347,7 +336,7 @@ describe("ExperimentCoordinator", () => {
       runId: "run-1",
       dependencies: [
         {
-          handlerId: "pp-taxonomy",
+          handlerId: "pp-atif",
           state: "ready",
           updatedAt: now,
         },
@@ -388,7 +377,7 @@ describe("ExperimentCoordinator", () => {
               status: "done",
               logsUrl: "https://logs",
               handlerStatus: {
-                "pp-taxonomy": {
+                "pp-atif": {
                   status: "done",
                   updatedAt: now,
                 },
@@ -396,19 +385,7 @@ describe("ExperimentCoordinator", () => {
             },
           },
         ],
-        services: [
-          ...runHandlers,
-          {
-            _id: "experiment-processing",
-            type: "experiment-handler",
-            version: 2,
-            queue: "queue-experiment-processing",
-            selector: "experiment-processing",
-            autoBackfill: false,
-            dependsOn: ["pp-taxonomy"],
-            dependencyMode: "all-runs",
-          },
-        ],
+        services: [atif, consumer],
       }),
       enqueue,
     );

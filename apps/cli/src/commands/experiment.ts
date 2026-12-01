@@ -459,7 +459,6 @@ function addRunConfigurationOptions(command: Command): Command {
       "AGENTS.md content; prefix a path with @",
     )
     .option("--gates <jsonOrFile>", "Gate configuration JSON or file")
-    .option("--observations <ids...>", "Observation criterion IDs")
     .option(
       "--count <number>",
       "Occurrences per configuration (1-10)",
@@ -520,14 +519,9 @@ function buildRequest(options: Record<string, unknown>): {
   if (personaInstructions) request.personaInstructions = personaInstructions;
   if (persona) request.persona = persona;
   if (occurrences > 1) request.count = occurrences;
-  for (const [source, target] of [
-    ["mcpServers", "mcpServers"],
-    ["skills", "skills"],
-    ["extensions", "extensions"],
-    ["observations", "observations"],
-  ] as const) {
-    if (Array.isArray(options[source]) && options[source].length > 0) {
-      request[target] = options[source];
+  for (const field of ["mcpServers", "skills", "extensions"] as const) {
+    if (Array.isArray(options[field]) && options[field].length > 0) {
+      request[field] = options[field];
     }
   }
   const resources = buildResourceBindingSpecs(

@@ -9,7 +9,15 @@ import { prepareSubmissionHarness } from "./requests/submission-harness.js";
 /** Limit the expanded vector, not just the number of submitted configurations. */
 export const MAX_EXPERIMENT_MEMBERS = 250_000;
 
-export const ExperimentRequestInputSchema = SubmissionInputSchema.extend({
+// Share the validators, not the entire standalone request surface: a new
+// run-only field must not automatically become part of Experiment composition.
+export const ExperimentRequestInputSchema = SubmissionInputSchema.pick({
+  scenario: true, model: true, reasoningEffort: true, maxIterations: true,
+  personaInstructions: true, persona: true, mcpServers: true, skills: true,
+  skillRevisions: true, codebase: true, codebaseRevisionId: true, resources: true,
+  extensions: true, priority: true, agentsMd: true, agentsMdParentIds: true,
+  gates: true, agentVersion: true,
+}).extend({
   workerType: z.string().trim().min(1).optional(),
   profileId: z.string().min(1).optional(),
   profileVariations: z.array(z.string().min(1)).max(24).optional(),

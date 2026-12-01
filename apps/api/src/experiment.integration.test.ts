@@ -13,6 +13,7 @@ import {
   fingerprintExperimentRequestVector,
   type CodingAgentDocument,
   type ExperimentDocument,
+  type ExperimentHandlerServiceDocument,
   type ExperimentExecutionHistoryDocument,
   type RequestDocument,
   type RunHistoryDocument,
@@ -48,7 +49,8 @@ describe.runIf(uri)("Experiment lifecycle on MongoDB with a fixture worker", () 
   const agentVersion = "fixture-1";
   const queueName = "fixture-only";
   const app = express();
-  const coordinator = new ExperimentCoordinator({ requests, experiments, executions, chunks, services, creationIntents: creationIntents(db) });
+  const collections = { requests, experiments, executions, chunks, services, creationIntents: creationIntents(db) };
+  const coordinator = new ExperimentCoordinator(collections);
 
   beforeAll(async () => {
     await client.connect();
@@ -63,13 +65,10 @@ describe.runIf(uri)("Experiment lifecycle on MongoDB with a fixture worker", () 
         gitCommit: "fixture", buildTime: now.toISOString(), imageTag: "fixture", createdAt: now,
       }],
     });
-    await db.collection("criteria").insertOne({ projectId, id: "observed", kind: "observation" });
-    for (const file of ["handler.yaml", "handler.taxonomy.yaml"]) {
-      const doc: ServiceHandlerDocument = parseYaml(await readFile(
-        new URL(`../../workers/post-processor/${file}`, import.meta.url), "utf8",
-      ));
-      await services.insertOne(doc);
-    }
+    const atif: ServiceHandlerDocument = parseYaml(await readFile(
+      new URL("../../workers/post-processor/handler.yaml", import.meta.url), "utf8",
+    ));
+    await services.insertOne(atif);
 
     app.use(express.json());
     const ctx = {
@@ -193,14 +192,14 @@ describe.runIf(uri)("Experiment lifecycle on MongoDB with a fixture worker", () 
   it("creates, claims, hydrates and becomes ready from exact persisted handler facts", async () => {
     const create = await request(app).post("/api/v1/experiments").query({ projectId }).send({
       mode: "compose", metadata: { name: "Fixture experiment" },
-      requests: [{ scenario: { task: "Fixture task", criteria: [] }, maxIterations: 1, workerType, observations: ["observed"] }],
+      requests: [{ scenario: { task: "Fixture task", criteria: [] }, maxIterations: 1, workerType }],
     });
     expect(create.status, create.text).toBe(201);
     const created: { requestIds: string[]; experiment: { experimentId: string; currentExecution: { experimentExecutionId: string } } } = create.body;
     const { experimentId, currentExecution } = created.experiment;
     const [requestId] = created.requestIds;
     const member = await requests.findOne({ _id: requestId, projectId, experimentId });
-    expect(member).toMatchObject({ agentVersion, observations: ["observed"], run: { status: "pending" } });
+    expect(member).toMatchObject({ agentVersion, run: { status: "pending" } });
     const runId = member!.run!._id;
     const url = `/api/v1/experiments/${experimentId}/executions/${currentExecution.experimentExecutionId}`;
 
@@ -217,7 +216,19 @@ describe.runIf(uri)("Experiment lifecycle on MongoDB with a fixture worker", () 
     scheduler.start();
     await scheduler.stop();
     expect(sent).toEqual([{ requestId, runId, workerType, agentVersion }]);
-    expect((await coordinator.reconcile(projectId, experimentId))?.readiness).toBe("waiting");
+    // Startup can precede consumer registration. Wait without inventing a producer.
+    expect(await coordinator.reconcile(projectId, experimentId)).toMatchObject({
+      readiness: "waiting", dispatched: false,
+      experiment: { execution: { requests: { entries: [{ dependencies: [] }] } } },
+    });
+    const readout: ExperimentHandlerServiceDocument = {
+      _id: "pp-readout", type: "experiment-handler", dependencyMode: "all-runs", dependsOn: ["pp-atif"],
+      queue: "fixture-readout", selector: "readout", version: 1, autoBackfill: false,
+    };
+    await services.insertOne(readout);
+    expect(await coordinator.reconcile(projectId, experimentId)).toMatchObject({
+      readiness: "waiting", experiment: { execution: { blocking: [{ handlerId: "pp-atif", reason: "dependency-not-ready" }] } },
+    });
 
     // Simulate worker completion against the exact run; readiness must use durable
     // handler states, not the queue notice or the mere presence of a completed run.
@@ -227,17 +238,42 @@ describe.runIf(uri)("Experiment lifecycle on MongoDB with a fixture worker", () 
       $set: { "run.status": "done", "run.handlerStatus.pp-atif": { ...terminal, status: "failed" } },
     })).modifiedCount).toBe(1);
     expect(await coordinator.reconcile(projectId, experimentId)).toMatchObject({
-      readiness: "blocked", experiment: { execution: { blocking: [{ handlerId: "pp-taxonomy", reason: "dependency-blocked" }] } },
+      readiness: "failed", experiment: { execution: { blocking: [{ handlerId: "pp-atif", reason: "dependency-failed" }] } },
     });
     await requests.updateOne(filter, { $set: { "run.handlerStatus.pp-atif": terminal } });
-    expect((await coordinator.reconcile(projectId, experimentId))?.readiness).toBe("waiting");
-    await requests.updateOne(filter, { $set: { "run.handlerStatus.pp-taxonomy": terminal } });
     expect((await coordinator.reconcile(projectId, experimentId))?.readiness).toBe("ready");
     const detail = await request(app).get(url).query({ projectId }).expect(200);
     expect(parseExperimentExecution(detail.body)).toMatchObject({
       readiness: "ready", attemptNumber: 1, requestCount: 1,
       requests: [{ requestId, runId, status: "done", workerType }],
     });
+
+    // A second consumer needs an additional named producer. An old "done" with no
+    // matching producer registration cannot satisfy it, but ATIF-only work can start.
+    await services.insertOne({ ...readout, _id: "other-consumer", dependsOn: ["pp-atif", "other-producer"] });
+    await requests.updateOne(filter, { $set: { "run.handlerStatus.other-producer": terminal } });
+    const notices: string[] = [];
+    const dispatch = new ExperimentCoordinator(collections, async (service) => { notices.push(service._id); });
+    expect(await dispatch.reconcile(projectId, experimentId)).toMatchObject({
+      readiness: "waiting", experiment: { execution: { requests: { entries: [{
+        dependencies: [{ handlerId: "other-producer", state: "waiting" }, { handlerId: "pp-atif", state: "ready" }],
+      }] } } },
+    });
+    expect(notices).toEqual(["pp-readout"]);
+    const downstream = {
+      _id: "other-producer", type: "post-process-handler", version: 1, autoBackfill: false,
+      queue: "fixture-producer", selector: "arbitrary",
+    } as const;
+    await services.insertOne({ ...downstream, dependsOn: ["parent-producer"] });
+    expect(await dispatch.reconcile(projectId, experimentId)).toMatchObject({ readiness: "waiting", dispatched: false });
+    await services.insertOne({ ...downstream, _id: "parent-producer", dependsOn: ["pp-atif"] });
+    await requests.updateOne(filter, { $set: { "run.handlerStatus.parent-producer": { ...terminal, status: "failed" } } });
+    expect(await dispatch.reconcile(projectId, experimentId)).toMatchObject({
+      dispatched: false, experiment: { execution: { blocking: [{ handlerId: "other-producer", reason: "dependency-blocked" }] } },
+    });
+    await requests.updateOne(filter, { $set: { "run.handlerStatus.parent-producer": terminal } });
+    expect(await dispatch.reconcile(projectId, experimentId)).toMatchObject({ dispatched: true });
+    expect(notices).toEqual(["pp-readout", "other-consumer"]);
 
     // Removing the member must not invent a retry or write history on later polls.
     await requests.updateOne(filter, { $set: { deletedAt: new Date() } });

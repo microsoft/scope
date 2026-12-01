@@ -40,9 +40,6 @@ export async function prepareSubmissionHarness(ctx: RouteContext, projectId: str
     throw new SubmissionError(400, { error: "At least one criterion is required in scenario.criteria when maxIterations > 1" });
   }
 
-  const observations = [...new Set(input.observations)];
-  const observationError = await validateObservationsForSubmit(ctx, observations, projectId);
-  if (observationError) throw new SubmissionError(400, { error: observationError });
   let gates: GateConfig[] | undefined;
   if (input.gates?.length) {
     gates = await resolveGatePromptText(ctx, input.gates, projectId);
@@ -60,7 +57,6 @@ export async function prepareSubmissionHarness(ctx: RouteContext, projectId: str
       priority: input.priority ?? 0,
       ...instructions,
       ...(gates ? { gates: orderGates(gates).map(g => g.gate === "select" ? { ...g, promptId: task._id } : g) } : {}),
-      ...(observations.length ? { observations } : {}),
       ...(codebaseRevisionId ? { codebaseRevisionId } : {}),
       ...(maxIterations ? { maxIterations } : {}),
       ...(persona ? { persona } : {}),
@@ -103,9 +99,6 @@ export async function validateGatesForSubmit(
       if (!doc) {
         return `Gate '${gc.gate}' references unknown criterion '${cid}'.`;
       }
-      if ((doc.kind ?? "gate") !== "gate") {
-        return `Criterion '${cid}' is an observation and cannot be used as a gate criterion.`;
-      }
       if (!isCriterionCompatibleWithGate(doc.gates as GateId[] | undefined, gc.gate)) {
         return `Criterion '${cid}' is not compatible with the '${gc.gate}' gate.`;
       }
@@ -129,32 +122,6 @@ export async function validateGatesForSubmit(
     }
   }
 
-  return null;
-}
-
-/**
- * Validate the submit payload's observation-criteria ids: each must be an
- * active kind:"observation" criterion. Gate ids are rejected. Empty/absent is
- * valid (no observations evaluated). See issue #1156.
- */
-async function validateObservationsForSubmit(
-  ctx: RouteContext,
-  observations: string[],
-  projectId: string,
-): Promise<string | null> {
-  if (observations.length === 0) return null;
-  const ids = [...new Set(observations)];
-  const docs = await ctx.criteriaCollection
-    .find({ projectId, id: { $in: ids }, deletedAt: { $exists: false } })
-    .toArray();
-  const byId = new Map(docs.map((c) => [c.id, c]));
-  for (const id of ids) {
-    const doc = byId.get(id);
-    if (!doc) return `Observation references unknown criterion '${id}'.`;
-    if ((doc.kind ?? "gate") !== "observation") {
-      return `Criterion '${id}' is a gate and cannot be used as an observation.`;
-    }
-  }
   return null;
 }
 

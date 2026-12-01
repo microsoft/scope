@@ -173,7 +173,6 @@ async function requestCurrentUser(
 
 export interface RunCreateInput {
   scenario: { task: string; criteria: string[]; version?: "v1" | "v2" };
-  observations?: string[];
   worker?: string;
   model?: string;
   reasoningEffort?: string;
@@ -252,7 +251,7 @@ export const api = {
   },
 
   /** Submit a new run (or multiple runs if count > 1) */
-  submitRun: (body: RunCreateInput): Promise<
+  submitRun: (body: RunCreateInput & { observations?: string[] }): Promise<
     (Run & {
       message: string;
       experimentId?: string;

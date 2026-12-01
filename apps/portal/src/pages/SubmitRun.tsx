@@ -777,7 +777,7 @@ export function SubmitRun({
 
     const request: RunCreateInput = {
       scenario: { task: task.trim(), criteria: pickedCriteria },
-      ...(pickedObservations.length > 0 ? { observations: pickedObservations } : {}),
+      ...(mode === "run" && pickedObservations.length ? { observations: pickedObservations } : {}),
       ...(inVariationMode ? {} : { ...(worker ? { worker } : {}) }),
       ...(inVariationMode ? {} : { ...(model ? { model } : {}) }),
       ...(inVariationMode ? {} : { ...(reasoningEffort ? { reasoningEffort } : {}) }),
@@ -900,7 +900,7 @@ export function SubmitRun({
   const configuredSummaryChips: string[] = [
     `${maxIterations} iteration${maxIterations === 1 ? "" : "s"}`,
     `${pickedCriteria.length} requirements criteri${pickedCriteria.length === 1 ? "on" : "a"}`,
-    pickedObservations.length > 0 ? `${pickedObservations.length} observation${pickedObservations.length === 1 ? "" : "s"}` : "",
+    mode === "run" && pickedObservations.length > 0 ? `${pickedObservations.length} observation${pickedObservations.length === 1 ? "" : "s"}` : "",
     gatesEnabled ? `${gateConfigs.length} configured gates` : "single-pass Requirements",
     occurrences > 1 ? `×${occurrences} runs` : "",
     worker,
@@ -1243,7 +1243,7 @@ export function SubmitRun({
             </p>
           </div>
 
-          <div className="space-y-2 rounded-md border bg-muted/20 p-3">
+          {mode === "run" && <div className="space-y-2 rounded-md border bg-muted/20 p-3">
             <div className="flex items-center gap-1.5">
               <Label htmlFor="observations">
                 Observations{" "}
@@ -1281,7 +1281,7 @@ export function SubmitRun({
               <Info className="h-3.5 w-3.5 shrink-0" />
               Observation results appear in the run detail observations tab grouped by dimension.
             </p>
-          </div>
+          </div>}
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-2">

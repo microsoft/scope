@@ -386,7 +386,7 @@ describe("ExperimentStore CAS contracts", () => {
         requestId: "request-1",
         runId: "run-1",
         dependencies: [
-          { handlerId: "observations", state: "ready" as const },
+          { handlerId: "pp-taxonomy", state: "ready" as const },
         ],
         blockers: [],
       },
@@ -470,7 +470,7 @@ describe("ExperimentStore CAS contracts", () => {
         requestId: "request-1",
         runId: "run-1",
         dependencies: [
-          { handlerId: "observations", state: "ready" as const },
+          { handlerId: "pp-taxonomy", state: "ready" as const },
         ],
         blockers: [],
       },
@@ -548,7 +548,7 @@ describe("ExperimentStore CAS contracts", () => {
     const projected = entries.map((entry) => ({
       ...entry,
       dependencies: [
-        { handlerId: "observations", state: "ready" as const },
+        { handlerId: "pp-taxonomy", state: "ready" as const },
       ],
     }));
 

@@ -89,7 +89,7 @@ export const ExperimentProgressiveDisclosure: Story = {
   args: {
     mode: "experiment",
   },
-  play: async ({ canvas, canvasElement }) => {
+  play: async ({ canvas }) => {
     await expect(
       canvas.getByRole("button", { name: /Create empty experiment/ }),
     ).toBeInTheDocument();
@@ -129,19 +129,6 @@ export const ExperimentProgressiveDisclosure: Story = {
       }),
     ).toBeInTheDocument();
 
-    await userEvent.click(
-      canvas.getByRole("button", { name: "New Observation" }),
-    );
-    const page = within(canvasElement.ownerDocument.body);
-    await waitFor(() =>
-      expect(
-        page.getByRole("heading", { name: "New Observation" }),
-      ).toBeVisible(),
-    );
-    await expect(page.queryByLabelText("Criteria kind")).not.toBeInTheDocument();
-    await expect(page.getByText(/Observation ID/)).toBeVisible();
-    await expect(page.getByLabelText("Evaluation subject")).toHaveTextContent(
-      "Whole run",
-    );
+    await expect(canvas.queryByRole("button", { name: "New Observation" })).not.toBeInTheDocument();
   },
 };

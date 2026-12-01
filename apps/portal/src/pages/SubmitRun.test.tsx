@@ -166,26 +166,6 @@ describe("SubmitRun Observation creation", () => {
     expect(screen.getByTestId("default-gates").textContent).toBe("select");
     expect(screen.getByTestId("locked-gates").textContent).toBe("select");
   });
-
-  it("opens the shared Observation wizard from New Experiment", async () => {
-    renderSubmitRun("experiment");
-
-    fireEvent.change(screen.getByLabelText(/Task/), {
-      target: { value: "Implement the benchmark task" },
-    });
-    fireEvent.click(
-      await screen.findByRole("button", { name: "New Observation" }),
-    );
-
-    expect(screen.getByText("observation", { exact: true })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Complete creation" }));
-    expect(screen.getByTestId("observations").textContent).toContain(
-      "new_observation",
-    );
-    expect(screen.getByTestId("criteria").textContent).not.toContain(
-      "new_observation",
-    );
-  });
 });
 
 describe("SubmitRun legacy composition guidance", () => {
@@ -256,6 +236,7 @@ describe("SubmitRun Experiment composition", () => {
     });
 
     expect(screen.getByText("Gate pipeline")).toBeTruthy();
+    expect(screen.queryByTestId("observations")).toBeNull();
     expect(
       screen.getByRole("switch", { name: "Toggle advanced options" }),
     ).toBeTruthy();

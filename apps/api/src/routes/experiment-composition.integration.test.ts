@@ -73,7 +73,7 @@ describe.runIf(uri)("CLI and Portal experiment composition contract", () => {
       _id: "runtime-id", projectId, resourceId: "resource-id", revisionNumber: 1, ref: "runtime@r1", parameters: [{ name: "FLAVOR" }],
     });
     await db.collection("criteria").insertMany([
-      { projectId, id: "observed", kind: "observation" }, { projectId, id: "works", kind: "gate" },
+      { projectId, id: "works" }, { projectId, id: "build-only", gates: ["build"] },
     ]);
     // Identical slug/ref in another project must not win a resolution by coincidence.
     for (const owner of ["other-project", projectId]) {
@@ -139,7 +139,7 @@ describe.runIf(uri)("CLI and Portal experiment composition contract", () => {
   it("uses the standalone resolver for each profile and keeps the shared harness exact", async () => {
     const scenario = { task: "Compare resolved profiles", criteria: ["works"] };
     const entry = {
-      scenario, profileId: "base@1", observations: ["observed", "observed"], agentsMd: "Run the fixture.",
+      scenario, profileId: "base@1", agentsMd: "Run the fixture.",
       gates: [{ gate: "build", promptText: "Build it", criteria: ["works"] }, { gate: "select", criteria: ["works"] }],
       codebase: "source@r1", priority: 2,
     };
@@ -163,12 +163,12 @@ describe.runIf(uri)("CLI and Portal experiment composition contract", () => {
       resources: [{ ref: "runtime@r1", revisionId: "runtime-id", params: { FLAVOR: "base" } }],
       codebaseRevisionId: `revision-${projectId}`, agentsMdPromptId: expected!.agentsMdPromptId,
       gates: [{ gate: "select", promptId: expected!.taskPromptId }, { gate: "build", promptId: expect.any(String) }],
-      observations: ["observed"], priority: 2,
+      priority: 2,
     });
     expect(base.gates).toEqual(expected!.gates);
     expect(alternate).toMatchObject({
       workerType: "b", agentVersion: "v-b", profileVersionId: "alternate@2", codebaseRevisionId: base.codebaseRevisionId,
-      observations: base.observations, gates: base.gates, agentsMdPromptId: base.agentsMdPromptId,
+      gates: base.gates, agentsMdPromptId: base.agentsMdPromptId,
     });
     for (const field of ["mcpServers", "skillRevisions", "extensions", "resources", "reasoningEffort"]) {
       expect(alternate).not.toHaveProperty(field);
@@ -183,8 +183,8 @@ describe.runIf(uri)("CLI and Portal experiment composition contract", () => {
     ["foreign codebase revision", { workerType: "a", codebaseRevisionId: "revision-other-project" }, 400, "revision not found"],
     ["unregistered version", { workerType: "a", agentVersion: "unregistered" }, 400, "version"],
     ["unsupported model", { workerType: "a", model: "missing" }, 400, "Invalid model"],
-    ["invalid observation", { profileId: "base", profileVariations: ["alternate"], observations: ["works"] }, 400, "cannot be used as an observation"],
-    ["invalid gate", { workerType: "b", gates: [{ gate: "select", criteria: ["observed"] }] }, 400, "cannot be used as a gate criterion"],
+    ["unknown gate criterion", { workerType: "b", gates: [{ gate: "select", criteria: ["missing"] }] }, 400, "unknown criterion 'missing'"],
+    ["incompatible gate criterion", { profileId: "base", profileVariations: ["alternate"], gates: [{ gate: "select", criteria: ["build-only"] }] }, 400, "not compatible with the 'select' gate"],
   ] as const)("rejects a later %s without publishing the valid first entry", async (name, bad, status, message) => {
     const task = `Rejected ${name}`;
     const scenario = { task, criteria: ["works"] };

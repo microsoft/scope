@@ -148,6 +148,17 @@ describe("Experiment API contract", () => {
     expect(composeWithoutMembers.status).toBe(400);
   });
 
+  it("rejects a Judge Observations field rather than silently dropping it from a composition", async () => {
+    const { app } = harness();
+    const response = await request(app).post("/api/v1/experiments?projectId=p").send({
+      mode: "compose", metadata: { name: "Run-only input" },
+      requests: [{ workerType: "worker", scenario: { task: "task", criteria: [] }, observations: ["example"] }],
+    }).expect(400);
+    expect(response.body.details).toContainEqual({
+      path: "requests.0", message: expect.stringContaining("observations"),
+    });
+  });
+
   it("hydrates only a requested inline slice and never loads members for experiment lists", async () => {
     // Simulate Mongo's slice: the first member is absent, the second is a live exact pair.
     const execution = {

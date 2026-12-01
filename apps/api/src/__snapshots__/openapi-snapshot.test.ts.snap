@@ -803,12 +803,6 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                 "model": {
                   "type": "string",
                 },
-                "observations": {
-                  "items": {
-                    "type": "string",
-                  },
-                  "type": "array",
-                },
                 "persona": {
                   "$ref": "#/components/schemas/Persona",
                 },

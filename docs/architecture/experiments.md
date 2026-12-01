@@ -245,9 +245,14 @@ readiness, rollover, retry, publication repair, and Experiment-handler
 dispatch policy. Its polling loop repairs missed notifications, vector drift,
 dropped queue notices, and interrupted publication or rollover.
 
-Readiness is derived from the exact run's persisted `pp-taxonomy` state
-(registered selector `taxonomy`, dependent on `pp-atif`), not from completion
-notices. A missing or independently deleted request blocks its existing
+For each exact run, readiness projects the union of the run-handler IDs
+declared by registered Experiment handlers. Each consumer waits only for
+its own `dependsOn` list across all members: an ATIF-only consumer can
+start while another consumer waits for a taxonomy producer. The coordinator
+reads persisted handler states, not completion notices. Without a registered
+consumer the execution waits; if a required producer or its ancestor is not
+registered, only consumers of that dependency defer. A failed ancestor blocks
+its downstream producer. A missing or independently deleted request blocks its existing
 execution; only a different **present** run ID triggers rollover. A failed
 reconciliation is logged with its project and Experiment IDs and does not
 skip the rest of the poll batch.
@@ -282,8 +287,8 @@ Empty mode requires an empty request array.
 
 The API uses the request submit resolver to pin an active `agentVersion`,
 validate the registered target and model, and apply each profile's own tools,
-skills, extensions and resource bindings. The task, gates, observations,
-AGENTS.md and resolved codebase revision are shared within one input entry.
+skills, extensions and resource bindings. The task, gates, AGENTS.md and
+resolved codebase revision are shared within one input entry.
 No member, Experiment or publication intent is inserted until **all** entries
 resolve. As with ordinary submissions, resolving input references may populate
 reusable catalog records (for example a skill revision or a typed gate prompt).
@@ -324,9 +329,6 @@ configuration and expansion count and adds Experiment metadata. No selected
 scenario creates an empty Experiment; selecting a scenario reveals the run
 composition controls and creates the expanded run count. Optional description
 editing is collapsed by default and preserves its value when reopened. The
-revealed Observation picker opens the shared authoring wizard in locked
-`mode="observation"` and adds the created ID only to the Experiment
-composition's selected observations. The
 project-scoped creation launcher keeps **New Run** as the primary action and
 expands to expose **New Experiment** on pointer hover or keyboard focus; the
 expanded sidebar and mobile sheet keep both destinations directly available.
