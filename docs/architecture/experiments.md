@@ -204,6 +204,11 @@ chunk preparation, read verification, and unpublished cleanup. Migration
 `034-create-experiment-storage-indexes.ts` owns the secondary indexes and
 intentionally leaves removal to a manual operation in `down()`.
 
+History paging filters by Experiment and sorts only on descending
+`attemptNumber`. The initial execution is attempt 1; each successful rollover
+CAS installs exactly its predecessor's number plus one. The cursor is an
+exclusive upper bound, so an attempt archived during paging cannot appear twice.
+
 Every lookup includes `projectId` in addition to the entity ID. An Experiment
 ID is never resolved globally.
 

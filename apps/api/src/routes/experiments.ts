@@ -281,20 +281,13 @@ function experimentResponse(experiment: ExperimentDocument) {
   };
 }
 
-interface ExecutionCursor {
-  attemptNumber: number;
-  experimentExecutionId: string;
-}
-
-function encodeExecutionCursor(cursor: ExecutionCursor): string {
-  return Buffer.from(JSON.stringify({ v: 1, ...cursor }), "utf8").toString(
+function encodeExecutionCursor(attemptNumber: number): string {
+  return Buffer.from(JSON.stringify({ v: 1, attemptNumber }), "utf8").toString(
     "base64url",
   );
 }
 
-function decodeExecutionCursor(
-  cursor: string | undefined,
-): ExecutionCursor | undefined {
+function decodeExecutionCursor(cursor: string): number | undefined {
   if (!cursor) return undefined;
   try {
     const parsed: unknown = JSON.parse(
@@ -304,20 +297,18 @@ function decodeExecutionCursor(
       .object({
         v: z.literal(1),
         attemptNumber: z.number().int().positive(),
-        experimentExecutionId: z.string().min(1),
+        // Accept cursors issued before attemptNumber became the sole sort key.
+        experimentExecutionId: z.string().min(1).optional(),
       })
       .strict()
       .safeParse(parsed);
     if (result.success) {
-      return {
-        attemptNumber: result.data.attemptNumber,
-        experimentExecutionId: result.data.experimentExecutionId,
-      };
+      return result.data.attemptNumber;
     }
   } catch {
     // Converted to the route's standard 400 below.
   }
-  throw new Error("Invalid experiment cursor");
+  return undefined;
 }
 
 function createRequestDocument(input: {
@@ -545,25 +536,21 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         res.status(404).json({ error: "Experiment not found" });
         return;
       }
-      const after = decodeExecutionCursor(req.query.after);
+      const after = req.query.after ? decodeExecutionCursor(req.query.after) : undefined;
+      if (req.query.after && after === undefined) {
+        res.status(400).json({ error: "Invalid experiment cursor" });
+        return;
+      }
+      // Publication advances attemptNumber by one under the source execution CAS.
+      // Exclude the selected current attempt even if it archives between these reads.
       const historyFilter: Document = {
         projectId: experiment.projectId,
         experimentId: req.params.id,
+        attemptNumber: { $lt: Math.min(after ?? Infinity, experiment.execution.attemptNumber) },
       };
-      if (after) {
-        historyFilter.$or = [
-          { attemptNumber: { $lt: after.attemptNumber } },
-          {
-            attemptNumber: after.attemptNumber,
-            experimentExecutionId: {
-              $gt: after.experimentExecutionId,
-            },
-          },
-        ];
-      }
       const raw = await ctx.experimentExecutionsCollection
         .find(historyFilter)
-        .sort({ attemptNumber: -1, experimentExecutionId: 1 })
+        .sort({ attemptNumber: -1 })
         .limit(req.query.limit + 1)
         .toArray();
       const executions: ExperimentExecution[] =
@@ -575,10 +562,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         data,
         ...(hasMore && last
           ? {
-              nextCursor: encodeExecutionCursor({
-                attemptNumber: last.attemptNumber,
-                experimentExecutionId: last.experimentExecutionId,
-              }),
+              nextCursor: encodeExecutionCursor(last.attemptNumber),
             }
           : {}),
       });

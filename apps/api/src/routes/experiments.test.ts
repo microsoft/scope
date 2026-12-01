@@ -134,6 +134,7 @@ describe("Experiment API contract", () => {
         metadata: { name: "Invalid empty experiment" },
         requests: [{ scenario: { task: "task" }, workerType: "worker" }],
       });
+
     const composeWithoutMembers = await request(app)
       .post("/api/v1/experiments?projectId=project-1")
       .send({
@@ -144,6 +145,30 @@ describe("Experiment API contract", () => {
 
     expect(emptyWithMembers.status).toBe(400);
     expect(composeWithoutMembers.status).toBe(400);
+  });
+
+  it("pages history by unique descending attempt even if the current read races archival", async () => {
+    const attempts = [3, 2, 1].map((attemptNumber) => ({
+      experimentExecutionId: `execution-${attemptNumber}`, attemptNumber, requests: { entryCount: 0 },
+      handlerSummary: {}, blocking: [],
+    }));
+    const sort = vi.fn().mockReturnThis();
+    const find = vi.fn(({ attemptNumber }: { attemptNumber: { $lt: number } }) => ({
+      sort, limit: vi.fn().mockReturnThis(),
+      toArray: async () => attempts.filter((row) => row.attemptNumber < attemptNumber.$lt),
+    }));
+    const { app } = harness({
+      experimentCollection: { findOne: async () => ({ projectId: "p", execution: attempts[0] }) },
+      experimentExecutionsCollection: { find },
+    } as unknown as Partial<RouteContext>);
+    const url = "/api/v1/experiments/e/executions?projectId=p&limit=2";
+    const first = await request(app).get(url).expect(200);
+    const second = await request(app).get(`${url}&after=${first.body.nextCursor}`).expect(200);
+    expect(first.body.data.map((row: { attemptNumber: number }) => row.attemptNumber)).toEqual([3, 2]);
+    expect(second.body).toMatchObject({ data: [{ attemptNumber: 1 }] });
+    expect(second.body.nextCursor).toBeUndefined();
+    expect(sort.mock.calls).toEqual([[{ attemptNumber: -1 }], [{ attemptNumber: -1 }]]);
+    await request(app).get(`${url}&after=invalid`).expect(400);
   });
 
   it("rejects removed Experiment metadata fields", async () => {
