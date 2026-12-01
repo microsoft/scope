@@ -213,9 +213,10 @@ teardown runs separately from the response deadline.
 **Default:** `10000` (10 seconds)
 **Type:** positive integer (milliseconds)
 
-Maximum graceful shutdown time for an individual pooled Copilot CLI runtime and
-for draining the pool during API shutdown. Scope force-stops runtimes that do
-not stop within this limit.
+Time budget for draining the pool, followed if needed by a bounded wait for
+outstanding cleanup. A timed-out graceful stop keeps its directory and tracking
+until the original stop finishes. On SDK 1.0.1, force-stop of an unhealthy
+runtime requests termination but cannot confirm OS exit.
 
 ### PORTAL_COPILOT_IDLE_TIMEOUT_MS
 **Default:** `60000` (1 minute)

@@ -26,7 +26,7 @@ interface CopilotPoolResource {
   defaultModel: string;
   availableModels: Set<string>;
   healthy: boolean;
-  destroyed: boolean;
+  retirement?: Promise<void>;
 }
 
 export interface CopilotPoolStats {
@@ -177,7 +177,7 @@ export class PortalCopilotClientPool {
   private resourcesCreated = 0;
   private sessionsCreated = 0;
   private sessionsDeleted = 0;
-  private shuttingDown = false;
+  private shutdownPromise?: Promise<void>;
 
   constructor(tokenClient: Pick<TokenManagerClient, "acquireToken"> = new TokenManagerClient()) {
     this.tokenClient = tokenClient;
@@ -218,7 +218,7 @@ export class PortalCopilotClientPool {
       createRetryIntervalMillis: 500,
       propagateCreateError: true,
       create: () => this.createResource(),
-      validate: (resource) => resource.healthy && !resource.destroyed,
+      validate: (resource) => resource.healthy,
       destroy: (resource) => this.destroyResource(resource),
       log: (message) => console.warn(`[portal-copilot-pool] ${message}`),
     });
@@ -245,7 +245,7 @@ export class PortalCopilotClientPool {
   }
 
   async complete(request: CopilotCompletionRequest): Promise<string> {
-    if (this.shuttingDown) {
+    if (this.shutdownPromise) {
       throw new Error("Copilot SDK pool is shutting down");
     }
 
@@ -261,7 +261,7 @@ export class PortalCopilotClientPool {
           maxRetries: 2,
           baseDelayMs: 500,
           maxDelayMs: 5_000,
-          isRetryable: (error) => !this.shuttingDown && isRetryableCopilotError(error),
+          isRetryable: (error) => !this.shutdownPromise && isRetryableCopilotError(error),
           onRetry: (error: unknown, attempt: number) => {
             console.warn(
               `[portal-copilot] completion attempt ${attempt} failed: ${errorText(error)}`,
@@ -279,23 +279,29 @@ export class PortalCopilotClientPool {
     }
   }
 
-  async shutdown(): Promise<void> {
-    if (this.shuttingDown) return;
-    this.shuttingDown = true;
+  shutdown(): Promise<void> {
+    return this.shutdownPromise ??= this.drain();
+  }
 
+  private async drain(): Promise<void> {
     try {
       await withTimeout(
         this.pool.destroy(),
         this.shutdownTimeoutMs,
         `Copilot SDK pool did not drain within ${this.shutdownTimeoutMs}ms`,
       );
-      console.log("[portal-copilot-pool] shutdown complete");
     } catch (error) {
       console.warn(`[portal-copilot-pool] graceful shutdown failed: ${errorText(error)}`);
-      await Promise.allSettled(
-        [...this.resources].map((resource) => this.destroyResource(resource, true)),
-      );
     }
+
+    // Tarn can finish (or time out) while a destroyer is still running.
+    // Join the original retirement; a second SDK stop can't confirm its exit.
+    await withTimeout(
+      Promise.all([...this.resources].map((resource) => this.destroyResource(resource, true))),
+      this.shutdownTimeoutMs,
+      `Copilot SDK runtime cleanup did not finish within ${this.shutdownTimeoutMs}ms`,
+    );
+    console.log("[portal-copilot-pool] shutdown complete");
   }
 
   private async createResource(): Promise<CopilotPoolResource> {
@@ -334,7 +340,6 @@ export class PortalCopilotClientPool {
       defaultModel: "",
       availableModels: new Set(),
       healthy: true,
-      destroyed: false,
     };
     this.resources.add(resource);
     this.resourcesCreated += 1;
@@ -500,54 +505,39 @@ export class PortalCopilotClientPool {
         this.pool.release(resource);
       } else {
         resource.healthy = false;
-        await this.destroyResource(resource, true);
-        this.pool.release(resource);
+        try {
+          await this.destroyResource(resource, true);
+        } finally {
+          this.pool.release(resource);
+        }
       }
     }
   }
 
-  private async destroyResource(
+  private destroyResource(
     resource: CopilotPoolResource,
     force = false,
   ): Promise<void> {
-    if (resource.destroyed) return;
-    resource.destroyed = true;
     resource.healthy = false;
+    return resource.retirement ??= this.stopResource(resource, force);
+  }
 
-    try {
-      if (force) {
-        await withTimeout(
-          resource.client.forceStop(),
-          this.shutdownTimeoutMs,
-          `Copilot CLI force-stop did not finish within ${this.shutdownTimeoutMs}ms`,
-        ).catch((error) => {
-          console.warn(`[portal-copilot-pool] force-stop failed: ${errorText(error)}`);
-        });
-      } else {
-        const errors = await withTimeout(
-          resource.client.stop(),
-          this.shutdownTimeoutMs,
-          `Copilot CLI did not stop within ${this.shutdownTimeoutMs}ms`,
-        );
-        if (errors.length > 0) {
-          console.warn(
-            `[portal-copilot-pool] client stopped with ${errors.length} cleanup error(s)`,
-          );
-        }
-      }
-    } catch (error) {
-      console.warn(`[portal-copilot-pool] stop failed: ${errorText(error)}`);
+  private async stopResource(resource: CopilotPoolResource, force: boolean): Promise<void> {
+    if (force) {
+      // SDK 1.0.1 requests SIGKILL but does not confirm delivery or OS exit.
       await withTimeout(
         resource.client.forceStop(),
         this.shutdownTimeoutMs,
         `Copilot CLI force-stop did not finish within ${this.shutdownTimeoutMs}ms`,
-      ).catch(() => undefined);
-    } finally {
-      await rm(resource.rootDirectory, { recursive: true, force: true }).catch((error) => {
-        console.warn(`[portal-copilot-pool] temp cleanup failed: ${errorText(error)}`);
-      });
-      this.resources.delete(resource);
+      );
+    } else {
+      // stop() drops the kill handle before waiting for exit. If the drain
+      // times out, leave this wait and the directory intact until it settles.
+      const errors = await resource.client.stop();
+      if (errors.length) throw new AggregateError(errors, "Copilot CLI graceful stop failed");
     }
+    await rm(resource.rootDirectory, { recursive: true, force: true });
+    this.resources.delete(resource);
   }
 }
 
@@ -560,8 +550,8 @@ export function getPortalCopilotClientPool(): PortalCopilotClientPool {
 
 export async function shutdownPortalCopilotClientPool(): Promise<void> {
   const pool = sharedPool;
-  sharedPool = undefined;
   await pool?.shutdown();
+  if (sharedPool === pool) sharedPool = undefined;
 }
 
 /** @internal */

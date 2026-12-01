@@ -290,12 +290,22 @@ inference controls.
 
 Portal AI bounds Copilot SDK concurrency with a fixed-size client pool (default
 maximum: two clients; minimum: zero). Pool acquisition, runtime startup,
-response generation, idle reaping, and shutdown all have explicit timeouts so
-requests and child processes do not wait indefinitely. A request borrows one
+response generation, idle reaping, and pool drain have separate timeouts.
+A request borrows one
 client, creates a **one-shot** session, sends one prompt, then disconnects and
 deletes the session before returning a healthy client to the pool. One response
 deadline spans session creation through the final reply; expiration rejects
 the caller and retires the client instead of waiting for session cleanup RPCs.
+
+Concurrent cleanup joins the same retirement. SDK 1.0.1 drops its process
+handle while a graceful stop waits for exit: if drain times out, Scope reports
+it and leaves that wait and directory intact. The SDK's separate force-stop
+path does **not** confirm OS exit; logical eviction is not a process-count
+guarantee. [#1730](https://github.com/microsoft/scope/issues/1730) tracks the
+SDK upgrade separately: 1.0.24's force-stop waits for exit and throws on
+timeout. Before adoption, verify stdio and session compatibility,
+the bundled runtime and native dependencies in the production API image, and
+the public lockfile and third-party notices.
 
 The pool exists because the SDK runtime is not in-process: every pooled client
 owns a Copilot CLI child process. This tradeoff streamlines desktop setup, but
