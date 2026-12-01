@@ -58,7 +58,7 @@ app.post(
     const startTime = Date.now();
 
     try {
-      const { snapshotUrl, criteria, conversationHistory, personaInstructions, requestId, gate, toolCallsUrl, atifUrl, atifUrls, iteration, projectId, currentAgentResponse } = req.body;
+      const { snapshotUrl, criteria, purpose, conversationHistory, personaInstructions, requestId, gate, toolCallsUrl, atifUrl, atifUrls, iteration, projectId, currentAgentResponse } = req.body;
 
       // Validate required fields
       if (!snapshotUrl || typeof snapshotUrl !== "string") {
@@ -80,6 +80,11 @@ app.post(
 
       if (conversationHistory && !Array.isArray(conversationHistory)) {
         res.status(400).json({ error: "conversationHistory must be an array" });
+        return;
+      }
+
+      if (purpose !== undefined && purpose !== "observation") {
+        res.status(400).json({ error: "purpose must be observation when supplied" });
         return;
       }
 
@@ -204,6 +209,7 @@ app.post(
         const result = await evaluateWorkspace({
           workspacePath: workDir,
           criteria,
+          purpose,
           conversationHistory: conversationHistory || [],
           personaInstructions,
           onProgress,

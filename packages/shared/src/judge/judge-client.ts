@@ -10,6 +10,8 @@ import { withRetry } from "../utils/retry.js";
 export interface JudgeEvaluateRequest {
   snapshotUrl: string;
   criteria: string[];
+  /** Internal record-only call: return verdicts without generating feedback for the coding agent. */
+  purpose?: "observation";
   conversationHistory: ConversationTurn[];
   personaInstructions?: string;
   requestId?: string;  // Enables the judge to publish real-time progress via Redis

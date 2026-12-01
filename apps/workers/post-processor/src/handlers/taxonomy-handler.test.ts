@@ -108,7 +108,7 @@ describe("TaxonomyHandler", () => {
       await new TaxonomyHandler(judge as unknown as JudgeClient).process(msg, ctx);
 
       expect(judge.evaluate).toHaveBeenCalledWith(
-        expect.objectContaining({ snapshotUrl: "s://1", criteria: ["uses_ts"], atifUrl: "a://1" }),
+        expect.objectContaining({ snapshotUrl: "s://1", criteria: ["uses_ts"], purpose: "observation", atifUrl: "a://1" }),
       );
       const call = judge.evaluate.mock.calls[0][0];
       expect(call.gate).toBeUndefined();
@@ -171,6 +171,7 @@ describe("TaxonomyHandler", () => {
         expect.objectContaining({
           snapshotUrl: "s://2",
           criteria: ["dep_added_then_removed"],
+          purpose: "observation",
           atifUrls: ["a://1", "a://2"],
         }),
       );

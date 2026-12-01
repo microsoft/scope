@@ -9,6 +9,7 @@ import {
   DependencyGraph,
   GateId,
   IterationToolCalls,
+  type JudgeEvaluateRequest,
 } from "shared";
 import { getCriteriaProvider } from "shared/criteria-provider-factory";
 import { createJudgeStrategy } from "./judge-strategies.js";
@@ -18,6 +19,7 @@ import { FeedbackGenerator } from "./feedback-generator.js";
 export interface EvaluationInput {
   workspacePath: string;
   criteria: string[];
+  purpose?: JudgeEvaluateRequest["purpose"];
   conversationHistory: ConversationTurn[];
   personaInstructions?: string;
   /** Called when an individual criterion result is available (for real-time progress) */
@@ -127,6 +129,12 @@ export async function evaluateWorkspace(
   }
 
   // 7. Generate feedback (if not all passed)
+  // Observations keep the per-criterion evidence, but have no coding agent to
+  // steer. In particular a false observation must not start a feedback session.
+  if (input.purpose === "observation") {
+    return { passed: judgeResult.allPassed, feedback: "", criteriaResults: judgeResult.results };
+  }
+
   let feedback: string;
   if (judgeResult.allPassed) {
     feedback = "All requirements met.";
