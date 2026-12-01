@@ -18,7 +18,6 @@ import {
   BulkResubmitInputSchema,
   EMPTY_FILTER_VALUE,
   ListRequestsQuerySchema,
-  MULTI_TURN_DEFAULTS,
   PaginatedRunGroupsResponseSchema,
   PaginatedRunsResponseSchema,
   ReportResponseSchema,
@@ -29,14 +28,13 @@ import {
   encodeCursor,
   runDurationMs,
   parseProfileSpec,
-  orderGates,
+  normalizeGates,
   computeTaskPromptId,
   LEGACY_REQUEST_COMPOSITION_DEPRECATION_ID,
 } from "shared";
 import { trackMetric } from "telemetry";
 import type {
   ProfileVersionDocument,
-  GateConfig,
   ResourceBinding,
   ResourceBindingSpec,
 } from "shared";
@@ -64,8 +62,7 @@ import {
 import { resolveSkillSpecs } from "../../utils/skill-helpers.js";
 import { normalizeResourceBindingSpecs, resolveResourceBindings } from "./submission-resources.js";
 import {
-  resolveGatePromptText, validateGatesForSubmit,
-  resolveSubmissionCodebase, resolveAgentsMdFields, prepareSubmissionHarness,
+  validateGatesForSubmit, prepareSubmissionHarness,
 } from "./submission-harness.js";
 import { resolveSubmissionConfig, newPendingRequest, SubmissionInputSchema } from "./submission-config.js";
 import { SubmissionError } from "./submission-profile.js";
@@ -274,7 +271,7 @@ apiRoute(ctx.app, ctx.registry, {
   successStatus: 201,
   handler: async (req, res) => {
     const projectId = getQueryProjectId(req);
-    const { scenario: scenarioObj, persona: personaObj, maxIterations, personaInstructions, count = 1, model: requestedModel, reasoningEffort: requestedReasoningEffort, mcpServers: mcpServerSlugs, skills: skillSlugs, extensions: extensionIds, agentVersion: requestedAgentVersion, profileId: requestedProfileSpec, profileVariations, priority: requestedPriority, gates: requestedGates, resources: resourceSpecs } = req.body;
+    const { maxIterations, count = 1, model: requestedModel, reasoningEffort: requestedReasoningEffort, mcpServers: mcpServerSlugs, skills: skillSlugs, extensions: extensionIds, agentVersion: requestedAgentVersion, profileId: requestedProfileSpec, profileVariations, resources: resourceSpecs } = req.body;
     const worker = req.query.worker;
 
     const typedProfileVariations: string[] = Array.isArray(profileVariations)
@@ -328,34 +325,6 @@ apiRoute(ctx.app, ctx.registry, {
     ]);
 
     if (isVariationSubmit) {
-      let resolvedCodebaseRevisionId: string | undefined;
-      try {
-        resolvedCodebaseRevisionId = await resolveSubmissionCodebase(ctx, projectId, req.body);
-      } catch (error) {
-        if (!(error instanceof SubmissionError)) throw error;
-        res.status(error.status).json(error.payload);
-        return;
-      }
-      if (!scenarioObj || typeof scenarioObj !== "object" || !scenarioObj.task || typeof scenarioObj.task !== "string") {
-        res.status(400).json({ error: "scenario.task is required and must be a string" });
-        return;
-      }
-
-      if (scenarioObj.criteria !== undefined) {
-        if (!Array.isArray(scenarioObj.criteria) || !scenarioObj.criteria.every((c: unknown) => typeof c === "string")) {
-          res.status(400).json({ error: "scenario.criteria must be an array of strings" });
-          return;
-        }
-      }
-
-      const effectiveMaxIter = maxIterations ?? MULTI_TURN_DEFAULTS.MAX_ITERATIONS;
-      if (effectiveMaxIter !== 1) {
-        if (!scenarioObj.criteria || !Array.isArray(scenarioObj.criteria) || scenarioObj.criteria.length === 0) {
-          res.status(400).json({ error: "At least one criterion is required in scenario.criteria when maxIterations > 1" });
-          return;
-        }
-      }
-
       const baseParsed = (() => {
         try { return parseProfileSpec(requestedProfileSpec!); }
         catch (err) { res.status(400).json({ error: (err as Error).message }); return null; }
@@ -377,36 +346,13 @@ apiRoute(ctx.app, ctx.registry, {
         return;
       }
 
-      const scenario: RequestDocument["scenario"] = {
-        task: scenarioObj.task as string,
-        criteria: Array.isArray(scenarioObj.criteria) ? (scenarioObj.criteria as string[]) : [],
-        ...(scenarioObj.version === "v1" || scenarioObj.version === "v2" ? { version: scenarioObj.version } : {}),
-      };
-
-      const mode = scenario.criteria.length > 0 ? "multi-turn" : "one-shot";
-      const taskPrompt = await ctx.taskPromptStore.findOrCreate(projectId, scenario.task);
-      const taskPromptId = taskPrompt._id;
-
-      // Gates are the shared evaluation harness for the whole comparative
-      // request batch, not a per-variation controlled field: every variation
-      // (including the base) runs the same gate configuration. Resolve, validate
-      // and canonicalize them up front so an invalid config fails the whole
-      // submit before any inserts (docs/design/gates.md §4.3), mirroring the
-      // single-profile branch below.
-      const variationGatesProvided = Array.isArray(requestedGates) && requestedGates.length > 0;
-      let persistedVariationGates: GateConfig[] | undefined;
-      if (variationGatesProvided) {
-        const resolvedGates = await resolveGatePromptText(ctx, requestedGates as GateConfig[], projectId);
-        const gateError = await validateGatesForSubmit(ctx, resolvedGates, maxIterations, projectId);
-        if (gateError) {
-          res.status(400).json({ error: gateError });
-          return;
-        }
-        // Order canonically and point the Select gate's prompt at the resolved
-        // task prompt, identical to the single-profile path.
-        persistedVariationGates = orderGates(resolvedGates).map((g) =>
-          g.gate === "select" ? { ...g, promptId: taskPromptId } : g,
-        );
+      let materialize: Awaited<ReturnType<typeof prepareSubmissionHarness>>;
+      try {
+        materialize = await prepareSubmissionHarness(ctx, projectId, req.body);
+      } catch (error) {
+        if (!(error instanceof SubmissionError)) throw error;
+        res.status(error.status).json(error.payload);
+        return;
       }
 
       // Preserve the legacy evaluation harness above; profile-controlled configuration uses
@@ -430,18 +376,14 @@ apiRoute(ctx.app, ctx.registry, {
       const allNewIds: string[] = [];
       const newDocs: RequestDocument[] = [];
       const variationResults: Array<{ profileId: string; label?: string; ids: string[] }> = [];
-      const agentsMdFields = await resolveAgentsMdFields(ctx, projectId, req.body);
+      const harness = await materialize();
+      const { scenario, gates } = harness;
+      const mode = scenario.criteria.length ? "multi-turn" : "one-shot";
 
       for (const { entry, fields } of resolved) {
         const ids: string[] = [];
         for (let i = 0; i < count; i++) {
-          const doc = newPendingRequest(ctx, {
-            projectId, scenario, taskPromptId, priority: requestedPriority ?? 0, ...fields,
-            ...(maxIterations ? { maxIterations } : {}), ...(personaInstructions ? { personaInstructions } : {}),
-            ...(personaObj ? { persona: personaObj } : {}), ...(persistedVariationGates ? { gates: persistedVariationGates } : {}),
-            ...(resolvedCodebaseRevisionId ? { codebaseRevisionId: resolvedCodebaseRevisionId } : {}),
-            submissionId, ...agentsMdFields,
-          }, new Date());
+          const doc = newPendingRequest(ctx, { ...harness, ...fields, submissionId }, new Date());
           ids.push(doc._id);
           allNewIds.push(doc._id);
           newDocs.push(doc);
@@ -462,7 +404,7 @@ apiRoute(ctx.app, ctx.registry, {
         message: `${allNewIds.length} request(s) submitted across ${variationResults.length} profile(s)`,
         scenario,
         ...(maxIterations ? { maxIterations } : {}),
-        ...(persistedVariationGates ? { gates: persistedVariationGates.length } : {}),
+        ...(gates ? { gates: gates.length } : {}),
       });
       return;
     }
@@ -1183,6 +1125,21 @@ apiRoute(ctx.app, ctx.registry, {
     const newDocs: RequestDocument[] = [];
 
     for (const original of originalRuns) {
+      // Validate the effective iteration budget and the same gates that will be
+      // copied to each new request; dropping explicit gates would change the run.
+      const effectiveMaxIterations = overrides?.maxIterations !== undefined ? overrides.maxIterations : original.maxIterations;
+      const gates = normalizeGates({
+        gates: original.gates,
+        scenarioCriteria: original.scenario.criteria,
+        maxIterations: effectiveMaxIterations ?? undefined,
+        taskPromptId: original.taskPromptId,
+      });
+      const gateError = await validateGatesForSubmit(ctx, gates, effectiveMaxIterations ?? undefined, original.projectId);
+      if (gateError) {
+        res.status(400).json({ error: gateError, originalRequestId: original._id });
+        return;
+      }
+
       for (let i = 0; i < count; i++) {
         const requestId = uuidv4();
         const runId = uuidv4();
@@ -1223,7 +1180,6 @@ apiRoute(ctx.app, ctx.registry, {
         const effectiveReasoningEffort = activeProfileVersion?.reasoningEffort
           ? activeProfileVersion.reasoningEffort
           : (overrides?.reasoningEffort !== undefined ? overrides.reasoningEffort : original.reasoningEffort);
-        const effectiveMaxIterations = overrides?.maxIterations !== undefined ? overrides.maxIterations : original.maxIterations;
         const effectiveMcpServers = activeProfileVersion
           ? (activeProfileVersion.mcpServers ?? null)
           : (overrides?.mcpServers !== undefined ? overrides.mcpServers : original.mcpServers);
@@ -1314,6 +1270,7 @@ apiRoute(ctx.app, ctx.registry, {
           ...(original.taskPromptId ? { taskPromptId: original.taskPromptId } : {}),
           ...(effectiveProfileId ? { profileId: effectiveProfileId } : {}),
           ...(effectiveProfileVersionId ? { profileVersionId: effectiveProfileVersionId } : {}),
+          ...(original.gates?.length ? { gates } : {}),
           // Preserve AGENTS.md lineage across re-submits.
           ...(original.agentsMdPromptId ? { agentsMdPromptId: original.agentsMdPromptId } : {}),
           ...(original.agentsMdParentIds && original.agentsMdParentIds.length > 0 ? { agentsMdParentIds: original.agentsMdParentIds } : {}),
@@ -1367,11 +1324,19 @@ apiRoute(ctx.app, ctx.registry, {
     ).toArray();
     const existingIds = new Set(existingDocs.map(d => d._id));
 
-    // Soft-delete all matching documents
+    // Soft-delete all matching documents and their associated reports.
+    // Use one timestamp so the cascade is traceable as a single deletion event.
+    const deletedAt = new Date();
     const result = await ctx.requestCollection.updateMany(
       { _id: { $in: ids }, deletedAt: { $exists: false } },
-      { $set: { deletedAt: new Date() } }
+      { $set: { deletedAt } }
     );
+    if (existingIds.size > 0) {
+      await ctx.reportCollection.updateMany(
+        { requestId: { $in: [...existingIds] }, deletedAt: { $exists: false } },
+        { $set: { deletedAt, updatedAt: deletedAt } },
+      );
+    }
 
     // Determine which IDs were not found or already deleted
     const notFound = ids.filter(id => !existingIds.has(id));
@@ -1395,20 +1360,37 @@ apiRoute(ctx.app, ctx.registry, {
   handler: async (req, res) => {
     const { id } = req.params;
 
+    const deletedAt = new Date();
     const result = await ctx.requestCollection.updateOne(
       { _id: id, deletedAt: { $exists: false } },
-      { $set: { deletedAt: new Date() } }
+      { $set: { deletedAt } }
     );
 
     if (result.matchedCount === 0) {
       const exists = await ctx.requestCollection.findOne({ _id: id });
       if (!exists) {
         res.status(404).json({ error: "Request not found" });
-      } else {
-        res.status(410).json({ error: "Request already deleted" });
+        return;
       }
+
+      // Retrying a delete after the request was already soft-deleted should still
+      // finish the report cascade. The first attempt may have deleted the request
+      // and then failed before reaching the report update.
+      const cascadeDeletedAt =
+        exists.deletedAt instanceof Date ? exists.deletedAt : deletedAt;
+      await ctx.reportCollection.updateMany(
+        { requestId: id, deletedAt: { $exists: false } },
+        { $set: { deletedAt: cascadeDeletedAt, updatedAt: cascadeDeletedAt } },
+      );
+
+      res.status(410).json({ error: "Request already deleted" });
       return;
     }
+
+    await ctx.reportCollection.updateMany(
+      { requestId: id, deletedAt: { $exists: false } },
+      { $set: { deletedAt, updatedAt: deletedAt } },
+    );
 
     res.json({ id, deleted: true });
   },
@@ -1638,7 +1620,9 @@ async function finalizePendingRun(
     throw new ImportError(400, `Failed to parse run.yaml: ${parseErr}`);
   }
 
-  const ImportSchema = RequestResponseSchema.extend({ run: RunStateSchema });
+  // Publication plans belong to the target project. Never trust a source
+  // environment's template selection (including a decision to publish none).
+  const ImportSchema = RequestResponseSchema.extend({ run: RunStateSchema.omit({ reportTriggerTemplateIds: true }) });
   const parsed = ImportSchema.safeParse(runDocRaw);
   if (!parsed.success) {
     const issues = parsed.error.issues.map(i => ({

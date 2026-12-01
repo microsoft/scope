@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, userEvent, waitFor, within } from "storybook/test";
+import { expect, userEvent, within } from "storybook/test";
 import { http, HttpResponse } from "msw";
 import { setSelectedProjectIdHolder } from "@/lib/project-scope";
 import { SubmitRun } from "./SubmitRun";
@@ -59,28 +59,6 @@ export const LegacyCompositionGuidance: Story = {
     ).toBeVisible();
     await expect(
       canvas.queryByText(/legacy-request-composition|Deprecated composition/),
-    ).not.toBeInTheDocument();
-  },
-};
-
-export const RunObservationCreation: Story = {
-  play: async ({ canvas, canvasElement }) => {
-    await userEvent.click(
-      await canvas.findByRole("button", { name: "New Observation" }),
-    );
-    const page = within(canvasElement.ownerDocument.body);
-    await waitFor(() =>
-      expect(
-        page.getByRole("heading", { name: "New Observation" }),
-      ).toBeVisible(),
-    );
-    await expect(page.queryByLabelText("Criteria kind")).not.toBeInTheDocument();
-    await expect(page.getByText(/Observation ID/)).toBeVisible();
-    await expect(page.getByLabelText("Evaluation subject")).toHaveTextContent(
-      "Whole run",
-    );
-    await expect(
-      page.queryByText(/Gate criteria steer the agent/),
     ).not.toBeInTheDocument();
   },
 };

@@ -9,7 +9,6 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
@@ -77,17 +76,15 @@ vi.mock("@/components/CriteriaPicker", () => ({
 vi.mock("@/components/CreateCriterionDialog", () => ({
   CreateCriterionDialog: ({
     open,
-    mode,
     onCreated,
     defaultGates,
     lockedGates,
   }: ComponentProps<typeof CreateCriterionDialog>) =>
     open ? (
       <div role="dialog">
-        <span>{mode ?? "criteria"}</span>
         <span data-testid="default-gates">{defaultGates?.join(",")}</span>
         <span data-testid="locked-gates">{lockedGates?.join(",")}</span>
-        <button onClick={() => onCreated("new_observation")}>
+        <button onClick={() => onCreated("new_criterion")}>
           Complete creation
         </button>
       </div>
@@ -136,37 +133,6 @@ function renderSubmitRun(mode?: "experiment") {
     </QueryClientProvider>,
   );
 }
-
-describe("SubmitRun Observation creation", () => {
-  it("opens the specialized shared wizard and selects the created observation only", async () => {
-    renderSubmitRun();
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "New Observation" }),
-    );
-    expect(screen.getByText("observation", { exact: true })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Complete creation" }));
-    expect(screen.getByTestId("observations").textContent).toContain(
-      "new_observation",
-    );
-    expect(screen.getByTestId("criteria").textContent).not.toContain(
-      "new_observation",
-    );
-  });
-
-  it("keeps requirements creation generic with locked Select gates", async () => {
-    renderSubmitRun();
-
-    fireEvent.click(
-      within(screen.getByTestId("criteria")).getByRole("button", {
-        name: "New…",
-      }),
-    );
-    expect(screen.getByText("criteria", { exact: true })).toBeTruthy();
-    expect(screen.getByTestId("default-gates").textContent).toBe("select");
-    expect(screen.getByTestId("locked-gates").textContent).toBe("select");
-  });
-});
 
 describe("SubmitRun legacy composition guidance", () => {
   it("keeps neutral guidance beside composition controls", async () => {

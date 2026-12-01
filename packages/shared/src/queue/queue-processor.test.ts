@@ -555,6 +555,30 @@ describe("CodingAgentQueueProcessor pre-processing failures", () => {
 
 // ─── Post-processor event-driven dispatch ────────────────────────────────────
 describe("CodingAgentQueueProcessor.notifyRunTerminal", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it("authenticates coordinator notifications without passing scheduler settings to tasks", async () => {
+    vi.stubEnv("SCHEDULER_URL", "http://scheduler.test");
+    vi.stubEnv("SCHEDULER_CONTROL_TOKEN", "test-control");
+    const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+    const qp = new CodingAgentQueueProcessor(testConfig, stubProcessor);
+
+    // Agents and resource scripts inherit the environment after coordinator initialization.
+    expect(process.env.SCHEDULER_CONTROL_TOKEN).toBeUndefined();
+    expect(process.env.SCHEDULER_URL).toBeUndefined();
+    await (qp as unknown as { notifyRunTerminal(requestId: string, runId: string): Promise<void> })
+      .notifyRunTerminal("req-1", "run-1");
+
+    expect(fetch).toHaveBeenCalledWith("http://scheduler.test/notify/run-terminal", expect.objectContaining({
+      headers: { Authorization: "Bearer test-control", "Content-Type": "application/json" },
+      redirect: "error",
+    }));
+  });
+
   it("sends a post-processor queue message via legacy fallback when SCHEDULER_URL is not set", async () => {
     delete process.env.SCHEDULER_URL;
     const configWithPP: QueueProcessorConfig = {

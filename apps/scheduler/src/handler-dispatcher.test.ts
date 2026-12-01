@@ -39,6 +39,7 @@ function createMockDb(handlers: HandlerServiceDocument[]) {
   return {
     collection: vi.fn().mockReturnValue({
       find: vi.fn().mockReturnValue({ toArray: vi.fn().mockResolvedValue(handlers) }),
+      findOne: vi.fn().mockResolvedValue({ finishedAtFrom: new Date(1) }),
       updateOne: vi.fn().mockResolvedValue(undefined),
     }),
   } as any;
@@ -78,7 +79,7 @@ describe("HandlerDispatcher — drain detection", () => {
 
   function isDrained(
     handlers: HandlerServiceDocument[],
-    handlerStatus: Record<string, { status: string }> | undefined,
+    handlerStatus: Record<string, { status: string; version?: number }> | undefined,
   ): boolean {
     const d = makeDispatcher(collection, handlers) as any;
     const graph = d.buildGraph(handlers);
@@ -87,18 +88,22 @@ describe("HandlerDispatcher — drain detection", () => {
 
   it("is drained when all handlers are done", () => {
     expect(
-      isDrained(HANDLERS, { "pp-atif": { status: "done" }, "pp-example": { status: "done" } }),
+      isDrained(HANDLERS, { "pp-atif": { status: "done", version: 1 }, "pp-example": { status: "done" } }),
     ).toBe(true);
   });
 
   it("is NOT drained when the leaf is still pending", () => {
-    expect(isDrained(HANDLERS, { "pp-atif": { status: "done" } })).toBe(false);
+    expect(isDrained(HANDLERS, { "pp-atif": { status: "done", version: 1 } })).toBe(false);
+  });
+
+  it("does not drain during a metadata upgrade until the requested version finishes", () => {
+    expect(isDrained([{ ...HANDLERS[0], version: 2 }], { "pp-atif": { status: "done", version: 1 } })).toBe(false);
   });
 
   it("is NOT drained when a handler is processing", () => {
     expect(
       isDrained(HANDLERS, {
-        "pp-atif": { status: "done" },
+        "pp-atif": { status: "done", version: 1 },
         "pp-example": { status: "processing" },
       }),
     ).toBe(false);
@@ -106,20 +111,20 @@ describe("HandlerDispatcher — drain detection", () => {
 
   it("is drained when a failed dependency blocks its descendant", () => {
     // pp-atif failed → pp-example can never run (blocked) → terminal.
-    expect(isDrained(HANDLERS, { "pp-atif": { status: "failed" } })).toBe(true);
+    expect(isDrained(HANDLERS, { "pp-atif": { status: "failed", version: 1 } })).toBe(true);
   });
 
   it("is drained when the leaf itself failed", () => {
     expect(
       isDrained(HANDLERS, {
-        "pp-atif": { status: "done" },
+        "pp-atif": { status: "done", version: 1 },
         "pp-example": { status: "failed" },
       }),
     ).toBe(true);
   });
 
-  it("is vacuously drained when there are no handlers", () => {
-    expect(isDrained([], undefined)).toBe(true);
+  it("holds reports until a topology is registered", () => {
+    expect(isDrained([], undefined)).toBe(false);
   });
 });
 
@@ -140,10 +145,12 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
   it("POSTs to /api/v1/reports/trigger once the DAG drains", async () => {
     collection.findOne.mockResolvedValue({
       _id: "req-1",
+      projectId: "proj",
       run: {
         _id: "run-1",
+        finishedAt: new Date(),
         status: "done",
-        handlerStatus: { "pp-atif": { status: "done" }, "pp-example": { status: "done" } },
+        handlerStatus: { "pp-atif": { status: "done", version: 1 }, "pp-example": { status: "done" } },
       },
     });
     collection.findOneAndUpdate.mockResolvedValue({ _id: "req-1" }); // claim succeeds
@@ -159,20 +166,26 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
         "run.status": "done",
         "run.reportsTriggeredAt": { $exists: false },
       }),
-      expect.objectContaining({ $set: expect.objectContaining({ "run.reportsTriggeredAt": expect.any(Date) }) }),
+      { $set: { "run.reportTriggerClaim": { claimId: expect.any(String), leaseExpiresAt: expect.any(Date) } } },
       expect.objectContaining({ returnDocument: "after" }),
     );
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("http://api.test/api/v1/reports/trigger");
     expect(init.method).toBe("POST");
-    expect(JSON.parse(init.body)).toEqual({ requestId: "req-1" });
+    expect(JSON.parse(init.body)).toEqual({ projectId: "proj", requestId: "req-1", runId: "run-1" });
+    const claim = collection.findOneAndUpdate.mock.calls[0][1].$set["run.reportTriggerClaim"];
+    expect(collection.updateOne).toHaveBeenCalledWith(
+      expect.objectContaining({ "run._id": "run-1", "run.reportTriggerClaim.claimId": claim.claimId }),
+      { $set: { "run.reportsTriggeredAt": expect.any(Date) }, $unset: { "run.reportTriggerClaim": "" } },
+    );
   });
 
   it("does not trigger when the DAG has not drained", async () => {
     collection.findOne.mockResolvedValue({
       _id: "req-1",
-      run: { _id: "run-1", status: "done", handlerStatus: { "pp-atif": { status: "done" } } },
+      projectId: "proj",
+      run: { _id: "run-1", status: "done", finishedAt: new Date(), handlerStatus: { "pp-atif": { status: "done", version: 1 } } },
     });
 
     const d = makeDispatcher(collection) as any;
@@ -203,7 +216,7 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
       run: {
         _id: "run-2",
         status: "done",
-        handlerStatus: { "pp-atif": { status: "done" }, "pp-example": { status: "done" } },
+        handlerStatus: { "pp-atif": { status: "done", version: 1 }, "pp-example": { status: "done" } },
       },
     });
 
@@ -217,10 +230,12 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
   it("does not POST twice when the guard claim is lost to a concurrent path", async () => {
     collection.findOne.mockResolvedValue({
       _id: "req-1",
+      projectId: "proj",
       run: {
+        finishedAt: new Date(),
         _id: "run-1",
         status: "done",
-        handlerStatus: { "pp-atif": { status: "done" }, "pp-example": { status: "done" } },
+        handlerStatus: { "pp-atif": { status: "done", version: 1 }, "pp-example": { status: "done" } },
       },
     });
     collection.findOneAndUpdate.mockResolvedValue(null); // another path claimed it first
@@ -231,27 +246,26 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("rolls back the guard when the trigger POST fails", async () => {
+  it.each([500, 202])("leaves a recoverable intent without a completion marker on HTTP %i", async status => {
     collection.findOne.mockResolvedValue({
       _id: "req-1",
+      projectId: "proj",
       run: {
+        finishedAt: new Date(),
         _id: "run-1",
         status: "done",
-        handlerStatus: { "pp-atif": { status: "done" }, "pp-example": { status: "done" } },
+        handlerStatus: { "pp-atif": { status: "done", version: 1 }, "pp-example": { status: "done" } },
       },
     });
     collection.findOneAndUpdate.mockResolvedValue({ _id: "req-1" });
-    fetchMock.mockResolvedValue({ ok: false, status: 500, text: async () => "boom" });
+    fetchMock.mockResolvedValue({ ok: status < 300, status, text: async () => "not confirmed" });
 
     const d = makeDispatcher(collection) as any;
     d.reportRetryOptions = { maxRetries: 1, baseDelayMs: 1, isRetryable: () => true };
     await d.maybeTriggerReports("req-1", "run-1");
 
-    // Guard rolled back via $unset (scoped to the attempt) so the poll net retries.
-    expect(collection.updateOne).toHaveBeenCalledWith(
-      { _id: "req-1", "run._id": "run-1" },
-      { $unset: { "run.reportsTriggeredAt": "" } },
-    );
+    expect(fetchMock).toHaveBeenCalled();
+    expect(collection.updateOne).not.toHaveBeenCalled();
   });
 
   it("ignores runs that are not done", async () => {
@@ -272,35 +286,51 @@ describe("HandlerDispatcher — onHandlerComplete", () => {
     collection = createMockCollection();
   });
 
-  it("only accepts completion when current handler status is processing", async () => {
+  it("visits a ready run behind a full page of undrained runs, then wraps", async () => {
+    const collection = createMockCollection();
+    const dispatcher = makeDispatcher(collection) as any;
+    const evaluate = vi.spyOn(dispatcher, "maybeTriggerReports").mockResolvedValue(undefined);
+    const page = (ids: string[]) => ids.map(_id => ({ _id, run: { _id } }));
+    const full = Array.from({ length: 30 }, (_, i) => String(i + 10));
+    collection.findOne.mockResolvedValue({ _id: "40" });
+    collection.find.mockReturnValueOnce({ toArray: async () => page(full) })
+      .mockReturnValueOnce({ toArray: async () => page(["40"]) })
+      .mockReturnValueOnce({ toArray: async () => page(["05"]) });
+    await dispatcher.pollTriggerReports();
+    await dispatcher.pollTriggerReports();
+    await dispatcher.pollTriggerReports();
+    expect(collection.find.mock.calls.map(([filter]: [{ _id: object }]) => filter._id)).toEqual([
+      { $lte: "40" }, { $gt: "39", $lte: "40" }, { $lte: "40" },
+    ]);
+    expect(evaluate).toHaveBeenCalledWith("40", "40");
+    expect(evaluate).toHaveBeenCalledWith("05", "05");
+  });
+
+  it("reads the worker's terminal claim without changing state", async () => {
+    collection.findOne.mockResolvedValue({ _id: "req-1" });
     const d = makeDispatcher(collection) as any;
     const maybeTriggerReportsSpy = vi
       .spyOn(d, "maybeTriggerReports")
       .mockResolvedValue(undefined);
 
-    await d.onHandlerComplete("req-1", "run-1", "pp-atif", "failed");
-
-    expect(collection.updateOne).toHaveBeenCalledWith(
-      { _id: "req-1", "run.handlerStatus.pp-atif.status": "processing" },
-      {
-        $set: {
-          "run.handlerStatus.pp-atif.status": "failed",
-          "run.handlerStatus.pp-atif.updatedAt": expect.any(Date),
-        },
-      },
-    );
+    await d.onHandlerComplete("req-1", "run-1", "pp-atif", "failed", "owner");
+    expect(collection.findOne).toHaveBeenCalledWith({
+      _id: "req-1", "run._id": "run-1", "run.status": "done",
+      "run.handlerStatus.pp-atif.status": "failed", "run.handlerStatus.pp-atif.claimId": "owner",
+    }, { projection: { _id: 1 } });
+    expect(collection.updateOne).not.toHaveBeenCalled();
     expect(maybeTriggerReportsSpy).toHaveBeenCalledWith("req-1", "run-1");
   });
 
-  it("ignores stale or duplicate completion notifications", async () => {
-    collection.updateOne.mockResolvedValue({ matchedCount: 0 });
+  it("ignores a completion when the matching persisted claim is absent", async () => {
+    collection.findOne.mockResolvedValue(null);
     const d = makeDispatcher(collection) as any;
     const maybeTriggerReportsSpy = vi
       .spyOn(d, "maybeTriggerReports")
       .mockResolvedValue(undefined);
     const loadHandlersSpy = vi.spyOn(d, "loadHandlers");
 
-    await d.onHandlerComplete("req-1", "run-1", "pp-atif", "done");
+    await d.onHandlerComplete("req-1", "run-1", "pp-atif", "done", "stale");
 
     expect(maybeTriggerReportsSpy).not.toHaveBeenCalled();
     expect(loadHandlersSpy).not.toHaveBeenCalled();
@@ -335,6 +365,17 @@ describe("HandlerDispatcher — handler topology caching", () => {
     await dispatcher.loadHandlers();
 
     expect(toArray).toHaveBeenCalledTimes(1);
+  });
+
+  it("continues root dispatch when a handler queue cannot be opened", async () => {
+    const collection = createMockCollection();
+    collection.findOne.mockResolvedValue({ _id: "req-1", run: { _id: "run-1", status: "done" } });
+    const roots = HANDLERS.map(handler => ({ ...handler, dependsOn: [] }));
+    const { dispatcher, createQueueClient, queueClient } = makeDispatcherWithQueue(collection, roots);
+    createQueueClient.mockImplementationOnce(() => { throw new Error("queue unavailable"); });
+    await dispatcher.onRunTerminal("req-1", "run-1");
+    expect(queueClient.sendMessage).toHaveBeenCalledOnce();
+    expect(collection.updateOne.mock.calls[0][1].$set).toHaveProperty("run.handlerStatus.pp-example.status", "queued");
   });
 
   it("re-reads topology once the TTL has elapsed", async () => {
@@ -378,13 +419,10 @@ describe("HandlerDispatcher — buildDispatchFilter", () => {
 
     const filter = d.buildDispatchFilter(autoBackfillHandler, HANDLERS, d.buildGraph(HANDLERS));
 
-    expect(filter[`run.handlerStatus.${autoBackfillHandler._id}.status`]).toEqual({
-      $nin: ["queued", "processing"],
+    expect(filter.$or).toContainEqual({
+      "run.handlerStatus.pp-atif.status": { $nin: ["processing", "queued"] },
+      "run.handlerStatus.pp-atif.version": { $not: { $gte: 1 } },
     });
-    expect(filter.$or).toEqual([
-      { [`run.handlerStatus.${autoBackfillHandler._id}.version`]: { $exists: false } },
-      { [`run.handlerStatus.${autoBackfillHandler._id}.version`]: { $lt: autoBackfillHandler.version } },
-    ]);
   });
 
   it("keeps done runs excluded for non-backfill handlers", () => {
@@ -393,8 +431,9 @@ describe("HandlerDispatcher — buildDispatchFilter", () => {
 
     const filter = d.buildDispatchFilter(noBackfillHandler, HANDLERS, d.buildGraph(HANDLERS));
 
-    expect(filter[`run.handlerStatus.${noBackfillHandler._id}.status`]).toEqual({
-      $nin: ["queued", "processing", "done"],
+    expect(filter.$or).toContainEqual({
+      "run.handlerStatus.pp-example.status": { $nin: ["processing", "queued", "done"] },
+      "run.handlerStatus.pp-example.version": { $exists: false },
     });
   });
 
@@ -433,15 +472,13 @@ describe("HandlerDispatcher — buildDispatchFilter", () => {
           _id: "req-1",
           "run._id": "run-1",
           "run.status": "done",
-          "run.handlerStatus.pp-atif.status": { $nin: ["queued", "processing"] },
-          $or: [
-            { "run.handlerStatus.pp-atif.version": { $exists: false } },
-            { "run.handlerStatus.pp-atif.version": { $lt: 1 } },
-          ],
+          "run.handlerStatus.pp-atif.status": "done",
+          "run.handlerStatus.pp-atif.claimId": { $exists: false },
         }),
         {
           $set: {
             "run.handlerStatus.pp-atif.status": "queued",
+            "run.handlerStatus.pp-atif.targetVersion": 1,
             "run.handlerStatus.pp-atif.updatedAt": expect.any(Date),
           },
         },

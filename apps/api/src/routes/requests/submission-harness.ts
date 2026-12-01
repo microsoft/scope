@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import {
-  MULTI_TURN_DEFAULTS, isCriterionCompatibleWithGate, orderGates, validateGateConfigs,
+  MULTI_TURN_DEFAULTS, isCriterionCompatibleWithGate, normalizeGates, validateGateConfigs,
   type GateConfig, type GateId,
 } from "shared";
 import type { RouteContext } from "../../route-context.js";
@@ -40,12 +40,10 @@ export async function prepareSubmissionHarness(ctx: RouteContext, projectId: str
     throw new SubmissionError(400, { error: "At least one criterion is required in scenario.criteria when maxIterations > 1" });
   }
 
-  let gates: GateConfig[] | undefined;
-  if (input.gates?.length) {
-    gates = await resolveGatePromptText(ctx, input.gates, projectId);
-    const error = await validateGatesForSubmit(ctx, gates, maxIterations, projectId);
-    if (error) throw new SubmissionError(400, { error });
-  }
+  const explicitGates = input.gates?.length ? await resolveGatePromptText(ctx, input.gates, projectId) : undefined;
+  const gates = normalizeGates({ gates: explicitGates, scenarioCriteria: scenario.criteria, maxIterations });
+  const error = await validateGatesForSubmit(ctx, gates, maxIterations, projectId);
+  if (error) throw new SubmissionError(400, { error });
   const codebaseRevisionId = await resolveSubmissionCodebase(ctx, projectId, input);
   return async () => {
     const task = await ctx.taskPromptStore.findOrCreate(projectId, scenario.task);
@@ -56,7 +54,7 @@ export async function prepareSubmissionHarness(ctx: RouteContext, projectId: str
       taskPromptId: task._id,
       priority: input.priority ?? 0,
       ...instructions,
-      ...(gates ? { gates: orderGates(gates).map(g => g.gate === "select" ? { ...g, promptId: task._id } : g) } : {}),
+      ...(explicitGates ? { gates: gates.map(g => g.gate === "select" ? { ...g, promptId: task._id } : g) } : {}),
       ...(codebaseRevisionId ? { codebaseRevisionId } : {}),
       ...(maxIterations ? { maxIterations } : {}),
       ...(persona ? { persona } : {}),
@@ -84,12 +82,13 @@ export async function validateGatesForSubmit(
 ): Promise<string | null> {
   const shapeErrors = validateGateConfigs(gates, defaultMaxIterations);
   if (shapeErrors.length > 0) return shapeErrors.join(" ");
+  if (!projectId) return "A projectId is required to resolve gate criteria.";
 
   // Collect all referenced criterion ids and resolve them in one query, scoped
   // to the run's project so a gate can only reference criteria in its project.
   const allCriterionIds = [...new Set(gates.flatMap((g) => g.criteria ?? []))];
   const criteriaDocs = allCriterionIds.length
-    ? await ctx.criteriaCollection.find({ id: { $in: allCriterionIds }, projectId }).toArray()
+    ? await ctx.criteriaCollection.find({ id: { $in: allCriterionIds }, projectId, deletedAt: { $exists: false } }).toArray()
     : [];
   const criteriaById = new Map(criteriaDocs.map((c) => [c.id, c]));
 

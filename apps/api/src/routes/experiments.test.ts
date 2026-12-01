@@ -298,6 +298,9 @@ describe("Experiment API contract", () => {
       experimentExecutionsCollection: {},
       experimentChunksCollection: {},
       requestCollection: { insertMany, updateMany },
+      criteriaCollection: {
+        find: () => ({ toArray: async () => [{ id: "works", projectId: "project-1", kind: "gate" }] }),
+      },
       agentCollection: {
         findOne: vi.fn().mockResolvedValue({
           _id: "coder", available: true, supportedModels: [],

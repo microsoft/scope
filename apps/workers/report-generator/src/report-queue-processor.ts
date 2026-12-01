@@ -3,6 +3,7 @@
 
 import { DequeuedMessageItem } from "@azure/storage-queue";
 import { CopilotClient, SessionEvent } from "@github/copilot-sdk";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, existsSync, readFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -13,6 +14,8 @@ import {
   ReportDocument,
   ReportTemplateDocument,
   Reporter,
+  PROCESSING_LEASE_MS,
+  startClaimRenewal,
   TokenManagerClient,
   type VisibilityHeartbeat,
 } from "shared";
@@ -62,6 +65,7 @@ export function resolveReportPrompts(
  * generate a markdown report, and persists the result to MongoDB.
  */
 export class ReportQueueProcessor extends BaseQueueProcessor<ReportDocument> {
+  protected override readonly deferOnProcessingError = true;
   private reportConfig: ReportQueueProcessorConfig;
   private tokenClient: TokenManagerClient;
   private static coldStartTracked = false;
@@ -85,6 +89,46 @@ export class ReportQueueProcessor extends BaseQueueProcessor<ReportDocument> {
     heartbeat: VisibilityHeartbeat,
     log: (level: LogEvent["level"], msg: string, data?: Record<string, unknown>) => Promise<void>
   ): Promise<void> {
+    const claimId = randomUUID();
+    const now = new Date();
+    // Queue sends are at-least-once. Claim before model, filesystem or tool
+    // work; a pending row or an expired generation is the only eligible state.
+    const claimed = await this.collection.findOneAndUpdate({
+      _id: doc._id, projectId: doc.projectId, requestId: doc.requestId,
+      $or: [{ status: "pending" }, { status: "generating", "generationLease.expiresAt": { $not: { $gt: now } } }],
+    }, { $set: { status: "generating", updatedAt: now,
+      generationLease: { claimId, expiresAt: new Date(now.getTime() + PROCESSING_LEASE_MS) } } },
+    { returnDocument: "after" });
+    if (!claimed) {
+      const live = await this.collection.findOne({ _id: doc._id, status: "generating" }, { projection: { _id: 1 } });
+      if (live) await this.safeDeferMessage(message.messageId, heartbeat.stop(), PROCESSING_LEASE_MS / 1000);
+      else await this.safeDeleteMessage(message.messageId, heartbeat.stop());
+      return;
+    }
+
+    const owner = { _id: doc._id, status: "generating" as const, "generationLease.claimId": claimId };
+    const stopRenewing = startClaimRenewal(`report/${doc._id}/${claimId}`, expiresAt =>
+      this.collection.updateOne(owner, { $max: { "generationLease.expiresAt": expiresAt } }));
+    try {
+      await this.generateReport(claimed, owner, log);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      const failed = await this.collection.updateOne(owner, {
+        $set: { status: "failed", error: detail, updatedAt: new Date() }, $unset: { generationLease: "" },
+      });
+      if (failed.matchedCount) await log("error", `Report generation failed: ${detail}`, { final: true });
+    } finally {
+      stopRenewing();
+    }
+    await this.safeDeleteMessage(message.messageId, heartbeat.stop());
+  }
+
+  /** Only the winning generation can attach its reporter or publish final content. */
+  private async generateReport(
+    doc: ReportDocument,
+    owner: { _id: string; status: "generating"; "generationLease.claimId": string },
+    log: (level: LogEvent["level"], msg: string, data?: Record<string, unknown>) => Promise<void>,
+  ): Promise<void> {
     const generationStart = Date.now();
     const reportId = doc._id;
     const requestId = doc.requestId;
@@ -98,7 +142,7 @@ export class ReportQueueProcessor extends BaseQueueProcessor<ReportDocument> {
     await log("info", `Starting report generation for run ${requestId}`);
 
     // --- Prepare snapshots temp directory ---
-    const snapshotsDir = join(tmpdir(), `report-${reportId}`);
+    const snapshotsDir = join(tmpdir(), `report-${owner["generationLease.claimId"]}`);
     mkdirSync(snapshotsDir, { recursive: true });
 
     try {
@@ -107,7 +151,8 @@ export class ReportQueueProcessor extends BaseQueueProcessor<ReportDocument> {
         this.reportConfig.apiBaseUrl,
         requestId,
         snapshotsDir,
-        reportId
+        reportId,
+        doc.runId,
       );
 
       await log("info", "Initialized tools, starting Copilot SDK session");
@@ -137,17 +182,16 @@ export class ReportQueueProcessor extends BaseQueueProcessor<ReportDocument> {
         agentVersion: this.getAgentVersion(),
       };
 
-      // Update status to "generating" and set reporter
-      await withRetry(() => this.collection.updateOne(
-        { _id: reportId } as any,
+      const attached = await withRetry(() => this.collection.updateOne(
+        owner,
         {
           $set: {
-            status: "generating",
             reporter,
             updatedAt: new Date(),
           },
-        } as any
+        }
       ));
+      if (!attached.matchedCount) return;
 
       await log("info", `Reporter: ${reporter.agentId}@${reporter.agentVersion}, model: ${reporter.model}`);
 
@@ -170,16 +214,18 @@ export class ReportQueueProcessor extends BaseQueueProcessor<ReportDocument> {
       trackMetric({ name: "report_generator.llm_session_duration_ms", value: Date.now() - llmStart, properties: { service: "report-generator" } });
 
       // --- Persist report content ---
-      await withRetry(() => this.collection.updateOne(
-        { _id: reportId } as any,
+      const published = await withRetry(() => this.collection.updateOne(
+        owner,
         {
           $set: {
             status: "completed",
             content,
             updatedAt: new Date(),
           },
-        } as any
+          $unset: { generationLease: "" },
+        }
       ));
+      if (!published.matchedCount) return;
 
       await log("info", `Report completed (${content.length} chars)`, { final: true });
       trackMetric({ name: "report_generator.generation_duration_ms", value: Date.now() - generationStart, properties: { service: "report-generator" } });
@@ -194,11 +240,6 @@ export class ReportQueueProcessor extends BaseQueueProcessor<ReportDocument> {
         }
       }
     }
-
-    // Stop the heartbeat before deleting so the pop receipt is stable.
-    // The base class also calls stop() in its finally block (idempotent).
-    const finalPopReceipt = heartbeat.stop();
-    await this.safeDeleteMessage(message.messageId, finalPopReceipt);
   }
 
   /** Char-count interval for emitting delta progress logs */
