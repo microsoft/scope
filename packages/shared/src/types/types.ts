@@ -470,6 +470,8 @@ export interface RunState {
   reportTriggerClaim?: { claimId: string; leaseExpiresAt: Date };
   /** Set only after the API confirms publication for all matching templates. */
   reportsTriggeredAt?: Date;
+  /** First automatic trigger's project-scoped template slugs; [] is a decided empty match. */
+  reportTriggerTemplateIds?: string[];
   /** @deprecated Use handlerStatus["pp-atif"].version instead. Kept for migration compatibility. */
   postProcessorVersion?: number;
   /** @deprecated Use handlerStatus["pp-atif"].status instead. Kept for migration compatibility. */
@@ -735,11 +737,17 @@ export interface Reporter {
 export interface ReportDocument {
   _id: string;           // UUID
   requestId: string;     // FK → RequestDocument._id
+  /** Exact attempt that triggered an automatic report; absent on manual reports. */
+  runId?: string;
   projectId: string;     // FK → ProjectDocument._id (denormalized from request)
   templateId?: string;   // FK → ReportTemplateDocument.id (slug of template that generated this report)
   reporter?: Reporter;   // Set by the worker when it picks up the job
   content?: string;      // Generated markdown report
   status: ReportStatus;
+  /** API delivery claim; an expired claim is recoverable on the next trigger POST. */
+  enqueueLease?: { claimId: string; expiresAt: Date };
+  /** Written only after the queue acknowledges the send for this logical report. */
+  enqueuedAt?: Date;
   error?: string;
   insightReferences?: InsightReference[];  // Insights discovered/referenced by this report
   createdAt: Date;
