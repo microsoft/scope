@@ -175,6 +175,9 @@ bypassed or drift between callers:
   criteria of the same `kind`. This keeps the gate DAG closed under
   `resolveWithAncestors` (observations never leak into a gate's evaluation set) and
   lets `kind:"observation"` criteria form their own optional dependency chains.
+  Changing a criterion's kind checks both its parents and its active dependents
+  in the same project (a missing legacy kind means `gate`). Incompatible edges
+  must be removed before the kind can change; a rejected update writes nothing.
 - **Kind-dependent `subject` default + validation** — observation criteria carry a
   `subject: "run" | "iteration"` deciding whole-run vs per-iteration evaluation. When
   `subject` is omitted the store applies a **kind-dependent default** (not a flat zod

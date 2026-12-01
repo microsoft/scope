@@ -399,6 +399,28 @@ describe("CriteriaStore per-project isolation (migration 026)", () => {
       await expect(store.resolveObservations(["gate"])).rejects.toThrow(CriteriaValidationError);
     });
 
+    it.each(["gate", "observation"] as const)("rejects changing the kind of a %s parent with an active dependent", async kind => {
+      const store = new CriteriaStore(fakeCollection(), "proj-test");
+      await store.create({ projectId: "proj-test", id: "parent", prompt: "Parent", kind });
+      await store.create({ projectId: "proj-test", id: "child", prompt: "Child", dependsOn: ["parent"], kind });
+
+      // Supplying a legal subject isolates the reverse-edge invariant from metadata validation.
+      const target = kind === "gate" ? "observation" : "gate";
+      await expect(store.update("parent", { kind: target, subject: "iteration" })).rejects.toThrow(/child.*cannot depend on.*parent/);
+      expect((await store.resolveWithAncestors(["child"])).map(c => c.kind)).toEqual([kind, kind]);
+    });
+
+    it("only considers active local dependents, including legacy gates with no kind", async () => {
+      const parent = { id: "parent", projectId: "local", prompt: "Parent", createdAt: new Date() };
+      const child = { ...parent, id: "child", dependsOn: ["parent"] };
+      const store = new CriteriaStore(fakeCollection([parent, child, { ...child, projectId: "other" }]), "local");
+      await expect(store.update("parent", { kind: "observation" })).rejects.toThrow(CriteriaValidationError);
+
+      // The soft-deleted local row and the live same-id child elsewhere must not block editing.
+      await store.delete("child");
+      await expect(store.update("parent", { kind: "observation" })).resolves.toMatchObject({ kind: "observation" });
+    });
+
     it("supports an explicit per-iteration observation and rejects an invalid kind flip", async () => {
       const col = fakeCollection();
       const store = new CriteriaStore(col, "proj-test");

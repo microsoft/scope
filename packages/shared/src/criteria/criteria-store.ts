@@ -225,20 +225,22 @@ export class CriteriaStore {
       await this.validateNoCycles(id, patch.dependsOn);
     }
 
-    // Validate the gate-compatibility invariant against the resulting state.
+    const effectiveKind = patch.kind ?? existing.kind ?? 'gate';
+    const effectiveGates = patch.gates ?? existing.gates;
+    const resultingDependsOn = patch.dependsOn ?? existing.dependsOn ?? [];
+
+    // As a child: every parent must be compatible with at least this node's gates.
     if (patch.dependsOn !== undefined || patch.gates !== undefined) {
-      const effectiveDependsOn = patch.dependsOn ?? existing.dependsOn ?? [];
-      const effectiveGates = patch.gates !== undefined ? patch.gates : existing.gates;
-      // As a child: every parent must be compatible with at least this node's gates.
-      await this.validateGateCompatibility(id, effectiveDependsOn, effectiveGates);
-      // As a parent: every existing dependent must remain compatible with this
-      // node's (possibly narrowed) gates.
-      await this.validateDependentsRemainCompatible(id, effectiveGates);
+      await this.validateGateCompatibility(id, resultingDependsOn, effectiveGates);
+    }
+
+    // As a parent: even a root without outgoing dependencies can strand an
+    // existing child in the other DAG when its kind changes.
+    if (patch.dependsOn !== undefined || patch.gates !== undefined || effectiveKind !== (existing.kind ?? 'gate')) {
+      await this.validateDependentsRemainCompatible(id, effectiveGates, effectiveKind);
     }
 
     // Validate same-kind dependencies against the resulting kind + dependsOn.
-    const effectiveKind: CriterionKind = patch.kind ?? existing.kind ?? 'gate';
-    const resultingDependsOn = patch.dependsOn ?? existing.dependsOn ?? [];
     if (resultingDependsOn.length > 0) {
       await this.validateSameKindDependencies(id, resultingDependsOn, effectiveKind);
     }
@@ -581,17 +583,19 @@ export class CriteriaStore {
   /**
    * Enforce the same invariant from the parent side: every active criterion that
    * depends on `criterionId` must remain compatible with `criterionId`'s
-   * (possibly narrowed) gates after an update (`compat(this) ⊇ compat(dependent)`).
+   * resulting kind and gates after an update (`compat(this) ⊇ compat(dependent)`).
    */
   private async validateDependentsRemainCompatible(
     criterionId: string,
     gates: GateId[] | undefined,
+    kind: CriterionKind,
   ): Promise<void> {
     const dependents = await this.collection
       .find(this.scoped({ dependsOn: criterionId, deletedAt: { $exists: false } }))
       .toArray();
 
     for (const child of dependents) {
+      assertSameKind(child, { id: criterionId, kind });
       if (!gatesSatisfyInvariant(gates, child.gates)) {
         const thisGates = !gates || gates.length === 0 ? "all gates" : gates.join(", ");
         const childGates =
