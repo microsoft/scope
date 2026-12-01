@@ -1,13 +1,13 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { useState, useMemo, useCallback, useEffect } from "react";
+import { useState, useMemo, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { getSelectedProjectId } from "@/lib/project-scope";
 import { slugify } from "@/lib/utils";
 import { toast } from "sonner";
 import { gatesSatisfyInvariant, type GateId } from "@/lib/gates";
-import type { CriterionKind, CriterionSubject, TaxonomyElementId } from "@/types";
 
 export interface UseCriteriaWizardOptions {
   /** Pre-populated parent dependency IDs */
@@ -16,25 +16,28 @@ export interface UseCriteriaWizardOptions {
   initialGates?: GateId[];
   /** Gates that cannot be unselected in the gate picker (e.g. inline creation) */
   lockedGates?: GateId[];
-  initialKind?: CriterionKind;
-  initialTaxonomyElementId?: TaxonomyElementId;
-  /** Pre-populated evaluation subject (observations default to "run"). */
-  initialSubject?: CriterionSubject;
   /** Called with the new criterion ID after successful creation */
   onSuccess: (id: string) => void;
-  /** User-facing entity name for notifications. */
-  entityLabel?: "Criterion" | "Observation";
+}
+
+/** Preserve the state reference when a catalog refresh does not remove any IDs. */
+function retainEligible(ids: string[], eligible: Set<string>): string[] {
+  const kept = ids.filter((id) => eligible.has(id));
+  return kept.length === ids.length ? ids : kept;
+}
+
+interface GenerationInput {
+  behavior: string;
+  gates?: GateId[];
+  generation: number;
+  projectId?: string;
 }
 
 export function useCriteriaWizard({
   initialDependsOn = [],
   initialGates,
   lockedGates,
-  initialKind = "gate",
-  initialTaxonomyElementId,
-  initialSubject = "run",
   onSuccess,
-  entityLabel = "Criterion",
 }: UseCriteriaWizardOptions) {
   const queryClient = useQueryClient();
 
@@ -47,9 +50,6 @@ export function useCriteriaWizard({
   const [idManuallyEdited, setIdManuallyEdited] = useState(false);
   const [dependsOn, setDependsOn] = useState<string[]>(initialDependsOn);
   const [gates, setGates] = useState<GateId[] | undefined>(initialGates ?? ["select"]);
-  const [kind, setKind] = useState<CriterionKind>(initialKind);
-  const [taxonomyElementId, setTaxonomyElementId] = useState<TaxonomyElementId | undefined>(initialTaxonomyElementId);
-  const [subject, setSubject] = useState<CriterionSubject>(initialSubject);
 
   // Step 2 fields
   const [prompt, setPrompt] = useState("");
@@ -61,7 +61,7 @@ export function useCriteriaWizard({
   const [acceptedChildren, setAcceptedChildren] = useState<string[]>([]);
 
   // Fetch existing criteria to detect duplicate IDs (uses same cache as CriteriaPicker)
-  const { data: existingCriteria = [], isLoading: criteriaLoading } = useQuery({
+  const { data: existingCriteria, isLoading: criteriaLoading } = useQuery({
     queryKey: ["criteria"],
     queryFn: () => api.listCriteria(),
   });
@@ -69,7 +69,7 @@ export function useCriteriaWizard({
   // ID validation
   const idValid = useMemo(() => /^[a-z][a-z0-9_]*$/.test(id), [id]);
   const idExists = useMemo(
-    () => existingCriteria.some((c) => c.id === id.trim()),
+    () => existingCriteria?.some((c) => c.id === id.trim()) ?? false,
     [id, existingCriteria],
   );
   const canContinue =
@@ -78,54 +78,38 @@ export function useCriteriaWizard({
     idValid &&
     !idExists &&
     !criteriaLoading &&
-    (kind === "observation" || !!gates?.length);
+    !!gates?.length;
 
-  // Gate compatibility lookup for parent/child suggestion filtering.
-  const criterionGatesById = useMemo(() => {
-    const map = new Map<string, GateId[] | undefined>();
-    for (const c of existingCriteria) map.set(c.id, c.gates);
-    return map;
-  }, [existingCriteria]);
+  // Apply the same directional gate checks to manual and generated
+  // selections. Do not remove pre-filled parents until the project catalog loads.
+  const candidates = useMemo(() => {
+    if (!existingCriteria) return undefined;
+    const parents = new Set<string>();
+    const children = new Set<string>();
+    for (const c of existingCriteria) {
+      if (c.id === id.trim()) continue;
+      if (gatesSatisfyInvariant(c.gates, gates)) parents.add(c.id);
+      if (gatesSatisfyInvariant(gates, c.gates)) children.add(c.id);
+    }
+    return { parents, children };
+  }, [existingCriteria, gates, id]);
 
-  // Whether the current gate selection leaves *any* existing criterion eligible to
-  // be a parent / child. Used to explain an empty picker honestly ("no gate-compatible
-  // criteria") instead of silently showing nothing — the invariant the API enforces
-  // means a tool-output criterion has no compatible parents in a Select-only library.
-  const hasCompatibleParentCandidates = useMemo(
-    () =>
-      existingCriteria.some(
-        (c) => c.id !== id.trim() && gatesSatisfyInvariant(c.gates, gates),
-      ),
-    [existingCriteria, gates, id],
-  );
-  const hasCompatibleChildCandidates = useMemo(
-    () =>
-      existingCriteria.some(
-        (c) => c.id !== id.trim() && gatesSatisfyInvariant(gates, c.gates),
-      ),
-    [existingCriteria, gates, id],
-  );
-
-  // Keep parent/child selections consistent with the chosen gates. A parent must
-  // be compatible with every gate this criterion applies to; a child may only be
-  // compatible with a subset of them. Incompatible entries (e.g. AI suggestions
-  // generated before the gates were narrowed) are pruned so the DAG invariant the
-  // API enforces can never be violated from the wizard. Unknown ids (criteria not
-  // yet loaded) are retained until their gates are known.
   useEffect(() => {
-    setDependsOn((prev) => {
-      const next = prev.filter(
-        (pid) => kind === "observation" || !criterionGatesById.has(pid) || gatesSatisfyInvariant(criterionGatesById.get(pid), gates),
-      );
-      return next.length === prev.length ? prev : next;
-    });
-    setAcceptedChildren((prev) => {
-      const next = prev.filter(
-        (cid) => kind === "observation" || !criterionGatesById.has(cid) || gatesSatisfyInvariant(gates, criterionGatesById.get(cid)),
-      );
-      return next.length === prev.length ? prev : next;
-    });
-  }, [gates, kind, criterionGatesById, suggestedParents, suggestedChildren]);
+    if (!candidates) return;
+    setDependsOn((prev) => retainEligible(prev, candidates.parents));
+    setSuggestedParents((prev) => retainEligible(prev, candidates.parents));
+    setAcceptedChildren((prev) => retainEligible(prev, candidates.children));
+    setSuggestedChildren((prev) => retainEligible(prev, candidates.children));
+  }, [candidates]);
+
+  // Ignore out-of-order completions and requests from before a gate edit
+  // or dialog reset, even if the user later returns to the original selection.
+  const generation = useRef(0);
+  useLayoutEffect(() => {
+    generation.current++;
+  }, [gates]);
+  const isCurrentGeneration = (input: GenerationInput) =>
+    input.generation === generation.current && input.projectId === getSelectedProjectId();
 
   // Auto-suggest ID from behavior (unless manually edited)
   const handleBehaviorChange = useCallback(
@@ -140,36 +124,24 @@ export function useCriteriaWizard({
 
   // Generate prompt mutation
   const generateMutation = useMutation({
-    mutationFn: ({ behavior: behaviorText, gates: targetGates }: { behavior: string; gates?: GateId[] }) =>
-      api.generateCriteriaPrompt(behaviorText, undefined, targetGates),
-    onSuccess: (data) => {
+    mutationFn: (input: GenerationInput) =>
+      api.generateCriteriaPrompt(input.behavior, undefined, input.gates),
+    onSuccess: (data, input) => {
+      if (!isCurrentGeneration(input)) return;
       setPrompt(data.prompt);
       setAiGenerated(true);
       // The id is intentionally NOT updated from the AI's suggestion: it stays the
       // slugified behavior name (or the user's manual edit) chosen in step 1, so it
       // never changes out from under the user when the generated prompt arrives.
-      // Merge suggested parents into dependsOn (additive with manual picks)
-      if (data.suggestedParents?.length) {
-        setSuggestedParents(data.suggestedParents);
-        setDependsOn((prev) => [...new Set([...prev, ...data.suggestedParents])]);
-      } else {
-        setSuggestedParents([]);
-      }
-      // Store suggested children for accept/dismiss
-      if (data.suggestedChildren?.length) {
-        setSuggestedChildren(data.suggestedChildren);
-        setAcceptedChildren(data.suggestedChildren);
-      } else {
-        setSuggestedChildren([]);
-        setAcceptedChildren([]);
-      }
-      // Prefill the evaluation subject from the AI suggestion (observations
-      // only; the toggle is hidden for gates). User can still override it.
-      if (data.suggestedSubject) {
-        setSubject(data.suggestedSubject);
-      }
+      const parents = candidates ? retainEligible(data.suggestedParents, candidates.parents) : [];
+      const children = candidates ? retainEligible(data.suggestedChildren, candidates.children) : [];
+      setSuggestedParents(parents);
+      setDependsOn((prev) => [...new Set([...prev, ...parents])]);
+      setSuggestedChildren(children);
+      setAcceptedChildren(children);
     },
-    onError: () => {
+    onError: (_error, input) => {
+      if (!isCurrentGeneration(input)) return;
       // LLM unavailable — proceed with empty prompt for manual entry
       setPrompt("");
       setAiGenerated(false);
@@ -177,6 +149,13 @@ export function useCriteriaWizard({
       setSuggestedChildren([]);
       setAcceptedChildren([]);
     },
+  });
+
+  const generate = () => generateMutation.mutate({
+    behavior: behavior.trim(),
+    gates,
+    generation: ++generation.current,
+    projectId: getSelectedProjectId(),
   });
 
   // Create criterion mutation
@@ -205,14 +184,11 @@ export function useCriteriaWizard({
         }),
       );
       queryClient.invalidateQueries({ queryKey: ["criteria"] });
-      toast.success(`${entityLabel} "${data.id}" created`);
+      toast.success(`Criterion "${data.id}" created`);
       if (failedChildren.length > 0) {
-        const childLabel = entityLabel === "Observation"
-          ? failedChildren.length === 1 ? "observation" : "observations"
-          : failedChildren.length === 1 ? "criterion" : "criteria";
         toast.warning(
           `Created "${data.id}", but couldn't link ${failedChildren.length} child ` +
-            `${childLabel} ` +
+            `${failedChildren.length === 1 ? "criterion" : "criteria"} ` +
             `(${failedChildren.join(", ")}). Add the dependency manually.`,
         );
       }
@@ -221,10 +197,10 @@ export function useCriteriaWizard({
   });
 
   // Step 1 → Step 2
-  const handleContinue = useCallback(() => {
+  const handleContinue = () => {
     setStep(2);
-    generateMutation.mutate({ behavior: behavior.trim(), gates: kind === "gate" ? gates : undefined });
-  }, [behavior, gates, kind, generateMutation]);
+    generate();
+  };
 
   // Step 2 → Submit
   const handleCreate = useCallback(() => {
@@ -233,38 +209,33 @@ export function useCriteriaWizard({
       id: id.trim(),
       prompt: prompt.trim(),
       dependsOn: dependsOn.length > 0 ? dependsOn : undefined,
-      ...(kind === "gate" ? { gates } : {}),
-      kind,
-      ...(kind === "observation" && taxonomyElementId ? { taxonomyElementId } : {}),
-      ...(kind === "observation" ? { subject } : {}),
+      gates,
     });
-  }, [id, prompt, dependsOn, gates, kind, taxonomyElementId, subject, createMutation]);
+  }, [id, prompt, dependsOn, gates, createMutation]);
 
   // Regenerate prompt
-  const handleRegenerate = useCallback(() => {
+  const handleRegenerate = () => {
     setSuggestedParents([]);
     setSuggestedChildren([]);
     setAcceptedChildren([]);
-    generateMutation.mutate({ behavior: behavior.trim(), gates: kind === "gate" ? gates : undefined });
-  }, [behavior, gates, kind, generateMutation]);
+    generate();
+  };
 
   // Reset all state to initial values
   const reset = useCallback(() => {
+    generation.current++;
     setStep(1);
     setBehavior("");
     setId("");
     setIdManuallyEdited(false);
     setDependsOn(initialDependsOn);
     setGates(initialGates ?? ["select"]);
-    setKind(initialKind);
-    setTaxonomyElementId(initialTaxonomyElementId);
-    setSubject(initialSubject);
     setPrompt("");
     setAiGenerated(false);
     setSuggestedParents([]);
     setSuggestedChildren([]);
     setAcceptedChildren([]);
-  }, [initialDependsOn, initialGates, initialKind, initialTaxonomyElementId, initialSubject]);
+  }, [initialDependsOn, initialGates]);
 
   return {
     // State
@@ -280,12 +251,6 @@ export function useCriteriaWizard({
     gates,
     setGates,
     lockedGates,
-    kind,
-    setKind,
-    taxonomyElementId,
-    setTaxonomyElementId,
-    subject,
-    setSubject,
     prompt,
     setPrompt,
     aiGenerated,
@@ -300,8 +265,8 @@ export function useCriteriaWizard({
     idExists,
     criteriaLoading,
     canContinue,
-    hasCompatibleParentCandidates,
-    hasCompatibleChildCandidates,
+    compatibleParents: candidates?.parents,
+    compatibleChildren: candidates?.children,
 
     // Callbacks
     handleBehaviorChange,

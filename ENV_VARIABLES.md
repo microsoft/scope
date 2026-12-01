@@ -140,9 +140,9 @@ fallback, and the rest of the API works unchanged.
 
 The Copilot SDK provider uses a bounded client pool. Each Portal AI operation
 waits only for the configured pool-acquisition timeout and then runs under a
-separate response timeout. Each request creates a one-shot SDK session and
-destroys it in `finally`, including after errors and timeouts, before the client
-returns to the pool.
+separate response timeout. Each request creates a one-shot SDK session.
+Only clients whose sessions were cleaned up and whose health check passed
+can be reused.
 
 Sessions are created with an empty tool set and receive no MCP servers, skills,
 or repository/workspace context. The Copilot CLI child process receives a
@@ -173,8 +173,9 @@ providers.
 Optional Portal AI model override for the Copilot SDK provider. Resolution is:
 explicit request override → `PORTAL_COPILOT_MODEL` → `LLM_MODEL` → automatic
 available-model preference (`gpt-5.4-mini`, `gpt-5.4`, `gpt-5.1`,
-`gpt-5-mini`, then the first listed model). Do not assume the REST default
-`gpt-4.1` is available to the Copilot account.
+`gpt-5-mini`, then the first listed model). Overrides must match an ID from
+the account's model list, cached when the client starts. An unsupported ID
+fails before inference; no other model or provider is substituted.
 
 ### PORTAL_COPILOT_POOL_SIZE
 **Default:** `2`
@@ -189,7 +190,8 @@ concurrently. Additional requests wait for a pooled client until
 **Type:** positive integer (milliseconds)
 
 Maximum time a Portal AI request waits for an available Copilot SDK client.
-Expiration fails the request; it does not trigger the GitHub Models fallback.
+Expiration fails the request without retry or GitHub Models fallback. Transient
+transport failures can still be retried up to twice.
 
 ### PORTAL_COPILOT_STARTUP_TIMEOUT_MS
 **Default:** `30000` (30 seconds)
@@ -202,17 +204,20 @@ that cannot become ready in time is destroyed and is not added to the pool.
 **Default:** `300000` (5 minutes)
 **Type:** positive integer (milliseconds)
 
-Maximum time for the one-shot Copilot SDK session to produce a response.
-Expiration destroys the session, returns the client to the pool, and fails the
-request without runtime provider failover.
+One deadline covers session creation, send acknowledgement, and the wait for
+`session.idle` after a client is acquired. Expiration fails the caller without
+retry or provider failover. The client is retired, never reused, and its
+teardown runs separately from the response deadline.
 
 ### PORTAL_COPILOT_SHUTDOWN_TIMEOUT_MS
 **Default:** `10000` (10 seconds)
 **Type:** positive integer (milliseconds)
 
-Maximum graceful shutdown time for an individual pooled Copilot CLI runtime and
-for draining the pool during API shutdown. Scope force-stops runtimes that do
-not stop within this limit.
+Time budget for pool drain and for waiting on runtime cleanup. Idle, drained,
+and unhealthy clients are force-stopped once. A timeout does not confirm
+exit: the runtime stays quarantined, with its directory and capacity slot
+retained until exit and cleanup succeed. Exhausted capacity fails a request
+rather than starting an extra CLI.
 
 ### PORTAL_COPILOT_IDLE_TIMEOUT_MS
 **Default:** `60000` (1 minute)
@@ -962,6 +967,16 @@ does not contain a Git repository. Disabled development uses
 `BUILD_TIME` behavior. Integration and production builds leave lookup enabled;
 valid `GIT_COMMIT` and `GIT_BRANCH` build inputs still take precedence.
 
+## Experiment Coordinator Configuration
+
+### EXPERIMENT_POLL_INTERVAL_MS
+**Default:** `30000`
+**Type:** positive integer (milliseconds, maximum `2147483647`)
+
+Time between API reconciliation polls for interrupted Experiment publication,
+readiness changes, and dropped dispatch notices. An unset value uses the default;
+an invalid configured value logs a warning and uses the same default.
+
 ## Experiment Readout Handler Configuration
 
 ### AZURE_STORAGE_QUEUE_READOUT
@@ -971,7 +986,7 @@ valid `GIT_COMMIT` and `GIT_BRANCH` build inputs still take precedence.
 Azure Storage Queue name for Experiment readout jobs. The coordinator enqueues
 an exact execution message containing `projectId`, `experimentId`,
 `experimentExecutionId`, handler identity/version, claim token, and execution
-version only after `pp-observations` is done for every exact request/run pair.
+version only after `pp-atif` is done for every exact request/run pair.
 
 ### READOUT_MODEL
 **Default:** `gpt-5.4`
@@ -1036,23 +1051,52 @@ TTL for the DAG dispatcher's in-memory cache of handler topology (the `services`
 **Default:** `post-processor-queue`
 **Type:** string
 
-Azure Storage Queue name used by both the scheduler (to enqueue post-processing work) and the post-processor worker (to dequeue). Must match between the two services. The `pp-observations` handler shares this queue.
-
-### JUDGE_URL
-**Default:** falls back to `JUDGE_SERVICE_URL`, then `http://localhost:3002`
-**Type:** URL string
-
-Base URL of the judge service used by the `pp-observations` post-process handler to evaluate observation criteria per iteration (snapshot + ATIF trajectory → boolean + evidence). The handler reuses the shared `JudgeClient`, so `JUDGE_CLIENT_TIMEOUT` / `JUDGE_CLIENT_RETRIES` apply. In K8s the post-processor reads `JUDGE_SERVICE_URL` from the `worker-config` ConfigMap (`envFrom`); in docker-compose the `post-processor` service sets `JUDGE_SERVICE_URL: http://judge:80` explicitly (it uses the `common-env` anchor, which — unlike `worker-env` — does not carry it). See issue #1156 and [docs/architecture/post-processing.md](docs/architecture/post-processing.md).
+Azure Storage Queue name used by both the scheduler (to enqueue post-processing work) and the post-processor worker (to dequeue). Must match between the two services.
 
 ### SCHEDULER_URL
 **Default:** (not set)
 **Type:** URL string
 
-Optional base URL for the scheduler's HTTP notification endpoints. When set, coder workers call `POST /notify/run-terminal` after a run reaches a terminal state, and post-processing handlers call `POST /notify/handler-complete` after a handler finishes. If unset, workers fall back to the legacy direct post-processor queue enqueue path and the scheduler's polling loop catches up.
+Base URL of the scheduler's HTTP control server. Required for handler registration
+(`POST /handlers/register`) and for event-driven DAG notifications. Coder workers
+call `POST /notify/run-terminal`; post-processors call `POST /notify/handler-complete`.
+Without the URL, registration fails, while coder workers retain the legacy
+direct enqueue fallback and post-processors rely on scheduler polling.
 
-- **Docker Compose:** `http://scheduler:8080`
-- **Kubernetes:** `http://scheduler-service.scoped.svc.cluster.local:8080`
+- **Docker Compose:** `http://scheduler:8080` (the `scheduler` service listens on port 8080).
+- **Kubernetes / external deployments:** there is no scheduler Service manifest
+  in this checkout and no default cluster hostname. Set `SCHEDULER_URL` explicitly
+  on the registration Job and notifying worker coordinators to the base URL of
+  the deployed scheduler Service, using its actual DNS name, namespace and
+  **Service port**. Run the authenticated registration Job successfully before
+  starting the corresponding post-processor; a successful health probe alone
+  does not register a handler.
 - **Local dev:** Leave unset to rely on legacy queue fallback unless you are also running the scheduler locally
+
+### SCHEDULER_CONTROL_TOKEN
+**Default:** none (mutations disabled)
+**Type:** secret string
+
+The scheduler requires `Authorization: Bearer <token>` on every control-plane
+POST. `GET /health` remains open; a missing/invalid server configuration returns
+503 for mutations, and incorrect or absent client credentials return 401.
+Generate a high-entropy secret (for example `openssl rand -hex 32`). Never commit
+it, print it, or put it in a task workspace.
+
+Set the same value on the scheduler, the handler registration job, and worker
+coordinators that call `SCHEDULER_URL` (coder and post-processor). Compose reads
+it from the calling shell; there is no shared development password. Without
+it the registration job fails and the post-processor cannot start. For external
+deployments use a secret reference on those containers only, restrict scheduler
+ingress to trusted services, and protect the bearer in transit using TLS or an
+encrypted service mesh. Rotate all consumers and the scheduler together.
+
+Coder coordinators remove the scheduler token and URL from the inherited
+environment before starting tasks. This is not a sandbox: untrusted tasks
+must run separately from credential-bearing coordinators, without access to
+their process namespaces, secret mounts, or container runtime sockets.
+The local Compose workers share the host Docker socket; use them only for
+trusted development workloads.
 
 ### API_URL
 **Default:** `http://api:80`

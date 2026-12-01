@@ -9,7 +9,7 @@
   },
   "dependencies": {
     "taxonomy-engine": "workspace:*",
-    "zod": "3.25.76"
+    "zod": "4.6.6"
   },
   "devDependencies": {
     "@types/node": "^22.7.0",

@@ -33,7 +33,7 @@ vi.mock("@github/copilot-sdk", () => {
 vi.mock("shared", () => {
   // Minimal stub of BaseQueueProcessor – only what the constructor needs
   class StubBaseQueueProcessor {
-    protected collection = { updateOne: vi.fn().mockResolvedValue({}) };
+    protected collection = { findOneAndUpdate: vi.fn(), updateOne: vi.fn().mockResolvedValue({ matchedCount: 1 }) };
     constructor() {}
     protected safeDeleteMessage = vi.fn().mockResolvedValue(undefined);
   }
@@ -42,6 +42,8 @@ vi.mock("shared", () => {
   }
   return {
     BaseQueueProcessor: StubBaseQueueProcessor,
+    PROCESSING_LEASE_MS: 120_000,
+    startClaimRenewal: () => () => {},
     TokenManagerClient: StubTokenManagerClient,
     withRetry: vi.fn((fn: () => Promise<unknown>) => fn()),
   };
@@ -415,18 +417,17 @@ describe("ReportQueueProcessor – handleRequest template validation", () => {
     } as import("shared").ReportDocument;
   }
 
-  it("throws when report has no templateId", async () => {
+  it("fails the owned report when it has no templateId", async () => {
     const doc = makeReportDoc({ templateId: undefined });
-
-    await expect(
-      (processor as any).handleRequest(doc, makeMessage(), "pop-1", log)
-    ).rejects.toThrow("has no templateId");
-
-    // Status should NOT be set to "generating" since template validation fails first
-    expect(mockUpdateOne).not.toHaveBeenCalled();
+    (processor as any).collection.findOneAndUpdate.mockResolvedValue(doc);
+    await (processor as any).handleRequest(doc, makeMessage(), { stop: () => "pop-1" }, log);
+    expect(mockUpdateOne).toHaveBeenCalledWith(
+      { _id: doc._id, status: "generating", "generationLease.claimId": expect.any(String), deletedAt: { $exists: false } },
+      expect.objectContaining({ $set: expect.objectContaining({ status: "failed", error: expect.stringContaining("has no templateId") }) }),
+    );
   });
 
-  it("throws when templateId points to a non-existent template", async () => {
+  it("records a generation failure when the scoped template is missing", async () => {
     const doc = makeReportDoc({
       templateId: "nonexistent-template",
       templateVersionId: "nonexistent-template:v1",
@@ -439,9 +440,9 @@ describe("ReportQueueProcessor – handleRequest template validation", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(
-      (processor as any).handleRequest(doc, makeMessage(), "pop-1", log)
-    ).rejects.toThrow("Report template 'nonexistent-template' not found");
+    (processor as any).collection.findOneAndUpdate.mockResolvedValue(doc);
+    await (processor as any).handleRequest(doc, makeMessage(), { stop: () => "pop-1" }, log);
+    expect(log).toHaveBeenCalledWith("error", expect.stringContaining("Report template 'nonexistent-template' not found"), { final: true });
 
     // Template lookup must be scoped to the report's project (templates are
     // project-scoped; a slug-only lookup is rejected by the API).

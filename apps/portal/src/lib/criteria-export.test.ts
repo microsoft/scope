@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import { describe, it, expect } from "vitest";
-import { parse } from "yaml";
+import { parse, parseAllDocuments } from "yaml";
 import { criteriaToExportYaml, resolveWithAncestors } from "./criteria-export";
 
 describe("criteriaToExportYaml", () => {
@@ -53,6 +53,20 @@ describe("criteriaToExportYaml", () => {
     const criteria = [{ id: "root", prompt: "Root criterion." }];
     const yaml = criteriaToExportYaml(criteria);
     expect(yaml).not.toContain("depends_on");
+  });
+
+  it("preserves gate compatibility and dependencies in import-format YAML", () => {
+    const yaml = criteriaToExportYaml([
+      {
+        id: "clean_build", prompt: "Build without warnings?", dependsOn: ["builds"], gates: ["build"],
+      },
+      { id: "builds", prompt: "Does it build?", gates: ["build", "test"] },
+    ]);
+
+    expect(parseAllDocuments(yaml).map(doc => doc.toJSON())).toEqual([
+      { id: "builds", prompt: "Does it build?", gates: ["build", "test"] },
+      { id: "clean_build", prompt: "Build without warnings?", depends_on: ["builds"], gates: ["build"] },
+    ]);
   });
 
   it("safely escapes YAML-special characters so output round-trips", () => {

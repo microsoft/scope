@@ -40,7 +40,7 @@ const taxonomyJsonSchema: z.ZodType<TaxonomyJsonSchema> = z.lazy(() =>
     type: schemaType.optional(),
     const: z.union([z.string(), z.number(), z.boolean(), z.null()]).optional(),
     enum: z.array(z.union([z.string(), z.number(), z.boolean(), z.null()])).min(1).optional(),
-    properties: z.record(taxonomyJsonSchema).optional(),
+    properties: z.record(z.string(), taxonomyJsonSchema).optional(),
     required: z.array(z.string().min(1)).optional(),
     additionalProperties: z.boolean().optional(),
     items: taxonomyJsonSchema.optional(),

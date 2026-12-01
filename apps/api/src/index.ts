@@ -52,7 +52,7 @@ import { registerExperimentsRoutes } from "./routes/experiments.js";
 import { ProjectScopeError } from "./utils/project-scope.js";
 import { registerUsersRoutes } from "./routes/users.js";
 import { shutdownPortalCopilotClientPool } from "./copilot-client-pool.js";
-import { ExperimentDispatcher } from "./experiment-dispatcher.js";
+import { ExperimentDispatcher, parseExperimentPollInterval } from "./experiment-dispatcher.js";
 import type { RouteContext } from "./route-context.js";
 import type {
   CriteriaDocument,
@@ -91,10 +91,7 @@ const mongoCollection = process.env.MONGO_COLLECTION || "requests";
 const storageAccountName = process.env.AZURE_STORAGE_ACCOUNT_NAME || "";
 const storageConnectionString = process.env.STORAGE_CONNECTION_STRING || process.env.AZURE_STORAGE_CONNECTION_STRING || "";
 const queueReport = process.env.AZURE_STORAGE_QUEUE_REPORT || "report-queue";
-const experimentPollIntervalMs = parseInt(
-  process.env.EXPERIMENT_POLL_INTERVAL_MS || "30000",
-  10,
-);
+const experimentPollIntervalMs = parseExperimentPollInterval(process.env.EXPERIMENT_POLL_INTERVAL_MS);
 const strictAgentCapabilities =
   process.env.SCOPE_STRICT_AGENT_CAPABILITIES?.toLowerCase() === "true";
 const port = parseInt(process.env.PORT || "3000", 10);

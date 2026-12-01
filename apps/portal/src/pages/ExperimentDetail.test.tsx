@@ -188,14 +188,15 @@ function renderDetail(
 ) {
   vi.mocked(api.getExperiment).mockResolvedValue(experimentValue);
   vi.mocked(api.listExperimentExecutions).mockResolvedValue({
-    items: [currentExecution, historicalExecution],
+    items: [experimentValue.execution, historicalExecution],
   });
   vi.mocked(api.getExperimentExecution).mockImplementation(
-    async (_experimentId, executionId) => {
+    async (_experimentId, executionId, page) => {
       if (executionId === historicalExecution.experimentExecutionId) {
         return historicalExecution;
       }
-      return currentExecution;
+      const offset = page?.requestOffset ?? 0;
+      return { ...experimentValue.execution, requests: experimentValue.execution.requests.slice(offset, offset + (page?.requestLimit ?? 10)) };
     },
   );
 
@@ -340,6 +341,9 @@ describe("ExperimentDetail", { timeout: 10_000 }, () => {
     fireEvent.click(screen.getByRole("button", { name: "Next page" }));
     expect((await screen.findAllByText("Current task 11")).length).toBeGreaterThan(0);
     expect(screen.queryAllByText("Current task 1")).toHaveLength(0);
+    expect(api.getExperimentExecution).toHaveBeenCalledWith("experiment-1", "execution-current", {
+      requestOffset: 10, requestLimit: 10, includeDeleted: false,
+    });
 
     fireEvent.click(
       screen.getByRole("button", { name: "Customize Columns" }),
@@ -357,7 +361,7 @@ describe("ExperimentDetail", { timeout: 10_000 }, () => {
     expect(
       await screen.findByText("Historical attempt"),
     ).toBeTruthy();
-    expect(screen.getByText("Runs in attempt 1")).toBeTruthy();
+    expect(await screen.findByText("Runs in attempt 1")).toBeTruthy();
     expect(screen.getAllByText("Historical task").length).toBeGreaterThan(0);
     expect(screen.queryAllByText("Current task 1")).toHaveLength(0);
     expect(
@@ -598,7 +602,7 @@ describe("ExperimentDetail", { timeout: 10_000 }, () => {
         ...currentExecution,
         readiness: "blocked",
         handlerProgress: {
-          "pp-observations": { status: "done" },
+          "pp-atif": { status: "done" },
           "pp-readout": {
             status: "failed",
             error: "A dependency must be retried.",
@@ -614,7 +618,7 @@ describe("ExperimentDetail", { timeout: 10_000 }, () => {
         await screen.findByRole("tab", { name: "Processing" })
       ).getAttribute("data-state"),
     ).toBe("active");
-    expect(screen.getByText("pp-observations")).toBeTruthy();
+    expect(screen.getByText("pp-atif")).toBeTruthy();
     expect(screen.getByText("pp-readout")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Retry processing" }));
     await waitFor(() => {
