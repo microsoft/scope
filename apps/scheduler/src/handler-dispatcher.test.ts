@@ -278,6 +278,26 @@ describe("HandlerDispatcher — onHandlerComplete", () => {
     collection = createMockCollection();
   });
 
+  it("visits a ready run behind a full page of undrained runs, then wraps", async () => {
+    const collection = createMockCollection();
+    const dispatcher = makeDispatcher(collection) as any;
+    const evaluate = vi.spyOn(dispatcher, "maybeTriggerReports").mockResolvedValue(undefined);
+    const page = (ids: string[]) => ids.map(_id => ({ _id, run: { _id } }));
+    const full = Array.from({ length: 30 }, (_, i) => String(i + 10));
+    collection.findOne.mockResolvedValue({ _id: "40" });
+    collection.find.mockReturnValueOnce({ toArray: async () => page(full) })
+      .mockReturnValueOnce({ toArray: async () => page(["40"]) })
+      .mockReturnValueOnce({ toArray: async () => page(["05"]) });
+    await dispatcher.pollTriggerReports();
+    await dispatcher.pollTriggerReports();
+    await dispatcher.pollTriggerReports();
+    expect(collection.find.mock.calls.map(([filter]: [{ _id: object }]) => filter._id)).toEqual([
+      { $lte: "40" }, { $gt: "39", $lte: "40" }, { $lte: "40" },
+    ]);
+    expect(evaluate).toHaveBeenCalledWith("40", "40");
+    expect(evaluate).toHaveBeenCalledWith("05", "05");
+  });
+
   it("reads the worker's terminal claim without changing state", async () => {
     collection.findOne.mockResolvedValue({ _id: "req-1" });
     const d = makeDispatcher(collection) as any;

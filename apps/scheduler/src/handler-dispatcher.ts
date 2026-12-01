@@ -25,6 +25,8 @@ export class HandlerDispatcher implements NotifyHandler {
   private interval: ReturnType<typeof setInterval> | null = null;
   private dispatching = false;
   private queueClients = new Map<string, QueueClient>();
+  /** A finite _id range per sweep: even a growing tail cannot postpone wrap forever. */
+  private reportScan?: { through: string; after?: string };
 
   /** Cached handler topology. The `services` collection changes only on deploys
    *  (via registerHandler), yet loadHandlers() sits on the notify/poll hot path
@@ -324,20 +326,25 @@ export class HandlerDispatcher implements NotifyHandler {
    * the drain check on each. Bounded by `batchSize` per poll.
    */
   private async pollTriggerReports(): Promise<void> {
-    const candidates = await this.collection
-      .find({
-        "run.status": "done",
-        "run.reportsTriggeredAt": { $exists: false },
-        deletedAt: { $exists: false },
-      } as any)
-      .limit(this.batchSize)
-      .toArray();
+    const filter = {
+      "run.status": "done", "run.reportsTriggeredAt": { $exists: false }, deletedAt: { $exists: false },
+    };
+    if (!this.reportScan) {
+      const last = await this.collection.findOne(filter, { sort: { _id: -1 }, projection: { _id: 1 } });
+      if (!last) return;
+      this.reportScan = { through: last._id };
+    }
+
+    const { after, through } = this.reportScan;
+    const candidates = await this.collection.find({
+      ...filter, _id: { ...(after && { $gt: after }), $lte: through },
+    }, { sort: { _id: 1 }, limit: this.batchSize, projection: { _id: 1, "run._id": 1 } }).toArray();
 
     for (const doc of candidates) {
-      const runId = (doc as any).run?._id as string | undefined;
-      if (!runId) continue;
-      await this.maybeTriggerReports(doc._id, runId);
+      this.reportScan.after = doc._id; // Advance even when this DAG is not ready.
+      if (doc.run?._id) await this.maybeTriggerReports(doc._id, doc.run._id);
     }
+    if (candidates.length < this.batchSize || this.reportScan.after === through) this.reportScan = undefined;
   }
 
   // ── Dispatch logic ──────────────────────────────────────────────────
