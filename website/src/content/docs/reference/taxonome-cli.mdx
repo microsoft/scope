@@ -132,4 +132,8 @@ Code-only evaluation needs no credentials. Prompt execution uses the first nonem
 
 Human-readable output is the default for `run`, `eval`, and `optimize`. Interactive evaluation displays a fixed dashboard; prompt/code rows and execution states have distinct native colors. `NO_COLOR` disables color. Non-TTY stderr uses append-only lifecycle events. `--json` keeps stdout ANSI-free while progress remains on stderr. Keep both streams attached in interactive examples.
 
+Summaries and progress escape control characters in archive labels, paths,
+and model responses before writing to the terminal. Machine JSON retains
+the original values.
+
 Ctrl-C stops new scheduling, aborts active prompt requests, closes runtimes, restores terminal state, and returns a nonzero status. Evaluation mismatches and execution/cleanup failures also yield nonzero status. Check diagnostics instead of interpreting any nonzero exit as a detector finding.
