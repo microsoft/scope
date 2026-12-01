@@ -320,9 +320,9 @@ resolution is: explicit request override → `PORTAL_COPILOT_MODEL` → `LLM_MOD
 → automatic selection from the authenticated account's available models. Each
 pooled client discovers its models at startup and prefers `gpt-5.4-mini`,
 `gpt-5.4`, `gpt-5.1`, then `gpt-5-mini`; if none is present it uses the first
-listed model. It fails client startup if Copilot returns no models. Copilot
-therefore does not inherit the REST-only `gpt-4.1` default when no override is
-configured.
+listed model. An override missing from the client's cached catalog fails the
+request without substitution. An empty catalog fails credential discovery.
+Copilot does not inherit the REST-only `gpt-4.1` default.
 
 The Copilot SDK session API does not expose the REST chat-completions
 `temperature` or maximum-token controls, so those remain specific to the

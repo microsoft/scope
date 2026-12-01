@@ -24,6 +24,7 @@ interface CopilotPoolResource {
   client: CopilotClient;
   rootDirectory: string;
   defaultModel: string;
+  availableModels: Set<string>;
   healthy: boolean;
   destroyed: boolean;
 }
@@ -51,6 +52,8 @@ export class CopilotCredentialUnavailableError extends Error {
     this.name = "CopilotCredentialUnavailableError";
   }
 }
+
+class UnsupportedCopilotModelError extends Error {}
 
 function positiveInt(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -102,6 +105,7 @@ function isRetryableCopilotError(error: unknown): boolean {
   // Tarn may attach a transport-related message to an expired acquisition.
   if (
     error instanceof PoolTimeoutError ||
+    error instanceof UnsupportedCopilotModelError ||
     error instanceof CopilotCredentialUnavailableError ||
     isCopilotCredentialFailure(error) ||
     isResponseDeadline(error)
@@ -328,6 +332,7 @@ export class PortalCopilotClientPool {
       client,
       rootDirectory,
       defaultModel: "",
+      availableModels: new Set(),
       healthy: true,
       destroyed: false,
     };
@@ -350,8 +355,9 @@ export class PortalCopilotClientPool {
         "gpt-5.1",
         "gpt-5-mini",
       ];
+      resource.availableModels = new Set(models.map((model) => model.id));
       resource.defaultModel =
-        preferred.find((id) => models.some((model) => model.id === id)) ||
+        preferred.find((id) => resource.availableModels.has(id)) ||
         models[0]?.id ||
         "";
       if (!resource.defaultModel) {
@@ -378,6 +384,15 @@ export class PortalCopilotClientPool {
     resource: CopilotPoolResource,
     request: CopilotCompletionRequest,
   ): Promise<string> {
+    const model = request.model || resource.defaultModel;
+    if (!resource.availableModels.has(model)) {
+      // Configuration errors do not poison a healthy credential or start inference.
+      this.pool.release(resource);
+      throw new UnsupportedCopilotModelError(
+        `Unsupported Copilot model ${JSON.stringify(model)}: not in this credential's available models`,
+      );
+    }
+
     let session: CopilotSession | undefined;
     let unsubscribe: (() => void) | undefined;
     let reusable = true;
@@ -386,7 +401,7 @@ export class PortalCopilotClientPool {
     const respond = async (): Promise<string> => {
       session = await resource.client.createSession({
         sessionId: randomUUID(),
-        model: request.model || resource.defaultModel,
+        model,
         streaming: true,
         systemMessage: { mode: "replace", content: request.systemPrompt },
         availableTools: [],

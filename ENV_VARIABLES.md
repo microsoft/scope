@@ -173,8 +173,9 @@ providers.
 Optional Portal AI model override for the Copilot SDK provider. Resolution is:
 explicit request override → `PORTAL_COPILOT_MODEL` → `LLM_MODEL` → automatic
 available-model preference (`gpt-5.4-mini`, `gpt-5.4`, `gpt-5.1`,
-`gpt-5-mini`, then the first listed model). Do not assume the REST default
-`gpt-4.1` is available to the Copilot account.
+`gpt-5-mini`, then the first listed model). Overrides must match an ID from
+the account's model list, cached when the client starts. An unsupported ID
+fails before inference; no other model or provider is substituted.
 
 ### PORTAL_COPILOT_POOL_SIZE
 **Default:** `2`

@@ -73,6 +73,7 @@ beforeEach(() => {
     "GITHUB_MODELS_API_KEY",
     "GITHUB_TOKEN",
     "LLM_MODEL",
+    "PORTAL_COPILOT_MODEL",
   ]) {
     vi.stubEnv(name, "");
   }
@@ -87,6 +88,21 @@ afterEach(() => {
 });
 
 describe("completePortalLlm provider resolution", () => {
+  it.each([
+    ["explicit", "portal", "global", "explicit"],
+    [undefined, "portal", "global", "portal"],
+    [undefined, "", "global", "global"],
+    [undefined, undefined, undefined, undefined],
+  ] as const)("resolves Copilot overrides (%s, %s, %s) to %s", async (explicit, portal, global, model) => {
+    vi.stubEnv("GITHUB_TOKEN", "copilot-token");
+    vi.stubEnv("PORTAL_COPILOT_MODEL", portal);
+    vi.stubEnv("LLM_MODEL", global);
+    mocks.copilotComplete.mockResolvedValue("response");
+
+    await completePortalLlm(request, explicit);
+    expect(mocks.copilotComplete).toHaveBeenCalledWith(expect.objectContaining({ model }));
+  });
+
   it("prefers an explicit Foundry configuration over Copilot and GitHub Models", async () => {
     vi.stubEnv("AZURE_AI_INFERENCE_ENDPOINT", "https://foundry.services.ai.azure.com");
     vi.stubEnv("AZURE_AI_INFERENCE_API_KEY", "foundry-key");

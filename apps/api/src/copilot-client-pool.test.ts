@@ -114,6 +114,7 @@ beforeEach(() => {
   mocks.clients.length = 0;
   mocks.models = [
     { id: "test-default-model", name: "Test Default", capabilities: {} },
+    { id: "test-model", name: "Test Override", capabilities: {} },
   ];
   pools.length = 0;
   sessionNumber = 0;
@@ -139,6 +140,22 @@ afterEach(async () => {
 });
 
 describe("PortalCopilotClientPool", () => {
+  it("rejects an unsupported override before inference and reuses the cached catalog", async () => {
+    mocks.models.push({ id: "gpt-5.4-mini", name: "Preferred default", capabilities: {} });
+    const pool = makePool();
+    const request = { systemPrompt: "system", userPrompt: "prompt" };
+
+    // Transport-like text in a model name is still a configuration error.
+    await expect(pool.complete({ ...request, model: "connection ETIMEDOUT" })).rejects.toThrow(
+      'Unsupported Copilot model "connection ETIMEDOUT"',
+    );
+    expect(mocks.sessionFactory).not.toHaveBeenCalled();
+    await pool.complete(request);
+    expect(mocks.clients).toHaveLength(1);
+    expect(mocks.clients[0].listModels).toHaveBeenCalledOnce();
+    expect(mocks.sessionFactory).toHaveBeenCalledWith(expect.objectContaining({ model: "gpt-5.4-mini" }));
+  });
+
   it.each(["Unauthorized", "Forbidden", "invalid token", "not entitled"])(
     "retires a client on '%s' without credential fallback, then acquires a fresh token",
     async (message) => {
