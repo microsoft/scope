@@ -3,7 +3,7 @@
 
 import type { Run, RunState, CriteriaDocument, CriteriaGraphData, GeneratePromptResponse, AnalysisResponse, PromptFeatureDocument, Report, BulkReportStatus, BulkReportSummary, ReportTemplate, ReportTrigger, ReportTemplateSystemPrompt, KeyDocument, KeyValidationResult, CreateKeyRequest, UpdateKeyRequest, CodingAgent, AgentVersion, McpServerDocument, CreateMcpServerRequest, UpdateMcpServerRequest, BulkResubmitOverrides, Insight, InsightWithReference, TaskPrompt, TaskPromptFeatureExtractionResult, Model, FeatureFlag, SkillDocument, SkillSearchResult, SkillDiscoveryResult, SkillRevisionDocument, CodebaseDocument, CodebaseRevisionDocument, CodebaseSourceType, ResourceDocument, ResourceRevisionDocument, ResourceBindingSpec, CreateResourceBody, CreateResourceRevisionBody, ExtensionDocument, ExtensionSearchResult, ExtensionVersionInfo, MdpResponse, AccountDocument, CreateAccountRequest, UpdateAccountRequest, ProfileWithVersion, ProfileVersionDocument, ProfileDocument, RunGroup, RunFacetsResponse, CursorPaginatedResponse, IterationOp, GateConfig, GateId, PromptType, RunSortField, RunSortDir, CriterionKind, TaxonomyElementId, CriterionSubject } from "@/types";
 
-import type { Project, CreateProjectRequest, UpdateProjectRequest } from "@/types";
+import type { Project, CreateProjectRequest, UpdateProjectRequest, GroupByKey } from "@/types";
 import { qs } from "./url";
 import { recordServerDate } from "./serverClock";
 import { apiClient } from "./api-client";
@@ -96,6 +96,7 @@ export interface RunFilterParams {
   profileId?: string | string[];
   taskPromptId?: string;
   criteria?: string;
+  submissionId?: string;
   experimentId?: string;
   search?: string;
   createdAfter?: string;
@@ -119,6 +120,7 @@ function runFilterQs(f: RunFilterParams): Record<string, string | string[] | und
     profileId: f.profileId,
     taskPromptId: f.taskPromptId,
     criteria: f.criteria,
+    submissionId: f.submissionId,
     experimentId: f.experimentId,
     search: f.search,
     createdAfter: f.createdAfter,
@@ -219,8 +221,8 @@ export const api = {
     })}`, undefined, { scoped: true });
   },
 
-  /** List runs grouped by task/profile/experimentId, with cursor pagination and server-side filtering */
-  listRunGroups: (opts: RunFilterParams & { groupBy: "task" | "experimentId" | "profile"; sortBy?: RunSortField; sortDir?: RunSortDir; limit?: number; after?: string; before?: string; last?: boolean }): Promise<CursorPaginatedResponse<RunGroup>> => {
+  /** List runs grouped by task, profile or either correlation ID. */
+  listRunGroups: (opts: RunFilterParams & { groupBy: Exclude<GroupByKey, "none">; sortBy?: RunSortField; sortDir?: RunSortDir; limit?: number; after?: string; before?: string; last?: boolean }): Promise<CursorPaginatedResponse<RunGroup>> => {
     return request(`/requests${qs({
       groupBy: opts.groupBy,
       ...runFilterQs(opts),

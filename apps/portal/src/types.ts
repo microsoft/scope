@@ -1212,7 +1212,7 @@ export interface ProfileWithVersion extends ProfileDocument {
 
 // --- Runs grouping types (mirrored from shared) ---
 
-export type GroupByKey = "none" | "task" | "experimentId" | "profile";
+export type GroupByKey = "none" | "task" | "submissionId" | "experimentId" | "profile";
 
 export interface AggregateStats {
   min: number;
@@ -1231,6 +1231,7 @@ export interface GroupUniformValues {
   skillRevisions?: string[];
   extensions?: string[];
   status?: RunStatus;
+  submissionId?: string;
   experimentId?: string;
   task?: string;
 }

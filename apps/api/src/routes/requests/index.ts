@@ -1592,14 +1592,10 @@ apiRoute(ctx.app, ctx.registry, {
     pushClause(buildMultiClause("priority", priorityValues, { coerceNumber: true }));
     pushClause(buildMultiClause("agentVersion", agentVersionValues));
 
-    if (submissionIdFilter) {
-      flat.submissionId = {
-        $regex: `^${submissionIdFilter.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
-      };
-    }
-    if (experimentIdFilter) {
-      // Prefix-based matching: allow filtering by partial experiment ID.
-      flat.experimentId = { $regex: `^${experimentIdFilter.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}` };
+    // Expanded missing-ID groups match null/absent just like aggregation's
+    // $ifNull. All other filter values are literal prefixes, not regexes.
+    for (const [field, prefix] of [["submissionId", submissionIdFilter], ["experimentId", experimentIdFilter]] as const) {
+      if (prefix) flat[field] = prefix === EMPTY_FILTER_VALUE ? null : { $regex: `^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}` };
     }
     if (!includeDeleted) {
       flat.deletedAt = { $exists: false };
@@ -1702,7 +1698,14 @@ apiRoute(ctx.app, ctx.registry, {
           : groupByParam === "profile"
             ? "profileId"
             : groupByParam;
-      const groupByAggField = `$${groupByField}`;
+      const missingKey = groupByParam === "submissionId" ? "no-submission"
+        : groupByParam === "experimentId" ? "no-experiment"
+        : groupByParam === "profile" ? "no-profile" : undefined;
+      // Seek on the same string key that the UI sees, including the missing
+      // group. Mongo comparisons against a null cursor don't seek into strings.
+      const groupByAggField = missingKey
+        ? { $ifNull: [`$${groupByField}`, missingKey] }
+        : `$${groupByField}`;
 
       // Decode group cursor
       let afterKey: string | undefined;
@@ -1755,7 +1758,7 @@ apiRoute(ctx.app, ctx.registry, {
 
       // Phase 2: Full aggregation scoped to current page's groups only
       const phase2Pipeline = [
-        { $match: { ...filter, [groupByField]: { $in: pageKeys } } },
+        { $match: { ...filter, [groupByField]: { $in: pageKeys.map((key) => key === missingKey ? null : key) } } },
         ...buildGroupingPipeline(groupByParam),
       ];
       const groups = await ctx.requestCollection.aggregate(phase2Pipeline).toArray();
@@ -1973,6 +1976,8 @@ apiRoute(ctx.app, ctx.registry, {
         projectId,
         "run.status": "done",
         deletedAt: { $exists: false },
+        ...(req.query.submissionId ? { submissionId: req.query.submissionId } : {}),
+        ...(req.query.experimentId ? { experimentId: req.query.experimentId } : {}),
       })
       .project({
         _id: 1,

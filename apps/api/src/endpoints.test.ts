@@ -811,6 +811,15 @@ describe("API Endpoints", () => {
       expect(res.body.data[0]).toHaveProperty("key", "submission-1");
     });
 
+    it("expands the missing submission group without dropping the experiment filter", async () => {
+      await request(testServer()).get(
+        `/api/v1/requests?projectId=${TEST_PROJECT_ID}&submissionId=__empty__&experimentId=exp.1`,
+      ).expect(200);
+      expect(mocks.collection.find).toHaveBeenCalledWith(expect.objectContaining({
+        projectId: TEST_PROJECT_ID, submissionId: null, experimentId: { $regex: "^exp\\.1" },
+      }));
+    });
+
     it("calls aggregate pipeline when groupBy is provided", async () => {
       (mocks.collection.aggregate as any)
         .mockReturnValueOnce({ toArray: vi.fn().mockResolvedValue([]) }); // keys (empty)

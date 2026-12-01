@@ -285,12 +285,13 @@ run
       const result = await response.json();
 
       // A variation submit creates one request per profile and returns
-      // { ids, variations, experimentId, ... } with no `id` or `workerType`.
+      // { ids, variations, submissionId, ... } with no `id` or `workerType`.
       // Printing it through the single-request path rendered `undefined` and
       // then crashed in chalk, so the whole request expansion looked like it failed
       // when in fact every request had been created.
       if (Array.isArray(result.ids) && result.ids.length > 0 && !result.id) {
         console.log(`${successText('Submitted:')} ${value(String(result.count ?? result.ids.length))} request(s) across ${value(String(result.variationCount ?? result.ids.length))} profile(s)`);
+        if (result.submissionId) console.log(`${label('Submission:')} ${value(result.submissionId)}`);
         if (result.experimentId) console.log(`${label('Experiment:')} ${value(result.experimentId)}`);
         for (const variation of (result.variations ?? [])) {
           const ids: string[] = variation.ids ?? (variation.id ? [variation.id] : []);
@@ -307,6 +308,7 @@ run
       }
 
       console.log(`${successText('Request submitted:')} ${value(result.id)}`);
+      if (result.submissionId) console.log(`${label('Submission:')} ${value(result.submissionId)}`);
       if (result.experimentId) console.log(`${label('Experiment:')} ${value(result.experimentId)}`);
       console.log(`${label('Worker:')} ${value(result.workerType)}`);
       if (result.model) console.log(`${label('Model:')} ${value(result.model)}`);
@@ -545,6 +547,7 @@ run
   .option("--created-after <iso>", "Only runs created at/after this ISO-8601 datetime")
   .option("--created-before <iso>", "Only runs created at/before this ISO-8601 datetime")
   .option("--experiment-id <id>", "Filter by experiment ID")
+  .option("--submission-id <id>", "Filter by legacy submission ID")
   .option("--turns <expr>", "Filter by actual turns (e.g. '>=5', '<=10', '=3')")
   .option("--max-iterations <expr>", "Filter by configured maxIterations (e.g. '>=5', '<=10', '=3')")
   .option("--sort-by <field>", "Sort field: created, updated, priority, worker, status, id, duration")
@@ -588,6 +591,7 @@ run
       if (options.experimentId) {
         params.set("experimentId", options.experimentId);
       }
+      if (options.submissionId) params.set("submissionId", options.submissionId);
       const parseIterExpr = (raw: string, name: string): { op: "eq" | "gte" | "lte"; value: number } => {
         const m = /^(>=|<=|=)?\s*(\d+)$/.exec(String(raw).trim());
         if (!m) {
@@ -660,6 +664,9 @@ run
         },
         { key: 'experimentId', label: 'Experiment',
           formatter: (req: Record<string, unknown>) => typeof req.experimentId === "string" ? req.experimentId.substring(0, 8) : '–',
+        },
+        { key: 'submissionId', label: 'Submission',
+          formatter: (req: Record<string, unknown>) => typeof req.submissionId === "string" ? req.submissionId.substring(0, 8) : '–',
         },
         { key: 'createdAt', label: 'Created',
           formatter: (req: any) => formatDate(req.createdAt),
@@ -828,32 +835,40 @@ run
   .description("Download multiple runs at once into a single batch archive")
   .option("-i, --ids <ids...>", "One or more run IDs")
   .option("--experiment-id <id>", "Download all runs for an experiment")
+  .addOption(new Option("--submission-id <id>", "Download all runs for a legacy submission").conflicts("experimentId"))
   .option("-o, --output <path>", "Output file path (default: batch-<timestamp>.tar.gz)")
   .option("-e, --extract", "Extract the archive after downloading")
   .option("-d, --dir <path>", "Extraction directory (implies --extract)")
   .option("-u, --url <url>", "API base URL", getDefaultApiUrl())
-  .option("--project <id>", "Project ID for scoped operations (required with --experiment-id)")
+  .option("--project <id>", "Project ID (required with --experiment-id or --submission-id)")
   .action(async (options) => {
     const { url } = options;
     const shouldExtract = options.extract || !!options.dir;
 
     try {
-      // Resolve IDs: either from --ids or by querying --experiment-id
+      // A batch archive accepts at most 100 requests. Never silently archive
+      // just the first page when a correlation contains more members.
       let ids: string[] = options.ids || [];
 
-      if (options.experimentId) {
-        console.log(`${label('Fetching runs for experiment')} ${value(options.experimentId)}...`);
+      if (options.experimentId || options.submissionId) {
+        const kind = options.experimentId ? "experiment" : "submission";
+        const id: string = options.experimentId ?? options.submissionId;
+        console.log(`${label(`Fetching runs for ${kind}`)} ${value(id)}...`);
         const projectId = requireProjectId(options.project);
-        const listResp = await apiFetch(url, `/requests?experimentId=${encodeURIComponent(options.experimentId)}&limit=1000`, { projectId });
+        const listResp = await apiFetch(url, `/requests?${kind}Id=${encodeURIComponent(id)}&limit=100`, { projectId });
         if (!listResp.ok) {
           const error = await listResp.json();
           console.error(errorText("Error fetching runs:"), error);
           process.exit(1);
         }
-        const listData = await listResp.json();
-        const runs = listData.data || listData;
+        type ArchiveRow = { _id: string };
+        const listData: ArchiveRow[] | { data: ArchiveRow[]; cursors?: { next?: string | null } } = await listResp.json();
+        if (!Array.isArray(listData) && listData.cursors?.next) {
+          throw new Error("Batch archives support at most 100 requests. Select a smaller batch with --ids.");
+        }
+        const runs = Array.isArray(listData) ? listData : listData.data;
         if (!Array.isArray(runs) || runs.length === 0) {
-          console.error(errorText("No runs found for this experiment"));
+          console.error(errorText(`No runs found for this ${kind}`));
           process.exit(1);
         }
         ids = runs.map((r: { _id: string }) => r._id);
@@ -861,7 +876,7 @@ run
       }
 
       if (ids.length === 0) {
-        console.error(errorText("Error: provide --ids or --experiment-id"));
+        console.error(errorText("Error: provide --ids, --submission-id or --experiment-id"));
         process.exit(1);
       }
 
