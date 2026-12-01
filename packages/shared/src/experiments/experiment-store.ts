@@ -52,6 +52,7 @@ export interface RolloverExperimentInput {
   experimentId: string;
   expectedExperimentExecutionId: string;
   expectedExecutionVersion: number;
+  /** Unique to this successor operation; never reuse it for a different source/version. */
   nextExperimentExecutionId: string;
   requests: readonly ExperimentRequestState[];
   reason: "rollover" | "retry";
@@ -758,9 +759,32 @@ export class ExperimentStore {
       } as Document,
       { returnDocument: "after" },
     );
-    if (!claimed) return null;
+    if (!claimed) {
+      if (payload.storage === "chunked") {
+        await this.discardLosingRollover(input, payload);
+      }
+      return null;
+    }
     const repaired = await this.repairRollover(input.projectId, input.experimentId);
     return repaired?.execution.experimentExecutionId === input.nextExperimentExecutionId ? repaired : null;
+  }
+
+  /** Only a definitive lost CAS is eligible for cleanup, never an ambiguous write failure.
+   * A concurrent replay can prepare the same operation's chunks: prove the source
+   * moved on without naming this successor before deleting anything. */
+  private async discardLosingRollover(input: RolloverExperimentInput, payload: FixedPayload<ExperimentRequestState>): Promise<void> {
+    const projection = { _id: 1 };
+    const supersededVersion = await this.collections.experiments.findOne({
+      _id: input.experimentId, projectId: input.projectId,
+      "execution.experimentExecutionId": input.expectedExperimentExecutionId,
+      "execution.version": { $gt: input.expectedExecutionVersion },
+      "execution.rollover.nextExecution.experimentExecutionId": { $ne: input.nextExperimentExecutionId },
+    } as Document, { projection });
+    const otherSuccessor = supersededVersion || await this.collections.executions.findOne({
+      _id: input.expectedExperimentExecutionId, projectId: input.projectId, experimentId: input.experimentId,
+      supersededByExperimentExecutionId: { $exists: true, $ne: input.nextExperimentExecutionId },
+    }, { projection });
+    if (otherSuccessor) await this.payloads.discardUnpublished(payload);
   }
 
   async retryCurrent(input: Omit<RolloverExperimentInput, "requests" | "reason">): Promise<ExperimentDocument | null> {
