@@ -112,7 +112,6 @@ describeIntegration("Portal AI Copilot end-to-end smoke", () => {
     expect(criterion.body).toEqual({
       prompt: expect.any(String),
       suggestedId: expect.any(String),
-      suggestedSubject: expect.stringMatching(/^(run|iteration)$/),
       suggestedParents: expect.any(Array),
       suggestedChildren: expect.any(Array),
     });

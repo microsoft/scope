@@ -539,12 +539,6 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "judgeFeedback": {
             "type": "string",
           },
-          "observationResults": {
-            "items": {
-              "$ref": "#/components/schemas/CriterionResult",
-            },
-            "type": "array",
-          },
           "passed": {
             "type": "boolean",
           },
@@ -688,30 +682,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "pattern": "^[a-z][a-z0-9_]*$",
             "type": "string",
           },
-          "kind": {
-            "default": "gate",
-            "enum": [
-              "gate",
-              "observation",
-            ],
-            "type": "string",
-          },
           "prompt": {
-            "type": "string",
-          },
-          "subject": {
-            "enum": [
-              "run",
-              "iteration",
-            ],
-            "type": "string",
-          },
-          "taxonomyElementId": {
-            "enum": [
-              "dimension:idiomatic-use",
-              "dimension:dependency-currency",
-              "dimension:configuration-correctness",
-            ],
             "type": "string",
           },
         },
@@ -967,12 +938,6 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "model": {
             "type": "string",
           },
-          "observations": {
-            "items": {
-              "type": "string",
-            },
-            "type": "array",
-          },
           "persona": {
             "$ref": "#/components/schemas/Persona",
           },
@@ -1191,29 +1156,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "id": {
             "type": "string",
           },
-          "kind": {
-            "enum": [
-              "gate",
-              "observation",
-            ],
-            "type": "string",
-          },
           "prompt": {
-            "type": "string",
-          },
-          "subject": {
-            "enum": [
-              "run",
-              "iteration",
-            ],
-            "type": "string",
-          },
-          "taxonomyElementId": {
-            "enum": [
-              "dimension:idiomatic-use",
-              "dimension:dependency-currency",
-              "dimension:configuration-correctness",
-            ],
             "type": "string",
           },
         },
@@ -1261,32 +1204,10 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "id": {
             "type": "string",
           },
-          "kind": {
-            "enum": [
-              "gate",
-              "observation",
-            ],
-            "type": "string",
-          },
           "projectId": {
             "type": "string",
           },
           "prompt": {
-            "type": "string",
-          },
-          "subject": {
-            "enum": [
-              "run",
-              "iteration",
-            ],
-            "type": "string",
-          },
-          "taxonomyElementId": {
-            "enum": [
-              "dimension:idiomatic-use",
-              "dimension:dependency-currency",
-              "dimension:configuration-correctness",
-            ],
             "type": "string",
           },
           "updatedAt": {
@@ -2771,12 +2692,6 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "model": {
             "type": "string",
           },
-          "observations": {
-            "items": {
-              "type": "string",
-            },
-            "type": "array",
-          },
           "persona": {
             "$ref": "#/components/schemas/Persona",
           },
@@ -3269,12 +3184,6 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
           "mcpRegistered": {
             "type": "boolean",
-          },
-          "observationResults": {
-            "items": {
-              "$ref": "#/components/schemas/CriterionResult",
-            },
-            "type": "array",
           },
           "os": {
             "properties": {
@@ -3825,35 +3734,8 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             },
             "type": "array",
           },
-          "kind": {
-            "enum": [
-              "gate",
-              "observation",
-            ],
-            "type": "string",
-          },
           "prompt": {
             "type": "string",
-          },
-          "subject": {
-            "enum": [
-              "run",
-              "iteration",
-            ],
-            "type": "string",
-          },
-          "taxonomyElementId": {
-            "description": "Omit to preserve the classification; null clears it.",
-            "enum": [
-              "dimension:idiomatic-use",
-              "dimension:dependency-currency",
-              "dimension:configuration-correctness",
-              null,
-            ],
-            "type": [
-              "string",
-              "null",
-            ],
           },
         },
         "type": "object",
@@ -5044,20 +4926,6 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             },
           },
           {
-            "description": "Filter by criterion kind",
-            "in": "query",
-            "name": "kind",
-            "required": false,
-            "schema": {
-              "description": "Filter by criterion kind",
-              "enum": [
-                "gate",
-                "observation",
-              ],
-              "type": "string",
-            },
-          },
-          {
             "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
             "in": "query",
             "name": "projectId",
@@ -5174,14 +5042,6 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                     },
                     "type": "array",
                   },
-                  "kind": {
-                    "default": "gate",
-                    "enum": [
-                      "gate",
-                      "observation",
-                    ],
-                    "type": "string",
-                  },
                 },
                 "required": [
                   "behavior",
@@ -5215,17 +5075,9 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                       },
                       "type": "array",
                     },
-                    "suggestedSubject": {
-                      "enum": [
-                        "run",
-                        "iteration",
-                      ],
-                      "type": "string",
-                    },
                   },
                   "required": [
                     "prompt",
-                    "suggestedSubject",
                     "suggestedId",
                     "suggestedParents",
                     "suggestedChildren",
@@ -5422,7 +5274,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "description": "Success",
           },
           "400": {
-            "description": "Invalid criterion metadata or incompatible dependencies in seed batch",
+            "description": "Invalid criteria, dependency cycle, or incompatible gates in seed batch",
           },
         },
         "summary": "Seed criteria in bulk",

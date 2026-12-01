@@ -1,32 +1,10 @@
-from pathlib import Path
-
-from static_prompt_evals.quality.configuration import load_quality_configuration
-from static_prompt_evals.quality.data import normalize_rows, read_quality_cases
+from static_prompt_evals.quality.data import normalize_rows
 from static_prompt_evals.quality.deterministic import evaluate_deterministic
 
 
 def _observations(cases, generated, family_config, samples=1):
     rows = normalize_rows(cases, generated, expected_samples=samples)
     return evaluate_deterministic(rows, {cases[0]["family"]: family_config})
-
-
-def test_registered_suggested_subject_controls() -> None:
-    root = Path(__file__).resolve().parents[2]
-    family = "criteria-authoring"
-    config = load_quality_configuration(root / "evaluators/rubrics.yaml").families[family]
-    controls = {
-        tag: case for case in read_quality_cases(root / "datasets")
-        if case["family"] == family for tag in case["tags"] if tag.startswith("subject-")
-    }
-
-    # Grade normalized adapter outputs, independently of any model or Azure evaluator.
-    for tag, subject in {"subject-run": "run", "subject-iteration": "iteration", "subject-default": "run"}.items():
-        case = controls[tag]
-        for predicted in ("run", "iteration", "invalid", None):
-            generated = [{"id": case["id"], "output": {"suggestedSubject": predicted}}]
-            grades = _observations([case], generated, config)
-            grade, = (g for g in grades if g.evaluator == "suggested_subject")
-            assert grade.passed is (predicted == subject)
 
 
 def test_feature_extraction_metrics_and_candidate_validation() -> None:

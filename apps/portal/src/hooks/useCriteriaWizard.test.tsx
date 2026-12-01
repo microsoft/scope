@@ -109,7 +109,7 @@ describe("useCriteriaWizard generation passes target gates", () => {
     act(() => result.current.handleContinue());
 
     await waitFor(() =>
-      expect(generateCriteriaPrompt).toHaveBeenCalledWith("detect docker", undefined, ["build"], "gate"),
+      expect(generateCriteriaPrompt).toHaveBeenCalledWith("detect docker", undefined, ["build"]),
     );
   });
 
@@ -128,7 +128,7 @@ describe("useCriteriaWizard generation passes target gates", () => {
         "select",
         "build",
         "test",
-      ], "gate"),
+      ]),
     );
   });
 
@@ -147,7 +147,7 @@ describe("useCriteriaWizard generation passes target gates", () => {
         "select",
         "build",
         "test",
-      ], "gate"),
+      ]),
     );
   });
 });
@@ -186,64 +186,63 @@ describe("useCriteriaWizard preserves the id across generation", () => {
 });
 
 describe("useCriteriaWizard gate-compatibility pruning", () => {
-  it("prunes cross-kind parents and children on generation and subsequent kind changes", async () => {
+  it("checks suggested edges in each direction and prunes badges when gates change", async () => {
     listCriteria.mockResolvedValue([
-      { id: "legacy_gate", prompt: "Gate", createdAt: "" },
-      { id: "obs_parent", prompt: "Parent", kind: "observation", createdAt: "" },
-      { id: "obs_child", prompt: "Child", kind: "observation", createdAt: "" },
+      { id: "wide", prompt: "Parent", gates: ["select", "build", "test"], createdAt: "" },
+      { id: "narrow", prompt: "Child", gates: ["select"], createdAt: "" },
     ]);
     generateCriteriaPrompt.mockResolvedValueOnce({
-      prompt: "p", suggestedId: "obs", suggestedSubject: "iteration",
-      suggestedParents: ["legacy_gate", "obs_parent"], suggestedChildren: ["legacy_gate", "obs_child"],
+      prompt: "p", suggestedId: "new_gate",
+      suggestedParents: ["narrow", "wide"], suggestedChildren: ["wide", "narrow"],
     });
     const { result } = renderHook(() => useCriteriaWizard({
-      initialKind: "observation", initialDependsOn: ["legacy_gate"], onSuccess: () => {},
+      initialGates: ["select", "build"], initialDependsOn: ["unknown"], onSuccess: () => {},
     }), { wrapper });
     await waitFor(() => expect(result.current.dependsOn).toEqual([]));
 
-    // Even an incompatible server response cannot preselect an unrestricted gate.
-    act(() => result.current.handleBehaviorChange("Observed this turn"));
+    // The server returned both candidates in both directions. Only one fits each edge.
+    act(() => result.current.handleBehaviorChange("Build succeeds"));
     act(() => result.current.handleContinue());
     await waitFor(() => expect(result.current.aiGenerated).toBe(true));
-    expect(generateCriteriaPrompt).toHaveBeenCalledWith("Observed this turn", undefined, undefined, "observation");
-    expect(result.current.dependsOn).toEqual(["obs_parent"]);
-    expect(result.current.acceptedChildren).toEqual(["obs_child"]);
-    expect(result.current.subject).toBe("iteration");
+    expect(result.current.dependsOn).toEqual(["wide"]);
+    expect(result.current.acceptedChildren).toEqual(["narrow"]);
+    expect(result.current.suggestedParents).toEqual(["wide"]);
+    expect(result.current.suggestedChildren).toEqual(["narrow"]);
 
-    // Returning to the gate DAG must drop the now-invalid selections and badges.
-    act(() => result.current.setKind("gate"));
+    // Changing to a disjoint gate invalidates both selections and their AI badges.
+    act(() => result.current.setGates(["run"]));
     expect(result.current.dependsOn).toEqual([]);
     expect(result.current.acceptedChildren).toEqual([]);
     expect(result.current.suggestedParents).toEqual([]);
     expect(result.current.suggestedChildren).toEqual([]);
   });
 
-  it("does not apply an older generation after switching kind and regenerating", async () => {
+  it("does not apply an older generation after switching gates and regenerating", async () => {
     listCriteria.mockResolvedValue([
-      { id: "gate", prompt: "Legacy gate", createdAt: "" },
-      { id: "obs", prompt: "Observation", kind: "observation", createdAt: "" },
+      { id: "select_only", prompt: "Select", gates: ["select"], createdAt: "" },
+      { id: "build_only", prompt: "Build", gates: ["build"], createdAt: "" },
     ]);
     let finishGate!: (response: Awaited<ReturnType<typeof api.generateCriteriaPrompt>>) => void;
     generateCriteriaPrompt.mockReturnValueOnce(new Promise((resolve) => { finishGate = resolve; }));
     generateCriteriaPrompt.mockResolvedValueOnce({
-      prompt: "Observation prompt", suggestedId: "new_obs", suggestedParents: [], suggestedChildren: ["obs"],
+      prompt: "Build prompt", suggestedId: "new_gate", suggestedParents: [], suggestedChildren: ["build_only"],
     });
 
     const { result } = renderHook(() => useCriteriaWizard({ onSuccess: () => {} }), { wrapper });
     await waitFor(() => expect(result.current.criteriaLoading).toBe(false));
     act(() => result.current.handleContinue());
     await waitFor(() => expect(generateCriteriaPrompt).toHaveBeenCalledTimes(1));
-    act(() => result.current.setKind("observation"));
+    act(() => result.current.setGates(["build"]));
     act(() => result.current.handleRegenerate());
-    await waitFor(() => expect(result.current.acceptedChildren).toEqual(["obs"]));
+    await waitFor(() => expect(result.current.acceptedChildren).toEqual(["build_only"]));
 
     // The superseded response must not erase the new prompt/child or attach its gate.
     await act(async () => finishGate({
-      prompt: "Stale gate prompt", suggestedId: "gate", suggestedParents: ["gate"], suggestedChildren: [],
+      prompt: "Stale select prompt", suggestedId: "select_only", suggestedParents: ["select_only"], suggestedChildren: [],
     }));
-    expect(result.current.prompt).toBe("Observation prompt");
+    expect(result.current.prompt).toBe("Build prompt");
     expect(result.current.dependsOn).toEqual([]);
-    expect(result.current.acceptedChildren).toEqual(["obs"]);
+    expect(result.current.acceptedChildren).toEqual(["build_only"]);
   });
 
   it("ignores an in-flight response from a different project even if the same slug exists", async () => {

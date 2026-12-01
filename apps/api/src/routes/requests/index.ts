@@ -271,9 +271,6 @@ async function validateGatesForSubmit(
       if (!doc) {
         return `Gate '${gc.gate}' references unknown criterion '${cid}'.`;
       }
-      if ((doc.kind ?? "gate") !== "gate") {
-        return `Criterion '${cid}' is an observation and cannot be used as a gate criterion.`;
-      }
       if (!isCriterionCompatibleWithGate(doc.gates as GateId[] | undefined, gc.gate)) {
         return `Criterion '${cid}' is not compatible with the '${gc.gate}' gate.`;
       }
@@ -297,32 +294,6 @@ async function validateGatesForSubmit(
     }
   }
 
-  return null;
-}
-
-/**
- * Validate the submit payload's observation-criteria ids: each must be an
- * active kind:"observation" criterion. Gate ids are rejected. Empty/absent is
- * valid (no observations evaluated). See issue #1156.
- */
-async function validateObservationsForSubmit(
-  ctx: RouteContext,
-  observations: string[],
-  projectId: string,
-): Promise<string | null> {
-  if (observations.length === 0) return null;
-  if (!projectId) return "A projectId is required to resolve observations.";
-  const docs = await ctx.criteriaCollection
-    .find({ projectId, id: { $in: observations }, deletedAt: { $exists: false } })
-    .toArray();
-  const byId = new Map(docs.map((c) => [c.id, c]));
-  for (const id of observations) {
-    const doc = byId.get(id);
-    if (!doc) return `Observation references unknown criterion '${id}'.`;
-    if ((doc.kind ?? "gate") !== "observation") {
-      return `Criterion '${id}' is a gate and cannot be used as an observation.`;
-    }
-  }
   return null;
 }
 
@@ -489,7 +460,7 @@ apiRoute(ctx.app, ctx.registry, {
   successStatus: 201,
   handler: async (req, res) => {
     const projectId = getQueryProjectId(req);
-    const { scenario, persona: personaObj, maxIterations, personaInstructions, count = 1, model: requestedModel, reasoningEffort: requestedReasoningEffort, mcpServers: mcpServerSlugs, skills: skillSlugs, extensions: extensionIds, agentVersion: requestedAgentVersion, profileId: requestedProfileSpec, profileVariations, priority: requestedPriority, agentsMd: requestedAgentsMd, agentsMdParentIds: requestedAgentsMdParentIds, gates: requestedGates, observations: requestedObservations, codebase: codebaseSpec, codebaseRevisionId: requestedCodebaseRevisionId, resources: resourceSpecs } = req.body;
+    const { scenario, persona: personaObj, maxIterations, personaInstructions, count = 1, model: requestedModel, reasoningEffort: requestedReasoningEffort, mcpServers: mcpServerSlugs, skills: skillSlugs, extensions: extensionIds, agentVersion: requestedAgentVersion, profileId: requestedProfileSpec, profileVariations, priority: requestedPriority, agentsMd: requestedAgentsMd, agentsMdParentIds: requestedAgentsMdParentIds, gates: requestedGates, codebase: codebaseSpec, codebaseRevisionId: requestedCodebaseRevisionId, resources: resourceSpecs } = req.body;
     let worker = req.query.worker as string | undefined;
 
     const typedProfileVariations: string[] = Array.isArray(profileVariations)
@@ -526,19 +497,6 @@ apiRoute(ctx.app, ctx.registry, {
         res.status(400).json({
           error: "The ?worker query parameter is not allowed in variation mode; worker is derived from each variation profile.",
         });
-        return;
-      }
-    }
-
-    // Observations are shared submission intent, not profile-controlled fields.
-    // Validate once before either count or profile fan-out can create requests.
-    const persistedObservations = requestedObservations?.length
-      ? [...new Set(requestedObservations)]
-      : undefined;
-    if (persistedObservations) {
-      const error = await validateObservationsForSubmit(ctx, persistedObservations, projectId);
-      if (error) {
-        res.status(400).json({ error });
         return;
       }
     }
@@ -875,7 +833,6 @@ apiRoute(ctx.app, ctx.registry, {
             profileId: r.profile._id,
             profileVersionId: r.profileVersion.ref ?? r.profileVersion._id,
             ...(persistedVariationGates ? { gates: persistedVariationGates } : {}),
-            ...(persistedObservations ? { observations: persistedObservations } : {}),
             submissionId,
             ...agentsMdFields,
             run: { _id: runId, attemptNumber: 1, status: "pending", logsUrl: ctx.blobStorage.getLogsBlobUrl(`${requestId}/runs/${runId}/run.jsonl`) },
@@ -1236,7 +1193,6 @@ apiRoute(ctx.app, ctx.registry, {
           ...(profileId ? { profileId } : {}),
           ...(profileVersionId ? { profileVersionId } : {}),
           ...(persistedGates ? { gates: persistedGates } : {}),
-          ...(persistedObservations ? { observations: persistedObservations } : {}),
           submissionId,
           ...agentsMdFields,
           // Mint a distinct run id for the first attempt. Blob artifacts
@@ -1299,7 +1255,6 @@ apiRoute(ctx.app, ctx.registry, {
       ...(profileId ? { profileId } : {}),
       ...(profileVersionId ? { profileVersionId } : {}),
       ...(persistedGates ? { gates: persistedGates } : {}),
-      ...(persistedObservations ? { observations: persistedObservations } : {}),
       submissionId,
       ...agentsMdFields,
       // Mint a distinct run id for the first attempt. Blob artifacts
@@ -1993,17 +1948,6 @@ apiRoute(ctx.app, ctx.registry, {
     const newDocs: RequestDocument[] = [];
 
     for (const original of originalRuns) {
-      // Re-check the saved selection in its own project; a criterion may have
-      // been deleted or changed kind since the original run was submitted.
-      const observations = original.observations?.length ? [...new Set(original.observations)] : undefined;
-      if (observations) {
-        const error = await validateObservationsForSubmit(ctx, observations, original.projectId);
-        if (error) {
-          res.status(400).json({ error, originalRequestId: original._id });
-          return;
-        }
-      }
-
       // Validate the effective iteration budget and the same gates that will be
       // copied to each new request; dropping explicit gates would change the run.
       const effectiveMaxIterations = overrides?.maxIterations !== undefined ? overrides.maxIterations : original.maxIterations;
@@ -2150,7 +2094,6 @@ apiRoute(ctx.app, ctx.registry, {
           ...(effectiveProfileId ? { profileId: effectiveProfileId } : {}),
           ...(effectiveProfileVersionId ? { profileVersionId: effectiveProfileVersionId } : {}),
           ...(original.gates?.length ? { gates } : {}),
-          ...(observations ? { observations } : {}),
           // Preserve AGENTS.md lineage across re-submits.
           ...(original.agentsMdPromptId ? { agentsMdPromptId: original.agentsMdPromptId } : {}),
           ...(original.agentsMdParentIds && original.agentsMdParentIds.length > 0 ? { agentsMdParentIds: original.agentsMdParentIds } : {}),

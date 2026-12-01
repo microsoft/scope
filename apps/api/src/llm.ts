@@ -3,8 +3,6 @@
 
 import {
   gatesSatisfyInvariant,
-  type CriterionKind,
-  type CriterionSubject,
   type GateId,
 } from "shared";
 import {
@@ -33,11 +31,6 @@ Given a natural-language description of a behavior or pattern to detect, you mus
    - Contain only lowercase letters, digits, and underscores
    - Be concise but descriptive (e.g., has_unit_tests, uses_typescript, build_succeeds)
 
-3. Classify the evaluation SUBJECT — whether the behavior must be judged across the WHOLE run or within a SINGLE iteration in isolation:
-   - "run": the behavior spans multiple steps/iterations or describes a transition over the course of the session — phrasing like "at any point", "ever", "then later", "added then removed", "during the run", or anything only confirmable by viewing the entire run together.
-   - "iteration": the behavior is a single end-state fact or a per-step property judgeable from one iteration alone (e.g., "uses TypeScript", "has a Dockerfile", "ran the test suite this turn").
-   When unsure, prefer "run".
-
 Here are examples of good criteria prompts:
 - Codebase evidence: "The project uses the React framework. Look for a react dependency in package.json and .jsx or .tsx files containing React components."
 - Codebase evidence: "The project uses Azure Bicep for infrastructure as code. Look for *.bicep files, bicepconfig.json, or a main.bicep entry point."
@@ -46,7 +39,7 @@ Here are examples of good criteria prompts:
 - Tool-output evidence (non-gate command): "The agent verified the running server responds. The captured tool-call history contains a request to the local endpoint (e.g. a curl to http://localhost) that returned a 2xx status."
 
 Respond with ONLY a JSON object in this exact format (no markdown, no code fences):
-{"prompt": "your evaluation prompt here", "suggestedId": "your_suggested_id", "suggestedSubject": "run"}`;
+{"prompt": "your evaluation prompt here", "suggestedId": "your_suggested_id"}`;
 
 /**
  * Per-gate description of the evidence a criterion compatible with that gate is
@@ -165,8 +158,6 @@ export interface ExistingCriterion {
   prompt: string;
   dependsOn?: string[];
   gates?: GateId[];
-  /** Stored criteria predating observations are gates. */
-  kind?: CriterionKind;
 }
 
 export interface GenerateResult {
@@ -174,10 +165,6 @@ export interface GenerateResult {
   suggestedId: string;
   suggestedParents: string[];
   suggestedChildren: string[];
-  /** Suggested evaluation granularity for observation criteria. Defaults to
-   *  "run"; "iteration" only when the model clearly detects an end-state /
-   *  per-step property. Ignored by gate criteria (always per-iteration). #1156. */
-  suggestedSubject: CriterionSubject;
 }
 
 export interface CriteriaPromptRequest {
@@ -203,12 +190,6 @@ function sanitizeId(suggestedId: unknown): string {
     .replace(/_+/g, "_")
     .replace(/_$/, "");
   return sanitized || "new_criterion";
-}
-
-/** Coerce a model-suggested subject. Defaults to "run" — "iteration" is only
- *  honored when the model returns it exactly (matching "prefer run when unsure"). */
-function sanitizeSubject(value: unknown): CriterionSubject {
-  return value === "iteration" ? "iteration" : "run";
 }
 
 function parseJson(content: string): any {
@@ -241,7 +222,7 @@ export function buildCriteriaAuthoringRequest(
 
 export function parseCriteriaAuthoringResponse(
   content: string,
-): { prompt: string; suggestedId: string; suggestedSubject: CriterionSubject } {
+): { prompt: string; suggestedId: string } {
   const parsed: unknown = parseJson(content);
   if (
     !parsed ||
@@ -255,9 +236,6 @@ export function parseCriteriaAuthoringResponse(
   return {
     prompt: String(value.prompt).trim(),
     suggestedId: sanitizeId(value.suggestedId),
-    suggestedSubject: sanitizeSubject(
-      (parsed as { suggestedSubject?: unknown }).suggestedSubject,
-    ),
   };
 }
 
@@ -301,16 +279,15 @@ export function selectCriteriaDependencyPool(
   direction: SuggestDirection,
   existingCriteria: ExistingCriterion[],
   newGates?: GateId[],
-  kind: CriterionKind = "gate",
 ): ExistingCriterion[] {
-  return existingCriteria.filter((candidate) => {
-    if ((candidate.kind ?? "gate") !== kind) return false;
-    // Observations form a separate DAG. A missing gate list is not a kind.
-    if (kind === "observation" || !newGates) return true;
-    return direction === "parents"
-      ? gatesSatisfyInvariant(candidate.gates, newGates)
-      : gatesSatisfyInvariant(newGates, candidate.gates);
-  });
+  if (!newGates) return existingCriteria;
+  return direction === "parents"
+    ? existingCriteria.filter((criterion) =>
+        gatesSatisfyInvariant(criterion.gates, newGates),
+      )
+    : existingCriteria.filter((criterion) =>
+        gatesSatisfyInvariant(newGates, criterion.gates),
+      );
 }
 
 async function chat(
@@ -329,7 +306,7 @@ async function author(
   behavior: string,
   gates?: GateId[],
   explicitModel?: string,
-): Promise<{ prompt: string; suggestedId: string; suggestedSubject: CriterionSubject }> {
+): Promise<{ prompt: string; suggestedId: string }> {
   const content = await chat(
     buildCriteriaAuthoringRequest(behavior, gates, model),
     explicitModel,
@@ -391,22 +368,21 @@ async function suggestDeps(
  * Generate a criterion's prompt and gate-aware parent/child suggestions.
  *
  * Issues three single-responsibility calls in parallel:
- *  - author      → {prompt, suggestedId, suggestedSubject}
+ *  - author      → {prompt, suggestedId}
  *  - suggestDeps("parents", parentPool)   → suggestedParents
  *  - suggestDeps("children", childPool)   → suggestedChildren
  *
  * The candidate pools are pre-filtered by the gate-compatibility invariant so no
  * gate wording is ever sent to the model: a parent must satisfy the invariant
  * over the new criterion's gates, and a child must have the new criterion as a
- * compatible parent. Both pools always exclude cross-kind edges; observations
- * and legacy calls without gates need no further gate filtering.
+ * compatible parent. When `newGates` is omitted both pools are the full list
+ * (backward compatible).
  */
 export async function generateCriteriaPrompt(
   behavior: string,
   existingCriteria: ExistingCriterion[] = [],
   newGates?: GateId[],
   model?: string,
-  kind: CriterionKind = "gate",
 ): Promise<GenerateResult> {
   const modelName = model || process.env.LLM_MODEL || "gpt-4.1";
 
@@ -414,17 +390,15 @@ export async function generateCriteriaPrompt(
     "parents",
     existingCriteria,
     newGates,
-    kind,
   );
   const childPool = selectCriteriaDependencyPool(
     "children",
     existingCriteria,
     newGates,
-    kind,
   );
 
   const [authored, suggestedParents, suggestedChildrenRaw] = await Promise.all([
-    author(modelName, behavior, kind === "gate" ? newGates : undefined, model),
+    author(modelName, behavior, newGates, model),
     suggestDeps(
       "parents",
       modelName,
@@ -457,6 +431,5 @@ export async function generateCriteriaPrompt(
     suggestedId: authored.suggestedId,
     suggestedParents,
     suggestedChildren,
-    suggestedSubject: authored.suggestedSubject,
   };
 }

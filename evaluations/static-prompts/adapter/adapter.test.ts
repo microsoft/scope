@@ -100,12 +100,7 @@ describe("static prompt adapter registry", () => {
 });
 
 describe("API prompt production contracts", () => {
-  it.each([
-    ["run", "run"],
-    ["iteration", "iteration"],
-    [undefined, "run"],
-    ["unknown", "run"],
-  ])("composes criterion authoring and normalizes subject %s to %s", async (modelSubject, expectedSubject) => {
+  it("uses the production criterion authoring builder and parser", async () => {
     const input = {
       behavior: "The project builds",
       gates: ["build"],
@@ -118,7 +113,6 @@ describe("API prompt production contracts", () => {
         JSON.stringify({
           prompt: "Use captured build output.",
           suggestedId: "Builds Cleanly!",
-          suggestedSubject: modelSubject,
         }),
       ),
     );
@@ -132,7 +126,6 @@ describe("API prompt production contracts", () => {
     expect(result.output).toEqual({
       prompt: "Use captured build output.",
       suggestedId: "builds_cleanly",
-      suggestedSubject: expectedSubject,
     });
   });
 
@@ -144,20 +137,18 @@ describe("API prompt production contracts", () => {
       behavior: string;
       existingCriteria: ExistingCriterion[];
       gates: ["select"];
-      kind: "observation";
     } = {
       behavior: "Has unit tests",
-      kind: "observation",
       existingCriteria: [
         {
           id: "has_tests",
           prompt: "Tests exist.",
-          kind: "observation",
           gates: ["select"],
         },
         {
           id: "builds",
           prompt: "Build succeeds.",
+          gates: ["build"],
         },
       ],
       gates: ["select"],
@@ -172,7 +163,6 @@ describe("API prompt production contracts", () => {
       direction,
       input.existingCriteria,
       ["select"],
-      input.kind,
     );
     const production = buildCriteriaDependencySuggestionRequest(
       direction,

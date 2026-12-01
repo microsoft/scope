@@ -98,12 +98,10 @@ When you run a command:
 
 The runner identifies an applied migration by **class name**, while the API
 readiness check compares the stored **filename** against `REQUIRED_MIGRATIONS`.
-Keep both identities for applied migrations. In particular,
-`021-backfill-criteria-kind.ts` (`BackfillCriteriaKind`) and
-`022-backfill-criteria-subject.ts` (`BackfillCriteriaSubject`) are already
-recorded in retained databases. They keep their names despite sharing numeric
-prefixes with index migrations; renumbering them would strand readiness
-without making the runner apply them again. Use an unused number for new work.
+Keep both identities for migrations required by a deployment; renumbering an
+applied file breaks readiness without making the runner apply it again. A
+database shared with a different feature build can contain extra migration
+records. Readiness ignores these; do not roll them back or reuse their names.
 
 ## Existing Migrations
 

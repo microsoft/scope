@@ -16,7 +16,6 @@ vi.mock("@/lib/api", () => ({
     getRunReports: async () => [],
     listReportTemplates: async () => [],
     listAgents: async () => [],
-    listCriteria: async () => [],
   },
 }));
 vi.mock("@/hooks/use-log-stream", () => ({
@@ -28,11 +27,10 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("stops polling the run and shows Failed when ATIF fails before taxonomy is dispatched", async () => {
+it("stops polling the completed run and shows Failed when ATIF fails", async () => {
   vi.useFakeTimers();
   const record = (atif: "processing" | "failed"): Run => ({
     id: "request", _id: "request", workerType: "copilot", createdAt: "2026-01-01",
-    observations: ["observed"],
     run: {
       _id: "attempt", attemptNumber: 1, status: "done", outcome: "succeeded",
       handlerStatus: { "pp-atif": { status: atif } },
@@ -44,16 +42,17 @@ it("stops polling the run and shows Failed when ATIF fails before taxonomy is di
 
   render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={["/runs/request/taxonomy"]}>
+      <MemoryRouter initialEntries={["/runs/request/logs"]}>
         <Routes><Route path="/runs/:id/:tab" element={<RunDetail />} /></Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   );
   expect(screen.getByText("Enriching…")).toBeDefined();
 
-  // The next poll delivers the dependency failure. No taxonomy status follows.
+  // The enrichment failure is terminal without changing the successful run outcome.
   await act(() => vi.advanceTimersByTimeAsync(5_001));
   expect(screen.getByText("Failed")).toBeDefined();
+  expect(screen.getByText("Succeeded")).toBeDefined();
   await act(() => vi.advanceTimersByTimeAsync(10_000));
   expect(api.getRun).toHaveBeenCalledTimes(1);
 });

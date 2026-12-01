@@ -10,7 +10,6 @@ import { PORTAL_AI_REGISTRATION_GUIDANCE } from "@/lib/portal-ai-copy";
 import { CriteriaPicker } from "@/components/CriteriaPicker";
 import { HelpTooltip } from "@/components/HelpTooltip";
 import { GATE_METADATA, orderGateIds } from "@/lib/gates";
-import { TAXONOMY_ELEMENT_METADATA } from "@/types";
 import { Loader2, Check, RefreshCw } from "lucide-react";
 import type { CriteriaWizardState } from "@/hooks/useCriteriaWizard";
 
@@ -25,8 +24,6 @@ export function CriteriaWizardStep2({ wizard }: CriteriaWizardStep2Props) {
     dependsOn,
     setDependsOn,
     gates,
-    kind = "gate",
-    taxonomyElementId,
     prompt,
     setPrompt,
     aiGenerated,
@@ -64,15 +61,6 @@ export function CriteriaWizardStep2({ wizard }: CriteriaWizardStep2Props) {
         </div>
         <div>
           <p className="text-xs text-muted-foreground uppercase tracking-wide mb-1">
-            Kind
-          </p>
-          <Badge variant={kind === "observation" ? "outline" : "secondary"}>
-            {kind === "observation" ? "Observation" : "Gate"}
-          </Badge>
-        </div>
-        {kind === "gate" ? (
-        <div>
-          <p className="text-xs text-muted-foreground uppercase tracking-wide mb-1">
             Gate compatibility
           </p>
           <div className="flex flex-wrap gap-1.5">
@@ -87,16 +75,6 @@ export function CriteriaWizardStep2({ wizard }: CriteriaWizardStep2Props) {
             )}
           </div>
         </div>
-        ) : (
-          <div>
-            <p className="text-xs text-muted-foreground uppercase tracking-wide mb-1">
-              Observation dimension
-            </p>
-            <Badge variant="outline">
-              {taxonomyElementId ? TAXONOMY_ELEMENT_METADATA[taxonomyElementId].label : "Unclassified"}
-            </Badge>
-          </div>
-        )}
       </div>
 
       <Separator />
@@ -114,16 +92,17 @@ export function CriteriaWizardStep2({ wizard }: CriteriaWizardStep2Props) {
         />
         {compatibleParents?.size === 0 && (
           <div className="flex items-center gap-1 text-xs font-medium text-amber-600" role="note">
-            <span>No {kind === "observation" ? "observation" : "gate-compatible"} criteria available as parents.</span>
+            <span>No gate-compatible criteria available as parents.</span>
             <HelpTooltip
               size="xs"
               ariaLabel="Why no parents are available"
-              text={kind === "observation" ? "Observations can depend only on other observations. Create the parent observation first." : "A parent must be compatible with all of this criterion's gates — none of the existing criteria qualify. Change the gates, or create the parent criterion first."}
+              text="A parent must be compatible with all of this criterion's gates — none of the existing criteria qualify. Change the gates, or create the parent criterion first."
             />
           </div>
         )}
         <p className="text-xs text-muted-foreground">
-          Criteria that must pass before this one is evaluated. {kind === "gate" ? "Only criteria compatible with every selected gate are shown." : "Only observation criteria are shown."} List only direct parents —
+          Criteria that must pass before this one is evaluated. Only criteria compatible with
+          every selected gate are shown. List only direct parents —
           the judge automatically evaluates all transitive ancestors in topological order,
           so you don't need to repeat a parent's own dependencies here.
         </p>
@@ -144,17 +123,17 @@ export function CriteriaWizardStep2({ wizard }: CriteriaWizardStep2Props) {
         />
         {compatibleChildren?.size === 0 && (
           <div className="flex items-center gap-1 text-xs font-medium text-amber-600" role="note">
-            <span>No {kind === "observation" ? "observation" : "gate-compatible"} criteria available as children.</span>
+            <span>No gate-compatible criteria available as children.</span>
             <HelpTooltip
               size="xs"
               ariaLabel="Why no children are available"
-              text={kind === "observation" ? "Only another observation can depend on this observation." : "A child must be compatible with a subset of this criterion's gates — none of the existing criteria qualify. Change the gates, or create the child criterion first."}
+              text="A child must be compatible with a subset of this criterion's gates — none of the existing criteria qualify. Change the gates, or create the child criterion first."
             />
           </div>
         )}
         <p className="text-xs text-muted-foreground">
           These criteria will be updated to depend on <span className="font-mono">{id || "this criterion"}</span> after creation.
-          {kind === "gate" ? " Only criteria compatible with a subset of the selected gates are shown." : " Only observation criteria are shown."}
+          Only criteria compatible with a subset of the selected gates are shown.
         </p>
       </div>
 

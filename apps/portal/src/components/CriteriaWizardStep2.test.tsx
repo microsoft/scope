@@ -129,13 +129,14 @@ describe("CriteriaWizardStep2 — parent/child cross-exclusion", () => {
 });
 
 describe("CriteriaWizardStep2 — honest empty-pool notes", () => {
-  it("explains an observation-only picker in a project containing only gates", async () => {
-    const { NoObservationCandidates } = composeStories(stories);
-    render(<NoObservationCandidates />);
-    expect(await screen.findByText("No observation criteria available as parents.")).toBeTruthy();
-    expect(screen.getByText("No observation criteria available as children.")).toBeTruthy();
+  it("does not offer a test-only criterion as a parent of a build-only criterion", async () => {
+    const { NoCompatibleCandidates } = composeStories(stories);
+    render(<NoCompatibleCandidates />);
+    expect(await screen.findByText("No gate-compatible criteria available as parents.")).toBeTruthy();
+
+    // The picker and the note must agree even though the catalog is not empty.
     fireEvent.focus(pickerInputs()[0]);
-    expect(openDropdownText()).not.toContain("has_tests");
+    expect(openDropdownText()).not.toContain("tests_pass");
   });
 
   it("explains why no parents are available when no candidate is gate-compatible", async () => {

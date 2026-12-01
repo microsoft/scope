@@ -2,46 +2,15 @@
 // Licensed under the MIT License.
 
 import { Collection } from 'mongodb';
-import { CriteriaConfig, CriteriaDocument, CriterionKind, CriterionSubject, GateId, TaxonomyElementId } from '../types/types.js';
+import { CriteriaConfig, CriteriaDocument, GateId } from '../types/types.js';
 import { DependencyGraph } from '../graph/dependency-graph.js';
 import { gatesSatisfyInvariant } from '../gates/gates.js';
-import type { UpdateCriteriaInput } from '../schemas/criteria.js';
 import {
   CriteriaDuplicateError,
   CriteriaHasDependentsError,
   CriteriaNotFoundError,
   CriteriaValidationError,
 } from './criteria-errors.js';
-
-/** Apply kind-dependent defaults and reject observation-only fields on gates. */
-function criterionMetadata(config: Pick<CriteriaConfig, 'kind' | 'subject' | 'taxonomyElementId'>) {
-  const kind = config.kind ?? 'gate';
-  const subject = config.subject ?? (kind === 'observation' ? 'run' : 'iteration');
-  if (kind !== 'observation' && config.taxonomyElementId !== undefined) {
-    throw new CriteriaValidationError(
-      `taxonomyElementId can only be set on observation criteria (got kind '${kind}')`,
-    );
-  }
-  if (kind !== 'observation' && subject !== 'iteration') {
-    throw new CriteriaValidationError(
-      `subject '${subject}' is not allowed for ${kind} criteria; gate criteria are always evaluated per iteration`,
-    );
-  }
-  return {
-    kind, subject,
-    ...(config.taxonomyElementId !== undefined && { taxonomyElementId: config.taxonomyElementId }),
-  };
-}
-
-/** Both ends of a resolved dependency must belong to the same DAG. */
-function assertSameKind(child: Pick<CriteriaConfig, 'id' | 'kind'>, parent: Pick<CriteriaConfig, 'id' | 'kind'>): void {
-  if ((child.kind ?? 'gate') !== (parent.kind ?? 'gate')) {
-    throw new CriteriaValidationError(
-      `'${child.id}' (kind '${child.kind ?? 'gate'}') cannot depend on '${parent.id}' ` +
-      `(kind '${parent.kind ?? 'gate'}'). A criterion may only depend on same-kind criteria.`,
-    );
-  }
-}
 
 /**
  * MongoDB-backed criteria store for CRUD operations on criteria definitions.
@@ -94,18 +63,9 @@ export class CriteriaStore {
     prompt: string;
     dependsOn?: string[];
     gates?: GateId[];
-    kind?: CriterionKind;
-    taxonomyElementId?: TaxonomyElementId;
-    subject?: CriterionSubject;
   }): Promise<CriteriaDocument> {
-    const {
-      projectId: inputProjectId,
-      id,
-      prompt,
-      dependsOn = [],
-      gates,
-    } = input;
-    const metadata = criterionMetadata(input);
+    const { projectId: inputProjectId, id, prompt, dependsOn = [], gates } = input;
+
     // Guard against scope confusion: the uniqueness/dedup checks below run
     // through `scoped()` (i.e. against `this.projectId`), but the row is written
     // with the project id resolved here. If a caller ever constructs the store
@@ -155,11 +115,6 @@ export class CriteriaStore {
       await this.validateNoCycles(id, dependsOn);
     }
 
-    // Validate same-kind dependencies (gate↔gate, observation↔observation).
-    if (dependsOn.length > 0) {
-      await this.validateSameKindDependencies(id, dependsOn, metadata.kind);
-    }
-
     // Validate the downward-closed gate-compatibility invariant.
     await this.validateGateCompatibility(id, dependsOn, gates);
 
@@ -169,7 +124,6 @@ export class CriteriaStore {
       prompt: prompt.trim(),
       dependsOn,
       ...(gates !== undefined && { gates }),
-      ...metadata,
       createdAt: new Date(),
     };
 
@@ -211,7 +165,7 @@ export class CriteriaStore {
   /** Update a criterion's prompt, dependencies and/or gate compatibility */
   async update(
     id: string,
-    patch: UpdateCriteriaInput,
+    patch: { prompt?: string; dependsOn?: string[]; gates?: GateId[] }
   ): Promise<CriteriaDocument> {
     const existing = await this.get(id);
     if (!existing) {
@@ -226,49 +180,25 @@ export class CriteriaStore {
       await this.validateNoCycles(id, patch.dependsOn);
     }
 
-    const effectiveKind = patch.kind ?? existing.kind ?? 'gate';
-    const effectiveGates = patch.gates ?? existing.gates;
-    const resultingDependsOn = patch.dependsOn ?? existing.dependsOn ?? [];
-
-    // As a child: every parent must be compatible with at least this node's gates.
+    // Validate the gate-compatibility invariant against the resulting state.
     if (patch.dependsOn !== undefined || patch.gates !== undefined) {
-      await this.validateGateCompatibility(id, resultingDependsOn, effectiveGates);
+      const effectiveDependsOn = patch.dependsOn ?? existing.dependsOn ?? [];
+      const effectiveGates = patch.gates !== undefined ? patch.gates : existing.gates;
+      // As a child: every parent must be compatible with at least this node's gates.
+      await this.validateGateCompatibility(id, effectiveDependsOn, effectiveGates);
+      // As a parent: every existing dependent must remain compatible with this
+      // node's (possibly narrowed) gates.
+      await this.validateDependentsRemainCompatible(id, effectiveGates);
     }
-
-    // As a parent: even a root without outgoing dependencies can strand an
-    // existing child in the other DAG when its kind changes.
-    if (patch.dependsOn !== undefined || patch.gates !== undefined || effectiveKind !== (existing.kind ?? 'gate')) {
-      await this.validateDependentsRemainCompatible(id, effectiveGates, effectiveKind);
-    }
-
-    // Validate same-kind dependencies against the resulting kind + dependsOn.
-    if (resultingDependsOn.length > 0) {
-      await this.validateSameKindDependencies(id, resultingDependsOn, effectiveKind);
-    }
-
-    // Validate the post-update state: an omitted classification remains, while
-    // an explicit null removes it (including on conversion to a gate).
-    criterionMetadata({
-      kind: effectiveKind,
-      subject: patch.subject ?? existing.subject,
-      taxonomyElementId: patch.taxonomyElementId === undefined
-        ? existing.taxonomyElementId : patch.taxonomyElementId ?? undefined,
-    });
 
     const update: Record<string, unknown> = { updatedAt: new Date() };
     if (patch.prompt !== undefined) update.prompt = patch.prompt.trim();
     if (patch.dependsOn !== undefined) update.dependsOn = patch.dependsOn;
     if (patch.gates !== undefined) update.gates = patch.gates;
-    if (patch.kind !== undefined) update.kind = patch.kind;
-    if (patch.taxonomyElementId != null) update.taxonomyElementId = patch.taxonomyElementId;
-    if (patch.subject !== undefined) update.subject = patch.subject;
 
     await this.collection.updateOne(
       this.scoped({ id, deletedAt: { $exists: false } }),
-      {
-        $set: update,
-        ...(patch.taxonomyElementId === null && { $unset: { taxonomyElementId: '' } }),
-      },
+      { $set: update }
     );
 
     return (await this.get(id))!;
@@ -327,15 +257,7 @@ export class CriteriaStore {
         );
       }
 
-      collected.set(id, {
-        id: doc.id,
-        prompt: doc.prompt,
-        dependsOn: doc.dependsOn,
-        ...(doc.gates !== undefined && { gates: doc.gates }),
-        ...(doc.kind !== undefined && { kind: doc.kind }),
-        ...(doc.taxonomyElementId !== undefined && { taxonomyElementId: doc.taxonomyElementId }),
-        ...(doc.subject !== undefined && { subject: doc.subject }),
-      });
+      collected.set(id, { id: doc.id, prompt: doc.prompt, dependsOn: doc.dependsOn, ...(doc.gates !== undefined && { gates: doc.gates }) });
 
       if (doc.dependsOn) {
         for (const parentId of doc.dependsOn) {
@@ -362,9 +284,6 @@ export class CriteriaStore {
       prompt: c.prompt,
       dependsOn: c.dependsOn,
       ...(c.gates !== undefined && { gates: c.gates }),
-      ...(c.kind !== undefined && { kind: c.kind }),
-      ...(c.taxonomyElementId !== undefined && { taxonomyElementId: c.taxonomyElementId }),
-      ...(c.subject !== undefined && { subject: c.subject }),
     }));
 
     const edges: { from: string; to: string }[] = [];
@@ -398,7 +317,6 @@ export class CriteriaStore {
         id: config.id, prompt: config.prompt.trim(),
         dependsOn: (config.dependsOn ?? []).map(dep => dep.trim()),
         ...(config.gates !== undefined && { gates: config.gates }),
-        ...criterionMetadata(config),
       });
     }
     if (!inputs.length) return { seeded: 0, errors };
@@ -419,14 +337,12 @@ export class CriteriaStore {
     }
 
     // Partial imports may reference missing rows. For known edges, both the
-    // cycle guard and the kind/gate partition must hold regardless of input order.
+    // cycle guard and directional gate compatibility must hold regardless of input order.
     const nodes = Array.from(resulting.values(), child => {
-      if (activated.has(child.id)) criterionMetadata(child);
       const dependsOn = (child.dependsOn ?? []).filter(id => resulting.has(id));
       for (const id of dependsOn) {
         if (!activated.has(child.id) && !activated.has(id)) continue;
         const parent = resulting.get(id)!;
-        assertSameKind(child, parent);
         if (!gatesSatisfyInvariant(parent.gates, child.gates)) {
           throw new CriteriaValidationError(`Dependency '${id}' is not compatible with every gate of '${child.id}'`);
         }
@@ -468,46 +384,6 @@ export class CriteriaStore {
         throw new CriteriaValidationError(`Dependency '${depId}' does not exist`);
       }
     }
-  }
-
-  /**
-   * Validate that every dependency shares the criterion's kind. Keeps the gate
-   * DAG closed under resolveWithAncestors and lets observation criteria form
-   * their own dependency chains. Missing parents are caught by
-   * validateDependencies, so they are skipped here. See issue #1156.
-   */
-  private async validateSameKindDependencies(
-    criterionId: string,
-    dependsOn: string[],
-    kind: CriterionKind,
-  ): Promise<void> {
-    for (const parentId of dependsOn) {
-      const parent = await this.get(parentId);
-      if (!parent) continue;
-      assertSameKind({ id: criterionId, kind }, parent);
-    }
-  }
-
-  /**
-   * Resolve observation-criteria ids, asserting each is an active
-   * kind:"observation" criterion. Used by submit validation + pp-taxonomy.
-   * Throws CriteriaValidationError on a missing or non-observation id.
-   */
-  async resolveObservations(ids: string[]): Promise<CriteriaDocument[]> {
-    const resolved: CriteriaDocument[] = [];
-    for (const id of ids) {
-      const doc = await this.get(id);
-      if (!doc) {
-        throw new CriteriaValidationError(`Observation criterion '${id}' does not exist`);
-      }
-      if ((doc.kind ?? 'gate') !== 'observation') {
-        throw new CriteriaValidationError(
-          `Criterion '${id}' is not an observation (kind '${doc.kind ?? 'gate'}')`
-        );
-      }
-      resolved.push(doc);
-    }
-    return resolved;
   }
 
   /** Validate that adding edges would not introduce a cycle */
@@ -577,19 +453,17 @@ export class CriteriaStore {
   /**
    * Enforce the same invariant from the parent side: every active criterion that
    * depends on `criterionId` must remain compatible with `criterionId`'s
-   * resulting kind and gates after an update (`compat(this) ⊇ compat(dependent)`).
+   * (possibly narrowed) gates after an update (`compat(this) ⊇ compat(dependent)`).
    */
   private async validateDependentsRemainCompatible(
     criterionId: string,
     gates: GateId[] | undefined,
-    kind: CriterionKind,
   ): Promise<void> {
     const dependents = await this.collection
       .find(this.scoped({ dependsOn: criterionId, deletedAt: { $exists: false } }))
       .toArray();
 
     for (const child of dependents) {
-      assertSameKind(child, { id: criterionId, kind });
       if (!gatesSatisfyInvariant(gates, child.gates)) {
         const thisGates = !gates || gates.length === 0 ? "all gates" : gates.join(", ");
         const childGates =

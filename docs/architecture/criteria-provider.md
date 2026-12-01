@@ -171,26 +171,6 @@ bypassed or drift between callers:
 - **Gate-compatibility invariant** — enforced from both sides: a child's gates must
   be a subset of every parent's gates, and narrowing a parent may not strand an
   existing dependent.
-- **Same-kind dependency partition** — a criterion's `dependsOn` may only reference
-  criteria of the same `kind`. This keeps the gate DAG closed under
-  `resolveWithAncestors` (observations never leak into a gate's evaluation set) and
-  lets `kind:"observation"` criteria form their own optional dependency chains.
-  Changing a criterion's kind checks both its parents and its active dependents
-  in the same project (a missing legacy kind means `gate`). Incompatible edges
-  must be removed before the kind can change; a rejected update writes nothing.
-- **Kind-dependent `subject` default + validation** — observation criteria carry a
-  `subject: "run" | "iteration"` deciding whole-run vs per-iteration evaluation. When
-  `subject` is omitted the store applies a **kind-dependent default** (not a flat zod
-  default): `kind:"observation"` ⇒ `"run"`, `kind:"gate"`/legacy ⇒ `"iteration"`. Gate
-  criteria are rejected if `subject:"run"` is supplied — `"iteration"` is their only legal
-  value. The field is threaded through `create`/`update`/`find` and both provider backends
-  so the `pp-taxonomy` worker and the CLI/Portal can read it.
-- **Clearing classification** — on `PUT /api/v1/criteria/:id`, an omitted
-  `taxonomyElementId` preserves the old value; a valid id replaces it; explicit
-  `null` removes the stored field. Create and read shapes do not accept null.
-  Portal **Unclassified** and `scope criteria update --clear-taxonomy` use this
-  contract. To convert a classified whole-run observation to a gate, send
-  `{ "kind": "gate", "subject": "iteration", "taxonomyElementId": null }`.
 - **Referential integrity on delete** — deleting a criterion that still has
   dependents is rejected.
 
@@ -230,18 +210,16 @@ to a `CriteriaStore` read must be backed by a matching Cosmos index.
 ### Bulk seed (`POST /api/v1/criteria/seed`)
 
 Portal and CLI exports use the same multi-document YAML format for import.
-They preserve `depends_on`, gate compatibility (`gates`), and observation
-metadata (`kind`, `subject`, and optional `taxonomy_element_id`). Gate
-defaults do not need to be written into legacy YAML.
+They preserve dependencies (`depends_on`) and gate compatibility (`gates`).
+Criteria without a gate restriction do not need a `gates` field.
 
 `scope criteria import <path> --project <id>` sends the parsed YAML to the same
-project-scoped `CriteriaStore` used for CRUD. New rows retain `kind`, `subject`,
-`taxonomyElementId`, and `gates` with the same observation/gate defaults as
-create. Existing ids are not overwritten; a matching tombstone is revived with
+project-scoped `CriteriaStore` used for CRUD. Existing ids are not
+overwritten; a matching tombstone is revived with
 its stored content. `seeded` counts successful upserts, including unchanged ids.
 
-Before any writes the store validates metadata, same-kind and compatible known
-edges, and cycles against the **resulting active set in that project**. Missing
+Before any writes the store checks newly resolved edges for gate compatibility
+and checks for cycles in the **resulting active set in that project**. Missing
 parents are tolerated for partial imports; when a later seed supplies the parent,
 its newly resolved edges are checked. Batch validation failures return `400`.
 
@@ -265,6 +243,7 @@ fails **400** rather than falling back to a global `findOne({ id })`. `POST /gen
 rather than acting on a single stored entity. For criterion authoring, no
 project means **no candidate lookup and no dependency suggestions**. With a
 project, the API considers only its active criteria (excluding `currentId`)
-and filters both parent and child pools to the requested `kind`; omitted kind
-means `gate`, including on legacy stored rows. Gate candidates also respect
-the directional gate-compatibility check; observations form a separate DAG.
+and filters candidates using the target gates: a parent must cover every
+selected gate, and a child may cover only a subset. The wizard uses these
+same checks for manual picks and suggestions, drops incompatible selections
+when gates change, and ignores superseded generation results.

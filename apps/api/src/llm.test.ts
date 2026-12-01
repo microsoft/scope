@@ -60,38 +60,6 @@ describe("generateCriteriaPrompt — gate-aware suggestions", () => {
     { id: "test_c", prompt: "test c", gates: ["select", "build", "test"] },
   ];
 
-  it.each([
-    { kind: undefined, prefix: "gate" },
-    { kind: "observation" as const, prefix: "obs" },
-  ])("restricts both prompts and returned IDs to the authored kind ($prefix)", async ({ kind, prefix }) => {
-    // Neither an unrestricted gate nor a legacy gate is an observation.
-    const mixed: ExistingCriterion[] = [
-      { id: "gate_parent", prompt: "Legacy gate" },
-      { id: "gate_child", prompt: "Unrestricted gate", kind: "gate" },
-      { id: "obs_parent", prompt: "Observation", kind: "observation" },
-      { id: "obs_child", prompt: "Another observation", kind: "observation" },
-    ];
-    const seen: string[] = [];
-    postSpy.mockImplementation(async ({ body }) => {
-      const direction = kindOf(body);
-      if (direction === "author") return reply({ prompt: "p", suggestedId: "x" });
-      seen.push(body.messages[1].content);
-      // Include a cross-kind ID even though the model never saw it.
-      const edge = direction === "parents" ? "parent" : "child";
-      return reply({ suggestions: [`gate_${edge}`, `obs_${edge}`] });
-    });
-
-    const result = await generateCriteriaPrompt("behave", mixed, undefined, undefined, kind);
-    expect(seen).toHaveLength(2);
-    for (const prompt of seen) {
-      expect(prompt).toContain(`${prefix}_parent:`);
-      expect(prompt).toContain(`${prefix}_child:`);
-      expect(prompt).not.toContain(prefix === "gate" ? "obs_" : "gate_");
-    }
-    expect(result.suggestedParents).toEqual([`${prefix}_parent`]);
-    expect(result.suggestedChildren).toEqual([`${prefix}_child`]);
-  });
-
   it("splits parent/child pools by the gate invariant", async () => {
     const seen: Record<string, string[]> = { parents: [], children: [] };
     postSpy.mockImplementation(async ({ body }: any) => {

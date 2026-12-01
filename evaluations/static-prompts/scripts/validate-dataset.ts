@@ -122,9 +122,6 @@ function validateFamilyContract(row: DatasetCase, prefix: string, errors: string
       assert(arrayField(input, "gates"), `${prefix}: input.gates must be an array`, errors);
       if (row.family === "criteria-authoring") {
         assert(stringField(expected, "referencePrompt"), `${prefix}: expected.referencePrompt is required`, errors);
-        if (row.provenance.kind === "synthetic-reviewed") {
-          assert(["run", "iteration"].includes(String(expected.suggestedSubject)), `${prefix}: subject controls require expected.suggestedSubject`, errors);
-        }
       } else {
         assert(
           arrayField(input, "candidates") && (input.candidates as unknown[]).length > 0,
@@ -348,17 +345,13 @@ export async function validateDataset(
   assert(
     syntheticCases.every((row) =>
       row.family === "judge-instructions"
-      || (row.family === "criteria-authoring" && row.tags.some((tag) => ["subject-run", "subject-iteration", "subject-default"].includes(tag)))
       || (row.family === "run-report" && (row.variant === "default" || row.variant === "override-control"))
       || (row.family === "developer-feedback" && row.variant === "persona")),
-    "unexpected synthetic case outside the approved subject, judge, feedback, and report controls",
+    "synthetic cases are only permitted for unavailable judge evidence, feedback persona, and report override controls",
     errors,
   );
   const hasTag = (family: QualityFamily, tag: string): boolean =>
     cases.some((row) => row.family === family && row.tags.includes(tag));
-  for (const tag of ["subject-run", "subject-iteration", "subject-default"]) {
-    assert(hasTag("criteria-authoring", tag), `criteria-authoring: missing ${tag} control`, errors);
-  }
   for (const family of ["parent-dependency-suggestion", "child-dependency-suggestion"] as const) {
     assert(hasTag(family, "positive"), `${family}: missing positive dependency case`, errors);
     assert(hasTag(family, "negative"), `${family}: missing negative dependency case`, errors);

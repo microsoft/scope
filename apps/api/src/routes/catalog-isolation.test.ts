@@ -104,68 +104,40 @@ describe("criteria catalog — scoped mutations", () => {
   const server = useTestServer(app);
   const base = "/api/v1/criteria";
 
-  it("round-trips observations, preserves existing content, and defaults legacy gates", async () => {
+  it("preserves scoped gates and validates dependencies activated by later imports", async () => {
     // Same id in the source and destination projects must not interfere.
     const seed = (project: string, criteria: unknown[]) =>
       request(server()).post(`${base}/seed?projectId=${project}`).send({ criteria });
-    const obs = {
-      id: "dependency_current", prompt: "Is the dependency current?", kind: "observation",
-      subject: "iteration", taxonomyElementId: "dimension:dependency-currency", dependsOn: ["baseline"],
+    const criterion = {
+      id: "build_clean", prompt: "Did the build complete?", gates: ["build"], dependsOn: ["baseline"],
     };
-    await seed("source", [{ id: obs.id, prompt: "Original gate" }]).expect(200);
+    await seed("source", [{ id: criterion.id, prompt: "Original gate" }]).expect(200);
     // Forward references within the batch and references to future partial imports are legal.
-    await seed("destination", [obs, { id: "baseline", prompt: "Baseline?", kind: "observation", dependsOn: ["future"] }])
+    await seed("destination", [criterion, { id: "baseline", prompt: "Baseline?", gates: ["build", "test"], dependsOn: ["future"] }])
       .expect(200, { seeded: 2, errors: [] });
-    await seed("destination", [{ id: obs.id, prompt: "Do not replace" }]).expect(200);
+    await seed("destination", [{ id: criterion.id, prompt: "Do not replace" }]).expect(200);
 
     const read = (project: string, id: string) => request(server()).get(`${base}/${id}?projectId=${project}`);
-    expect((await read("destination", obs.id).expect(200)).body).toMatchObject(obs);
-    expect((await read("destination", "baseline").expect(200)).body).toMatchObject({ kind: "observation", subject: "run" });
-    expect((await read("source", obs.id).expect(200)).body).toMatchObject({ prompt: "Original gate", kind: "gate", subject: "iteration" });
+    expect((await read("destination", criterion.id).expect(200)).body).toMatchObject(criterion);
+    expect((await read("source", criterion.id).expect(200)).body.prompt).toBe("Original gate");
 
-    // Revive the actual tombstone, not the would-be gate in the second seed payload.
-    await request(server()).delete(`${base}/${obs.id}?projectId=destination`).expect(200);
-    await seed("destination", [{ id: obs.id, prompt: "Still not a replacement" }]).expect(200);
-    expect((await read("destination", obs.id).expect(200)).body).toMatchObject(obs);
+    // Revive the stored gate, not the replacement content in the import.
+    await request(server()).delete(`${base}/${criterion.id}?projectId=destination`).expect(200);
+    await seed("destination", [{ id: criterion.id, prompt: "Still not a replacement" }]).expect(200);
+    expect((await read("destination", criterion.id).expect(200)).body).toMatchObject(criterion);
 
     // A later import that resolves the previously absent parent must validate its reverse edge.
-    await seed("destination", [{ id: "future", prompt: "A gate" }]).expect(400);
+    await seed("destination", [{ id: "future", prompt: "Only build", gates: ["build"] }]).expect(400);
     await read("destination", "future").expect(404);
   });
 
-  it("preserves omitted taxonomy, accepts reclassification and explicitly unsets it through PUT", async () => {
-    const scope = "?projectId=taxonomy-edits";
-    const url = `${base}/graded${scope}`;
-    const classification = "dimension:idiomatic-use";
-    await request(server()).post(`${base}${scope}`).send({
-      id: "graded", prompt: "Idiomatic?", kind: "observation", taxonomyElementId: classification,
-    }).expect(201);
-    const update = (patch: Record<string, unknown>) => request(server()).put(url).send(patch);
-
-    // Clearing must not be conflated with an unrelated edit or persisted as a JSON null.
-    expect((await update({ prompt: "Reworded" }).expect(200)).body.taxonomyElementId).toBe(classification);
-    await update({ taxonomyElementId: null }).expect(200);
-    expect((await request(server()).get(url).expect(200)).body).not.toHaveProperty("taxonomyElementId");
-    const reclassified = await update({ taxonomyElementId: "dimension:dependency-currency" }).expect(200);
-    expect(reclassified.body.taxonomyElementId).toBe("dimension:dependency-currency");
-
-    // A gate cannot silently retain a classification; the same mutation can remove it.
-    await update({ kind: "gate", subject: "iteration" }).expect(400);
-    await update({ kind: "gate", subject: "iteration", taxonomyElementId: null }).expect(200);
-    const converted = await request(server()).get(url).expect(200);
-    expect(converted.body).toMatchObject({ kind: "gate", subject: "iteration" });
-    expect(converted.body).not.toHaveProperty("taxonomyElementId");
-  });
-
-  it.each([
-    { kind: "gate", taxonomyElementId: "dimension:idiomatic-use" },
-    { kind: "gate", subject: "run" },
-    { kind: "observation", taxonomyElementId: "dimension:unknown" },
-    { kind: "observation", dependsOn: ["new_gate"] },
-  ])("rejects invalid metadata or edges before inserting any row: %j", async fields => {
+  it("rejects a gate-incompatible edge before inserting any row", async () => {
     const project = "invalid";
     await request(server()).post(`${base}/seed?projectId=${project}`).send({
-      criteria: [{ id: "new_gate", prompt: "Gate" }, { id: "invalid", prompt: "Invalid?", ...fields }],
+      criteria: [
+        { id: "new_gate", prompt: "Build only", gates: ["build"] },
+        { id: "invalid", prompt: "Test", gates: ["test"], dependsOn: ["new_gate"] },
+      ],
     }).expect(400);
     expect((await request(server()).get(`${base}?projectId=${project}`).expect(200)).body).toEqual([]);
   });

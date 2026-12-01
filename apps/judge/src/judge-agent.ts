@@ -9,19 +9,14 @@ import {
   DependencyGraph,
   GateId,
   IterationToolCalls,
-  type JudgeEvaluateRequest,
 } from "shared";
 import { getCriteriaProvider } from "shared/criteria-provider-factory";
 import { createJudgeStrategy } from "./judge-strategies.js";
-import type { AgentTrajectory } from "./agent-trajectory.js";
 import { FeedbackGenerator } from "./feedback-generator.js";
 
 export interface EvaluationInput {
   workspacePath: string;
   criteria: string[];
-  purpose?: JudgeEvaluateRequest["purpose"];
-  passedObservationParents?: JudgeEvaluateRequest["passedObservationParents"];
-  iteration?: number;
   conversationHistory: ConversationTurn[];
   personaInstructions?: string;
   /** Called when an individual criterion result is available (for real-time progress) */
@@ -32,8 +27,6 @@ export interface EvaluationInput {
    *  the whole run (1..N), exposed to the judge via list_tool_calls /
    *  search_tool_outputs / get_tool_output. */
   iterationToolCalls?: IterationToolCalls[];
-  /** ATIF trajectory supplied by observation post-processing. */
-  trajectory?: AgentTrajectory;
   /** The run's project — scopes criteria resolution to that project (per-project isolation). */
   projectId?: string;
   /** The coding agent's response (prose) for the iteration being judged, exposed to the judge via read_agent_response. */
@@ -46,38 +39,15 @@ export interface EvaluationResult {
   criteriaResults: CriterionResult[];  // Per-criterion breakdown
 }
 
-/** Gate calls own their entire DAG. For an exact observation batch the worker
- * owns scheduling, not criterion definitions: verify project/subject/parents
- * against the provider before removing already-satisfied edges. */
-async function loadCriteria(input: EvaluationInput): Promise<CriteriaConfig[]> {
-  const provider = getCriteriaProvider(input.projectId);
-  if (input.passedObservationParents === undefined) return provider.resolveWithAncestors(input.criteria);
-  if (input.purpose !== "observation" || !input.projectId) throw new Error("Exact batches require a project-scoped observation");
-
-  const subject = input.iteration === undefined ? "run" : "iteration";
-  const passed = new Set(input.passedObservationParents);
-  const catalog = new Map((await provider.getAll()).map((c) => [c.id, c]));
-  return input.criteria.map((id) => {
-    const criterion = catalog.get(id);
-    if (criterion?.kind !== "observation" || (criterion.subject ?? "run") !== subject) {
-      throw new Error(`Expected '${id}' to be an active ${subject} observation`);
-    }
-    if (passed.has(id) || criterion.dependsOn?.some((parent) => !passed.has(parent))) {
-      throw new Error(`Observation '${id}' is not ready in this batch`);
-    }
-    return { ...criterion, dependsOn: [] };
-  });
-}
-
 /**
  * Evaluate workspace against criteria using the sophisticated DAG system
  *
  * This function:
- * 1. Resolves criteria IDs (with ancestors unless pp-taxonomy owns the DAG)
+ * 1. Resolves criteria IDs from the provider (with ancestor dependencies)
  * 2. Builds criteria graph and validates DAG
  * 3. Selects judge strategy from environment (bundled or independent)
  * 4. Runs judge evaluation
- * 5. Generates developer feedback for unsuccessful gate calls only
+ * 5. Generates natural language feedback if not all passed
  */
 export async function evaluateWorkspace(
   input: EvaluationInput
@@ -92,12 +62,13 @@ export async function evaluateWorkspace(
   const includeDescendantGuard =
     process.env.FEEDBACK_DESCENDANT_GUARD !== "false";
 
-  // 3. Resolve the appropriate criteria batch from the project provider
+  // 3. Resolve criteria IDs from provider (with ancestor dependencies)
   let normalizedCriteria: CriteriaConfig[];
   try {
-    normalizedCriteria = await loadCriteria(input);
+    const provider = getCriteriaProvider(input.projectId);
+    normalizedCriteria = await provider.resolveWithAncestors(input.criteria);
     console.log(
-      `[judge-agent] Loaded ${normalizedCriteria.length} criteria from provider`
+      `[judge-agent] Loaded ${normalizedCriteria.length} criteria (including ancestors) from provider`
     );
   } catch (error) {
     console.error("[judge-agent] Failed to resolve criteria:", error);
@@ -138,7 +109,6 @@ export async function evaluateWorkspace(
       onProgress: input.onProgress,
       gate: input.gate,
       iterationToolCalls: input.iterationToolCalls,
-      trajectory: input.trajectory,
       currentAgentResponse: input.currentAgentResponse,
     });
 
@@ -153,12 +123,6 @@ export async function evaluateWorkspace(
   }
 
   // 7. Generate feedback (if not all passed)
-  // Observations keep the per-criterion evidence, but have no coding agent to
-  // steer. In particular a false observation must not start a feedback session.
-  if (input.purpose === "observation") {
-    return { passed: judgeResult.allPassed, feedback: "", criteriaResults: judgeResult.results };
-  }
-
   let feedback: string;
   if (judgeResult.allPassed) {
     feedback = "All requirements met.";

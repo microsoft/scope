@@ -56,53 +56,6 @@ Two paths trigger post-processing:
 
 The `iteration` query parameter is mandatory for the ATIF endpoints. ATIF files are also included in archive exports as `iteration-{N}.atif.trajectory.json`.
 
-## Taxonomy Observations (`pp-taxonomy`)
-
-The `pp-taxonomy` handler records **observation criteria** — boolean outcomes +
-evidence about the codebase and the agent's trajectory, **without gating or steering**
-the coding agent (issue #1156). It is a DAG node `dependsOn: [pp-atif]`, because some
-observations are only derivable from the trajectory (ATIF), not the final snapshot.
-
-### Evaluation subject (`run` vs `iteration`)
-
-Each observation criterion carries a **`subject: "run" | "iteration"`** that decides
-*how* and *where* it is evaluated:
-
-- **`subject: "iteration"`** — evaluated on **each iteration in isolation**; the verdict is
-  stored on that turn (`turn.observationResults`).
-- **`subject: "run"`** (the default for observations) — evaluated **once** against the
-  **whole run**: the final iteration's `snapshotUrl` + the **merged trajectory** (every
-  turn's ATIF concatenated, tool definitions unioned) + the full conversation history. The
-  single verdict is stored at **run level** (`run.observationResults`). This is what makes
-  cross-iteration observations correct — e.g. `dependency_added_then_removed`, where a
-  package is installed in one iteration and removed in a later one, is invisible to any
-  single-iteration evaluation but clearly `true` across the merged trajectory.
-
-Gate criteria are always `subject: "iteration"` (the API rejects `"run"` for gates);
-`subject` is honored only by this handler.
-
-### Flow
-
-1. Reads the request's `observations: string[]` (observation-criteria ids chosen at submit). Empty/absent ⇒ no-op. The read and every observation write match both request ID and `run._id`. If the attempt is replaced during evaluation, the worker drops the stale result and stops before judging further turns.
-2. Resolves the selected criteria **and all transitive ancestors** from the project's active observations, including their subjects and dependency edges. Missing ancestors or cycles fail the handler before judging. Evaluations run in dependency order, batching ready peers that share an evidence scope; a shared ancestor gets only one verdict per declared scope.
-3. **Iteration-subject:** for each iteration with a `snapshotUrl`, calls the judge (`POST /api/v1/evaluate`) with that turn's snapshot, ATIF, explicit iteration number, and **only that turn** in `conversationHistory`. The judge can therefore load only that iteration's captured tool log, never an earlier or later turn's. Writes the verdicts to that turn's **`turn.observationResults`**.
-4. **Run-subject:** evaluates each whole-run criterion **once** with the last available snapshot, `atifUrls` = every turn's `atifUrl` (the judge downloads + merges them into one `AgentTrajectory`), and the full `conversationHistory`. Writes verdicts to **`run.observationResults`** (run level).
-   - Internally, `purpose: "observation"` suppresses developer feedback, not per-criterion evidence. `passedObservationParents` (even `[]`) requests **exact IDs**, rather than judge-side ancestor expansion. The judge checks these IDs' kinds, subjects and direct prerequisites against its project-scoped provider. Gate calls omit both fields and retain their normal DAG expansion and feedback.
-   - Roll out the judge before the worker. The worker rejects missing, duplicate, or foreign verdicts (including an ancestor unexpectedly returned by an older judge) instead of storing them in the wrong scope.
-   - The worker consumes only fresh prerequisite verdicts. A run parent supplies one verdict to every turn child; an iteration parent supplies the matching turn's verdict to an iteration child. For an iteration parent of a **run** child, unanimous true satisfies the prerequisite and unanimous false blocks it. If turn verdicts disagree, there is no authored `any`/`all`/`last` aggregation policy: the child is explicitly recorded as `evaluated: false` with an explanation, not judged again against the wrong evidence. Missing or unevaluated prerequisites likewise leave a child unevaluated. Unrelated observations still run.
-   - Result shape/storage mirrors gate `criteriaResults`. No new blob, no `run.taxonomyUrl`.
-   - The scheduler dispatches the full run. A targeted `message.iteration` dispatch selects iteration observations only, but still evaluates their prerequisites against the correct evidence scopes; unrelated stored observations are retained.
-5. Stamps `run.handlerStatus["pp-taxonomy"] = { status: "done", version: N }` and notifies the scheduler.
-
-Dimension grouping is **derived at read time** by joining each result's `criterionId` → criterion `taxonomyElementId` (the three R&A Readout dimensions; unset = unclassified). It never feeds back to the agent and never affects pass/fail. (#1053 later extends this worker with a richer scorecard artifact.)
-
-**Parent integration (#1147):** on the parent with claim ownership in `HandlerContext`,
-use its `ownerFilter` for the initial read and every intermediate result write
-(plus the iteration predicate for turn writes). This strengthens the exact-attempt
-guard above to require the same processing claim even within one run; do not
-implement a second lease in `pp-taxonomy`.
-
-
 ## Handler Interface
 
 The post-processor uses a registry pattern for extensibility:
@@ -134,7 +87,6 @@ Handlers are registered at startup in `index.ts`:
 ```typescript
 const processor = new PostProcessor(config);
 processor.registerHandler(new AtifHandler());
-processor.registerHandler(new TaxonomyHandler());
 processor.start();
 ```
 
@@ -211,9 +163,11 @@ flowchart LR
 **Where it runs:**
 
 - **Docker Compose:** one `register-handler-<worker>` init service per handler (e.g. `pp-atif`) runs the generic script via `tsx`, gated on the scheduler being up. The worker waits for its registration service to complete.
-- **Kubernetes:** a `register-handler-post-processor` Job runs the compiled script (`node packages/shared/dist/scripts/register-handler.js`) on each deploy. `pp-atif` and `pp-taxonomy` are registered in K8s via their respective registration Jobs (`register-handler-taxonomy` points its `HANDLER_YAML_PATH` at `handler.taxonomy.yaml`). The scheduler exposes a `Service` (`scheduler.scoped.svc.cluster.local:8080`) so Jobs and workers can reach `/handlers/register` and the notify endpoints.
+- **Kubernetes:** a `register-handler-post-processor` Job runs the compiled script (`node packages/shared/dist/scripts/register-handler.js`) on each deploy. Only `pp-atif` is registered in K8s today because it is the only post-process handler deployed to the cluster. The scheduler exposes a `Service` (`scheduler.scoped.svc.cluster.local:8080`) so Jobs and workers can reach `/handlers/register` and the notify endpoints.
 
-To **add or change a handler**, edit its `handler.yaml` (bump `version`, adjust `dependsOn`, etc.) — no code or migration changes are needed for registration.
+The post-processor image includes all `handler*.yaml` manifests from its package.
+Each registration job sets `HANDLER_YAML_PATH` to the manifest it registers.
+To **change a registration**, edit that manifest (bump `version`, adjust `dependsOn`, etc.) — no code or migration changes are needed for registration.
 
 ## Report Triggering on DAG Drain
 
@@ -282,11 +236,6 @@ stateDiagram-v2
 | `processing` | Worker is actively processing |
 | `done` | Post-processing completed successfully |
 | `failed` | Handler threw an error (may be retried by scheduler on next poll) |
-
-When `pp-atif` fails, the scheduler does not dispatch its dependent
-`pp-taxonomy`. For a finished run with no other handler in flight, the
-Portal therefore shows **Failed** and stops polling; an absent taxonomy
-status after a *successful* ATIF is still pending when observations were requested.
 
 ## Configuration
 

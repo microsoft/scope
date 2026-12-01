@@ -206,37 +206,37 @@ describe("API Endpoints", () => {
   });
 
   describe("POST /api/v1/criteria/generate-prompt", () => {
-    it("loads the scoped candidate kind and excludes the criterion being edited", async () => {
+    it("loads candidates from the selected project and excludes the criterion being edited", async () => {
       const { isLlmAvailable, generateCriteriaPrompt } = await import("./llm.js");
       vi.mocked(isLlmAvailable).mockReturnValueOnce(true);
-      const candidate = { id: "seen", prompt: "p", kind: "observation" as const };
+      const candidate = { id: "builds", prompt: "Build succeeds", gates: ["build"] };
       const project = vi.fn().mockReturnValue({ toArray: async () => [candidate] });
       vi.mocked(mocks.criteriaCollection.find).mockReturnValueOnce({ project } as never);
       vi.mocked(generateCriteriaPrompt).mockResolvedValueOnce({
-        prompt: "p", suggestedId: "new_id", suggestedSubject: "iteration", suggestedParents: ["seen"], suggestedChildren: [],
+        prompt: "p", suggestedId: "new_id", suggestedParents: ["builds"], suggestedChildren: [],
       });
 
       const response = await request(testServer()).post("/api/v1/criteria/generate-prompt")
         .query({ projectId: TEST_PROJECT_ID })
-        .send({ behavior: "Observed this turn", currentId: "edited", kind: "observation" })
+        .send({ behavior: "Build without warnings", currentId: "edited", gates: ["build"] })
         .expect(200);
       expect(mocks.criteriaCollection.find).toHaveBeenCalledWith({
         projectId: TEST_PROJECT_ID, deletedAt: { $exists: false }, id: { $ne: "edited" },
       });
-      expect(project).toHaveBeenCalledWith(expect.objectContaining({ kind: 1 }));
-      expect(generateCriteriaPrompt).toHaveBeenCalledWith("Observed this turn", [candidate], undefined, undefined, "observation");
-      expect(response.body.suggestedSubject).toBe("iteration");
+      expect(project).toHaveBeenCalledWith(expect.objectContaining({ gates: 1 }));
+      expect(generateCriteriaPrompt).toHaveBeenCalledWith("Build without warnings", [candidate], ["build"]);
+      expect(response.body.suggestedParents).toEqual(["builds"]);
     });
 
     it("authors for legacy callers without querying an unscoped catalog", async () => {
       const { isLlmAvailable, generateCriteriaPrompt } = await import("./llm.js");
       vi.mocked(isLlmAvailable).mockReturnValueOnce(true);
       vi.mocked(generateCriteriaPrompt).mockResolvedValueOnce({
-        prompt: "p", suggestedId: "x", suggestedSubject: "run", suggestedParents: [], suggestedChildren: [],
+        prompt: "p", suggestedId: "x", suggestedParents: [], suggestedChildren: [],
       });
       await request(testServer()).post("/api/v1/criteria/generate-prompt").send({ behavior: "p" }).expect(200);
       expect(mocks.criteriaCollection.find).not.toHaveBeenCalled();
-      expect(generateCriteriaPrompt).toHaveBeenCalledWith("p", [], undefined, undefined, "gate");
+      expect(generateCriteriaPrompt).toHaveBeenCalledWith("p", [], undefined);
     });
   });
 
@@ -303,68 +303,6 @@ describe("API Endpoints", () => {
         .send({ id: "child", prompt: "C", dependsOn: ["parent"], gates: ["select", "build"] });
 
       expect(res.status).toBe(400);
-    });
-
-    it("creates an observation criterion with a taxonomy element", async () => {
-      (mocks.criteriaCollection.findOne as any).mockResolvedValue(null);
-
-      const res = await request(testServer())
-        .post(`/api/v1/criteria?projectId=${TEST_PROJECT_ID}`)
-        .send({
-          id: "obs_crit",
-          prompt: "Did the agent use current deps?",
-          dependsOn: [],
-          kind: "observation",
-          taxonomyElementId: "dimension:dependency-currency",
-        });
-
-      expect(res.status).toBe(201);
-      expect(res.body).toHaveProperty("kind", "observation");
-      expect(res.body).toHaveProperty("taxonomyElementId", "dimension:dependency-currency");
-    });
-
-    it("rejects an unknown taxonomyElementId", async () => {
-      (mocks.criteriaCollection.findOne as any).mockResolvedValue(null);
-
-      const res = await request(testServer())
-        .post(`/api/v1/criteria?projectId=${TEST_PROJECT_ID}`)
-        .send({ id: "bad_tax", prompt: "x", dependsOn: [], kind: "observation", taxonomyElementId: "dimension:nope" });
-
-      expect(res.status).toBe(400);
-      expect(res.body.details).toContainEqual(expect.objectContaining({ path: "taxonomyElementId" }));
-    });
-
-    it("defaults an observation's subject to 'run'", async () => {
-      (mocks.criteriaCollection.findOne as any).mockResolvedValue(null);
-
-      const res = await request(testServer())
-        .post(`/api/v1/criteria?projectId=${TEST_PROJECT_ID}`)
-        .send({ id: "obs_subj", prompt: "Did the agent add then remove a dep?", dependsOn: [], kind: "observation" });
-
-      expect(res.status).toBe(201);
-      expect(res.body).toHaveProperty("subject", "run");
-    });
-
-    it("creates an observation with an explicit subject:'iteration' override", async () => {
-      (mocks.criteriaCollection.findOne as any).mockResolvedValue(null);
-
-      const res = await request(testServer())
-        .post(`/api/v1/criteria?projectId=${TEST_PROJECT_ID}`)
-        .send({ id: "obs_iter", prompt: "x", dependsOn: [], kind: "observation", subject: "iteration" });
-
-      expect(res.status).toBe(201);
-      expect(res.body).toHaveProperty("subject", "iteration");
-    });
-
-    it("rejects subject:'run' on a gate criterion", async () => {
-      (mocks.criteriaCollection.findOne as any).mockResolvedValue(null);
-
-      const res = await request(testServer())
-        .post(`/api/v1/criteria?projectId=${TEST_PROJECT_ID}`)
-        .send({ id: "gate_run", prompt: "x", dependsOn: [], kind: "gate", subject: "run" });
-
-      expect(res.status).toBe(400);
-      expect(res.body.error).toContain("subject 'run' is not allowed for gate criteria");
     });
   });
 
@@ -1677,7 +1615,7 @@ describe("API Endpoints", () => {
    * unrelated fields such as profile overrides, reasoning effort and lineage. */
   function mockSubmittedCriterion(id: string) {
     vi.mocked(mocks.criteriaCollection.find).mockReturnValue(
-      createMockCollection([{ projectId: TEST_PROJECT_ID, id, kind: "gate" }]).find(),
+      createMockCollection([{ projectId: TEST_PROJECT_ID, id }]).find(),
     );
   }
 

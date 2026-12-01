@@ -4,15 +4,13 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 import type { CriteriaDocument } from "@/types";
 
 const updateCriterion = vi.fn(async () => ({}) as CriteriaDocument);
-const getCriterion = vi.fn(async (): Promise<CriteriaDocument & { dependents: string[] }> => ({
+const getCriterion = vi.fn(async () => ({
   id: "tests_pass",
-  createdAt: "2026-01-01",
   prompt: "Tests pass",
   dependsOn: ["has_90p_test_coverage"],
   gates: ["test"],
@@ -75,13 +73,11 @@ describe("CriterionDetail dependency removal", () => {
   it("keeps remaining dependencies when only one of several is removed", async () => {
     getCriterion.mockResolvedValueOnce({
       id: "tests_pass",
-      createdAt: "2026-01-01",
       prompt: "Tests pass",
       dependsOn: ["dep_a", "dep_b"],
       gates: ["test"],
       dependents: [],
     });
-
     renderDetail();
 
     fireEvent.click(await screen.findByRole("button", { name: /edit/i }));
@@ -94,28 +90,5 @@ describe("CriterionDetail dependency removal", () => {
     await waitFor(() => expect(updateCriterion).toHaveBeenCalled());
     const [, body] = updateCriterion.mock.calls[0] as unknown as [string, { dependsOn?: string[] }];
     expect(body.dependsOn).toEqual(["dep_b"]);
-  });
-});
-
-describe("CriterionDetail taxonomy edits", () => {
-  it.each([
-    ["Observation dimension", "Unclassified", "observation", "run"],
-    ["Criteria kind", /^Gate —/, "gate", "iteration"],
-  ] as const)("sends an explicit clear when changing %s", async (label, choice, kind, subject) => {
-    getCriterion.mockResolvedValueOnce({
-      id: "tests_pass", prompt: "Idiomatic?", kind: "observation", subject: "run",
-      taxonomyElementId: "dimension:idiomatic-use", dependents: [], createdAt: "2026-01-01",
-    });
-    renderDetail();
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: /edit/i }));
-    await user.click(screen.getByRole("combobox", { name: label }));
-    await user.click(await screen.findByRole("option", { name: choice }));
-    await user.click(screen.getByRole("button", { name: /save/i }));
-
-    // JSON serialization drops undefined, so the actual mutation must carry null.
-    await waitFor(() => expect(updateCriterion).toHaveBeenCalledWith(
-      "tests_pass", expect.objectContaining({ kind, subject, taxonomyElementId: null }),
-    ));
   });
 });

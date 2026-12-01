@@ -55,23 +55,17 @@ describe("criteriaToExportYaml", () => {
     expect(yaml).not.toContain("depends_on");
   });
 
-  it("round-trips an iteration observation and gate compatibility in import-format YAML", () => {
+  it("preserves gate compatibility and dependencies in import-format YAML", () => {
     const yaml = criteriaToExportYaml([
       {
-        id: "dependency_current", prompt: "Does this snapshot use the current dependency?",
-        dependsOn: ["dependency_present"], kind: "observation", subject: "iteration",
-        taxonomyElementId: "dimension:dependency-currency",
+        id: "clean_build", prompt: "Build without warnings?", dependsOn: ["builds"], gates: ["build"],
       },
-      { id: "builds", prompt: "Does it build?", gates: ["build"], kind: "gate", subject: "iteration" },
+      { id: "builds", prompt: "Does it build?", gates: ["build", "test"] },
     ]);
 
     expect(parseAllDocuments(yaml).map(doc => doc.toJSON())).toEqual([
-      {
-        id: "dependency_current", prompt: "Does this snapshot use the current dependency?",
-        depends_on: ["dependency_present"], kind: "observation", subject: "iteration",
-        taxonomy_element_id: "dimension:dependency-currency",
-      },
-      { id: "builds", prompt: "Does it build?", gates: ["build"] },
+      { id: "builds", prompt: "Does it build?", gates: ["build", "test"] },
+      { id: "clean_build", prompt: "Build without warnings?", depends_on: ["builds"], gates: ["build"] },
     ]);
   });
 

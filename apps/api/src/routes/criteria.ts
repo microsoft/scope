@@ -6,8 +6,6 @@ import {
   CreateCriteriaInputSchema,
   CriteriaGraphSchema,
   CriteriaResponseSchema,
-  CriterionKindSchema,
-  CriterionSubjectSchema,
   GateIdSchema,
   UpdateCriteriaInputSchema,
   CriteriaStore,
@@ -70,11 +68,9 @@ apiRoute(ctx.app, ctx.registry, {
     behavior: z.string(),
     currentId: z.string().optional(),
     gates: z.array(GateIdSchema).optional(),
-    kind: CriterionKindSchema.default("gate"),
   }),
   response: z.object({
     prompt: z.string(),
-    suggestedSubject: CriterionSubjectSchema,
     suggestedId: z.string(),
     suggestedParents: z.array(z.string()),
     suggestedChildren: z.array(z.string()),
@@ -84,7 +80,7 @@ apiRoute(ctx.app, ctx.registry, {
     503: { description: "LLM not configured" },
   },
   handler: async (req, res, next) => {
-    const { behavior, currentId, gates, kind } = req.body;
+    const { behavior, currentId, gates } = req.body;
     if (!behavior.trim()) {
       res.status(400).json({ error: "Body must contain a non-empty 'behavior' string" });
       return;
@@ -101,7 +97,7 @@ apiRoute(ctx.app, ctx.registry, {
     const existingCriteria = projectId
       ? await ctx.criteriaCollection
           .find({ projectId, deletedAt: { $exists: false }, ...(currentId && { id: { $ne: currentId } }) })
-          .project<ExistingCriterion>({ id: 1, prompt: 1, dependsOn: 1, gates: 1, kind: 1, _id: 0 })
+          .project<ExistingCriterion>({ id: 1, prompt: 1, dependsOn: 1, gates: 1, _id: 0 })
           .toArray()
       : [];
 
@@ -110,8 +106,6 @@ apiRoute(ctx.app, ctx.registry, {
         behavior.trim(),
         existingCriteria,
         gates,
-        undefined,
-        kind,
       );
       console.log("[generate-prompt] LLM result:", JSON.stringify(result));
       res.json(result);
@@ -141,7 +135,7 @@ apiRoute(ctx.app, ctx.registry, {
     errors: z.array(z.string()),
   }),
   errorResponses: {
-    400: { description: "Invalid criterion metadata or incompatible dependencies in seed batch" },
+    400: { description: "Invalid criteria, dependency cycle, or incompatible gates in seed batch" },
   },
   handler: async (req, res) => {
     const projectId = getQueryProjectId(req);
@@ -163,13 +157,11 @@ apiRoute(ctx.app, ctx.registry, {
     q: z.string().optional(),
     ids: z.string().optional().describe("Comma-separated criterion IDs to include"),
     ancestors: z.enum(["true", "false"]).optional().describe("When true and ids is set, also include dependency ancestors"),
-    kind: z.enum(["gate", "observation"]).optional().describe("Filter by criterion kind"),
   }).merge(ProjectIdQuerySchema),
   response: z.array(CriteriaResponseSchema),
   handler: async (req, res) => {
     const q = req.query.q;
     const idsParam = req.query.ids;
-    const kind = req.query.kind;
 
     // `q` (regex search) and `ids` (exact set + optional ancestor resolution)
     // are mutually exclusive: applying the regex filter first would silently
@@ -188,12 +180,6 @@ apiRoute(ctx.app, ctx.registry, {
         { id: { $regex: q, $options: "i" } },
         { prompt: { $regex: q, $options: "i" } },
       ];
-    }
-    // kind:"gate" includes legacy rows where kind is absent (backfilled to gate).
-    if (kind === "gate") {
-      filter.$and = [{ $or: [{ kind: "gate" }, { kind: { $exists: false } }] }];
-    } else if (kind === "observation") {
-      filter.kind = "observation";
     }
     let criteria = await ctx.criteriaCollection.find(filter).toArray();
     criteria.sort((a, b) => a.id.localeCompare(b.id));
@@ -391,18 +377,9 @@ apiRoute(ctx.app, ctx.registry, {
   },
   handler: async (req, res) => {
     const projectId = getQueryProjectId(req);
-    const { id, prompt, dependsOn = [], gates, kind, taxonomyElementId, subject } = req.body;
+    const { id, prompt, dependsOn = [], gates } = req.body;
     try {
-      const doc = await getCriteriaStore(projectId).create({
-        projectId,
-        id,
-        prompt,
-        dependsOn,
-        gates,
-        kind,
-        taxonomyElementId,
-        subject,
-      });
+      const doc = await getCriteriaStore(projectId).create({ projectId, id, prompt, dependsOn, gates });
       res.status(201).json(doc);
     } catch (err) {
       if (!sendStoreError(res, err)) throw err;
@@ -426,16 +403,9 @@ apiRoute(ctx.app, ctx.registry, {
   },
   handler: async (req, res) => {
     const { id } = req.params;
-    const { prompt, dependsOn, gates, kind, taxonomyElementId, subject } = req.body;
+    const { prompt, dependsOn, gates } = req.body;
     try {
-      const updated = await getCriteriaStore(getQueryProjectId(req)).update(id, {
-        prompt,
-        dependsOn,
-        gates,
-        kind,
-        taxonomyElementId,
-        subject,
-      });
+      const updated = await getCriteriaStore(getQueryProjectId(req)).update(id, { prompt, dependsOn, gates });
       res.json(updated);
     } catch (err) {
       if (!sendStoreError(res, err)) throw err;

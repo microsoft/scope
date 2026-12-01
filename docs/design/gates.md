@@ -215,10 +215,10 @@ i.e. a parent must be compatible with at least every gate its child is compatibl
 
 - **Consequence:** ancestor resolution can never pull a criterion into a gate it is incompatible with — the situation is impossible by construction.
 - **Enforcement:** validated at criteria create/update (alongside the existing cycle check in `CriteriaStore`) and again at request submit. A violation is a clear validation error, e.g. `"builds_clean is compatible with build but its dependency uses_express is not (compatible with: select)."`
-- **Authoring (portal):** Step 1 chooses the kind and (for gates) gate compatibility before generating the prompt. Step 2 shows the gates read-only. For gates, the Parents picker admits gate criteria whose compatibility ⊇ the selected gates, and Children admits gate criteria whose compatibility ⊆ the selected gates. For observations both admit only other observations. The pickers cross-exclude already selected IDs to prevent a two-cycle.
-  The wizard uses the same candidate sets for pickers, AI suggestions, pruning selections, and explaining empty pools. Changing kind or gates in Step 1 invalidates incompatible selections; late responses cannot overwrite a newer generation. Accepted child links are applied after creation. Failures are non-blocking and reported in a warning naming the unlinked IDs.
-- **AI generation (server):** The wizard sends `kind` and, for gates, the selected gates with the scoped generate-prompt request. The API projects both fields and restricts both candidate pools to the same project and kind *before* calling the model. A legacy criterion without `kind` is a gate, even if it has no gate restrictions. `generateCriteriaPrompt` makes **three single-responsibility LLM calls in parallel** (`Promise.all`):
-  1. **author** → `{prompt, suggestedId, suggestedSubject}`. The gate hint sets **emphasis only — never availability**: the judge can read the full captured tool-call history regardless of gate. Tool-output gates (`build`/`test`/`run`/`deploy`) steer the author toward command output and exit status rather than file inspection. For `select`, structural criteria use codebase evidence, but behaviors about what the agent actually **did or ran** (e.g. a bootstrap command or MCP invocation) use captured tool history as primary evidence (#1225). The wizard keeps the behavior-derived or user-edited ID from Step 1. For observations it prefills the suggested run/iteration subject, which the user can override.
+- **Authoring (portal):** Step 1 chooses gate compatibility before generating the prompt. Step 2 shows the gates read-only. Parents must cover the selected gates; children must be compatible with a subset of those gates. The pickers exclude IDs already selected in the opposite direction to prevent a cycle.
+  The wizard prunes incompatible selections after a gate edit and ignores stale suggestions. Accepted child links are applied after creation. Failures are non-blocking and reported in a warning naming the unlinked IDs.
+- **AI generation (server):** The wizard sends the selected gates with the scoped generate-prompt request. The API restricts both candidate pools to the same project before calling the model. `generateCriteriaPrompt` makes **three single-responsibility LLM calls in parallel** (`Promise.all`):
+  1. **author** → `{prompt, suggestedId}`. The gate hint sets **emphasis only — never availability**: the judge can read the full captured tool-call history regardless of gate. Tool-output gates (`build`/`test`/`run`/`deploy`) steer the author toward command output and exit status rather than file inspection. For `select`, structural criteria use codebase evidence, but behaviors about what the agent actually **did or ran** (e.g. a bootstrap command or MCP invocation) use captured tool history as primary evidence (#1225). The wizard keeps the behavior-derived or user-edited ID from Step 1.
 
     > **Regression guard — prompt-orientation eval.** Because the orientation is
     > LLM-produced, it is protected by an **eval** (not a unit test):
@@ -249,7 +249,7 @@ i.e. a parent must be compatible with at least every gate its child is compatibl
     > the ephemeral Actions `GITHUB_TOKEN`).
   2. **suggest parents** → the parent pool, pre-filtered to `gatesSatisfyInvariant(candidate.gates, newGates)`.
   3. **suggest children** → the child pool, pre-filtered to `gatesSatisfyInvariant(newGates, candidate.gates)`.
-  Both directions use `suggestDeps(direction, pool)`. Without `gates`, the API skips gate-list filtering but still enforces project and kind. Without `projectId`, authoring still works but both pools are empty. No gate/invariant wording is sent to the model.
+  Both directions use `suggestDeps(direction, pool)`. Without `gates`, the API skips gate-list filtering but still enforces project scope. Without `projectId`, authoring still works but both pools are empty. No gate/invariant wording is sent to the model.
 
   **Both suggestion prompts demand a true prerequisite edge:** `A → B` means B cannot be true if A is false. Independent siblings (e.g. `has_unit_tests` and `has_integration_tests`) must not be suggested; specialization implies a one-directional edge from the broader parent (`has_tests`) to the narrower child (`has_unit_tests`). The model is instructed to prefer an empty list to a speculative edge, and each returned ID is checked against its own candidate pool. If both calls return the same ID, the parent edge wins: it changes only the new criterion, while a child edge would mutate an existing one. Authoring failures throw; a failed dependency call degrades to `[]` so it never blocks creation.
 - **Example:** if `builds_clean` (gates `[build]`) depends on `compiles`, then `compiles` must include `build` in its gates (or be unrestricted). A `select`-only `compiles` would be rejected.
@@ -566,14 +566,12 @@ sections: **`## Your Tools`** and **`## How to Judge`**, listing only the
 evidence sources that actually exist for the iteration.
 
 For workspace tools, `/` names the snapshot root: `/src/app.py` and
-`src/app.py` refer to the same evidence. Only `read_file` and `file_exists`
-also accept absolute paths under the judge's configured trajectory spill
-directory; directory listings and searches remain workspace-only.
+`src/app.py` refer to the same evidence. Reads, existence checks, directory
+listings, and searches are scoped to the workspace.
 
 **Separate judge hardening follow-up:** workspace containment currently checks
 lexical paths. Enforce containment on resolved filesystem targets, including
 directory symlinks, before treating snapshot inspection as a security boundary.
-This predates observation evaluation and is not changed by its spill handling.
 
 The judge's opening framing is also gate-agnostic — it presents the judge as
 "evaluating the tool calls, logs and generated code produced by a coding agent"

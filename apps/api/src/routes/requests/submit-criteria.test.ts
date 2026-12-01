@@ -14,11 +14,10 @@ const worker = "coder-acp-copilot";
 const comparative = { profileId: "base", profileVariations: ["variation"] };
 const scenario = { task: "Build a calculator", criteria: ["works"] };
 const criteria = [
-  { projectId, id: "works" }, // A gate created before `kind` existed.
-  { projectId, id: "records", kind: "observation" },
-  { projectId, id: "retired", kind: "observation", deletedAt: new Date(0) },
-  { projectId: "project-b", id: "foreign", kind: "observation" },
-  { projectId: "project-b", id: "works", kind: "gate" },
+  { projectId, id: "works" },
+  { projectId, id: "compiles", gates: ["build"] },
+  { projectId, id: "retired", deletedAt: new Date(0) },
+  { projectId: "project-b", id: "foreign" },
 ];
 
 /** Exercise the registered route with local stores; include scope and deletion
@@ -62,6 +61,10 @@ function submitHarness() {
       }),
     },
     taskPromptStore: { findOrCreate: async () => ({ _id: "task" }) },
+    taskPromptCollection: {
+      findOne: async (query: { _id: string; projectId: string }) =>
+        query.projectId === projectId && query._id === "build-prompt" ? { type: "build" } : null,
+    },
     blobStorage: { getLogsBlobUrl: () => "https://example.test/log" },
   } as unknown as RouteContext);
   return { app, docs, requestCollection, profileCollection };
@@ -76,39 +79,31 @@ describe("criteria on submitted requests", () => {
     vi.clearAllMocks();
   });
 
-  it("keeps the shared observation on every profile and count, including bulk copies", async () => {
+  it("shares the same explicit gates across profile fan-out and bulk copies", async () => {
+    // Both profiles use explicit gates instead of the legacy scenario's implicit Select.
+    const gates = [
+      { gate: "build", promptId: "build-prompt", criteria: ["compiles"] },
+      { gate: "select", criteria: ["works"] },
+    ];
+    const expectedGates = [{ ...gates[1], promptId: "task" }, gates[0]];
     const submit = await request(server()).post("/api/v1/requests").query({ projectId })
-      .send({ scenario, ...comparative, count: 2, observations: ["records", "records"] });
+      .send({ scenario: { ...scenario, criteria: ["compiles"] }, ...comparative, count: 2, gates });
     expect(submit.status).toBe(201);
-    expect(docs.map((doc) => [doc.profileId, doc.observations])).toEqual([
-      ["base", ["records"]], ["base", ["records"]],
-      ["variation", ["records"]], ["variation", ["records"]],
-    ]);
+    expect(docs.map((doc) => doc.profileId)).toEqual(["base", "base", "variation", "variation"]);
+    for (const doc of docs) expect(doc.gates).toEqual(expectedGates);
 
-    // Detaching the profile must not discard the original observation selection.
+    // Detaching the profile on resubmit must not discard its evaluation gates.
     const resubmit = await request(server()).post("/api/v1/requests/bulk-resubmit")
       .send({ ids: [docs[0]._id, docs[2]._id], count: 2, overrides: { profileId: null } });
     expect(resubmit.status).toBe(201);
-    expect(docs.slice(4).map((doc) => doc.observations)).toEqual(Array(4).fill(["records"]));
+    expect(docs).toHaveLength(8);
+    for (const copy of docs.slice(4)) expect(copy.gates).toEqual(expectedGates);
   });
 
-  it.each(["foreign", "retired", "missing", "works"])(
-    "rejects invalid observation '%s' before expanding any profile",
-    async (invalidId) => {
-      const res = await request(server()).post("/api/v1/requests").query({ projectId })
-        .send({ scenario, ...comparative, observations: ["records", invalidId] });
-
-      expect(res.status).toBe(400);
-      expect(res.body.error).toContain(invalidId);
-      expect(profileCollection.findOne).not.toHaveBeenCalled();
-      expect(requestCollection.insertMany).not.toHaveBeenCalled();
-    },
-  );
-
-  it("rechecks observations against each original's project before inserting any bulk copy", async () => {
+  it("rechecks implicit gates in each original's project before inserting any bulk copy", async () => {
     const original = {
-      _id: "original-b", projectId: "project-b", scenario, workerType: worker, priority: 0,
-      observations: ["foreign"], createdAt: new Date(0),
+      _id: "original-b", projectId: "project-b", scenario: { ...scenario, criteria: ["foreign"] },
+      workerType: worker, priority: 0, createdAt: new Date(0),
     };
     // The same slug exists only in project B; the second original cannot use it.
     docs.push(original, { ...original, _id: "original-a", projectId });
@@ -117,28 +112,29 @@ describe("criteria on submitted requests", () => {
 
     expect(res.status).toBe(400);
     expect(res.body.originalRequestId).toBe("original-a");
+    expect(res.body.error).toContain("unknown criterion 'foreign'");
     expect(requestCollection.insertMany).not.toHaveBeenCalled();
   });
 
   it.each([
-    ["ordinary implicit Select", { criteria: ["records"] }, {}, { worker }],
-    ["counted implicit Select", { criteria: ["records"] }, { count: 2, gates: [] }, { worker }],
-    ["comparative implicit Select", { criteria: ["records"] }, comparative, {}],
-    ["comparative explicit Build", scenario, { ...comparative, gates: [{ gate: "build", criteria: ["records"] }] }, {}],
-  ] as const)("rejects an observation used by %s without creating any request", async (_label, fields, options, query) => {
+    ["ordinary", {}, { worker }],
+    ["counted", { count: 2, gates: [] }, { worker }],
+    ["comparative", comparative, {}],
+  ] as const)("checks implicit Select compatibility before %s submission", async (_label, options, query) => {
     const res = await request(server()).post("/api/v1/requests").query({ projectId, ...query })
-      .send({ scenario: { ...scenario, ...fields }, ...options });
+      .send({ scenario: { ...scenario, criteria: ["compiles"] }, ...options });
 
     expect(res.status).toBe(400);
-    expect(res.body.error).toContain("'records' is an observation");
+    expect(res.body.error).toContain("not compatible with the 'select' gate");
+    expect(profileCollection.findOne).not.toHaveBeenCalled();
     expect(docs).toHaveLength(0);
   });
 
-  it("does not resolve implicit gate criteria from another project", async () => {
+  it.each(["retired", "foreign"])("rejects unavailable implicit gate criterion '%s'", async (id) => {
     const res = await request(server()).post("/api/v1/requests").query({ projectId, worker })
-      .send({ scenario: { ...scenario, criteria: ["foreign"] } });
+      .send({ scenario: { ...scenario, criteria: [id] } });
     expect(res.status).toBe(400);
-    expect(res.body.error).toContain("unknown criterion 'foreign'");
+    expect(res.body.error).toContain(`unknown criterion '${id}'`);
     expect(docs).toHaveLength(0);
   });
 
@@ -151,28 +147,5 @@ describe("criteria on submitted requests", () => {
 
     expect(docs.map((doc) => doc.scenario.criteria)).toEqual([[], ["works"]]);
     for (const doc of docs) expect(doc).not.toHaveProperty("gates");
-  });
-
-  it("preserves explicit gates rather than falling back to scenario criteria on resubmit", async () => {
-    // Explicit gates supersede legacy scenario.criteria in the worker.
-    const res = await request(server()).post("/api/v1/requests").query({ projectId, worker })
-      .send({ scenario: { ...scenario, criteria: ["records"] }, gates: [{ gate: "select", criteria: ["works"] }] });
-    expect(res.status).toBe(201);
-
-    const copy = await request(server()).post("/api/v1/requests/bulk-resubmit").send({ ids: [docs[0]._id] });
-    expect(copy.status).toBe(201);
-    expect(docs[1].gates).toEqual([{ gate: "select", criteria: ["works"], promptId: "task" }]);
-  });
-
-  it("does not copy a historical request with an observation in its implicit gate", async () => {
-    docs.push({
-      _id: "historical", projectId, workerType: worker, createdAt: new Date(0), priority: 0,
-      scenario: { ...scenario, criteria: ["records"] },
-    });
-
-    const res = await request(server()).post("/api/v1/requests/bulk-resubmit").send({ ids: ["historical"] });
-    expect(res.status).toBe(400);
-    expect(res.body.error).toContain("'records' is an observation");
-    expect(requestCollection.insertMany).not.toHaveBeenCalled();
   });
 });

@@ -20,11 +20,6 @@ function criterionToYaml(c: CriteriaConfig): string {
     doc.depends_on = c.dependsOn;
   }
   if (c.gates?.length) doc.gates = c.gates;
-  if (c.kind === "observation") {
-    doc.kind = c.kind;
-    if (c.taxonomyElementId) doc.taxonomy_element_id = c.taxonomyElementId;
-    if (c.subject) doc.subject = c.subject;
-  }
   return yamlStringify(doc, { lineWidth: 0 }).trimEnd();
 }
 

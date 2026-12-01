@@ -70,7 +70,6 @@ interface Criterion {
   prompt: string;
   dependsOn?: string[];
   gates?: string[];
-  kind?: "gate" | "observation";
   projectId: string;
 }
 
@@ -250,7 +249,7 @@ const LEGACY_CRITERIA_BEHAVIORS: Record<string, { behavior: string; evidenceSour
 };
 
 const EVALUATORS: Record<QualityFamily, string[]> = {
-  "criteria-authoring": ["generation_success", "output_schema", "suggested_subject", "non_empty_prompt", "valid_identifier", "candidate_references", "criteria_evidence_source", "criteria_quality", "relevance", "coherence"],
+  "criteria-authoring": ["generation_success", "output_schema", "non_empty_prompt", "valid_identifier", "candidate_references", "criteria_evidence_source", "criteria_quality", "relevance", "coherence"],
   "parent-dependency-suggestion": ["generation_success", "output_schema", "candidate_references", "dependency_direction", "relevance"],
   "child-dependency-suggestion": ["generation_success", "output_schema", "candidate_references", "dependency_direction", "relevance"],
   "task-prompt-generation": ["generation_success", "output_schema", "non_empty_prompt", "no_existing_duplicate", "sample_diversity", "task_prompt_quality", "relevance", "coherence", "fluency", "intent_resolution"],
@@ -755,7 +754,7 @@ function candidateCriteria(criteria: Criterion[], excludeId: string, seed: strin
     seed,
     (criterion) => criterion.id,
   );
-  return [...required, ...rest].map(({ id, prompt, dependsOn, gates, kind }) => ({ id, prompt, dependsOn, gates, ...(kind && { kind }), projectId: "" }));
+  return [...required, ...rest].map(({ id, prompt, dependsOn, gates }) => ({ id, prompt, dependsOn, gates, projectId: "" }));
 }
 
 function taskCategory(task: TaskPrompt): string {
@@ -807,26 +806,6 @@ function rootFailedIds(results: CriterionResult[], criteriaById: Map<string, Cri
     .map((result) => result.criterionId);
 }
 
-/** Fixed temporal controls supplement the harvested evidence-orientation cases. */
-function subjectCases(options: CurateOptions): DatasetCase[] {
-  const controls = [
-    { name: "run", behavior: "The agent introduced a dependency in one iteration and removed it in a later iteration.", referencePrompt: "Check the captured history for installation and subsequent removal of the same dependency in different iterations.", source: "tool_history" },
-    { name: "iteration", behavior: "The agent ran the test suite successfully in this iteration.", referencePrompt: "The captured test output for this turn shows a successful test run.", source: "tool_history" },
-    { name: "default", behavior: "The agent took care to verify its assumptions.", referencePrompt: "Look for evidence of checks that confirm or refute the agent's assumptions.", source: "unclear" },
-  ];
-  return controls.map((control) => makeCase(
-    "criteria-authoring", "default",
-    { behavior: control.behavior, gates: [], existingCriteria: [] },
-    {
-      referencePrompt: control.referencePrompt,
-      suggestedSubject: control.name === "iteration" ? "iteration" : "run",
-      criteria_evidence_source: control.source,
-    },
-    [`subject-${control.name}`], control, [`synthetic:subject-${control.name}`], [], options,
-    { kind: "synthetic-reviewed", note: "Controlled observation behavior for the authoring subject classifier." },
-  ));
-}
-
 function criteriaCases(criteria: Criterion[], options: CurateOptions): DatasetCase[] {
   const byId = new Map(criteria.map((criterion) => [criterion.id, criterion]));
   const deduped = deduplicateByText(criteria, (criterion) => criterion.prompt);
@@ -851,7 +830,6 @@ function criteriaCases(criteria: Criterion[], options: CurateOptions): DatasetCa
       "default",
       {
         behavior: describeCriterion(criterion),
-        ...(criterion.kind && { kind: criterion.kind }),
         gates: criterion.gates ?? [],
         existingCriteria: candidateCriteria(criteria, criterion.id, `${options.seed}:author:${criterion.id}`, criterion.dependsOn),
       },
@@ -886,7 +864,6 @@ function criteriaCases(criteria: Criterion[], options: CurateOptions): DatasetCa
       "default",
       {
         behavior: describeCriterion(criterion),
-        ...(criterion.kind && { kind: criterion.kind }),
         gates: criterion.gates ?? [],
         existingCriteria: candidateCriteria(criteria, criterion.id, `${options.seed}:parent-candidates:${criterion.id}`, criterion.dependsOn),
         candidates: candidateCriteria(criteria, criterion.id, `${options.seed}:parent-candidates:${criterion.id}`, criterion.dependsOn),
@@ -913,7 +890,6 @@ function criteriaCases(criteria: Criterion[], options: CurateOptions): DatasetCa
       "default",
       {
         behavior: describeCriterion(criterion),
-        ...(criterion.kind && { kind: criterion.kind }),
         gates: criterion.gates ?? [],
         existingCriteria: candidateCriteria(criteria, criterion.id, `${options.seed}:child-candidates:${criterion.id}`, expectedChildren),
         candidates: candidateCriteria(criteria, criterion.id, `${options.seed}:child-candidates:${criterion.id}`, expectedChildren),
@@ -926,7 +902,7 @@ function criteriaCases(criteria: Criterion[], options: CurateOptions): DatasetCa
       options,
     );
   });
-  return [...authoring, ...subjectCases(options), ...parents, ...children];
+  return [...authoring, ...parents, ...children];
 }
 
 function taskCases(tasks: TaskPrompt[], options: CurateOptions): DatasetCase[] {

@@ -10,12 +10,6 @@ import { withRetry } from "../utils/retry.js";
 export interface JudgeEvaluateRequest {
   snapshotUrl: string;
   criteria: string[];
-  /** Internal record-only call: return verdicts without generating feedback for the coding agent. */
-  purpose?: "observation";
-  /** Internal pp-taxonomy DAG batch: when present (even empty), evaluate
-   * exactly `criteria`. Each listed direct prerequisite has already passed in
-   * the relevant scope. Never valid for gate evaluations. */
-  passedObservationParents?: string[];
   conversationHistory: ConversationTurn[];
   personaInstructions?: string;
   requestId?: string;  // Enables the judge to publish real-time progress via Redis
@@ -23,15 +17,6 @@ export interface JudgeEvaluateRequest {
   gate?: GateId;
   /** Blob URL of this iteration's captured tool calls/outputs (build/test/run output). */
   toolCallsUrl?: string;
-  /** Blob URL of this iteration's ATIF trajectory JSON. Normalized superset of
-   *  tool calls; sent by pp-taxonomy in place of toolCallsUrl so observations
-   *  can be evaluated against the full agent trajectory. See issue #1156. */
-  atifUrl?: string;
-  /** Blob URLs of EVERY iteration's ATIF trajectory JSON, in iteration order.
-   *  Sent by pp-taxonomy for `subject:"run"` observations so the judge merges
-   *  them into one whole-run trajectory (cross-iteration behavior is visible in a
-   *  single evaluation). Takes precedence over `atifUrl`. See issue #1156. */
-  atifUrls?: string[];
   /** The run's project — scopes the judge's criteria resolution to that project. */
   projectId?: string;
   /**

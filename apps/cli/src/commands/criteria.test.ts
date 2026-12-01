@@ -20,15 +20,14 @@ afterEach(() => {
 });
 
 describe("criteria portability", () => {
-  it("exports observation YAML and imports it into the selected project's seed route without metadata loss", async () => {
-    const observation = {
-      id: "dependency_current", prompt: "Is the dependency current?", dependsOn: ["baseline"],
-      kind: "observation", subject: "iteration", taxonomyElementId: "dimension:dependency-currency",
+  it("exports gate YAML and imports it into the selected project without losing compatibility", async () => {
+    const criterion = {
+      id: "clean_build", prompt: "Did the build succeed?", dependsOn: ["baseline"], gates: ["build"],
     };
     const requests: { url: URL; body: string }[] = [];
     vi.stubGlobal("fetch", async (req: Request) => {
       requests.push({ url: new URL(req.url), body: await req.text() });
-      return Response.json(req.method === "GET" ? [observation] : { seeded: 1, errors: [] });
+      return Response.json(req.method === "GET" ? [criterion] : { seeded: 1, errors: [] });
     });
 
     // Exercise the real exporter and YAML mapper rather than constructing the seed body by hand.
@@ -43,24 +42,6 @@ describe("criteria portability", () => {
     expect(requests[0].url.searchParams.get("projectId")).toBe("source");
     expect(requests[1].url.pathname).toBe("/api/v1/criteria/seed");
     expect(requests[1].url.searchParams.get("projectId")).toBe("destination");
-    expect(JSON.parse(requests[1].body)).toEqual({ criteria: [observation] });
-  });
-});
-
-describe("criteria update", () => {
-  it("clears the classification only when --clear-taxonomy is requested", async () => {
-    const patches: unknown[] = [];
-    vi.stubGlobal("fetch", async (req: Request) => {
-      patches.push(await req.json());
-      return Response.json({ id: "graded" });
-    });
-
-    // Ordinary edits must leave classification alone. A gate conversion can explicitly remove it.
-    const update = ["update", "--project", "test", "--id", "graded"];
-    await criteria(...update, "--prompt", "Reworded");
-    await criteria(...update, "--kind", "gate", "--subject", "iteration", "--clear-taxonomy");
-    expect(patches).toEqual([
-      { prompt: "Reworded" }, { kind: "gate", subject: "iteration", taxonomyElementId: null },
-    ]);
+    expect(JSON.parse(requests[1].body)).toEqual({ criteria: [criterion] });
   });
 });

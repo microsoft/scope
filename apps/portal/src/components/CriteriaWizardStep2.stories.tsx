@@ -7,27 +7,27 @@ import { expect } from "storybook/test";
 import { useCriteriaWizard } from "@/hooks/useCriteriaWizard";
 import { CriteriaWizardStep2 } from "./CriteriaWizardStep2";
 
-function ObservationReview() {
-  const wizard = useCriteriaWizard({ initialKind: "observation", onSuccess: () => {} });
-  return <CriteriaWizardStep2 wizard={{ ...wizard, id: "verified_assumptions", behavior: "Verified assumptions" }} />;
+function BuildCriterionReview() {
+  const wizard = useCriteriaWizard({ initialGates: ["build"], onSuccess: () => {} });
+  return <CriteriaWizardStep2 wizard={{ ...wizard, id: "builds_cleanly", behavior: "Build succeeds" }} />;
 }
 
 const meta = {
   title: "Criteria/Creation wizard/Review",
-  component: ObservationReview,
+  component: BuildCriterionReview,
   tags: ["ai-generated", "needs-work"],
   decorators: [(Story) => {
-    // A project containing only a legacy unrestricted gate has no observation edges.
+    // The test-only catalog offers neither a parent nor a child for a build criterion.
     const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
-    client.setQueryData(["criteria"], [{ id: "has_tests", prompt: "Tests exist." }]);
+    client.setQueryData(["criteria"], [{ id: "tests_pass", prompt: "Tests pass.", gates: ["test"] }]);
     return <QueryClientProvider client={client}><Story /></QueryClientProvider>;
   }],
-} satisfies Meta<typeof ObservationReview>;
+} satisfies Meta<typeof BuildCriterionReview>;
 export default meta;
 
-export const NoObservationCandidates: StoryObj<typeof meta> = {
+export const NoCompatibleCandidates: StoryObj<typeof meta> = {
   play: async ({ canvas }) => {
-    await expect(canvas.getByText("No observation criteria available as parents.")).toBeVisible();
-    await expect(canvas.getByText("No observation criteria available as children.")).toBeVisible();
+    await expect(canvas.getByText("No gate-compatible criteria available as parents.")).toBeVisible();
+    await expect(canvas.getByText("No gate-compatible criteria available as children.")).toBeVisible();
   },
 };
