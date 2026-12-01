@@ -84,15 +84,23 @@ Gate criteria are always `subject: "iteration"` (the API rejects `"run"` for gat
 ### Flow
 
 1. Reads the request's `observations: string[]` (observation-criteria ids chosen at submit). Empty/absent ⇒ no-op. The read and every observation write match both request ID and `run._id`. If the attempt is replaced during evaluation, the worker drops the stale result and stops before judging further turns.
-2. Resolves each selected criterion's `subject` and splits them into **iteration-subject** and **run-subject** buckets.
+2. Resolves the selected criteria **and all transitive ancestors** from the project's active observations, including their subjects and dependency edges. Missing ancestors or cycles fail the handler before judging. Evaluations run in dependency order, batching ready peers that share an evidence scope; a shared ancestor gets only one verdict per declared scope.
 3. **Iteration-subject:** for each iteration with a `snapshotUrl`, calls the judge (`POST /api/v1/evaluate`) with that turn's snapshot, ATIF, explicit iteration number, and **only that turn** in `conversationHistory`. The judge can therefore load only that iteration's captured tool log, never an earlier or later turn's. Writes the verdicts to that turn's **`turn.observationResults`**.
-4. **Run-subject:** evaluates **once** with `snapshotUrl` = final turn's snapshot, `atifUrls` = every turn's `atifUrl` (the judge downloads + merges them into one `AgentTrajectory`), and the full `conversationHistory`. Writes the verdicts to **`run.observationResults`** (run level).
-   - Observation judge calls set `purpose: "observation"`: the judge returns per-criterion evidence, but never opens the developer-feedback session, even for false verdicts. Gate calls omit this flag and retain their normal feedback. No persona, gate, or taxonomyElementId is sent (the classifier lives on the criterion). `conversationHistory` carries the relevant turns' tool log URLs in addition to the ATIF evidence.
+4. **Run-subject:** evaluates each whole-run criterion **once** with the last available snapshot, `atifUrls` = every turn's `atifUrl` (the judge downloads + merges them into one `AgentTrajectory`), and the full `conversationHistory`. Writes verdicts to **`run.observationResults`** (run level).
+   - Internally, `purpose: "observation"` suppresses developer feedback, not per-criterion evidence. `passedObservationParents` (even `[]`) requests **exact IDs**, rather than judge-side ancestor expansion. The judge checks these IDs' kinds, subjects and direct prerequisites against its project-scoped provider. Gate calls omit both fields and retain their normal DAG expansion and feedback.
+   - Roll out the judge before the worker. The worker rejects missing, duplicate, or foreign verdicts (including an ancestor unexpectedly returned by an older judge) instead of storing them in the wrong scope.
+   - The worker consumes only fresh prerequisite verdicts. A run parent supplies one verdict to every turn child; an iteration parent supplies the matching turn's verdict to an iteration child. For an iteration parent of a **run** child, unanimous true satisfies the prerequisite and unanimous false blocks it. If turn verdicts disagree, there is no authored `any`/`all`/`last` aggregation policy: the child is explicitly recorded as `evaluated: false` with an explanation, not judged again against the wrong evidence. Missing or unevaluated prerequisites likewise leave a child unevaluated. Unrelated observations still run.
    - Result shape/storage mirrors gate `criteriaResults`. No new blob, no `run.taxonomyUrl`.
-   - **Runs exactly once per run:** the scheduler dispatches `pp-taxonomy` a single time (it never sets `message.iteration`), so the run-subject branch needs no idempotency guard.
+   - The scheduler dispatches the full run. A targeted `message.iteration` dispatch selects iteration observations only, but still evaluates their prerequisites against the correct evidence scopes; unrelated stored observations are retained.
 5. Stamps `run.handlerStatus["pp-taxonomy"] = { status: "done", version: N }` and notifies the scheduler.
 
 Dimension grouping is **derived at read time** by joining each result's `criterionId` → criterion `taxonomyElementId` (the three R&A Readout dimensions; unset = unclassified). It never feeds back to the agent and never affects pass/fail. (#1053 later extends this worker with a richer scorecard artifact.)
+
+**Parent integration (#1147):** on the parent with claim ownership in `HandlerContext`,
+use its `ownerFilter` for the initial read and every intermediate result write
+(plus the iteration predicate for turn writes). This strengthens the exact-attempt
+guard above to require the same processing claim even within one run; do not
+implement a second lease in `pp-taxonomy`.
 
 
 ## Handler Interface

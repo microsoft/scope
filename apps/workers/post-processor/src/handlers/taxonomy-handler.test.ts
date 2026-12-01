@@ -2,13 +2,18 @@
 // Licensed under the MIT License.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { JudgeInfrastructureError, type JudgeClient } from "shared";
+import { JudgeInfrastructureError, type JudgeClient, type JudgeEvaluateRequest } from "shared";
 import { TaxonomyHandler } from "./taxonomy-handler.js";
 import type { HandlerContext, PostProcessorMessage } from "../types.js";
 
 interface CriterionMeta {
   id: string;
   subject?: "run" | "iteration";
+  dependsOn?: string[];
+}
+
+function verdict(criterionId: string, passed = true) {
+  return { criterionId, passed, evaluated: true, feedback: `evidence for ${criterionId}` };
 }
 
 function makeCtx(
@@ -26,7 +31,9 @@ function makeCtx(
       updateOne: vi.fn().mockResolvedValue({ matchedCount: 1, modifiedCount: 1 }),
     } as any,
     criteriaCollection: {
-      find: vi.fn().mockReturnValue({ toArray: vi.fn().mockResolvedValue(metas) }),
+      find: vi.fn(({ id }: { id: { $in: string[] } }) => ({
+        toArray: vi.fn().mockResolvedValue(metas.filter((m) => id.$in.includes(m.id))),
+      })),
     } as any,
     log: vi.fn().mockResolvedValue(undefined),
   } as any;
@@ -38,7 +45,9 @@ describe("TaxonomyHandler", () => {
   let judge: { evaluate: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
-    judge = { evaluate: vi.fn() };
+    judge = { evaluate: vi.fn(async ({ criteria }: JudgeEvaluateRequest) => ({
+      passed: true, feedback: "", criteriaResults: criteria.map((id) => verdict(id)),
+    })) };
   });
 
   it("has type 'taxonomy'", () => {
@@ -59,7 +68,6 @@ describe("TaxonomyHandler", () => {
       run: { turns: [{ iteration: 1, snapshotUrl: "s://1" }, { iteration: 2, snapshotUrl: "s://2" }] },
     }, [{ id: "per_turn", subject: "iteration" }, { id: "whole_run", subject: "run" }]);
     // The run was replaced while the first judge call was in flight.
-    judge.evaluate.mockResolvedValue({ passed: true, feedback: "", criteriaResults: [] });
     vi.mocked(ctx.collection.updateOne).mockResolvedValueOnce({ matchedCount: 0 });
 
     await new TaxonomyHandler(judge as unknown as JudgeClient).process(msg, ctx);
@@ -121,7 +129,6 @@ describe("TaxonomyHandler", () => {
     });
 
     it("skips iterations without a snapshotUrl", async () => {
-      judge.evaluate.mockResolvedValue({ passed: true, feedback: "", criteriaResults: [] });
       const ctx = makeCtx(
         { _id: "req-1", observations: ["c1"], run: { turns: [{ iteration: 1 }] } },
         [{ id: "c1", subject: "iteration" }],
@@ -185,7 +192,7 @@ describe("TaxonomyHandler", () => {
     });
 
     it("defaults a subject-less observation to run (whole-run evaluation)", async () => {
-      judge.evaluate.mockResolvedValue({ passed: false, feedback: "no", criteriaResults: [] });
+      judge.evaluate.mockResolvedValue({ passed: false, feedback: "no", criteriaResults: [verdict("legacy_obs", false)] });
       const ctx = makeCtx(
         {
           _id: "req-1",
@@ -202,7 +209,7 @@ describe("TaxonomyHandler", () => {
       expect(call.atifUrls).toEqual(["a://1"]);
       expect(ctx.collection.updateOne).toHaveBeenCalledWith(
         { _id: "req-1", "run._id": "run-1" },
-        expect.objectContaining({ $set: expect.objectContaining({ "run.observationResults": [] }) }),
+        { $set: { "run.observationResults": [verdict("legacy_obs", false)] } },
       );
     });
 
@@ -210,12 +217,11 @@ describe("TaxonomyHandler", () => {
       const ctx = makeCtx({
         observations: ["whole_run"], run: { turns: [{ iteration: 1, snapshotUrl: "s://1" }] },
       }, [{ id: "whole_run", subject: "run" }]);
-      judge.evaluate.mockResolvedValue({ passed: true, feedback: "", criteriaResults: [] });
       vi.mocked(ctx.collection.updateOne).mockResolvedValueOnce({ matchedCount: 0 });
 
       await new TaxonomyHandler(judge as unknown as JudgeClient).process(msg, ctx);
       expect(ctx.log).toHaveBeenCalledWith("info", expect.stringContaining("dropping observations"));
-      expect(ctx.log).not.toHaveBeenCalledWith("info", expect.stringContaining("whole-run observation(s) recorded"));
+      expect(ctx.log).not.toHaveBeenCalledWith("info", expect.stringContaining("observation(s) recorded"));
     });
 
     it("throws on judge infrastructure error during the run-subject evaluation", async () => {
@@ -230,7 +236,6 @@ describe("TaxonomyHandler", () => {
 
   describe("mixed subjects", () => {
     it("routes iteration and run observations to their respective evaluations", async () => {
-      judge.evaluate.mockResolvedValue({ passed: true, feedback: "ok", criteriaResults: [] });
       const turns = [
         { iteration: 1, snapshotUrl: "s://1", atifUrl: "a://1", toolCallsUrl: "tools://1" },
         { iteration: 2, snapshotUrl: "s://2", atifUrl: "a://2", toolCallsUrl: "tools://2" },
@@ -268,6 +273,92 @@ describe("TaxonomyHandler", () => {
       expect(runCalls[0][0].criteria).toEqual(["run_obs"]);
       expect(runCalls[0][0].atifUrls).toEqual(["a://1", "a://2"]);
       expect(runCalls[0][0].conversationHistory).toEqual(turns);
+    });
+
+    describe("observation DAG", () => {
+      const turns = [{ iteration: 1, snapshotUrl: "s://1" }, { iteration: 2, snapshotUrl: "s://2" }];
+
+      it("resolves shared ancestors before partitioning, batches peers and records each verdict only in its scope", async () => {
+        // Only select the run leaf. Its diamond requires a run parent once,
+        // then two turn parents on each turn, then one run leaf.
+        const ctx = makeCtx({ observations: ["leaf"], run: { turns } }, [
+          { id: "leaf", subject: "run", dependsOn: ["a", "b"] },
+          { id: "a", subject: "iteration", dependsOn: ["root"] },
+          { id: "b", subject: "iteration", dependsOn: ["root"] },
+          { id: "root", subject: "run" },
+        ]);
+        await new TaxonomyHandler(judge as unknown as JudgeClient).process(msg, ctx);
+
+        expect(judge.evaluate.mock.calls.map(([r]) => [r.iteration, r.criteria, r.passedObservationParents])).toEqual([
+          [undefined, ["root"], []],
+          [1, ["a", "b"], ["root"]],
+          [2, ["a", "b"], ["root"]],
+          [undefined, ["leaf"], ["a", "b"]],
+        ]);
+        expect(ctx.criteriaCollection.find).toHaveBeenLastCalledWith({
+          projectId: "proj-test", kind: "observation", deletedAt: { $exists: false }, id: { $in: ["root"] },
+        }, expect.anything());
+        expect(ctx.collection.updateOne).toHaveBeenLastCalledWith(
+          { _id: msg.requestId, "run._id": msg.runId },
+          { $set: { "run.observationResults": [verdict("root"), verdict("leaf")] } },
+        );
+        for (const turn of turns) expect(ctx.collection.updateOne).toHaveBeenCalledWith(
+          { _id: msg.requestId, "run._id": msg.runId, "run.turns.iteration": turn.iteration },
+          { $set: { "run.turns.$.observationResults": [verdict("a"), verdict("b")] } },
+        );
+      });
+
+      it("does not choose any/all for conflicting per-turn prerequisites", async () => {
+        const ctx = makeCtx({ observations: ["leaf"], run: { turns } }, [
+          { id: "leaf", dependsOn: ["per_turn"] }, { id: "per_turn", subject: "iteration" },
+        ]);
+        judge.evaluate.mockImplementation(async ({ iteration }: JudgeEvaluateRequest) => ({
+          passed: iteration === 1, feedback: "", criteriaResults: [verdict("per_turn", iteration === 1)],
+        }));
+
+        await new TaxonomyHandler(judge as unknown as JudgeClient).process(msg, ctx);
+        expect(judge.evaluate).toHaveBeenCalledTimes(2);
+        expect(ctx.collection.updateOne).toHaveBeenLastCalledWith(expect.anything(), {
+          $set: { "run.observationResults": [{
+            criterionId: "leaf", passed: false, evaluated: false, feedback: expect.stringContaining("no run aggregation policy"),
+          }] },
+        });
+      });
+
+      it("honors a failed run prerequisite even on a targeted turn, preserving unrelated run results", async () => {
+        const unrelated = verdict("unrelated");
+        const ctx = makeCtx({ observations: ["per_turn"], run: { turns, observationResults: [unrelated] } }, [
+          { id: "per_turn", subject: "iteration", dependsOn: ["whole_run"] }, { id: "whole_run" },
+        ]);
+        judge.evaluate.mockResolvedValue({ passed: false, feedback: "", criteriaResults: [verdict("whole_run", false)] });
+
+        await new TaxonomyHandler(judge as unknown as JudgeClient).process({ ...msg, iteration: 2 }, ctx);
+        expect(judge.evaluate).toHaveBeenCalledTimes(1);
+        expect(judge.evaluate).toHaveBeenCalledWith(expect.objectContaining({ criteria: ["whole_run"], conversationHistory: turns }));
+        expect(ctx.collection.updateOne).toHaveBeenCalledWith(expect.anything(), {
+          $set: { "run.observationResults": [unrelated, verdict("whole_run", false)] },
+        });
+        expect(ctx.collection.updateOne).toHaveBeenLastCalledWith(
+          { _id: msg.requestId, "run._id": msg.runId, "run.turns.iteration": 2 },
+          { $set: { "run.turns.$.observationResults": [{
+            criterionId: "per_turn", passed: false, evaluated: false, feedback: expect.stringContaining("'whole_run' failed"),
+          }] } },
+        );
+      });
+
+      it("fails before judging when a required ancestor is absent from the active project catalog", async () => {
+        const ctx = makeCtx({ observations: ["leaf"], run: { turns } }, [{ id: "leaf", dependsOn: ["missing"] }]);
+        await expect(new TaxonomyHandler(judge as unknown as JudgeClient).process(msg, ctx)).rejects.toThrow("missing");
+        expect(judge.evaluate).not.toHaveBeenCalled();
+        expect(ctx.collection.updateOne).not.toHaveBeenCalled();
+      });
+
+      it("rejects foreign verdicts from an older judge rather than writing them to a turn", async () => {
+        const ctx = makeCtx({ observations: ["per_turn"], run: { turns } }, [{ id: "per_turn", subject: "iteration" }]);
+        judge.evaluate.mockResolvedValue({ passed: true, feedback: "", criteriaResults: [verdict("per_turn"), verdict("run_parent")] });
+        await expect(new TaxonomyHandler(judge as unknown as JudgeClient).process(msg, ctx)).rejects.toThrow("Unexpected observation verdict 'run_parent'");
+        expect(ctx.collection.updateOne).not.toHaveBeenCalled();
+      });
     });
   });
 });

@@ -58,7 +58,11 @@ app.post(
     const startTime = Date.now();
 
     try {
-      const { snapshotUrl, criteria, purpose, conversationHistory, personaInstructions, requestId, gate, toolCallsUrl, atifUrl, atifUrls, iteration, projectId, currentAgentResponse } = req.body;
+      const {
+        snapshotUrl, criteria, purpose, passedObservationParents, conversationHistory,
+        personaInstructions, requestId, gate, toolCallsUrl, atifUrl, atifUrls, iteration,
+        projectId, currentAgentResponse,
+      } = req.body;
 
       // Validate required fields
       if (!snapshotUrl || typeof snapshotUrl !== "string") {
@@ -85,6 +89,20 @@ app.post(
 
       if (purpose !== undefined && purpose !== "observation") {
         res.status(400).json({ error: "purpose must be observation when supplied" });
+        return;
+      }
+
+      if (passedObservationParents !== undefined && (
+        purpose !== "observation" || typeof projectId !== "string" || !projectId ||
+        !Array.isArray(passedObservationParents) ||
+        !passedObservationParents.every((id: unknown) => typeof id === "string")
+      )) {
+        res.status(400).json({ error: "passedObservationParents requires a project-scoped observation call and an array of IDs" });
+        return;
+      }
+
+      if (passedObservationParents !== undefined && iteration !== undefined && (!Number.isInteger(iteration) || iteration < 1)) {
+        res.status(400).json({ error: "an iteration observation requires a positive integer iteration" });
         return;
       }
 
@@ -210,6 +228,8 @@ app.post(
           workspacePath: workDir,
           criteria,
           purpose,
+          passedObservationParents,
+          iteration,
           conversationHistory: conversationHistory || [],
           personaInstructions,
           onProgress,

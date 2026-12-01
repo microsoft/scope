@@ -12,6 +12,10 @@ export interface JudgeEvaluateRequest {
   criteria: string[];
   /** Internal record-only call: return verdicts without generating feedback for the coding agent. */
   purpose?: "observation";
+  /** Internal pp-taxonomy DAG batch: when present (even empty), evaluate
+   * exactly `criteria`. Each listed direct prerequisite has already passed in
+   * the relevant scope. Never valid for gate evaluations. */
+  passedObservationParents?: string[];
   conversationHistory: ConversationTurn[];
   personaInstructions?: string;
   requestId?: string;  // Enables the judge to publish real-time progress via Redis

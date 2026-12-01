@@ -20,6 +20,8 @@ export interface EvaluationInput {
   workspacePath: string;
   criteria: string[];
   purpose?: JudgeEvaluateRequest["purpose"];
+  passedObservationParents?: JudgeEvaluateRequest["passedObservationParents"];
+  iteration?: number;
   conversationHistory: ConversationTurn[];
   personaInstructions?: string;
   /** Called when an individual criterion result is available (for real-time progress) */
@@ -44,15 +46,38 @@ export interface EvaluationResult {
   criteriaResults: CriterionResult[];  // Per-criterion breakdown
 }
 
+/** Gate calls own their entire DAG. For an exact observation batch the worker
+ * owns scheduling, not criterion definitions: verify project/subject/parents
+ * against the provider before removing already-satisfied edges. */
+async function loadCriteria(input: EvaluationInput): Promise<CriteriaConfig[]> {
+  const provider = getCriteriaProvider(input.projectId);
+  if (input.passedObservationParents === undefined) return provider.resolveWithAncestors(input.criteria);
+  if (input.purpose !== "observation" || !input.projectId) throw new Error("Exact batches require a project-scoped observation");
+
+  const subject = input.iteration === undefined ? "run" : "iteration";
+  const passed = new Set(input.passedObservationParents);
+  const catalog = new Map((await provider.getAll()).map((c) => [c.id, c]));
+  return input.criteria.map((id) => {
+    const criterion = catalog.get(id);
+    if (criterion?.kind !== "observation" || (criterion.subject ?? "run") !== subject) {
+      throw new Error(`Expected '${id}' to be an active ${subject} observation`);
+    }
+    if (passed.has(id) || criterion.dependsOn?.some((parent) => !passed.has(parent))) {
+      throw new Error(`Observation '${id}' is not ready in this batch`);
+    }
+    return { ...criterion, dependsOn: [] };
+  });
+}
+
 /**
  * Evaluate workspace against criteria using the sophisticated DAG system
  *
  * This function:
- * 1. Resolves criteria IDs from the provider (with ancestor dependencies)
+ * 1. Resolves criteria IDs (with ancestors unless pp-taxonomy owns the DAG)
  * 2. Builds criteria graph and validates DAG
  * 3. Selects judge strategy from environment (bundled or independent)
  * 4. Runs judge evaluation
- * 5. Generates natural language feedback if not all passed
+ * 5. Generates developer feedback for unsuccessful gate calls only
  */
 export async function evaluateWorkspace(
   input: EvaluationInput
@@ -67,13 +92,12 @@ export async function evaluateWorkspace(
   const includeDescendantGuard =
     process.env.FEEDBACK_DESCENDANT_GUARD !== "false";
 
-  // 3. Resolve criteria IDs from provider (with ancestor dependencies)
+  // 3. Resolve the appropriate criteria batch from the project provider
   let normalizedCriteria: CriteriaConfig[];
   try {
-    const provider = getCriteriaProvider(input.projectId);
-    normalizedCriteria = await provider.resolveWithAncestors(input.criteria);
+    normalizedCriteria = await loadCriteria(input);
     console.log(
-      `[judge-agent] Loaded ${normalizedCriteria.length} criteria (including ancestors) from provider`
+      `[judge-agent] Loaded ${normalizedCriteria.length} criteria from provider`
     );
   } catch (error) {
     console.error("[judge-agent] Failed to resolve criteria:", error);

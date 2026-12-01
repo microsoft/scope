@@ -1,49 +1,42 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { JudgeClient, isRetryableJudgeError } from "shared";
-import type { ConversationTurn, CriterionResult, CriterionSubject } from "shared";
+import { JudgeClient, type ConversationTurn, type CriterionResult, type JudgeEvaluateRequest } from "shared";
 import type { PostProcessHandler, PostProcessorMessage, HandlerContext } from "../types.js";
 import { POST_PROCESSOR_VERSION } from "../version.js";
+import { planObservations, unmetPrerequisite, type ObservationScope } from "./observation-plan.js";
 
-/** Minimal shape of the request document fields this handler reads/writes. */
+/** Request-level selection and the claimed attempt's stored evidence/results. */
 interface RequestDoc {
   projectId: string;
-  /** Observation-criteria ids selected at submit. Stored at the request
-   *  top-level by the API (see RequestDocument.observations / issue #1156),
-   *  NOT under `run` — the run subdocument only carries per-turn results. */
   observations?: string[];
-  run?: {
-    _id?: string;
-    turns?: ConversationTurn[];
-  };
+  run?: { turns?: ConversationTurn[]; observationResults?: CriterionResult[] };
 }
 
-/** Minimal projection of a criterion needed to route by evaluation granularity. */
-interface CriterionMeta {
-  id: string;
-  subject?: CriterionSubject;
+/** Build the evidence payload once for each scope. In particular, history is
+ * also a source of tool logs — never send sibling turns to a turn evaluation. */
+function evidenceByScope(turns: ConversationTurn[]) {
+  type Evidence = Pick<JudgeEvaluateRequest, "snapshotUrl" | "conversationHistory" | "iteration" | "atifUrl" | "atifUrls">;
+  const scopes = new Map<ObservationScope, Evidence>();
+  const atifUrls: string[] = [];
+  let finalSnapshot: string | undefined;
+  for (const turn of turns) {
+    if (turn.atifUrl) atifUrls.push(turn.atifUrl);
+    if (!turn.snapshotUrl) continue;
+    finalSnapshot = turn.snapshotUrl;
+    scopes.set(turn.iteration, {
+      snapshotUrl: turn.snapshotUrl, iteration: turn.iteration, conversationHistory: [turn],
+      ...(turn.atifUrl ? { atifUrl: turn.atifUrl } : {}),
+    });
+  }
+  if (finalSnapshot) scopes.set("run", {
+    snapshotUrl: finalSnapshot, conversationHistory: turns, ...(atifUrls.length ? { atifUrls } : {}),
+  });
+  return scopes;
 }
 
-/**
- * Taxonomy Handler (pp-taxonomy): records boolean observations.
- *
- * Each selected observation criterion is routed by its `subject` (#1156):
- *
- * - **`subject:"iteration"`** — evaluated on each iteration in isolation against
- *   that turn's snapshot + ATIF; written to `turn.observationResults` (mirrors
- *   gate `criteriaResults`).
- * - **`subject:"run"`** (the observation default) — evaluated ONCE against the
- *   whole run: the final iteration's snapshot + the MERGED trajectory of every
- *   iteration's ATIF (`atifUrls`) + the full conversation history; written to the
- *   run-level `run.observationResults`. This is what makes cross-iteration
- *   behavior (e.g. a dependency added in one turn and removed in another) visible.
- *
- * Reuses the judge service; never gates, never steers the agent. Empty/absent
- * `observations` → no-op. pp-taxonomy is dispatched exactly once per run (the
- * scheduler never sets `message.iteration`), so the run-subject branch runs once
- * with no idempotency guard.
- */
+/** Evaluate the observation DAG against per-turn or whole-run evidence. No
+ * verdict (including an unevaluated child) ever gates or steers a coding run. */
 export class TaxonomyHandler implements PostProcessHandler {
   readonly type = "taxonomy";
   readonly version = POST_PROCESSOR_VERSION;
@@ -54,181 +47,91 @@ export class TaxonomyHandler implements PostProcessHandler {
     this.judge = judge ?? new JudgeClient(judgeUrl);
   }
 
+  /** Fail closed on missing, foreign, or duplicate verdicts. In particular
+   * an older judge must not put an expanded run ancestor onto a turn. */
+  private async evaluateBatch(request: JudgeEvaluateRequest): Promise<CriterionResult[]> {
+    const response = await this.judge.evaluate(request);
+    const verdicts = response.criteriaResults ?? [];
+    const expected = new Set(request.criteria);
+    for (const verdict of verdicts) {
+      if (!expected.delete(verdict.criterionId)) throw new Error(`Unexpected observation verdict '${verdict.criterionId}'`);
+    }
+    if (expected.size) throw new Error(`Missing observation verdict(s): ${[...expected].join(", ")}`);
+    return verdicts;
+  }
+
   async process(message: PostProcessorMessage, ctx: HandlerContext): Promise<void> {
     const { requestId, runId } = message;
-
     const attempt: Record<string, unknown> = { _id: requestId, "run._id": runId };
     const doc = await ctx.collection.findOne<RequestDoc>(attempt);
     if (!doc) {
       await ctx.log("info", `Run ${runId} is no longer current, stopping taxonomy evaluation`);
       return;
     }
+
     const observations = doc.observations ?? [];
     const turns = doc.run?.turns ?? [];
-    const projectId = doc.projectId;
-
-    if (observations.length === 0) {
-      await ctx.log("info", "No observations selected, skipping taxonomy evaluation");
+    if (!observations.length || !turns.length) {
+      await ctx.log("info", "No observations or turns, skipping taxonomy evaluation");
       return;
     }
-    if (turns.length === 0) {
-      await ctx.log("info", "No turns found, skipping taxonomy evaluation");
-      return;
+    const { projectId } = doc;
+    if (!projectId) throw new Error(`Request '${requestId}' is missing projectId`);
+
+    const iterations = turns.map((t) => t.iteration);
+    const { waves, plan } = await planObservations(ctx.criteriaCollection, projectId, observations, iterations, message.iteration);
+    const evidence = evidenceByScope(turns);
+    const results = new Map<ObservationScope, Map<string, CriterionResult>>();
+    for (const turn of turns) {
+      if (!turn.snapshotUrl) await ctx.log("info", `Iteration ${turn.iteration}: no snapshot, skipping`);
     }
-    if (!projectId) {
-      throw new Error(`Request '${requestId}' is missing projectId`);
-    }
 
-    // Resolve each selected observation's evaluation granularity. A missing/unknown
-    // subject defaults to "run" (the observation default), so legacy criteria authored
-    // before the `subject` field get whole-run evaluation.
-    const metas = (await ctx.criteriaCollection
-      .find(
-        { projectId, id: { $in: observations } },
-        { projection: { id: 1, subject: 1 } } as any,
-      )
-      .toArray()) as unknown as CriterionMeta[];
-    const subjectById = new Map(metas.map((m) => [m.id, m.subject]));
-    const iterationObs = observations.filter((id) => subjectById.get(id) === "iteration");
-    const runObs = observations.filter((id) => subjectById.get(id) !== "iteration");
+    // Keep only fresh verdicts in the dependency ledger. The judge may batch
+    // independent peers but must not expand them back to ancestors in other scopes.
+    for (const wave of waves) {
+      for (const [scope, payload] of evidence) {
+        const nodes = wave.filter((n) => n.scopes.has(scope));
+        if (!nodes.length) continue;
+        const recorded = results.get(scope) ?? new Map<string, CriterionResult>();
+        results.set(scope, recorded);
 
-    if (await this.evaluateIterationObservations(iterationObs, turns, message, projectId, ctx)) {
-      await this.evaluateRunObservations(runObs, turns, message, projectId, ctx);
-    }
-  }
-
-  /** Per-iteration observations → `turn.observationResults` (one judge call per turn). */
-  private async evaluateIterationObservations(
-    iterationObs: string[],
-    turns: ConversationTurn[],
-    message: PostProcessorMessage,
-    projectId: string,
-    ctx: HandlerContext,
-  ): Promise<boolean> {
-    if (iterationObs.length === 0) return true;
-
-    const { iteration, requestId, runId } = message;
-    const turnsToProcess = iteration ? turns.filter((t) => t.iteration === iteration) : turns;
-    let processedCount = 0;
-
-    for (const turn of turnsToProcess) {
-      if (!turn.snapshotUrl) {
-        await ctx.log("info", `Iteration ${turn.iteration}: no snapshot, skipping`);
-        continue;
-      }
-
-      try {
-        const result = await this.judge.evaluate({
-          snapshotUrl: turn.snapshotUrl,
-          criteria: iterationObs,
-          purpose: "observation",
-          // The judge also loads tool-call logs from history. Never expose a
-          // sibling turn (including a future turn) to an iteration observation.
-          conversationHistory: [turn],
-          iteration: turn.iteration,
-          ...(turn.atifUrl ? { atifUrl: turn.atifUrl } : {}),
-          requestId,
-          projectId,
-        });
-
-        const observationResults: CriterionResult[] = result.criteriaResults ?? [];
-
-        const write = await ctx.collection.updateOne(
-          { _id: requestId, "run._id": runId, "run.turns.iteration": turn.iteration } as any,
-          { $set: { "run.turns.$.observationResults": observationResults } } as any,
-        );
-        if (write.matchedCount === 0) {
-          await ctx.log("info", `Run ${runId} or iteration ${turn.iteration} no longer matches; dropping observations and stopping`);
-          return false;
+        const ready: string[] = [];
+        const passedParents = new Set<string>();
+        for (const node of nodes) {
+          const reason = unmetPrerequisite(node, scope, plan, iterations, results);
+          if (reason) {
+            const feedback = `Skipped: ${reason}`;
+            recorded.set(node.id, { criterionId: node.id, evaluated: false, passed: false, feedback });
+            await ctx.log("info", `Observation '${node.id}' (${scope}): ${feedback}`);
+          } else {
+            ready.push(node.id);
+            for (const parent of node.dependsOn ?? []) passedParents.add(parent);
+          }
         }
 
-        processedCount++;
-        await ctx.log("info", `Iteration ${turn.iteration}: ${observationResults.length} observations recorded`);
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
-        if (isRetryableJudgeError(err)) {
-          await ctx.log("error", `Iteration ${turn.iteration}: judge infrastructure error, failing handler: ${errMsg}`);
-          throw err;
+        if (ready.length) {
+          const verdicts = await this.evaluateBatch({
+            ...payload, requestId, projectId, criteria: ready, purpose: "observation",
+            passedObservationParents: [...passedParents],
+          });
+          for (const verdict of verdicts) recorded.set(verdict.criterionId, verdict);
         }
-        await ctx.log("warn", `Iteration ${turn.iteration}: observation evaluation failed: ${errMsg}`);
+
+        // A targeted dispatch may need to refresh a subset of another scope
+        // (e.g. a run prerequisite). Preserve its unrelated persisted results.
+        const turn = scope === "run" ? undefined : payload.conversationHistory[0];
+        const previous = message.iteration === undefined ? [] :
+          (scope === "run" ? doc.run?.observationResults : turn?.observationResults) ?? [];
+        const updated = [...previous.filter((r) => !recorded.has(r.criterionId)), ...recorded.values()];
+        const filter = scope === "run" ? attempt : { ...attempt, "run.turns.iteration": scope };
+        const path = scope === "run" ? "run.observationResults" : "run.turns.$.observationResults";
+        const write = await ctx.collection.updateOne(filter, { $set: { [path]: updated } });
+        if (!write.matchedCount) {
+          await ctx.log("info", `Run ${runId} (${scope}) no longer matches; dropping observations and stopping`);
+          return;
+        }
+        await ctx.log("info", `Run ${runId} (${scope}): ${updated.length} observation(s) recorded`);
       }
-    }
-
-    await ctx.log(
-      "info",
-      `Iteration-subject evaluation complete: ${processedCount}/${turnsToProcess.length} iterations processed`,
-    );
-    return true;
-  }
-
-  /**
-   * Whole-run observations → `run.observationResults` (one judge call over the
-   * merged trajectory). Skipped when a single-iteration dispatch is requested
-   * (forward-compat: a whole-run eval needs every turn). Today `message.iteration`
-   * is never set, so this runs once per run.
-   */
-  private async evaluateRunObservations(
-    runObs: string[],
-    turns: ConversationTurn[],
-    message: PostProcessorMessage,
-    projectId: string,
-    ctx: HandlerContext,
-  ): Promise<void> {
-    if (runObs.length === 0) return;
-    const { iteration, requestId, runId } = message;
-    if (iteration) {
-      await ctx.log(
-        "info",
-        `Skipping ${runObs.length} run-subject observation(s): single-iteration dispatch cannot evaluate the whole run`,
-      );
-      return;
-    }
-
-    const turnsWithSnapshot = turns.filter((t) => t.snapshotUrl);
-    const finalTurn = turnsWithSnapshot[turnsWithSnapshot.length - 1];
-    if (!finalTurn?.snapshotUrl) {
-      await ctx.log("info", "No turn with a snapshot, skipping run-subject observations");
-      return;
-    }
-
-    // Merge every iteration's ATIF into one whole-run trajectory.
-    const atifUrls = turns
-      .map((t) => t.atifUrl)
-      .filter((u): u is string => typeof u === "string" && u.length > 0);
-
-    try {
-      const result = await this.judge.evaluate({
-        snapshotUrl: finalTurn.snapshotUrl,
-        criteria: runObs,
-        purpose: "observation",
-        conversationHistory: turns,
-        ...(atifUrls.length > 0 ? { atifUrls } : {}),
-        requestId,
-        projectId,
-      });
-
-      const runObservationResults: CriterionResult[] = result.criteriaResults ?? [];
-
-      const write = await ctx.collection.updateOne(
-        { _id: requestId, "run._id": runId } as any,
-        { $set: { "run.observationResults": runObservationResults } } as any,
-      );
-      if (write.matchedCount === 0) {
-        await ctx.log("info", `Run ${runId} no longer matches; dropping observations and stopping`);
-        return;
-      }
-
-      await ctx.log(
-        "info",
-        `Run-subject evaluation complete: ${runObservationResults.length} whole-run observation(s) recorded over ${atifUrls.length} merged trajectory(ies)`,
-      );
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      if (isRetryableJudgeError(err)) {
-        await ctx.log("error", `Run-subject: judge infrastructure error, failing handler: ${errMsg}`);
-        throw err;
-      }
-      await ctx.log("warn", `Run-subject observation evaluation failed: ${errMsg}`);
     }
   }
 }
