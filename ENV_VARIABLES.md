@@ -428,7 +428,12 @@ Maximum number of retry attempts when the judge client encounters a timeout or t
 **Default:** `false`
 **Type:** boolean (`true` to enable)
 
-At startup the judge service runs a self-check that spawns the bundled Copilot CLI and asserts its ACP protocol version matches the installed `@github/copilot-sdk`. On a mismatch (e.g. the `@github/copilot` override in `package.json` drifted ahead of the SDK) the judge logs a clear fatal message and exits instead of serving opaque per-evaluation HTTP 500s. Set to `true` to bypass the check (not recommended).
+At startup the judge service spawns its pinned `@github/copilot` CLI, checks SDK protocol compatibility, and waits for the child to exit. If this fails, the judge logs the error and exits instead of serving per-evaluation HTTP 500s. Set to `true` to bypass the check (not recommended).
+
+### COPILOT_CLI_PATH
+**Default (Judge and report generator):** the headless `index.js` entry of the service's pinned `@github/copilot` package
+
+Optional explicit entrypoint for an SDK-compatible CLI. It must run the runtime in the spawned process, not forward to a separate background child. Both services use an owned stdio connection, not PATH lookup or in-process FFI. See [SDK runtime packaging](docs/architecture/overview.md#copilot-sdk-runtime).
 
 ### JUDGE_MAX_TOOL_CALLS
 **Default:** `300`

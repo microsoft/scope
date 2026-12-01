@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import { CopilotClient, SessionEvent } from "@github/copilot-sdk";
+import { copilotCliConnection, withCopilotRuntime } from "shared/copilot-runtime";
 import { CriteriaConfig, CriterionResult, DependencyGraph, TokenManagerClient } from "shared";
 
 export interface FeedbackContext {
@@ -182,31 +183,34 @@ export class FeedbackGenerator {
     fallbackFeedback: string,
   ): Promise<string> {
     const githubToken = await this.tokenClient.acquireToken("copilot-sdk");
-    const client = new CopilotClient({ gitHubToken: githubToken });
+    const client = new CopilotClient({
+      gitHubToken: githubToken,
+      connection: copilotCliConnection(import.meta.resolve),
+    });
     let fullResponse = "";
 
-    try {
-      const session = await client.createSession({
-        model: this.model,
-        streaming: true,
-        systemMessage: { mode: "replace", content: systemPrompt },
-      });
+    return withCopilotRuntime(client, async () => {
+      try {
+        const session = await client.createSession({
+          model: this.model,
+          streaming: true,
+          systemMessage: { mode: "replace", content: systemPrompt },
+        });
 
-      session.on((event: SessionEvent) => {
-        if (event.type === "assistant.message_delta") {
-          fullResponse += event.data.deltaContent;
-        }
-      });
+        session.on((event: SessionEvent) => {
+          if (event.type === "assistant.message_delta") {
+            fullResponse += event.data.deltaContent;
+          }
+        });
 
-      const timeout = parseInt(process.env.JUDGE_TIMEOUT || "300000");
-      await session.sendAndWait({ prompt: userPrompt }, timeout);
-      await client.stop();
-
-      return fullResponse.trim();
-    } catch (error) {
-      console.error("[feedback-generator] Error:", error);
-      // Fallback to raw feedback if LLM fails
-      return fallbackFeedback;
-    }
+        const timeout = parseInt(process.env.JUDGE_TIMEOUT || "300000");
+        await session.sendAndWait({ prompt: userPrompt }, timeout);
+        return fullResponse.trim();
+      } catch (error) {
+        console.error("[feedback-generator] Error:", error);
+        // Model failures can use raw feedback; a teardown failure cannot.
+        return fallbackFeedback;
+      }
+    });
   }
 }

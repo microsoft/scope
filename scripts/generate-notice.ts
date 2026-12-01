@@ -102,6 +102,8 @@ if (arg === "--check") {
 const exclude = [
   "/^@github\\/copilot(-(linux|linuxmusl|darwin|win32)-(x64|arm64))?(@.*)?$/",
   "/^@os-theme\\/[^/]+(@.*)?$/",
+  // The MIT license for the platform-gated Koffi addons ships in their parent, koffi.
+  "/^@koromix\\/koffi-[^/]+(@.*)?$/",
   "/^fsevents(@.*)?$/",
 ];
 

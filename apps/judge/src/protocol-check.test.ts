@@ -11,7 +11,7 @@ vi.mock("@github/copilot-sdk", () => ({
   CopilotClient: class {
     start = startMock;
     getStatus = getStatusMock;
-    stop = stopMock;
+    forceStop = stopMock;
   },
 }));
 
@@ -23,7 +23,7 @@ describe("verifyCopilotProtocol", () => {
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     startMock.mockResolvedValue(undefined);
     getStatusMock.mockResolvedValue({ version: "1.0.63", protocolVersion: 3 });
-    stopMock.mockResolvedValue([]);
+    stopMock.mockResolvedValue(undefined);
   });
 
   it("resolves and stops the client when the SDK<->CLI protocol is compatible", async () => {
@@ -50,10 +50,15 @@ describe("verifyCopilotProtocol", () => {
     expect(stopMock).toHaveBeenCalledOnce();
   });
 
-  it("does not mask the original error if stop() rejects during cleanup", async () => {
+  it("fails even after a successful handshake if runtime exit is uncertain", async () => {
+    stopMock.mockRejectedValue(new Error("still running"));
+    await expect(verifyCopilotProtocol()).rejects.toThrow(/could not confirm.*still running/i);
+  });
+
+  it("reports both the original error and uncertain termination", async () => {
     startMock.mockRejectedValue(new Error("boot failure"));
     stopMock.mockRejectedValue(new Error("stop failed"));
 
-    await expect(verifyCopilotProtocol(1000)).rejects.toThrow(/boot failure/i);
+    await expect(verifyCopilotProtocol(1000)).rejects.toThrow(/boot failure.*stop failed/i);
   });
 });

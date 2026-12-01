@@ -81,6 +81,28 @@ flowchart TB
 | `gateway` | AI Gateway — shared Rust TLS-intercepting proxy with plugin architecture (HAR capture, future: token refresh, rate limiting) |
 | `evaluations/static-prompts` | Developer-run static prompt quality and user-controlled prompt red-team suites |
 
+### Copilot SDK runtime
+
+Judge and report-generator use `@github/copilot-sdk@1.0.24` over stdio with
+their own direct `@github/copilot@1.0.63` dependency. The SDK no longer
+depends on that CLI: by default it discovers a platform runtime package for
+1.0.101. Scope omits those optional packages and selects the existing headless
+CLI entrypoint explicitly. This keeps the proprietary CLI and its bundled
+`LICENSE.md` under the existing [`NOTICE-REVIEW.txt`](../../NOTICE-REVIEW.txt)
+review, independent of the coding-agent worker's CLI pin. Koffi uses its native
+prebuild; the services do not use the SDK's in-process transport.
+
+When a session finishes or fails, Scope calls `forceStop()` **first** and waits
+for it before returning a result. Calling `stop()` first can release the child
+handle even on timeout. An unconfirmed exit fails the operation and leaves its
+attempt directory in place; the service logs the path for inspection.
+
+To check a built Judge or report-generator image without credentials or inference:
+
+```sh
+docker run --rm -i --network none "$image" timeout 45s node --input-type=module < scripts/smoke-copilot-runtime.mjs
+```
+
 ## Data Flow
 
 ### User authentication

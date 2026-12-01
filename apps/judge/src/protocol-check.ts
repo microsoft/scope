@@ -2,12 +2,13 @@
 // Licensed under the MIT License.
 
 import { CopilotClient } from "@github/copilot-sdk";
+import { copilotCliConnection, withCopilotRuntime } from "shared/copilot-runtime";
 
 /**
  * Boot-time guard asserting the bundled Copilot CLI speaks the ACP protocol
  * version expected by the installed `@github/copilot-sdk`.
  *
- * Drift here — e.g. a pnpm override bumping the bundled `@github/copilot` CLI ahead
+ * Drift here — e.g. bumping the pinned `@github/copilot` CLI ahead
  * of the SDK — otherwise surfaces as an opaque per-evaluation HTTP 500 inside
  * `@github/copilot-sdk`, aborting every gated run at the first gate. Verifying at
  * startup turns that silent drift into a loud, actionable boot failure.
@@ -17,8 +18,8 @@ import { CopilotClient } from "@github/copilot-sdk";
  * proves SDK<->CLI compatibility.
  */
 export async function verifyCopilotProtocol(timeoutMs = 30_000): Promise<void> {
-  const client = new CopilotClient();
-  try {
+  const client = new CopilotClient({ connection: copilotCliConnection(import.meta.resolve) });
+  await withCopilotRuntime(client, async () => {
     await withTimeout(
       client.start(),
       timeoutMs,
@@ -28,10 +29,7 @@ export async function verifyCopilotProtocol(timeoutMs = 30_000): Promise<void> {
     console.log(
       `[judge] Copilot SDK<->CLI protocol OK (CLI v${status.version}, protocol v${status.protocolVersion})`
     );
-  } finally {
-    // Best-effort cleanup; never mask the original error.
-    await client.stop().catch(() => undefined);
-  }
+  });
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {

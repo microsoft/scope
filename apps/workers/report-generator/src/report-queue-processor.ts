@@ -3,7 +3,8 @@
 
 import { DequeuedMessageItem } from "@azure/storage-queue";
 import { CopilotClient, SessionEvent } from "@github/copilot-sdk";
-import { mkdirSync, rmSync, existsSync, readFileSync } from "fs";
+import { copilotCliConnection, CopilotRuntimeExitError, withCopilotRuntime } from "shared/copilot-runtime";
+import { mkdtempSync, rmSync, existsSync, readFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import {
@@ -98,8 +99,9 @@ export class ReportQueueProcessor extends BaseQueueProcessor<ReportDocument> {
     await log("info", `Starting report generation for run ${requestId}`);
 
     // --- Prepare snapshots temp directory ---
-    const snapshotsDir = join(tmpdir(), `report-${reportId}`);
-    mkdirSync(snapshotsDir, { recursive: true });
+    // A redelivery must not reuse or delete another attempt's snapshots.
+    const snapshotsDir = mkdtempSync(join(tmpdir(), `report-${reportId}-`));
+    let retainSnapshots = false;
 
     try {
       // --- Create Copilot SDK tools ---
@@ -184,9 +186,13 @@ export class ReportQueueProcessor extends BaseQueueProcessor<ReportDocument> {
       await log("info", `Report completed (${content.length} chars)`, { final: true });
       trackMetric({ name: "report_generator.generation_duration_ms", value: Date.now() - generationStart, properties: { service: "report-generator" } });
       trackEvent({ name: "report_generator.generation_completed", properties: { requestId, reportId } });
+    } catch (error) {
+      retainSnapshots = error instanceof CopilotRuntimeExitError;
+      if (retainSnapshots) console.error(`[report-generator] Runtime exit uncertain; retaining ${snapshotsDir}`);
+      throw error;
     } finally {
       // Clean up extracted snapshot files
-      if (existsSync(snapshotsDir)) {
+      if (!retainSnapshots && existsSync(snapshotsDir)) {
         try {
           rmSync(snapshotsDir, { recursive: true, force: true });
         } catch (err) {
@@ -221,14 +227,17 @@ export class ReportQueueProcessor extends BaseQueueProcessor<ReportDocument> {
     const githubToken = await this.tokenClient.acquireToken("copilot-sdk");
     await log("info", "Acquired Copilot SDK token");
 
-    const client = new CopilotClient({ gitHubToken: githubToken });
+    const client = new CopilotClient({
+      gitHubToken: githubToken,
+      connection: copilotCliConnection(import.meta.resolve),
+    });
     let fullResponse = "";
     let lastLoggedCharCount = 0;
 
     // Track in-flight tool names so we can pair start/complete events
     const toolNames = new Map<string, string>();
 
-    try {
+    return withCopilotRuntime(client, async () => {
       const session = await client.createSession({
         model,
         streaming: true,
@@ -308,17 +317,13 @@ export class ReportQueueProcessor extends BaseQueueProcessor<ReportDocument> {
 
       await log("info", `Sending prompt to Copilot SDK, awaiting response (timeout: ${Math.round(timeout / 1000)}s)...`);
       await session.sendAndWait({ prompt: userPrompt }, timeout);
-      await client.stop();
 
       if (!fullResponse.trim()) {
         throw new Error("Copilot SDK returned an empty response");
       }
 
       return fullResponse;
-    } catch (error) {
-      try { await client.stop(); } catch { /* ignore */ }
-      throw error;
-    }
+    });
   }
 
   /**

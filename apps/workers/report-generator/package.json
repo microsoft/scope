@@ -13,7 +13,8 @@
     "shared": "workspace:*",
     "telemetry": "workspace:*",
     "@azure/storage-queue": "^12.25.0",
-    "@github/copilot-sdk": "1.0.1",
+    "@github/copilot": "1.0.63",
+    "@github/copilot-sdk": "1.0.24",
     "dotenv": "^16.4.5"
   },
   "devDependencies": {

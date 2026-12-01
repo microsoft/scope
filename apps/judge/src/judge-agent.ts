@@ -11,6 +11,7 @@ import {
   IterationToolCalls,
 } from "shared";
 import { getCriteriaProvider } from "shared/criteria-provider-factory";
+import { CopilotRuntimeExitError } from "shared/copilot-runtime";
 import { createJudgeStrategy } from "./judge-strategies.js";
 import { FeedbackGenerator } from "./feedback-generator.js";
 
@@ -117,6 +118,7 @@ export async function evaluateWorkspace(
     );
   } catch (error) {
     console.error("[judge-agent] Judge evaluation failed:", error);
+    if (error instanceof CopilotRuntimeExitError) throw error;
     throw new Error(
       `Judge evaluation failed: ${error instanceof Error ? error.message : String(error)}`
     );
@@ -147,6 +149,7 @@ export async function evaluateWorkspace(
       );
     } catch (error) {
       console.error("[judge-agent] Feedback generation failed:", error);
+      if (error instanceof CopilotRuntimeExitError) throw error;
       // Fallback to raw feedback from judge
       const failed = judgeResult.results.filter((r) => !r.passed);
       feedback =
