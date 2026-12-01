@@ -297,15 +297,21 @@ deletes the session before returning a healthy client to the pool. One response
 deadline spans session creation through the final reply; expiration rejects
 the caller and retires the client instead of waiting for session cleanup RPCs.
 
-Concurrent cleanup joins the same retirement. SDK 1.0.1 drops its process
-handle while a graceful stop waits for exit: if drain times out, Scope reports
-it and leaves that wait and directory intact. The SDK's separate force-stop
-path does **not** confirm OS exit; logical eviction is not a process-count
-guarantee. [#1730](https://github.com/microsoft/scope/issues/1730) tracks the
-SDK upgrade separately: 1.0.24's force-stop waits for exit and throws on
-timeout. Before adoption, verify stdio and session compatibility,
-the bundled runtime and native dependencies in the production API image, and
-the public lockfile and third-party notices.
+The API pins SDK 1.0.24 and starts the headless entry of CLI 1.0.63 directly
+over stdio. Healthy clients stay pooled. Idle reaping, eviction and drain all
+join one force-stop per client; the SDK waits for the owned child to exit.
+Only then does Scope remove its directory and release its process slot. A
+timed-out waiter does not cancel cleanup. If exit cannot be confirmed, the
+client remains tracked but cannot serve requests or free capacity for another
+CLI; shutdown reports the error.
+
+To check the production image's actual SDK, CLI, native addon and shutdown
+without credentials or inference, run from the repository root:
+
+```bash
+docker build -f apps/api/Dockerfile -t scope-api-runtime-smoke .
+docker run --rm -i --network none scope-api-runtime-smoke node --input-type=module < apps/api/test/smoke-copilot-runtime.mjs
+```
 
 The pool exists because the SDK runtime is not in-process: every pooled client
 owns a Copilot CLI child process. This tradeoff streamlines desktop setup, but

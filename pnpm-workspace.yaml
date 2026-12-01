@@ -32,8 +32,14 @@ packages:
 # - gradle: 8.12
 # - pnpm: 10.29.1
 
+# The Portal API pins its headless CLI directly, not the SDK's alternative runtime.
+ignoredOptionalDependencies:
+  - '@github/copilot-sdk-*'
+
 ignoredBuiltDependencies:
   - '@scarf/scarf'
+  # Koffi loads its platform-specific prebuilt addon directly.
+  - koffi
   # ssh2 works without these optional native accelerators. Scope reaches ssh2
   # only through Docker test tooling, so keep clean image installs on its
   # supported JavaScript fallback instead of invoking node-gyp.

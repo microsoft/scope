@@ -9,6 +9,7 @@ import {
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { Pool, TimeoutError as PoolTimeoutError } from "tarn";
 import { TokenManagerClient, withRetry } from "shared";
@@ -54,6 +55,7 @@ export class CopilotCredentialUnavailableError extends Error {
 }
 
 class UnsupportedCopilotModelError extends Error {}
+class CopilotRuntimeRetirementError extends Error {}
 
 function positiveInt(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -91,6 +93,23 @@ function sanitizedRuntimeEnv(): Record<string, string | undefined> {
   return env;
 }
 
+/** Use the pinned CLI's headless entry, not its launcher or the SDK's alternative runtime. */
+export function createPortalCopilotClient(rootDirectory: string, token?: string): CopilotClient {
+  const path = fileURLToPath(new URL("../index.js", import.meta.resolve("@github/copilot/sdk")));
+  return new CopilotClient({
+    connection: { kind: "stdio", path },
+    gitHubToken: token,
+    useLoggedInUser: false,
+    mode: "empty",
+    workingDirectory: join(rootDirectory, "workspace"),
+    baseDirectory: join(rootDirectory, "copilot-home"),
+    enableRemoteSessions: false,
+    sessionIdleTimeoutSeconds: 60,
+    logLevel: "warning",
+    env: sanitizedRuntimeEnv(),
+  });
+}
+
 function errorText(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
   const cause = error.cause;
@@ -105,6 +124,7 @@ function isRetryableCopilotError(error: unknown): boolean {
   // Tarn may attach a transport-related message to an expired acquisition.
   if (
     error instanceof PoolTimeoutError ||
+    error instanceof CopilotRuntimeRetirementError ||
     error instanceof UnsupportedCopilotModelError ||
     error instanceof CopilotCredentialUnavailableError ||
     isCopilotCredentialFailure(error) ||
@@ -171,6 +191,7 @@ export class PortalCopilotClientPool {
   private readonly tokenClient: Pick<TokenManagerClient, "acquireToken">;
   private readonly resources = new Set<CopilotPoolResource>();
   private readonly pool: Pool<CopilotPoolResource>;
+  private readonly maxResources: number;
   private readonly requestTimeoutMs: number;
   private readonly startupTimeoutMs: number;
   private readonly shutdownTimeoutMs: number;
@@ -181,7 +202,7 @@ export class PortalCopilotClientPool {
 
   constructor(tokenClient: Pick<TokenManagerClient, "acquireToken"> = new TokenManagerClient()) {
     this.tokenClient = tokenClient;
-    const max = positiveInt("PORTAL_COPILOT_POOL_SIZE", DEFAULT_POOL_SIZE);
+    this.maxResources = positiveInt("PORTAL_COPILOT_POOL_SIZE", DEFAULT_POOL_SIZE);
     const acquireTimeoutMillis = positiveInt(
       "PORTAL_COPILOT_ACQUIRE_TIMEOUT_MS",
       DEFAULT_ACQUIRE_TIMEOUT_MS,
@@ -201,12 +222,10 @@ export class PortalCopilotClientPool {
 
     this.pool = new Pool<CopilotPoolResource>({
       min: 0,
-      max,
+      max: this.maxResources,
       acquireTimeoutMillis,
-      // createResource owns the startup deadline and force-stops a partial
-      // client before rejecting. Keep Tarn's outer deadline longer so it never
-      // abandons a creator that is still cleaning up and starts a replacement
-      // beyond the configured pool maximum.
+      // Allow a failed startup time to retire. The tracked-resource cap below
+      // also covers creators and destroyers that outlive a Tarn deadline.
       createTimeoutMillis:
         this.startupTimeoutMs + this.shutdownTimeoutMs + 1_000,
       destroyTimeoutMillis: this.shutdownTimeoutMs,
@@ -297,7 +316,7 @@ export class PortalCopilotClientPool {
     // Tarn can finish (or time out) while a destroyer is still running.
     // Join the original retirement; a second SDK stop can't confirm its exit.
     await withTimeout(
-      Promise.all([...this.resources].map((resource) => this.destroyResource(resource, true))),
+      Promise.all([...this.resources].map((resource) => this.destroyResource(resource))),
       this.shutdownTimeoutMs,
       `Copilot SDK runtime cleanup did not finish within ${this.shutdownTimeoutMs}ms`,
     );
@@ -316,35 +335,39 @@ export class PortalCopilotClientPool {
     }
 
     const rootDirectory = await mkdtemp(join(tmpdir(), "scope-portal-copilot-"));
-    const workingDirectory = join(rootDirectory, "workspace");
-    const baseDirectory = join(rootDirectory, "copilot-home");
-    await Promise.all([
-      mkdir(workingDirectory, { recursive: true }),
-      mkdir(baseDirectory, { recursive: true }),
-    ]);
-
-    const client = new CopilotClient({
-      gitHubToken: token,
-      useLoggedInUser: false,
-      mode: "empty",
-      workingDirectory,
-      baseDirectory,
-      enableRemoteSessions: false,
-      sessionIdleTimeoutSeconds: 60,
-      logLevel: "warning",
-      env: sanitizedRuntimeEnv(),
-    });
-    const resource: CopilotPoolResource = {
-      client,
-      rootDirectory,
-      defaultModel: "",
-      availableModels: new Set(),
-      healthy: true,
-    };
-    this.resources.add(resource);
-    this.resourcesCreated += 1;
+    let resource: CopilotPoolResource;
+    try {
+      await mkdir(join(rootDirectory, "workspace"));
+      await mkdir(join(rootDirectory, "copilot-home"));
+      // Tarn removes an idle resource from its count before its destroyer
+      // finishes. Do not spend that process slot until an exit is confirmed.
+      while (this.resources.size >= this.maxResources) {
+        const retiring = [...this.resources].flatMap(({ retirement }) => retirement ? [retirement] : []);
+        if (!retiring.length) throw new CopilotRuntimeRetirementError("No free Copilot runtime slot");
+        try {
+          await Promise.any(retiring);
+        } catch (cause) {
+          throw new CopilotRuntimeRetirementError("Copilot runtime capacity quarantined after failed cleanup", { cause });
+        }
+      }
+      if (this.shutdownPromise) throw new Error("Copilot SDK pool is shutting down");
+      resource = {
+        client: createPortalCopilotClient(rootDirectory, token),
+        rootDirectory,
+        defaultModel: "",
+        availableModels: new Set(),
+        healthy: true,
+      };
+      this.resources.add(resource);
+      this.resourcesCreated += 1;
+    } catch (error) {
+      // Nothing in this directory has been started yet.
+      await rm(rootDirectory, { recursive: true, force: true });
+      throw error;
+    }
 
     try {
+      const { client } = resource;
       const models = await withTimeout(
         (async () => {
           await client.start();
@@ -374,7 +397,7 @@ export class PortalCopilotClientPool {
       return resource;
     } catch (error) {
       resource.healthy = false;
-      await this.destroyResource(resource, true);
+      await this.destroyResource(resource);
       if (isCopilotCredentialFailure(error)) {
         throw new CopilotCredentialUnavailableError(
           `Copilot SDK credential cannot provide Portal AI completions: ${errorText(error)}`,
@@ -389,6 +412,12 @@ export class PortalCopilotClientPool {
     resource: CopilotPoolResource,
     request: CopilotCompletionRequest,
   ): Promise<string> {
+    // createSession auto-starts a disconnected SDK client. A lease validated
+    // immediately before a forced drain must not resurrect its retired child.
+    if (!resource.healthy) {
+      this.pool.release(resource);
+      throw new CopilotRuntimeRetirementError("Copilot SDK runtime was retired before session creation");
+    }
     const model = request.model || resource.defaultModel;
     if (!resource.availableModels.has(model)) {
       // Configuration errors do not poison a healthy credential or start inference.
@@ -498,7 +527,7 @@ export class PortalCopilotClientPool {
         // Quarantine synchronously. The caller does not wait on another RPC or
         // on teardown; Tarn cannot validate this lease for a subsequent caller.
         resource.healthy = false;
-        void this.destroyResource(resource, true)
+        void this.destroyResource(resource)
           .catch((error: unknown) => console.warn(`[portal-copilot] deadline cleanup failed: ${errorText(error)}`))
           .finally(() => this.pool.release(resource));
       } else if (reusable) {
@@ -506,7 +535,7 @@ export class PortalCopilotClientPool {
       } else {
         resource.healthy = false;
         try {
-          await this.destroyResource(resource, true);
+          await this.destroyResource(resource);
         } finally {
           this.pool.release(resource);
         }
@@ -514,30 +543,25 @@ export class PortalCopilotClientPool {
     }
   }
 
-  private destroyResource(
-    resource: CopilotPoolResource,
-    force = false,
-  ): Promise<void> {
+  private destroyResource(resource: CopilotPoolResource): Promise<void> {
     resource.healthy = false;
-    return resource.retirement ??= this.stopResource(resource, force);
+    return resource.retirement ??= withTimeout(
+      this.stopResource(resource),
+      this.shutdownTimeoutMs,
+      new CopilotRuntimeRetirementError(`Copilot runtime cleanup did not finish within ${this.shutdownTimeoutMs}ms`),
+    );
   }
 
-  private async stopResource(resource: CopilotPoolResource, force: boolean): Promise<void> {
-    if (force) {
-      // SDK 1.0.1 requests SIGKILL but does not confirm delivery or OS exit.
-      await withTimeout(
-        resource.client.forceStop(),
-        this.shutdownTimeoutMs,
-        `Copilot CLI force-stop did not finish within ${this.shutdownTimeoutMs}ms`,
-      );
-    } else {
-      // stop() drops the kill handle before waiting for exit. If the drain
-      // times out, leave this wait and the directory intact until it settles.
-      const errors = await resource.client.stop();
-      if (errors.length) throw new AggregateError(errors, "Copilot CLI graceful stop failed");
+  private async stopResource(resource: CopilotPoolResource): Promise<void> {
+    try {
+      // 1.0.24 forceStop waits for this stdio child's exit or rejects. Never
+      // call stop() first: it can clear the only handle that can confirm exit.
+      await resource.client.forceStop();
+      await rm(resource.rootDirectory, { recursive: true, force: true });
+      this.resources.delete(resource);
+    } catch (cause) {
+      throw new CopilotRuntimeRetirementError(`Copilot runtime quarantined: ${errorText(cause)}`, { cause });
     }
-    await rm(resource.rootDirectory, { recursive: true, force: true });
-    this.resources.delete(resource);
   }
 }
 

@@ -4,7 +4,7 @@
 // Local stdio peer for SDK lifecycle tests only. No inference or networking.
 const fs = require("node:fs");
 const { createRequire } = require("node:module");
-const { createMessageConnection, StreamMessageReader, StreamMessageWriter } =
+const { createMessageConnection, StreamMessageReader, StreamMessageWriter, ResponseError } =
   createRequire(require.resolve("@github/copilot-sdk"))("vscode-jsonrpc/node");
 
 const rpc = createMessageConnection(
@@ -14,13 +14,10 @@ const rpc = createMessageConnection(
 rpc.onRequest("connect", () => ({ protocolVersion: 3 }));
 rpc.onRequest("ping", ({ message }) => ({ message, timestamp: Date.now() }));
 rpc.onRequest("models.list", () => ({ models: [{ id: "local-fixture" }] }));
+rpc.onRequest("session.create", () => { throw new ResponseError(-32000, "Unauthorized fixture session"); });
 rpc.listen();
 
 fs.writeFileSync("pid", String(process.pid));
-process.on("SIGTERM", () => fs.writeFileSync("term-received", ""));
-// Let the test release its own child without signaling a PID. A failed
-// assertion or dead test runner cannot leave the fixture running indefinitely.
-setInterval(() => {
-  if (fs.existsSync("allow-exit")) process.exit(0);
-}, 10);
+// A healthy test must force-stop this child; SIGTERM is not enough.
+process.on("SIGTERM", () => {});
 setTimeout(() => process.exit(1), 10_000);

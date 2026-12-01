@@ -213,10 +213,11 @@ teardown runs separately from the response deadline.
 **Default:** `10000` (10 seconds)
 **Type:** positive integer (milliseconds)
 
-Time budget for draining the pool, followed if needed by a bounded wait for
-outstanding cleanup. A timed-out graceful stop keeps its directory and tracking
-until the original stop finishes. On SDK 1.0.1, force-stop of an unhealthy
-runtime requests termination but cannot confirm OS exit.
+Time budget for pool drain and for waiting on runtime cleanup. Idle, drained,
+and unhealthy clients are force-stopped once. A timeout does not confirm
+exit: the runtime stays quarantined, with its directory and capacity slot
+retained until exit and cleanup succeed. Exhausted capacity fails a request
+rather than starting an extra CLI.
 
 ### PORTAL_COPILOT_IDLE_TIMEOUT_MS
 **Default:** `60000` (1 minute)

@@ -317,6 +317,7 @@ describe("PortalCopilotClientPool", () => {
 
     expect(mocks.clientOptions).toHaveLength(1);
     expect(mocks.clientOptions[0]).toMatchObject({
+      connection: { kind: "stdio", path: expect.stringMatching(/[/\\]@github[/\\]copilot[/\\]index\.js$/) },
       gitHubToken: "copilot-token",
       useLoggedInUser: false,
       mode: "empty",
@@ -412,7 +413,8 @@ describe("PortalCopilotClientPool", () => {
 
     await pool.shutdown();
 
-    expect(mocks.clients[0].stop).toHaveBeenCalledOnce();
+    expect(mocks.clients[0].forceStop).toHaveBeenCalledOnce();
+    expect(mocks.clients[0].stop).not.toHaveBeenCalled();
     expect(mocks.rm).toHaveBeenCalledWith(
       "/scope-tests/runtime",
       { recursive: true, force: true },
@@ -427,9 +429,25 @@ describe("PortalCopilotClientPool", () => {
       sessionsCreated: 1,
       sessionsDeleted: 1,
     });
+
     await expect(complete(pool)).rejects.toThrow(
       "Copilot SDK pool is shutting down",
     );
+  });
+
+  it("force-retires an idle runtime once, then creates a replacement on demand", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("PORTAL_COPILOT_IDLE_TIMEOUT_MS", "500");
+    const pool = makePool();
+    await complete(pool);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(pool.stats().resources).toBe(0);
+    expect(mocks.clients[0].forceStop).toHaveBeenCalledOnce();
+    expect(mocks.clients[0].stop).not.toHaveBeenCalled();
+
+    await complete(pool);
+    expect(mocks.clients).toHaveLength(2);
+    expect(mocks.clients[1].createSession).toHaveBeenCalledOnce();
   });
 
   it("treats an account with no Copilot models as an unavailable credential", async () => {
@@ -444,5 +462,23 @@ describe("PortalCopilotClientPool", () => {
       "/scope-tests/runtime",
       { recursive: true, force: true },
     );
+  });
+
+  it("reports failed exit confirmation and never spends the quarantined process slot", async () => {
+    const pool = makePool();
+    await complete(pool);
+    const client = mocks.clients[0];
+    client.forceStop.mockRejectedValueOnce(new Error("ETIMEDOUT waiting for exit"));
+    mocks.sessionFactory.mockRejectedValueOnce(new Error("Unauthorized"));
+
+    await expect(complete(pool)).rejects.toThrow("Copilot runtime quarantined: ETIMEDOUT waiting for exit");
+    expect(mocks.rm).not.toHaveBeenCalled();
+    expect(pool.stats().resources).toBe(1);
+    await expect(complete(pool)).rejects.toThrow("capacity quarantined");
+    await expect(pool.shutdown()).rejects.toThrow("Copilot runtime quarantined");
+    expect(mocks.clients).toHaveLength(1);
+    expect(client.createSession).toHaveBeenCalledTimes(2);
+    expect(client.forceStop).toHaveBeenCalledOnce();
+    expect(client.stop).not.toHaveBeenCalled();
   });
 });
