@@ -491,6 +491,11 @@ The API validates observation IDs against active observation criteria in the
 submission's project before fan-out. Every request, including the base profile
 and every occurrence of each variation, stores the same deduplicated selection.
 Bulk resubmission revalidates and copies each original's selection in its own project.
+Gate validation uses the same normalization as the worker: when `gates` is
+absent or empty, `scenario.criteria` supplies the implicit Select gate. Both
+explicit and implicit gates require active, gate-compatible criteria in the
+request's project; criteria without a `kind` remain gates. One-shot requests
+may still have no criteria, and implicit gates need no new persisted fields.
 
 ## Runs List Query API
 

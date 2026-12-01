@@ -1638,7 +1638,17 @@ describe("API Endpoints", () => {
   // Submit with profile — server-side field resolution
   // ===================================================================
 
+  /** Seed the implicit Select gate used by submit fixtures that exercise
+   * unrelated fields such as profile overrides, reasoning effort and lineage. */
+  function mockSubmittedCriterion(id: string) {
+    vi.mocked(mocks.criteriaCollection.find).mockReturnValue(
+      createMockCollection([{ projectId: TEST_PROJECT_ID, id, kind: "gate" }]).find(),
+    );
+  }
+
   describe("POST /api/v1/requests?worker=... (profile)", () => {
+    beforeEach(() => mockSubmittedCriterion("works"));
+
     const resourceRevision = {
       _id: "rev-github-simulator-1",
       resourceId: "res-github-simulator",
@@ -1909,6 +1919,8 @@ describe("API Endpoints", () => {
   });
 
   describe("POST /api/v1/requests?worker=... (reasoning effort)", () => {
+    beforeEach(() => mockSubmittedCriterion("works"));
+
     it("rejects when effort is incompatible with model capabilities", async () => {
       (mocks.agentCollection.findOne as any).mockResolvedValue({
         _id: "coder-acp-copilot",
@@ -2030,6 +2042,8 @@ describe("API Endpoints", () => {
   // ===================================================================
 
   describe("POST /api/v1/requests?worker=... (AGENTS.md)", () => {
+    beforeEach(() => mockSubmittedCriterion("works"));
+
     const setupCopilotAgent = () => {
       (mocks.agentCollection.findOne as any).mockResolvedValue({
         _id: "coder-acp-copilot",
@@ -2465,9 +2479,12 @@ describe("API Endpoints", () => {
   // ===================================================================
 
   describe("POST /api/v1/requests/bulk-resubmit (reasoning effort)", () => {
+    beforeEach(() => mockSubmittedCriterion("has_react"));
+
     it("applies reasoning effort override in bulk resubmit", async () => {
       const originalRun = {
         _id: "run-original",
+        projectId: TEST_PROJECT_ID,
         scenario: { task: "Build a form", criteria: ["has_react"] },
         workerType: "coder-acp-copilot",
         status: "completed",
@@ -2506,6 +2523,7 @@ describe("API Endpoints", () => {
     it("clears reasoning effort when override is null", async () => {
       const originalRun = {
         _id: "run-original",
+        projectId: TEST_PROJECT_ID,
         scenario: { task: "Build a form", criteria: ["has_react"] },
         workerType: "coder-acp-copilot",
         status: "completed",
@@ -2547,9 +2565,12 @@ describe("API Endpoints", () => {
   // ===================================================================
 
   describe("POST /api/v1/requests/bulk-resubmit", () => {
+    beforeEach(() => mockSubmittedCriterion("has_react"));
+
     it("preserves agentVersion and taskPromptId from original run", async () => {
       const originalRun = {
         _id: "run-original",
+        projectId: TEST_PROJECT_ID,
         scenario: { task: "Build a form", criteria: ["has_react"] },
         workerType: "coder-acp-copilot",
         status: "completed",
@@ -2598,6 +2619,7 @@ describe("API Endpoints", () => {
     it("applies profile override: uses profile fields for worker, model, mcpServers, skillRevisions, extensions", async () => {
       const originalRun = {
         _id: "run-original",
+        projectId: TEST_PROJECT_ID,
         scenario: { task: "Build a form", criteria: ["has_react"] },
         workerType: "coder-acp-copilot",
         status: "completed",
@@ -2680,6 +2702,7 @@ describe("API Endpoints", () => {
     it("detaches profile when profileId override is null", async () => {
       const originalRun = {
         _id: "run-original",
+        projectId: TEST_PROJECT_ID,
         scenario: { task: "Build a form", criteria: ["has_react"] },
         workerType: "coder-acp-copilot",
         status: "completed",

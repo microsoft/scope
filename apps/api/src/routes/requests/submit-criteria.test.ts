@@ -18,6 +18,7 @@ const criteria = [
   { projectId, id: "records", kind: "observation" },
   { projectId, id: "retired", kind: "observation", deletedAt: new Date(0) },
   { projectId: "project-b", id: "foreign", kind: "observation" },
+  { projectId: "project-b", id: "works", kind: "gate" },
 ];
 
 /** Exercise the registered route with local stores; include scope and deletion
@@ -116,6 +117,62 @@ describe("criteria on submitted requests", () => {
 
     expect(res.status).toBe(400);
     expect(res.body.originalRequestId).toBe("original-a");
+    expect(requestCollection.insertMany).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["ordinary implicit Select", { criteria: ["records"] }, {}, { worker }],
+    ["counted implicit Select", { criteria: ["records"] }, { count: 2, gates: [] }, { worker }],
+    ["comparative implicit Select", { criteria: ["records"] }, comparative, {}],
+    ["comparative explicit Build", scenario, { ...comparative, gates: [{ gate: "build", criteria: ["records"] }] }, {}],
+  ] as const)("rejects an observation used by %s without creating any request", async (_label, fields, options, query) => {
+    const res = await request(server()).post("/api/v1/requests").query({ projectId, ...query })
+      .send({ scenario: { ...scenario, ...fields }, ...options });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain("'records' is an observation");
+    expect(docs).toHaveLength(0);
+  });
+
+  it("does not resolve implicit gate criteria from another project", async () => {
+    const res = await request(server()).post("/api/v1/requests").query({ projectId, worker })
+      .send({ scenario: { ...scenario, criteria: ["foreign"] } });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain("unknown criterion 'foreign'");
+    expect(docs).toHaveLength(0);
+  });
+
+  it("keeps implicit one-shot and legacy gate requests in their original representation", async () => {
+    for (const selected of [[], ["works"]]) {
+      const res = await request(server()).post("/api/v1/requests").query({ projectId, worker })
+        .send({ scenario: { ...scenario, criteria: selected }, maxIterations: 1 });
+      expect(res.status).toBe(201);
+    }
+
+    expect(docs.map((doc) => doc.scenario.criteria)).toEqual([[], ["works"]]);
+    for (const doc of docs) expect(doc).not.toHaveProperty("gates");
+  });
+
+  it("preserves explicit gates rather than falling back to scenario criteria on resubmit", async () => {
+    // Explicit gates supersede legacy scenario.criteria in the worker.
+    const res = await request(server()).post("/api/v1/requests").query({ projectId, worker })
+      .send({ scenario: { ...scenario, criteria: ["records"] }, gates: [{ gate: "select", criteria: ["works"] }] });
+    expect(res.status).toBe(201);
+
+    const copy = await request(server()).post("/api/v1/requests/bulk-resubmit").send({ ids: [docs[0]._id] });
+    expect(copy.status).toBe(201);
+    expect(docs[1].gates).toEqual([{ gate: "select", criteria: ["works"], promptId: "task" }]);
+  });
+
+  it("does not copy a historical request with an observation in its implicit gate", async () => {
+    docs.push({
+      _id: "historical", projectId, workerType: worker, createdAt: new Date(0), priority: 0,
+      scenario: { ...scenario, criteria: ["records"] },
+    });
+
+    const res = await request(server()).post("/api/v1/requests/bulk-resubmit").send({ ids: ["historical"] });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain("'records' is an observation");
     expect(requestCollection.insertMany).not.toHaveBeenCalled();
   });
 });
