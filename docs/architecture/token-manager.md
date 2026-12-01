@@ -329,6 +329,15 @@ The Copilot SDK session API does not expose the REST chat-completions
 Foundry and legacy GitHub Models REST paths. Those REST providers continue to
 default to `gpt-4.1`.
 
+To run the **live** Portal AI smoke, point `TOKEN_MANAGER_URL` at a Token Manager
+with a Copilot SDK credential and no Foundry credential. Unset the Foundry and
+GitHub environment credentials so they cannot override it. The smoke checks
+seven one-shot sessions and pool cleanup; ordinary integration runs exclude it.
+
+```bash
+RUN_PORTAL_AI_COPILOT_INTEGRATION=1 pnpm exec vitest run --config vitest.integration.config.ts apps/api/src/portal-ai-copilot.integration.test.ts
+```
+
 When no provider is configured, route handlers return HTTP 503 with actionable
 registration guidance.
 
