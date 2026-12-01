@@ -81,6 +81,22 @@ describe("createHttpServer", () => {
     expect(await response.json()).toEqual({ status: "ok", service: "scheduler" });
   });
 
+  it("rejects unsupported target forms and still serves a normal health check", () => {
+    const handler = { onRunTerminal: vi.fn(), onHandlerComplete: vi.fn(), registerHandler: vi.fn() };
+    const server = createHttpServer(handler);
+
+    // Exercise the listener in memory, without opening a socket or sending malformed traffic.
+    function statusFor(method: string, url: string): number {
+      const response = { writeHead: vi.fn(), end: vi.fn() };
+      server.emit("request", { method, url }, response);
+      return response.writeHead.mock.calls[0][0] as number;
+    }
+
+    expect(statusFor("OPTIONS", "*")).toBe(400);
+    expect(statusFor("GET", "http://scheduler.test/health")).toBe(400);
+    expect(statusFor("GET", "/health?probe=ready")).toBe(200);
+  });
+
   it.each([
     ["unconfigured scheduler", undefined, mutationHeaders.Authorization, 503],
     ["blank scheduler credential", " ", mutationHeaders.Authorization, 503],

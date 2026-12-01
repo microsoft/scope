@@ -193,6 +193,16 @@ function hasBearer(header: string | undefined, expected: Buffer): boolean {
   return supplied.length === expected.length && timingSafeEqual(supplied, expected);
 }
 
+/** Accept a literal origin-form path and optional query, never a URL to resolve or normalize. */
+function originPathname(target: string | undefined): string | null {
+  if (!target?.startsWith("/") || target.startsWith("//")) return null;
+
+  // RFC 3986 pchar, slash, and query delimiters; '%' must introduce an encoded byte.
+  if (!/^(?:[A-Za-z0-9._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})+$/.test(target)) return null;
+  const query = target.indexOf("?");
+  return query < 0 ? target : target.slice(0, query);
+}
+
 export function createHttpServer(
   handler: NotifyHandler,
   options: HttpServerOptions = {},
@@ -201,11 +211,15 @@ export function createHttpServer(
   const token = process.env.SCHEDULER_CONTROL_TOKEN;
   const expected = isSchedulerControlToken(token) ? Buffer.from(token) : undefined;
   return http.createServer(async (req, res) => {
-    const method = req.method ?? "GET";
-    const url = new URL(req.url ?? "/", "http://localhost");
-
     try {
-      if (method === "GET" && url.pathname === "/health") {
+      const method = req.method;
+      const pathname = originPathname(req.url);
+      if (pathname === null) {
+        sendJson(res, 400, { error: "Invalid request target" }, { Connection: "close" });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/health") {
         sendJson(res, 200, { status: "ok", service: "scheduler" });
         return;
       }
@@ -222,7 +236,7 @@ export function createHttpServer(
         }
       }
 
-      if (method === "POST" && url.pathname === "/notify/run-terminal") {
+      if (method === "POST" && pathname === "/notify/run-terminal") {
         const parsedBody = parseRunTerminalRequest(await readJsonBody(req, maxBodyBytes));
         if (!parsedBody) {
           sendJson(res, 400, { error: "requestId and runId are required" });
@@ -234,7 +248,7 @@ export function createHttpServer(
         return;
       }
 
-      if (method === "POST" && url.pathname === "/notify/handler-complete") {
+      if (method === "POST" && pathname === "/notify/handler-complete") {
         const parsedBody = parseHandlerCompleteRequest(await readJsonBody(req, maxBodyBytes));
         if (!parsedBody) {
           sendJson(res, 400, {
@@ -254,7 +268,7 @@ export function createHttpServer(
         return;
       }
 
-      if (method === "POST" && url.pathname === "/handlers/register") {
+      if (method === "POST" && pathname === "/handlers/register") {
         const parsedBody = parseHandlerRegisterRequest(await readJsonBody(req, maxBodyBytes));
         if (!parsedBody) {
           sendJson(res, 400, {
