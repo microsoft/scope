@@ -124,15 +124,10 @@ describe("PostProcessor", () => {
         _id: "req-1",
         "run._id": "run-1",
         "run.status": "done",
-        $and: [{ $or: [
-          { "run.handlerStatus.pp-atif.status": { $nin: ["processing"] } },
-          { "run.handlerStatus.pp-atif.status": "processing",
-            "run.handlerStatus.pp-atif.leaseExpiresAt": { $not: { $gt: expect.any(Date) } } },
-        ] }],
-        $or: [
-          { "run.handlerStatus.pp-atif.version": { $exists: false } },
-          { "run.handlerStatus.pp-atif.version": { $lt: 1 } },
-        ],
+        $or: expect.arrayContaining([{
+          "run.handlerStatus.pp-atif.status": { $nin: ["processing"] },
+          "run.handlerStatus.pp-atif.version": { $not: { $gte: 1 } },
+        }]),
       }),
       expect.any(Object),
       expect.objectContaining({ returnDocument: "after" }),
@@ -219,9 +214,9 @@ describe("PostProcessor", () => {
         _id: "req-1",
         "run._id": "run-1",
         "run.status": "done",
-        $and: [{ $or: expect.arrayContaining([
-          { "run.handlerStatus.pp-atif.status": { $nin: ["processing"] } },
-        ]) }],
+        $or: expect.arrayContaining([
+          expect.objectContaining({ "run.handlerStatus.pp-atif.status": { $nin: ["processing"] } }),
+        ]),
       }),
       expect.any(Object),
       expect.objectContaining({ returnDocument: "after" }),

@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import type { Collection, Filter } from "mongodb";
-import type { BlobStorage, LogEvent, RequestDocument } from "shared";
+import type { BlobStorage, DependencyClaims, LogEvent, RequestDocument } from "shared";
 
 /** Queue message dispatched by the PostProcessorDispatcher in the scheduler. */
 export interface PostProcessorMessage {
@@ -11,6 +11,9 @@ export interface PostProcessorMessage {
   runId: string;
   /** Target from registration. Absent on legacy queue messages. */
   handlerVersion?: number;
+  /** Downstream deliveries pin their parent generations and identify their own queued marker. */
+  dependencyClaims?: DependencyClaims;
+  dispatchId?: string;
   iteration?: number;  // If omitted, process all iterations in the run
 }
 

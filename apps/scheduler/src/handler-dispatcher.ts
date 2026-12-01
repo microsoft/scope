@@ -1,11 +1,11 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { Collection, Db } from "mongodb";
+import { Collection, Db, type Filter } from "mongodb";
 import { randomUUID } from "node:crypto";
 import { QueueClient } from "@azure/storage-queue";
-import type { RequestDocument, HandlerServiceDocument, HandlerRunStatus } from "shared";
-import { DependencyGraph, withRetry } from "shared";
+import type { DependencyClaims, RequestDocument, HandlerServiceDocument, HandlerRunStatus } from "shared";
+import { DependencyGraph, dependencyClaimFilter, handlerEligibility, withRetry } from "shared";
 import type { RetryOptions } from "shared";
 import type { NotifyHandler } from "./notify-routes.js";
 
@@ -195,8 +195,7 @@ export class HandlerDispatcher implements NotifyHandler {
   ): boolean {
     const state = handlerStatus?.[handler._id];
     const status = state?.status;
-    if (status === "failed") return true;
-    if (status === "done") return !handler.autoBackfill || (state?.version ?? 0) >= handler.version;
+    if (status === "done" || status === "failed") return !handler.autoBackfill || (state?.version ?? 0) >= handler.version;
 
     // Not yet dispatched/processed — terminal only if blocked by a failed
     // ancestor (any transitive dependency that failed).
@@ -316,7 +315,6 @@ export class HandlerDispatcher implements NotifyHandler {
         for (const handler of handlers) {
           try {
             const filter = this.buildDispatchFilter(handler, handlers, graph);
-            if (!filter) continue;
             const candidates = await this.collection.find(filter, {
               projection: { _id: 1, "run._id": 1 }, sort: { updatedAt: -1 }, limit: this.batchSize,
             }).toArray();
@@ -375,71 +373,44 @@ export class HandlerDispatcher implements NotifyHandler {
     graph: DependencyGraph,
     allHandlers: HandlerServiceDocument[],
   ): Promise<void> {
-    // Check if all dependencies are satisfied for this request
-    const doc = await this.collection.findOne({ _id: requestId } as any);
-    if (!doc?.run || doc.run.status !== "done") return;
-    if (doc.run._id !== runId) return;
-
-    const handlerStatus = doc.run.handlerStatus;
-
-    // Check dependencies are all "done"
-    if (handler.dependsOn && handler.dependsOn.length > 0) {
-      for (const depId of handler.dependsOn) {
-        const dep = allHandlers.find(h => h._id === depId);
-        const state = handlerStatus?.[depId];
-        if (!dep || state?.status !== "done" || (dep.autoBackfill && (state.version ?? 0) < dep.version)) return;
-      }
-    }
-
-    // Check whether this handler still needs work.
-    const state = handlerStatus?.[handler._id];
-    const currentStatus = state?.status;
-    const currentVersion = handlerStatus?.[handler._id]?.version;
-    const statusExclusions = handler.autoBackfill
-      ? ["queued", "processing"]
-      : ["queued", "processing", "done"];
-
-    const expired = currentStatus === "processing" &&
-      (!state?.leaseExpiresAt || state.leaseExpiresAt.getTime() <= Date.now());
-    if (!expired && currentStatus && statusExclusions.includes(currentStatus)) {
-      return;
-    }
-
-    if (handler.autoBackfill) {
-      if (currentVersion !== undefined && currentVersion >= handler.version) {
-        return;
-      }
-    } else if (currentVersion !== undefined) {
-      return;
-    }
+    const filter = { _id: requestId, "run._id": runId, ...this.buildDispatchFilter(handler, allHandlers, graph) };
+    const doc = await this.collection.findOne(filter, { projection: { "run.handlerStatus": 1 } });
+    if (!doc) return;
+    const state = doc.run?.handlerStatus?.[handler._id];
+    const delivery = handler.dependsOn.length ? {
+      dispatchId: randomUUID(),
+      dependencyClaims: Object.fromEntries(handler.dependsOn.map(id => [id, doc.run?.handlerStatus?.[id]?.claimId ?? null])),
+    } : undefined;
 
     // Queue FIRST, then write the best-effort "queued" marker back to Mongo.
     // The queue message is the durable work signal; the DB status is only an
     // optimization / observability hint. If we crash after sendMessage() but
     // before this update, the worker entrypoint claim still makes the message
     // safe and prevents a permanent "queued" wedge.
-    const enqueued = await this.enqueueToHandler(handler, requestId, runId);
+    const enqueued = await this.enqueueToHandler(handler, requestId, runId, delivery);
     // Let the worker take over an expired claim atomically. In particular do
     // not clear a claim that renewed while this recovery send was in flight.
-    if (!enqueued || expired) return;
+    if (!enqueued || state?.status === "processing") return;
 
     // This is NOT the authoritative processing claim. It only records that a
     // message was successfully placed on the queue and is expected to be picked
     // up soon. The worker performs the real claim when it atomically flips the
     // handler from eligible -> processing for this specific run attempt.
-    const queueMarkFilter = this.buildDispatchFilter(handler, allHandlers, graph);
     const queueMarkResult = await this.collection.updateOne(
       {
-        _id: requestId,
-        "run._id": runId,
-        ...(queueMarkFilter ?? {}),
-      } as any,
+        ...filter,
+        ...dependencyClaimFilter(delivery?.dependencyClaims),
+        [`run.handlerStatus.${handler._id}.status`]: state?.status ?? { $exists: false },
+        [`run.handlerStatus.${handler._id}.claimId`]: state?.claimId ?? { $exists: false },
+      },
       {
         $set: {
           [`run.handlerStatus.${handler._id}.status`]: "queued",
+          [`run.handlerStatus.${handler._id}.targetVersion`]: handler.version,
+          ...(delivery && { [`run.handlerStatus.${handler._id}.dispatchId`]: delivery.dispatchId }),
           [`run.handlerStatus.${handler._id}.updatedAt`]: new Date(),
         },
-      } as any,
+      },
     );
 
     if ((queueMarkResult.matchedCount ?? 0) === 0) {
@@ -458,19 +429,11 @@ export class HandlerDispatcher implements NotifyHandler {
     handler: HandlerServiceDocument,
     allHandlers: HandlerServiceDocument[],
     _graph: DependencyGraph,
-  ): Record<string, unknown> | null {
-    const statusExclusions = handler.autoBackfill
-      ? ["queued", "processing"]
-      : ["queued", "processing", "done"];
-
-    const filter: Record<string, unknown> = {
+  ): Filter<RequestDocument> {
+    const filter: Filter<RequestDocument> = {
       "run.status": "done",
       deletedAt: { $exists: false },
-      $and: [{ $or: [
-        { [`run.handlerStatus.${handler._id}.status`]: { $nin: statusExclusions } },
-        { [`run.handlerStatus.${handler._id}.status`]: "processing",
-          [`run.handlerStatus.${handler._id}.leaseExpiresAt`]: { $not: { $gt: new Date() } } },
-      ] }],
+      ...handlerEligibility(handler._id, handler, "dispatch"),
     };
 
     // All dependencies must be "done"
@@ -482,17 +445,6 @@ export class HandlerDispatcher implements NotifyHandler {
       }
     }
 
-    // Backfill: version check
-    if (handler.autoBackfill) {
-      filter.$or = [
-        { [`run.handlerStatus.${handler._id}.version`]: { $exists: false } },
-        { [`run.handlerStatus.${handler._id}.version`]: { $lt: handler.version } },
-      ];
-    } else {
-      // Only dispatch if never processed
-      filter[`run.handlerStatus.${handler._id}.version`] = { $exists: false };
-    }
-
     return filter;
   }
 
@@ -500,11 +452,13 @@ export class HandlerDispatcher implements NotifyHandler {
     handler: HandlerServiceDocument,
     requestId: string,
     runId: string,
+    delivery?: { dispatchId: string; dependencyClaims: DependencyClaims },
   ): Promise<boolean> {
     const message = Buffer.from(
       JSON.stringify({
         type: handler.selector,
         handlerVersion: handler.version,
+        ...delivery,
         requestId,
         runId,
       }),

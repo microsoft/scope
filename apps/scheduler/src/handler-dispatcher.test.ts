@@ -111,7 +111,7 @@ describe("HandlerDispatcher — drain detection", () => {
 
   it("is drained when a failed dependency blocks its descendant", () => {
     // pp-atif failed → pp-example can never run (blocked) → terminal.
-    expect(isDrained(HANDLERS, { "pp-atif": { status: "failed" } })).toBe(true);
+    expect(isDrained(HANDLERS, { "pp-atif": { status: "failed", version: 1 } })).toBe(true);
   });
 
   it("is drained when the leaf itself failed", () => {
@@ -419,13 +419,10 @@ describe("HandlerDispatcher — buildDispatchFilter", () => {
 
     const filter = d.buildDispatchFilter(autoBackfillHandler, HANDLERS, d.buildGraph(HANDLERS));
 
-    expect(filter.$and[0].$or).toContainEqual({
-      "run.handlerStatus.pp-atif.status": { $nin: ["queued", "processing"] },
+    expect(filter.$or).toContainEqual({
+      "run.handlerStatus.pp-atif.status": { $nin: ["processing", "queued"] },
+      "run.handlerStatus.pp-atif.version": { $not: { $gte: 1 } },
     });
-    expect(filter.$or).toEqual([
-      { [`run.handlerStatus.${autoBackfillHandler._id}.version`]: { $exists: false } },
-      { [`run.handlerStatus.${autoBackfillHandler._id}.version`]: { $lt: autoBackfillHandler.version } },
-    ]);
   });
 
   it("keeps done runs excluded for non-backfill handlers", () => {
@@ -434,8 +431,9 @@ describe("HandlerDispatcher — buildDispatchFilter", () => {
 
     const filter = d.buildDispatchFilter(noBackfillHandler, HANDLERS, d.buildGraph(HANDLERS));
 
-    expect(filter.$and[0].$or).toContainEqual({
-      "run.handlerStatus.pp-example.status": { $nin: ["queued", "processing", "done"] },
+    expect(filter.$or).toContainEqual({
+      "run.handlerStatus.pp-example.status": { $nin: ["processing", "queued", "done"] },
+      "run.handlerStatus.pp-example.version": { $exists: false },
     });
   });
 
@@ -474,15 +472,13 @@ describe("HandlerDispatcher — buildDispatchFilter", () => {
           _id: "req-1",
           "run._id": "run-1",
           "run.status": "done",
-          $and: expect.any(Array),
-          $or: [
-            { "run.handlerStatus.pp-atif.version": { $exists: false } },
-            { "run.handlerStatus.pp-atif.version": { $lt: 1 } },
-          ],
+          "run.handlerStatus.pp-atif.status": "done",
+          "run.handlerStatus.pp-atif.claimId": { $exists: false },
         }),
         {
           $set: {
             "run.handlerStatus.pp-atif.status": "queued",
+            "run.handlerStatus.pp-atif.targetVersion": 1,
             "run.handlerStatus.pp-atif.updatedAt": expect.any(Date),
           },
         },

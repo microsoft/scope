@@ -106,6 +106,7 @@ To keep this safe, idempotency is enforced at the **post-processor worker entryp
 3. Each acquisition writes a new UUID `claimId` and a two-minute `leaseExpiresAt` on `run.handlerStatus[handlerId]`. The worker renews every 40 seconds under `ownerFilter`: request `_id`, exact `run._id`, `processing`, and the same claim ID. A live duplicate defers its delivery. An expired or pre-lease claim is recoverable by queue redelivery or scheduler redispatch. Stop old workers that do not honor these fences before cutover.
 4. **Artifact publishers:** put blobs in the claim namespace and include `ctx.ownerFilter` in the database write that publishes each result pointer. An ownership check *before* uploading to a shared blob key is not a fence. Old claim blobs may remain unreferenced; readers use the persisted pointer.
 5. Only a matched worker terminal write may notify. `POST /notify/handler-complete` carries `{requestId, runId, handlerId, status, claimId}`. The scheduler reads the exact persisted generation; it never sets terminal status from the payload. Matching duplicates re-evaluate eligibility, while stale callbacks have no effect.
+6. Downstream messages also carry `dispatchId` and `dependencyClaims` (immediate parent ID to terminal claim ID, or `null` for a migrated row). Include `dependencyClaimFilter(dependencyClaims)` when acquiring, renewing, and publishing. If a parent changes before pickup, discard the stale message and remove **only** the matching `queued`/`dispatchId` entry. If it changes during execution, the old owner cannot publish or renew; a fresh delivery can take over after expiry.
 
 ### Adding a New Handler
 
@@ -248,7 +249,7 @@ stateDiagram-v2
 | `queued` | Message sent to queue, awaiting pickup (best-effort marker; the worker entrypoint is authoritative) |
 | `processing` | Worker is actively processing |
 | `done` | Post-processing completed successfully |
-| `failed` | Handler threw an error (may be retried by scheduler on next poll) |
+| `failed` | Handler failed for the stamped version. It is terminal for this generation; an auto-backfill version upgrade can retry it. |
 
 ## Configuration
 

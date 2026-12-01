@@ -375,6 +375,10 @@ export interface HandlerRunStatus {
   status: "queued" | "processing" | "done" | "failed";
   /** Unique per acquisition, retained on completion to fence delayed notifications. */
   claimId?: string;
+  /** Target requested by the queued or processing generation, not a completion stamp. */
+  targetVersion?: number;
+  /** Queue marker ID, used to withdraw only a delivery whose parent generations became stale. */
+  dispatchId?: string;
   /** Renewable, handler-scoped ownership deadline; only meaningful while processing. */
   leaseExpiresAt?: Date;
   version?: number;
