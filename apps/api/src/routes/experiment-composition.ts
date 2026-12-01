@@ -1,20 +1,19 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { CreateRequestInputSchema } from "shared";
 import { z } from "zod";
+import type { RequestDocument, RouteContext } from "../route-context.js";
+import { newPendingRequest, resolveSubmissionConfig, SubmissionInputSchema } from "./requests/submission-config.js";
+import { prepareSubmissionHarness } from "./requests/submission-harness.js";
 
 /** Limit the expanded vector, not just the number of submitted configurations. */
 export const MAX_EXPERIMENT_MEMBERS = 250_000;
 
-export const ExperimentRequestInputSchema = CreateRequestInputSchema.extend({
+export const ExperimentRequestInputSchema = SubmissionInputSchema.extend({
   workerType: z.string().trim().min(1).optional(),
   profileId: z.string().min(1).optional(),
   profileVariations: z.array(z.string().min(1)).max(24).optional(),
   count: z.number().int().min(1).max(10).default(1),
-  skills: z.array(z.string()).optional(),
-  codebase: z.string().optional(),
-  agentVersion: z.string().optional(),
 }).strict().superRefine((entry, ctx) => {
   if (!entry.workerType && !entry.profileId) {
     ctx.addIssue({ code: "custom", message: "Each configuration needs workerType or profileId." });
@@ -28,10 +27,46 @@ export const ExperimentRequestInputSchema = CreateRequestInputSchema.extend({
 
 type CompositionEntry = z.infer<typeof ExperimentRequestInputSchema>;
 
-/** Keep occurrences together so resolution runs once per profile, not once per run. */
-export function* experimentConfigurations(entries: readonly CompositionEntry[]) {
-  for (const { profileVariations, ...entry } of entries) {
-    yield entry;
-    for (const profileId of profileVariations ?? []) yield { ...entry, profileId };
+/** Resolve all configurations before the caller writes any member or publication journal. */
+export async function prepareExperimentRequests(
+  ctx: RouteContext, projectId: string, experimentId: string, entries: readonly CompositionEntry[], now: Date,
+): Promise<RequestDocument[]> {
+  const plans = [];
+  for (const entry of entries) {
+    // Keep the base and alternatives independent. Do not copy resolved fields from one to the next.
+    const configs = [];
+    for (const profileId of [entry.profileId, ...(entry.profileVariations ?? [])]) {
+      const { fields } = await resolveSubmissionConfig(
+        ctx, projectId, { ...entry, profileId }, entry.workerType, Boolean(entry.profileVariations?.length),
+      );
+      configs.push(fields);
+    }
+    const materialize = await prepareSubmissionHarness(ctx, projectId, entry);
+    plans.push({ count: entry.count, configs, materialize });
   }
+
+  // Only fully validated configurations get task/AGENTS.md records and exact request/run identities.
+  const docs: RequestDocument[] = [];
+  const expectedCount = expandedMemberCount(entries);
+  for (const { count, configs, materialize } of plans) {
+    const shared = await materialize();
+    for (const fields of configs) {
+      for (let occurrence = 0; occurrence < count; occurrence++) {
+        const doc = newPendingRequest(ctx, { ...shared, ...fields }, now);
+        docs.push({
+          ...doc,
+          experimentId,
+          experimentExpectedRequestCount: expectedCount,
+          experimentRequestIndex: docs.length,
+          experimentInitialRunId: doc.run._id,
+        });
+      }
+    }
+  }
+  return docs;
+}
+
+/** Sum before expanding so a collection of individually valid entries cannot exceed the vector limit. */
+export function expandedMemberCount(entries: readonly CompositionEntry[]): number {
+  return entries.reduce((sum, entry) => sum + entry.count * (1 + (entry.profileVariations?.length ?? 0)), 0);
 }

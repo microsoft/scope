@@ -247,6 +247,14 @@ Variation entries omit profile-controlled fields. The API expands all entries in
 order and enforces the 250,000-member limit on their combined expanded vector.
 Empty mode requires an empty request array.
 
+The API uses the request submit resolver to pin an active `agentVersion`,
+validate the registered target and model, and apply each profile's own tools,
+skills, extensions and resource bindings. The task, gates, observations,
+AGENTS.md and resolved codebase revision are shared within one input entry.
+No member, Experiment or publication intent is inserted until **all** entries
+resolve. As with ordinary submissions, resolving input references may populate
+reusable catalog records (for example a skill revision or a typed gate prompt).
+
 The public view exposes identity, project, metadata, revision, current
 execution, readiness, blockers, handler progress, supersession, current report,
 and linked request summaries when available. Creation additionally returns

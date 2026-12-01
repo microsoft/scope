@@ -14,8 +14,8 @@ import {
 import { creationIntents, publishExperimentCreation } from "../experiment-creation.js";
 import type { RequestDocument, RouteContext } from "../route-context.js";
 import { apiRoute } from "../openapi/api-route.js";
-import { ExperimentRequestInputSchema, MAX_EXPERIMENT_MEMBERS, experimentConfigurations } from "./experiment-composition.js";
-import { resolveSubmissionProfile, SubmissionError } from "./requests/submission-profile.js";
+import { ExperimentRequestInputSchema, MAX_EXPERIMENT_MEMBERS, expandedMemberCount, prepareExperimentRequests } from "./experiment-composition.js";
+import { SubmissionError } from "./requests/submission-profile.js";
 import {
   ProjectIdQuerySchema,
   getQueryProjectId,
@@ -39,7 +39,7 @@ const CreateExperimentInputSchema = z
     requests: z.array(ExperimentRequestInputSchema).max(MAX_EXPERIMENT_MEMBERS).default([]),
   })
   .superRefine((value, ctx) => {
-    const total = value.requests.reduce((sum, entry) => sum + entry.count * (1 + (entry.profileVariations?.length ?? 0)), 0);
+    const total = expandedMemberCount(value.requests);
     if (total > MAX_EXPERIMENT_MEMBERS) {
       ctx.addIssue({ code: "custom", path: ["requests"], message: `Composition exceeds ${MAX_EXPERIMENT_MEMBERS} expanded requests.` });
     }
@@ -309,56 +309,6 @@ function decodeExecutionCursor(cursor: string): number | undefined {
   return undefined;
 }
 
-function createRequestDocument(input: {
-  requestId: string;
-  runId: string;
-  experimentId: string;
-  expectedCount: number;
-  index: number;
-  projectId: string;
-  body: z.infer<typeof ExperimentRequestInputSchema> & { workerType: string };
-  taskPromptId: string;
-  logsUrl: string;
-  now: Date;
-}): RequestDocument {
-  const { body } = input;
-  return {
-    _id: input.requestId,
-    projectId: input.projectId,
-    scenario: body.scenario,
-    workerType: body.workerType,
-    createdAt: input.now,
-    taskPromptId: input.taskPromptId,
-    priority: body.priority ?? 0,
-    ...(body.model ? { model: body.model } : {}),
-    ...(body.reasoningEffort ? { reasoningEffort: body.reasoningEffort } : {}),
-    ...(body.maxIterations ? { maxIterations: body.maxIterations } : {}),
-    ...(body.personaInstructions
-      ? { personaInstructions: body.personaInstructions }
-      : {}),
-    ...(body.persona ? { persona: body.persona } : {}),
-    ...(body.mcpServers ? { mcpServers: body.mcpServers } : {}),
-    ...(body.skillRevisions ? { skillRevisions: body.skillRevisions } : {}),
-    ...(body.codebaseRevisionId
-      ? { codebaseRevisionId: body.codebaseRevisionId }
-      : {}),
-    ...(body.extensions ? { extensions: body.extensions } : {}),
-    ...(body.profileId ? { profileId: body.profileId } : {}),
-    ...(body.gates ? { gates: body.gates } : {}),
-    ...(body.observations ? { observations: body.observations } : {}),
-    experimentId: input.experimentId,
-    experimentExpectedRequestCount: input.expectedCount,
-    experimentRequestIndex: input.index,
-    experimentInitialRunId: input.runId,
-    run: {
-      _id: input.runId,
-      attemptNumber: 1,
-      status: "pending",
-      logsUrl: input.logsUrl,
-    },
-  };
-}
-
 export function registerExperimentsRoutes(ctx: RouteContext): void {
   apiRoute(ctx.app, ctx.registry, {
     method: "post",
@@ -380,24 +330,9 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
       const experimentExecutionId = uuidv4();
       const experimentRevisionId = uuidv4();
       const now = new Date();
-      const requestDocs: RequestDocument[] = [];
-      const configurations = [...experimentConfigurations(req.body.requests)];
-      const expectedCount = configurations.reduce((sum, entry) => sum + entry.count, 0);
+      let requestDocs: RequestDocument[];
       try {
-        for (const entry of configurations) {
-          const profile = entry.profileId ? await resolveSubmissionProfile(ctx, projectId, entry.profileId) : undefined;
-          const workerType = profile?.workerType ?? entry.workerType!;
-          const task = await ctx.taskPromptStore.findOrCreate(projectId, entry.scenario.task);
-          for (let occurrence = 0; occurrence < entry.count; occurrence++) {
-            const requestId = uuidv4();
-            const runId = uuidv4();
-            requestDocs.push(createRequestDocument({
-              requestId, runId, experimentId, expectedCount, index: requestDocs.length, projectId,
-              body: { ...entry, profileId: profile?.profileId, workerType },
-              taskPromptId: task._id, logsUrl: ctx.blobStorage.getLogsBlobUrl(`${requestId}/runs/${runId}/run.jsonl`), now,
-            }));
-          }
-        }
+        requestDocs = await prepareExperimentRequests(ctx, projectId, experimentId, req.body.requests, now);
       } catch (error) {
         if (!(error instanceof SubmissionError)) throw error;
         res.status(error.status).json(error.payload);
