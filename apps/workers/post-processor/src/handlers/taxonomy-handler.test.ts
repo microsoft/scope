@@ -230,16 +230,15 @@ describe("TaxonomyHandler", () => {
   describe("mixed subjects", () => {
     it("routes iteration and run observations to their respective evaluations", async () => {
       judge.evaluate.mockResolvedValue({ passed: true, feedback: "ok", criteriaResults: [] });
+      const turns = [
+        { iteration: 1, snapshotUrl: "s://1", atifUrl: "a://1", toolCallsUrl: "tools://1" },
+        { iteration: 2, snapshotUrl: "s://2", atifUrl: "a://2", toolCallsUrl: "tools://2" },
+      ];
       const ctx = makeCtx(
         {
           _id: "req-1",
           observations: ["iter_obs", "run_obs"],
-          run: {
-            turns: [
-              { iteration: 1, snapshotUrl: "s://1", atifUrl: "a://1" },
-              { iteration: 2, snapshotUrl: "s://2", atifUrl: "a://2" },
-            ],
-          },
+          run: { turns },
         },
         [
           { id: "iter_obs", subject: "iteration" },
@@ -257,9 +256,17 @@ describe("TaxonomyHandler", () => {
       expect(runCalls).toHaveLength(1);
       // The iteration eval only carries the iteration-subject criterion.
       expect(iterationCalls[0][0].criteria).toEqual(["iter_obs"]);
+      // History is also a source of tool logs. Check each request (including
+      // the first one) cannot expose evidence from any other iteration.
+      for (const [index, turn] of turns.entries()) {
+        expect(iterationCalls[index][0]).toMatchObject({
+          iteration: turn.iteration, conversationHistory: [turn], atifUrl: turn.atifUrl,
+        });
+      }
       // The run eval only carries the run-subject criterion, merged trajectory.
       expect(runCalls[0][0].criteria).toEqual(["run_obs"]);
       expect(runCalls[0][0].atifUrls).toEqual(["a://1", "a://2"]);
+      expect(runCalls[0][0].conversationHistory).toEqual(turns);
     });
   });
 });

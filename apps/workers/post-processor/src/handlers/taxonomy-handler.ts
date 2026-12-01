@@ -121,7 +121,10 @@ export class TaxonomyHandler implements PostProcessHandler {
         const result = await this.judge.evaluate({
           snapshotUrl: turn.snapshotUrl,
           criteria: iterationObs,
-          conversationHistory: turns,
+          // The judge also loads tool-call logs from history. Never expose a
+          // sibling turn (including a future turn) to an iteration observation.
+          conversationHistory: [turn],
+          iteration: turn.iteration,
           ...(turn.atifUrl ? { atifUrl: turn.atifUrl } : {}),
           requestId,
           projectId,
