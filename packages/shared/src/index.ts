@@ -30,4 +30,5 @@ export * from "./schemas/index.js";
 export * from "./auth/index.js";
 export * from "./cursor.js";
 export * from "./run-duration.js";
+export * from "./scheduler-control.js";
 export * from "./handler-document.js";

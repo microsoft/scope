@@ -1021,6 +1021,31 @@ Optional base URL for the scheduler's HTTP notification endpoints. When set, cod
 - **Kubernetes:** `http://scheduler-service.scoped.svc.cluster.local:8080`
 - **Local dev:** Leave unset to rely on legacy queue fallback unless you are also running the scheduler locally
 
+### SCHEDULER_CONTROL_TOKEN
+**Default:** none (mutations disabled)
+**Type:** secret string
+
+The scheduler requires `Authorization: Bearer <token>` on every control-plane
+POST. `GET /health` remains open; a missing/invalid server configuration returns
+503 for mutations, and incorrect or absent client credentials return 401.
+Generate a high-entropy secret (for example `openssl rand -hex 32`). Never commit
+it, print it, or put it in a task workspace.
+
+Set the same value on the scheduler, the handler registration job, and worker
+coordinators that call `SCHEDULER_URL` (coder and post-processor). Compose reads
+it from the calling shell; there is no shared development password. Without
+it the registration job fails and the post-processor cannot start. For external
+deployments use a secret reference on those containers only, restrict scheduler
+ingress to trusted services, and protect the bearer in transit using TLS or an
+encrypted service mesh. Rotate all consumers and the scheduler together.
+
+Coder coordinators remove the scheduler token and URL from the inherited
+environment before starting tasks. This is not a sandbox: untrusted tasks
+must run separately from credential-bearing coordinators, without access to
+their process namespaces, secret mounts, or container runtime sockets.
+The local Compose workers share the host Docker socket; use them only for
+trusted development workloads.
+
 ### API_URL
 **Default:** `http://api:80`
 **Type:** URL string

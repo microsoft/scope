@@ -18,8 +18,10 @@
  *   HANDLER_YAML_PATH  Path to the handler.yaml file (required)
  *   SCHEDULER_URL      Base URL of the scheduler HTTP server, e.g.
  *                      http://scheduler:8080 (required)
+ *   SCHEDULER_CONTROL_TOKEN  Shared credential for scheduler mutations (required)
  */
 import { readHandlerDocument } from "../handler-document.js";
+import { schedulerControlHeaders } from "../scheduler-control.js";
 export { parseHandlerDocument } from "../handler-document.js";
 import type { HandlerServiceDocument } from "../types/types.js";
 
@@ -35,7 +37,7 @@ async function delay(ms: number): Promise<void> {
 async function waitForScheduler(schedulerUrl: string): Promise<void> {
   for (let attempt = 1; attempt <= HEALTH_RETRIES; attempt++) {
     try {
-      const res = await fetch(`${schedulerUrl}/health`);
+      const res = await fetch(`${schedulerUrl}/health`, { signal: AbortSignal.timeout(5_000) });
       if (res.ok) {
         return;
       }
@@ -53,22 +55,30 @@ async function waitForScheduler(schedulerUrl: string): Promise<void> {
 async function postRegistration(
   schedulerUrl: string,
   doc: HandlerServiceDocument,
+  headers: ReturnType<typeof schedulerControlHeaders>,
 ): Promise<void> {
   for (let attempt = 1; attempt <= POST_RETRIES; attempt++) {
     try {
       const res = await fetch(`${schedulerUrl}/handlers/register`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
+        redirect: "error",
+        signal: AbortSignal.timeout(5_000),
         body: JSON.stringify(doc),
       });
       if (res.ok) {
         return;
       }
-      const body = await res.text();
+      // Discard the response without logging potentially sensitive or arbitrary text.
+      await res.body?.cancel();
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+        throw new RegistrationRejectedError(`Registration rejected: HTTP ${res.status}`);
+      }
       console.log(
-        `[register-handler] Register failed (attempt ${attempt}/${POST_RETRIES}): HTTP ${res.status} ${body}`,
+        `[register-handler] Register failed (attempt ${attempt}/${POST_RETRIES}): HTTP ${res.status}`,
       );
     } catch (err) {
+      if (err instanceof RegistrationRejectedError) throw err;
       console.log(
         `[register-handler] Register error (attempt ${attempt}/${POST_RETRIES}): ${
           err instanceof Error ? err.message : String(err)
@@ -80,10 +90,14 @@ async function postRegistration(
   throw new Error(`Failed to register handler ${doc._id} after ${POST_RETRIES} attempts`);
 }
 
+/** Caller errors must fail the registration job rather than retrying the same document. */
+class RegistrationRejectedError extends Error {}
+
 export async function registerHandlerFromYaml(
   yamlPath: string,
   schedulerUrl: string,
 ): Promise<HandlerServiceDocument> {
+  const headers = schedulerControlHeaders();
   const doc = readHandlerDocument(yamlPath);
 
   console.log(
@@ -91,7 +105,7 @@ export async function registerHandlerFromYaml(
   );
 
   await waitForScheduler(schedulerUrl);
-  await postRegistration(schedulerUrl, doc);
+  await postRegistration(schedulerUrl, doc, headers);
 
   console.log(`[register-handler] Registered ${doc._id} successfully`);
   return doc;

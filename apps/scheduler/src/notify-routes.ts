@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 import http from "node:http";
-import type { HandlerServiceDocument } from "shared";
+import { timingSafeEqual } from "node:crypto";
+import { isSafeHandlerId, isSchedulerControlToken, parseHandlerDocument, type HandlerServiceDocument } from "shared";
 
 /**
  * Maximum accepted request body size for the scheduler's HTTP endpoints.
@@ -27,6 +28,7 @@ export interface NotifyHandler {
     runId: string,
     handlerId: string,
     status: "done" | "failed",
+    claimId: string,
   ): Promise<void>;
   registerHandler(doc: HandlerServiceDocument): Promise<void>;
 }
@@ -41,6 +43,7 @@ interface HandlerCompleteRequest {
   runId: string;
   handlerId: string;
   status: "done" | "failed";
+  claimId: string;
 }
 
 function sendJson(
@@ -84,7 +87,8 @@ function parseHandlerCompleteRequest(body: unknown): HandlerCompleteRequest | nu
   if (
     !isNonEmptyString(body.requestId) ||
     !isNonEmptyString(body.runId) ||
-    !isNonEmptyString(body.handlerId) ||
+    !isSafeHandlerId(body.handlerId) ||
+    !isNonEmptyString(body.claimId) ||
     (body.status !== "done" && body.status !== "failed")
   ) {
     return null;
@@ -95,47 +99,18 @@ function parseHandlerCompleteRequest(body: unknown): HandlerCompleteRequest | nu
     runId: body.runId,
     handlerId: body.handlerId,
     status: body.status,
+    claimId: body.claimId,
   };
 }
 
 function parseHandlerRegisterRequest(body: unknown): HandlerServiceDocument | null {
-  if (!isRecord(body)) {
+  // The wire contract requires explicit edges, including [] for root handlers.
+  if (!isRecord(body) || !Array.isArray(body.dependsOn)) return null;
+  try {
+    return parseHandlerDocument(body);
+  } catch {
     return null;
   }
-
-  const {
-    _id,
-    type,
-    version,
-    queue,
-    selector,
-    autoBackfill,
-    dependsOn,
-  } = body;
-
-  if (
-    !isNonEmptyString(_id) ||
-    type !== "post-process-handler" ||
-    typeof version !== "number" ||
-    !Number.isFinite(version) ||
-    !isNonEmptyString(queue) ||
-    !isNonEmptyString(selector) ||
-    typeof autoBackfill !== "boolean" ||
-    !Array.isArray(dependsOn) ||
-    !dependsOn.every((d) => isNonEmptyString(d))
-  ) {
-    return null;
-  }
-
-  return {
-    _id,
-    type,
-    version,
-    queue,
-    selector,
-    autoBackfill,
-    dependsOn: dependsOn as string[],
-  };
 }
 
 export function readJsonBody(
@@ -211,11 +186,20 @@ export interface HttpServerOptions {
   maxBodyBytes?: number;
 }
 
+/** Compare only the credential, with a case-insensitive HTTP authentication scheme. */
+function hasBearer(header: string | undefined, expected: Buffer): boolean {
+  if (!header || !/^Bearer /i.test(header)) return false;
+  const supplied = Buffer.from(header.slice(7));
+  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+}
+
 export function createHttpServer(
   handler: NotifyHandler,
   options: HttpServerOptions = {},
 ): http.Server {
   const maxBodyBytes = options.maxBodyBytes ?? MAX_BODY_BYTES;
+  const token = process.env.SCHEDULER_CONTROL_TOKEN;
+  const expected = isSchedulerControlToken(token) ? Buffer.from(token) : undefined;
   return http.createServer(async (req, res) => {
     const method = req.method ?? "GET";
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -224,6 +208,18 @@ export function createHttpServer(
       if (method === "GET" && url.pathname === "/health") {
         sendJson(res, 200, { status: "ok", service: "scheduler" });
         return;
+      }
+
+      // Gate every POST before reading any body or invoking the dispatcher.
+      if (method === "POST") {
+        if (!expected) {
+          sendJson(res, 503, { error: "Scheduler control is not configured" }, { Connection: "close" });
+          return;
+        }
+        if (!hasBearer(req.headers.authorization, expected)) {
+          sendJson(res, 401, { error: "Unauthorized" }, { "WWW-Authenticate": "Bearer", Connection: "close" });
+          return;
+        }
       }
 
       if (method === "POST" && url.pathname === "/notify/run-terminal") {
@@ -242,7 +238,7 @@ export function createHttpServer(
         const parsedBody = parseHandlerCompleteRequest(await readJsonBody(req, maxBodyBytes));
         if (!parsedBody) {
           sendJson(res, 400, {
-            error: "requestId, runId, handlerId, and status (done|failed) are required",
+            error: "requestId, runId, safe handlerId, status (done|failed), and claimId are required",
           });
           return;
         }
@@ -252,6 +248,7 @@ export function createHttpServer(
           parsedBody.runId,
           parsedBody.handlerId,
           parsedBody.status,
+          parsedBody.claimId,
         );
         sendJson(res, 200, { ok: true });
         return;
@@ -262,7 +259,7 @@ export function createHttpServer(
         if (!parsedBody) {
           sendJson(res, 400, {
             error:
-              "Invalid handler registration: _id, type='post-process-handler', version (number), queue, selector, autoBackfill (boolean), and dependsOn (string[]) are required",
+              "Invalid handler registration: check the handler and dependency IDs, positive integer version, Azure queue name, type, selector and autoBackfill",
           });
           return;
         }
