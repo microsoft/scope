@@ -171,17 +171,6 @@ bypassed or drift between callers:
 - **Gate-compatibility invariant** — enforced from both sides: a child's gates must
   be a subset of every parent's gates, and narrowing a parent may not strand an
   existing dependent.
-- **Same-kind dependency partition** — a criterion's `dependsOn` may only reference
-  criteria of the same `kind`. This keeps the gate DAG closed under
-  `resolveWithAncestors` (observations never leak into a gate's evaluation set) and
-  lets `kind:"observation"` criteria form their own optional dependency chains.
-- **Kind-dependent `subject` default + validation** — observation criteria carry a
-  `subject: "run" | "iteration"` deciding whole-run vs per-iteration evaluation. When
-  `subject` is omitted the store applies a **kind-dependent default** (not a flat zod
-  default): `kind:"observation"` ⇒ `"run"`, `kind:"gate"`/legacy ⇒ `"iteration"`. Gate
-  criteria are rejected if `subject:"run"` is supplied — `"iteration"` is their only legal
-  value. The field is threaded through `create`/`update`/`find` and both provider backends
-  so the `pp-taxonomy` worker and the CLI/Portal can read it.
 - **Referential integrity on delete** — deleting a criterion that still has
   dependents is rejected.
 
@@ -220,11 +209,19 @@ to a `CriteriaStore` read must be backed by a matching Cosmos index.
 
 ### Bulk seed (`POST /api/v1/criteria/seed`)
 
-Seeding keeps its insert-if-missing semantics (existing ids are skipped, not
-overwritten) but first validates that the **resulting** active set is acyclic by
-constructing a `DependencyGraph` over the merge of existing criteria and the new
-batch. Edges to ids not present in the set are tolerated (partial/forward
-references), so only a genuine cycle rejects the whole batch with `400`.
+Portal and CLI exports use the same multi-document YAML format for import.
+They preserve dependencies (`depends_on`) and gate compatibility (`gates`).
+Criteria without a gate restriction do not need a `gates` field.
+
+`scope criteria import <path> --project <id>` sends the parsed YAML to the same
+project-scoped `CriteriaStore` used for CRUD. Existing ids are not
+overwritten; a matching tombstone is revived with
+its stored content. `seeded` counts successful upserts, including unchanged ids.
+
+Before any writes the store checks newly resolved edges for gate compatibility
+and checks for cycles in the **resulting active set in that project**. Missing
+parents are tolerated for partial imports; when a later seed supplies the parent,
+its newly resolved edges are checked. Batch validation failures return `400`.
 
 > Reads (`GET /api/v1/criteria`, `/graph`, `/:id`) and unrelated endpoints
 > (`/generate-prompt`, `/mdp`) remain inline — they carry no write-time
@@ -243,4 +240,10 @@ threads the run's `projectId` into `getCriteriaProvider(projectId)` /
 `getCriteriaStore(projectId)`. A by-id criteria route called **without** a resolvable `projectId`
 fails **400** rather than falling back to a global `findOne({ id })`. `POST /generate-prompt`
 (criteria and prompt-features) is intentionally left with an *optional* `projectId` — it generates
-rather than acting on a single stored entity — and is called out as such in the OpenAPI schema.
+rather than acting on a single stored entity. For criterion authoring, no
+project means **no candidate lookup and no dependency suggestions**. With a
+project, the API considers only its active criteria (excluding `currentId`)
+and filters candidates using the target gates: a parent must cover every
+selected gate, and a child may cover only a subset. The wizard uses these
+same checks for manual picks and suggestions, drops incompatible selections
+when gates change, and ignores superseded generation results.

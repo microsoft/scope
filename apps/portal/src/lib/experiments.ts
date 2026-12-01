@@ -333,7 +333,7 @@ export function parseExperimentExecution(
     version:
       typeof execution.version === "number" ? execution.version : undefined,
     readiness: optionalString(execution, "readiness"),
-    requestCount: vector.requestCount,
+    requestCount: typeof execution.requestCount === "number" ? execution.requestCount : vector.requestCount,
     requests: vector.requests,
     handlerProgress,
     reportTemplates,

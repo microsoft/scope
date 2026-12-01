@@ -31,7 +31,7 @@ Taxonome targets in `standaloneFamilies`:
 | Prompt-feature extraction | Positive, negative, ambiguous, ancestor/descendant, and empty-feature cases |
 | Judge instructions | Bundled and independent strategies; file, tool-history, response, conflicting, missing, and prior-pass evidence |
 | Developer feedback | Default persona, custom persona, descendant guard on/off, and multiple root failures |
-| Run reports and Experiment readouts | Default and appended run-report system prompts; override as a control where the default prompt is intentionally absent; exact-execution Experiment readout synthesis |
+| Run reports and Experiment readouts | Default and appended run-report system prompts; override as a control where the default prompt is intentionally absent; exact-execution Experiment readout grounded in a failed coding outcome, gate evidence and the recorded ATIF tool result |
 | Experiment template reports | Default and appended `EXPERIMENT_REPORT_SYSTEM_PROMPT`; override as a control; configurable template request immediately before the explicit exact-execution evidence envelope |
 | Taxonome prompt elements (standalone) | Skipped Invocation, Wrong Discovery, and Content Misused shared assessments with typed evidence-role JSONPaths, positive/negative/unknown inputs, preflights, untrusted evidence, and the bounded Ax initial/correction production compositions; actual Copilot SDK only |
 
@@ -39,7 +39,9 @@ The three Taxonome targets are registered in `adapter/standalone.ts`, which
 calls production `scope/taxonomy/v1` YAML through the same typed loader, Ax
 program, trust wrapper, and validator used by the CLI. Each has a separate
 opaque-ID ATIF/ground-truth packet and fixed deterministic metric. They intentionally
-do not use the Azure quality runner or add another model transport. Run them
+do not load into the Azure quality runner or add another model transport.
+Coverage validation alone imports both registries, resolving workspace
+packages from source without requiring a build. Run the standalone targets
 through the unified package command and stable element selectors documented in
 [taxonome.md](taxonome.md); the
 offline composition check is

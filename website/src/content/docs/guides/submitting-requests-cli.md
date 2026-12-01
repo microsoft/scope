@@ -112,6 +112,7 @@ scope run status -i <request-id>
 scope run list
 scope run list -w coder-acp-copilot        # filter by worker
 scope run list --experiment-id <id>         # filter by experiment
+scope run list --submission-id <id>         # filter by legacy request batch
 scope run list -o json                      # machine-readable
 ```
 
@@ -148,7 +149,11 @@ For bulk downloads:
 
 ```bash
 scope run download-batch --experiment-id <id> -e -d ./batch
+scope run download-batch --submission-id <id> -e -d ./legacy-batch
 ```
+
+Use the **Submission** ID printed by `run submit` for a legacy batch; it is
+not an Experiment ID. A single batch archive can contain at most 100 requests.
 
 ## Retry a failed run
 

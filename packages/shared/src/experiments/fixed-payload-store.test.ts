@@ -184,7 +184,7 @@ describe("FixedPayloadStore", () => {
         ...entry,
         dependencies: [
           {
-            handlerId: "observations",
+            handlerId: "pp-taxonomy",
             state: index % 2 === 0 ? ("ready" as const) : ("waiting" as const),
           },
         ],
@@ -193,7 +193,7 @@ describe("FixedPayloadStore", () => {
             ? []
             : [
                 {
-                  handlerId: "observations",
+                  handlerId: "pp-taxonomy",
                   reason: "dependency-not-ready" as const,
                 },
               ],
@@ -229,7 +229,7 @@ describe("FixedPayloadStore", () => {
       ...request(index),
       dependencies: [
         {
-          handlerId: "observations",
+          handlerId: "pp-taxonomy",
           state: "waiting" as const,
           error: "x".repeat(1_500),
         },
@@ -246,7 +246,7 @@ describe("FixedPayloadStore", () => {
     expect(payload.storage).toBe("chunked");
     const projected = entries.map((entry) => ({
       ...entry,
-      dependencies: [{ handlerId: "observations", state: "ready" as const }],
+      dependencies: [{ handlerId: "pp-taxonomy", state: "ready" as const }],
     }));
     collection.failOnWrite(collection.writeCount() + 2);
 
@@ -304,7 +304,7 @@ describe("FixedPayloadStore", () => {
           {
             ...entries[0]!,
             dependencies: [
-              { handlerId: "observations", state: "ready" },
+              { handlerId: "pp-taxonomy", state: "ready" },
             ],
           },
         ],
@@ -345,7 +345,7 @@ describe("FixedPayloadStore", () => {
             ...request(1),
             dependencies: [
               {
-                handlerId: "observations",
+                handlerId: "pp-taxonomy",
                 state: "failed",
                 error: "x".repeat(4_096),
               },

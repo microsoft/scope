@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
   ssr: {
@@ -13,8 +13,17 @@ export default defineConfig({
     include: [
       "packages/*/src/**/*.integration.test.ts",
       "apps/*/src/**/*.integration.test.ts",
+      "apps/scheduler/test/**/*.integration.test.ts",
       "apps/workers/*/src/**/*.integration.test.ts",
       "apps/model-scanners/*/src/**/*.integration.test.ts",
+    ],
+    // Keep the paid smoke out of ordinary integration runs. Explicitly
+    // selecting it without opting in must report no tests, not a green skip.
+    exclude: [
+      ...configDefaults.exclude,
+      ...(process.env.RUN_PORTAL_AI_COPILOT_INTEGRATION === "1"
+        ? []
+        : ["**/portal-ai-copilot.integration.test.ts"]),
     ],
     environment: "node",
     globals: false,

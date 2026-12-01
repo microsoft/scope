@@ -51,6 +51,7 @@ interface ExperimentExecution {
   version?: number;
   readiness?: string;
   requestCount: number;
+  requestOffset?: number;
   requests: ExperimentRequestSummary[];
   handlerProgress: JsonRecord;
   reportTemplates: JsonRecord;
@@ -234,7 +235,8 @@ function parseExecution(value: unknown): ExperimentExecution {
     ),
     version:
       typeof execution.version === "number" ? execution.version : undefined,
-    requestCount: requestVector.requestCount,
+    requestCount: typeof execution.requestCount === "number" ? execution.requestCount : requestVector.requestCount,
+    requestOffset: typeof execution.requestOffset === "number" ? execution.requestOffset : undefined,
     requests: requestVector.requests,
     handlerProgress: progress,
     reportTemplates: asRecord(
@@ -514,6 +516,39 @@ const fields: DisplayField[] = [
   { key: "createdAt", label: "Created" },
 ];
 
+/** Pass through member-page intent; the API owns bounds and default page size. */
+function memberQuery(options: { requestLimit?: string; requestOffset?: string; includeDeleted?: boolean }): string {
+  const params = new URLSearchParams();
+  if (options.includeDeleted) params.set("includeDeleted", "true");
+  if (options.requestOffset !== undefined) params.set("requestOffset", options.requestOffset);
+  if (options.requestLimit !== undefined) params.set("requestLimit", options.requestLimit);
+  return params.size ? `?${params}` : "";
+}
+
+/** Keep structured rows in machine output and expose the next offset for interactive use. */
+function printMemberDetail(
+  item: ExperimentView | ExperimentExecution, execution: ExperimentExecution, summaryFields: DisplayField[], format: OutputFormat,
+) {
+  if (format === "json" || format === "yaml") {
+    console.log(format === "json" ? JSON.stringify([item], null, 2) : stringifyYaml([item]).trimEnd());
+    return;
+  }
+  if (format === "tsv") {
+    console.log(formatData([item], [...summaryFields, {
+      key: "requests", label: "Members", formatter: () => JSON.stringify(execution.requests),
+    }], format));
+    return;
+  }
+  console.log(formatData([item], summaryFields, format));
+  if (execution.requests.length) {
+    console.log(formatData(execution.requests, [
+      { key: "requestId", label: "Request" }, { key: "runId", label: "Run" }, { key: "status", label: "Status" },
+    ], "table"));
+    const next = (execution.requestOffset ?? 0) + execution.requests.length;
+    if (next < execution.requestCount) console.log(`Next page: --request-offset ${next}`);
+  }
+}
+
 function addRunConfigurationOptions(command: Command): Command {
   return command
     .option("-s, --scenario <path>", "Scenario YAML file")
@@ -547,7 +582,6 @@ function addRunConfigurationOptions(command: Command): Command {
       "AGENTS.md content; prefix a path with @",
     )
     .option("--gates <jsonOrFile>", "Gate configuration JSON or file")
-    .option("--observations <ids...>", "Observation criterion IDs")
     .option(
       "--count <number>",
       "Occurrences per configuration (1-10)",
@@ -556,7 +590,6 @@ function addRunConfigurationOptions(command: Command): Command {
 }
 
 function buildRequest(options: Record<string, unknown>): {
-  worker?: string;
   request: JsonRecord;
   profileCount: number;
   occurrences: number;
@@ -598,6 +631,7 @@ function buildRequest(options: Record<string, unknown>): {
     }
   };
   copyString("model");
+  copyString("worker", "workerType");
   copyString("reasoningEffort");
   copyString("agentVersion");
   copyString("profile", "profileId");
@@ -608,14 +642,9 @@ function buildRequest(options: Record<string, unknown>): {
   if (personaInstructions) request.personaInstructions = personaInstructions;
   if (persona) request.persona = persona;
   if (occurrences > 1) request.count = occurrences;
-  for (const [source, target] of [
-    ["mcpServers", "mcpServers"],
-    ["skills", "skills"],
-    ["extensions", "extensions"],
-    ["observations", "observations"],
-  ] as const) {
-    if (Array.isArray(options[source]) && options[source].length > 0) {
-      request[target] = options[source];
+  for (const field of ["mcpServers", "skills", "extensions"] as const) {
+    if (Array.isArray(options[field]) && options[field].length > 0) {
+      request[field] = options[field];
     }
   }
   const resources = buildResourceBindingSpecs(
@@ -663,7 +692,6 @@ function buildRequest(options: Record<string, unknown>): {
   if (profileCount === 0) profileCount = 1;
 
   return {
-    worker: typeof options.worker === "string" ? options.worker : undefined,
     request,
     profileCount,
     occurrences,
@@ -812,12 +840,9 @@ export function registerExperimentCommands(program: Command): void {
         );
         return;
       }
-      const workerQuery = built?.worker
-        ? `?worker=${encodeURIComponent(built.worker)}`
-        : "";
       const response = await apiFetch(
         options.url,
-        `/experiments${workerQuery}`,
+        "/experiments",
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1182,6 +1207,8 @@ export function registerExperimentCommands(program: Command): void {
         .description("Get an experiment and its current execution")
         .argument("<id>", "Experiment ID")
         .option("--include-deleted", "Include a deleted Experiment")
+        .option("--request-offset <number>", "First member position (zero-based)")
+        .option("--request-limit <number>", "Maximum member summaries (0–100)")
         .option("-u, --url <url>", "API base URL", getDefaultApiUrl()),
     ),
   ).action(async (id: string, options) => {
@@ -1189,32 +1216,15 @@ export function registerExperimentCommands(program: Command): void {
       const projectId = requireProjectId(options.project);
       const response = await apiFetch(
         options.url,
-        `/experiments/${encodeURIComponent(id)}${
-          options.includeDeleted ? "?includeDeleted=true" : ""
-        }`,
+        `/experiments/${encodeURIComponent(id)}${memberQuery(options)}`,
         { projectId },
       );
       if (!response.ok) await throwApiError(response);
       const item = parseExperiment(await json(response));
       const format = (options.output ?? "table") as OutputFormat;
-      if (isMachineReadable(format)) {
-        console.log(formatData([item], fields, format));
-        return;
-      }
-      console.log(`${label("Experiment:")} ${value(item.experimentId)}`);
-      console.log(`${label("Name:")} ${value(item.metadata.name)}`);
-      console.log(
-        `${label("Execution:")} ${value(item.execution.experimentExecutionId)}`,
-      );
-      console.log(
-        `${label("Attempt:")} ${value(String(item.execution.attemptNumber))}`,
-      );
-      console.log(
-        `${label("Readiness:")} ${value(item.readiness ?? "unknown")}`,
-      );
-      console.log(
-        `${label("Runs:")} ${value(String(item.revision.memberCount))}`,
-      );
+      printMemberDetail(item, item.execution, [...fields, {
+        key: "experimentExecutionId", label: "Execution ID", formatter: () => item.execution.experimentExecutionId,
+      }], format);
     } catch (error) {
       console.error(
         errorText("Error:"),
@@ -1231,6 +1241,8 @@ export function registerExperimentCommands(program: Command): void {
         .description("List current and historical experiment executions")
         .argument("<id>", "Experiment ID")
         .argument("[executionId]", "Get one exact execution")
+        .option("--request-offset <number>", "First member position in an exact execution (zero-based)")
+        .option("--request-limit <number>", "Maximum members of the exact execution (0–100)")
         .option("--cursor <cursor>", "Continue from a list cursor")
         .option("--limit <number>", "Maximum items", Number.parseInt)
         .option("-u, --url <url>", "API base URL", getDefaultApiUrl()),
@@ -1241,24 +1253,22 @@ export function registerExperimentCommands(program: Command): void {
       if (executionId) {
         const response = await apiFetch(
           options.url,
-          `/experiments/${encodeURIComponent(id)}/executions/${encodeURIComponent(executionId)}`,
+          `/experiments/${encodeURIComponent(id)}/executions/${encodeURIComponent(executionId)}${memberQuery(options)}`,
           { projectId },
         );
         if (!response.ok) await throwApiError(response);
         const item = parseExecution(await json(response));
-        console.log(
-          formatData(
-            [item],
-            [
-              { key: "experimentExecutionId", label: "Execution" },
-              { key: "attemptNumber", label: "Attempt" },
-              { key: "readiness", label: "Readiness" },
-              { key: "requestCount", label: "Runs" },
-              { key: "supersededReason", label: "Superseded" },
-              { key: "createdAt", label: "Created" },
-            ],
-            (options.output ?? "table") as OutputFormat,
-          ),
+        printMemberDetail(
+          item, item,
+          [
+            { key: "experimentExecutionId", label: "Execution" },
+            { key: "attemptNumber", label: "Attempt" },
+            { key: "readiness", label: "Readiness" },
+            { key: "requestCount", label: "Runs" },
+            { key: "supersededReason", label: "Superseded" },
+            { key: "createdAt", label: "Created" },
+          ],
+          (options.output ?? "table") as OutputFormat,
         );
         return;
       }
