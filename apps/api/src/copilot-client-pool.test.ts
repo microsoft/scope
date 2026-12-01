@@ -250,6 +250,28 @@ describe("PortalCopilotClientPool", () => {
     expect(mocks.clients[1].createSession).toHaveBeenCalledOnce();
   });
 
+  it("does not spend the response budget while waiting for a lease", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("PORTAL_COPILOT_REQUEST_TIMEOUT_MS", "40");
+    const firstLease = deferred<MockSession>();
+    const secondLease = deferred<MockSession>();
+    mocks.sessionFactory.mockReturnValueOnce(firstLease.promise).mockReturnValueOnce(secondLease.promise);
+    const pool = makePool();
+
+    const first = complete(pool);
+    const second = complete(pool);
+    await vi.advanceTimersByTimeAsync(35);
+    expect(pool.stats().pendingAcquires).toBe(1);
+    firstLease.resolve(makeSession());
+    await first;
+
+    // At 70 ms wall time the second request has used only 35 ms of its lease.
+    await vi.advanceTimersByTimeAsync(35);
+    secondLease.resolve(makeSession());
+    await expect(second).resolves.toBe("response-session-2");
+    expect(mocks.clients[0].forceStop).not.toHaveBeenCalled();
+  });
+
   it("fails a queued request at its first acquisition deadline", async () => {
     vi.useFakeTimers();
     vi.stubEnv("PORTAL_COPILOT_ACQUIRE_TIMEOUT_MS", "40");
