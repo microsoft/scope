@@ -220,6 +220,11 @@ to a `CriteriaStore` read must be backed by a matching Cosmos index.
 
 ### Bulk seed (`POST /api/v1/criteria/seed`)
 
+Portal and CLI exports use the same multi-document YAML format for import.
+They preserve `depends_on`, gate compatibility (`gates`), and observation
+metadata (`kind`, `subject`, and optional `taxonomy_element_id`). Gate
+defaults do not need to be written into legacy YAML.
+
 Seeding keeps its insert-if-missing semantics (existing ids are skipped, not
 overwritten) but first validates that the **resulting** active set is acyclic by
 constructing a `DependencyGraph` over the merge of existing criteria and the new
