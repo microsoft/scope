@@ -434,7 +434,6 @@ function addRunConfigurationOptions(command: Command): Command {
 }
 
 function buildRequest(options: Record<string, unknown>): {
-  worker?: string;
   request: JsonRecord;
   profileCount: number;
   occurrences: number;
@@ -476,6 +475,7 @@ function buildRequest(options: Record<string, unknown>): {
     }
   };
   copyString("model");
+  copyString("worker", "workerType");
   copyString("reasoningEffort");
   copyString("agentVersion");
   copyString("profile", "profileId");
@@ -541,7 +541,6 @@ function buildRequest(options: Record<string, unknown>): {
   if (profileCount === 0) profileCount = 1;
 
   return {
-    worker: typeof options.worker === "string" ? options.worker : undefined,
     request,
     profileCount,
     occurrences,
@@ -637,12 +636,9 @@ export function registerExperimentCommands(program: Command): void {
         );
         return;
       }
-      const workerQuery = built?.worker
-        ? `?worker=${encodeURIComponent(built.worker)}`
-        : "";
       const response = await apiFetch(
         options.url,
-        `/experiments${workerQuery}`,
+        "/experiments",
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },

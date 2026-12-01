@@ -280,21 +280,15 @@ export const api = {
     ),
   ): Promise<ExperimentView> => {
     const composedRequest = "request" in body ? body.request : undefined;
-    const worker = composedRequest?.worker;
-    const requestBody = composedRequest
-      ? { ...composedRequest, worker: undefined }
-      : undefined;
-    const path = worker
-      ? `/experiments?worker=${encodeURIComponent(worker)}`
-      : "/experiments";
+    const { worker, ...configuration } = composedRequest ?? {};
     const value = await request<unknown>(
-      path,
+      "/experiments",
       {
         method: "POST",
         body: JSON.stringify({
           mode: "empty" in body ? "empty" : "compose",
           metadata: body.metadata,
-          requests: requestBody ? [requestBody] : [],
+          requests: composedRequest ? [{ ...configuration, workerType: worker }] : [],
         }),
       },
       { scoped: true },

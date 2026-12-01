@@ -5,7 +5,6 @@ import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
 import type { Document } from "mongodb";
 import {
-  CreateRequestInputSchema,
   ExperimentStore,
   fingerprintExperimentPayload,
   type ExperimentDocument,
@@ -16,6 +15,8 @@ import {
 } from "shared";
 import type { RequestDocument, RouteContext } from "../route-context.js";
 import { apiRoute } from "../openapi/api-route.js";
+import { ExperimentRequestInputSchema, MAX_EXPERIMENT_MEMBERS, experimentConfigurations } from "./experiment-composition.js";
+import { resolveSubmissionProfile, SubmissionError } from "./requests/submission-profile.js";
 import {
   ProjectIdQuerySchema,
   getQueryProjectId,
@@ -32,19 +33,17 @@ const ExperimentMetadataInputSchema = z.object({
   description: z.string().max(4_096).optional(),
 }).strict();
 
-const ExperimentRequestInputSchema = CreateRequestInputSchema.omit({
-  profileVariations: true,
-}).extend({
-  workerType: z.string().trim().min(1),
-});
-
 const CreateExperimentInputSchema = z
   .object({
     mode: z.enum(["compose", "empty"]),
     metadata: ExperimentMetadataInputSchema,
-    requests: z.array(ExperimentRequestInputSchema).max(250_000).default([]),
+    requests: z.array(ExperimentRequestInputSchema).max(MAX_EXPERIMENT_MEMBERS).default([]),
   })
   .superRefine((value, ctx) => {
+    const total = value.requests.reduce((sum, entry) => sum + entry.count * (1 + (entry.profileVariations?.length ?? 0)), 0);
+    if (total > MAX_EXPERIMENT_MEMBERS) {
+      ctx.addIssue({ code: "custom", path: ["requests"], message: `Composition exceeds ${MAX_EXPERIMENT_MEMBERS} expanded requests.` });
+    }
     if (value.mode === "empty" && value.requests.length !== 0) {
       ctx.addIssue({
         code: "custom",
@@ -318,7 +317,7 @@ function createRequestDocument(input: {
   expectedCount: number;
   index: number;
   projectId: string;
-  body: z.infer<typeof ExperimentRequestInputSchema>;
+  body: z.infer<typeof ExperimentRequestInputSchema> & { workerType: string };
   taskPromptId: string;
   logsUrl: string;
   now: Date;
@@ -382,32 +381,29 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
       const experimentExecutionId = uuidv4();
       const experimentRevisionId = uuidv4();
       const now = new Date();
-      const identities = req.body.requests.map(() => ({
-        requestId: uuidv4(),
-        runId: uuidv4(),
-      }));
-      const requestDocs = await Promise.all(
-        req.body.requests.map(async (body, index) => {
-          const identity = identities[index]!;
-          const taskPrompt = await ctx.taskPromptStore.findOrCreate(
-            projectId,
-            body.scenario.task,
-          );
-          return createRequestDocument({
-            ...identity,
-            experimentId,
-            expectedCount: req.body.requests.length,
-            index,
-            projectId,
-            body,
-            taskPromptId: taskPrompt._id,
-            logsUrl: ctx.blobStorage.getLogsBlobUrl(
-              `${identity.requestId}/runs/${identity.runId}/run.jsonl`,
-            ),
-            now,
-          });
-        }),
-      );
+      const requestDocs: RequestDocument[] = [];
+      const configurations = [...experimentConfigurations(req.body.requests)];
+      const expectedCount = configurations.reduce((sum, entry) => sum + entry.count, 0);
+      try {
+        for (const entry of configurations) {
+          const profile = entry.profileId ? await resolveSubmissionProfile(ctx, projectId, entry.profileId) : undefined;
+          const workerType = profile?.workerType ?? entry.workerType!;
+          const task = await ctx.taskPromptStore.findOrCreate(projectId, entry.scenario.task);
+          for (let occurrence = 0; occurrence < entry.count; occurrence++) {
+            const requestId = uuidv4();
+            const runId = uuidv4();
+            requestDocs.push(createRequestDocument({
+              requestId, runId, experimentId, expectedCount, index: requestDocs.length, projectId,
+              body: { ...entry, profileId: profile?.profileId, workerType },
+              taskPromptId: task._id, logsUrl: ctx.blobStorage.getLogsBlobUrl(`${requestId}/runs/${runId}/run.jsonl`), now,
+            }));
+          }
+        }
+      } catch (error) {
+        if (!(error instanceof SubmissionError)) throw error;
+        res.status(error.status).json(error.payload);
+        return;
+      }
       if (requestDocs.length > 0) {
         await ctx.requestCollection.insertMany(requestDocs);
       }

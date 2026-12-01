@@ -239,8 +239,13 @@ All routes require `?projectId=`:
 | `POST` | `/api/v1/experiments/:id/retry` | Start a new processing attempt for the current exact vector |
 
 Creation metadata requires `name` and accepts an optional `description`.
-Compose mode requires one or more complete request definitions and empty mode
-requires an empty request array.
+Compose mode accepts one or more **unexpanded configurations**. Each entry
+selects an inline `workerType` or a saved `profileId`; there is no shared
+`worker` query parameter. An entry with `count: 2` and two `profileVariations`
+creates six members: two base, two first variation, two second variation.
+Variation entries omit profile-controlled fields. The API expands all entries in
+order and enforces the 250,000-member limit on their combined expanded vector.
+Empty mode requires an empty request array.
 
 The public view exposes identity, project, metadata, revision, current
 execution, readiness, blockers, handler progress, supersession, current report,

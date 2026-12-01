@@ -101,11 +101,11 @@ scope experiment retry <experiment-id> \
 ## Create through the REST API
 
 Experiment calls are project-scoped. Include `projectId` on create,
-list, get, execution, and retry calls. Inline worker selection uses
-the same `worker` query parameter as request creation.
+list, get, execution, and retry calls. Select the inline worker in each
+configuration; the API expands its count and profile variations.
 
 ```http
-POST /api/v1/experiments?projectId=project-123&worker=coder-acp-copilot
+POST /api/v1/experiments?projectId=project-123
 Content-Type: application/json
 
 {
@@ -115,6 +115,7 @@ Content-Type: application/json
     "description": "Five independent occurrences"
   },
   "requests": [{
+    "workerType": "coder-acp-copilot",
     "scenario": {
       "task": "Add authentication to the API.",
       "criteria": ["auth-works", "auth-tests"]
@@ -162,7 +163,7 @@ Experiment metadata.
 | `resources`, `codebase` | Same names under `requests[]` |
 | `agentVersion`, `agentsMd` | Same names under `requests[]` |
 | `gates`, `observations`, `priority` | Same names under `requests[]` |
-| `worker` query parameter | `worker` query parameter on `POST /experiments` |
+| `worker` query parameter | `requests[].workerType` (omit when the profile supplies it) |
 | — | `metadata.name` (required) |
 | — | `metadata.description` (optional) |
 
