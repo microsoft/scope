@@ -383,13 +383,16 @@ export class HandlerDispatcher implements NotifyHandler {
     }
 
     // Check whether this handler still needs work.
-    const currentStatus = handlerStatus?.[handler._id]?.status;
+    const state = handlerStatus?.[handler._id];
+    const currentStatus = state?.status;
     const currentVersion = handlerStatus?.[handler._id]?.version;
     const statusExclusions = handler.autoBackfill
       ? ["queued", "processing"]
       : ["queued", "processing", "done"];
 
-    if (currentStatus && statusExclusions.includes(currentStatus)) {
+    const expired = currentStatus === "processing" &&
+      (!state?.leaseExpiresAt || state.leaseExpiresAt.getTime() <= Date.now());
+    if (!expired && currentStatus && statusExclusions.includes(currentStatus)) {
       return;
     }
 
@@ -407,7 +410,9 @@ export class HandlerDispatcher implements NotifyHandler {
     // before this update, the worker entrypoint claim still makes the message
     // safe and prevents a permanent "queued" wedge.
     const enqueued = await this.enqueueToHandler(handler, requestId, runId);
-    if (!enqueued) return;
+    // Let the worker take over an expired claim atomically. In particular do
+    // not clear a claim that renewed while this recovery send was in flight.
+    if (!enqueued || expired) return;
 
     // This is NOT the authoritative processing claim. It only records that a
     // message was successfully placed on the queue and is expected to be picked
@@ -452,7 +457,11 @@ export class HandlerDispatcher implements NotifyHandler {
     const filter: Record<string, unknown> = {
       "run.status": "done",
       deletedAt: { $exists: false },
-      [`run.handlerStatus.${handler._id}.status`]: { $nin: statusExclusions },
+      $and: [{ $or: [
+        { [`run.handlerStatus.${handler._id}.status`]: { $nin: statusExclusions } },
+        { [`run.handlerStatus.${handler._id}.status`]: "processing",
+          [`run.handlerStatus.${handler._id}.leaseExpiresAt`]: { $not: { $gt: new Date() } } },
+      ] }],
     };
 
     // All dependencies must be "done"

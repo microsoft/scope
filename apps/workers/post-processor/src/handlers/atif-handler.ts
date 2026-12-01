@@ -38,7 +38,7 @@ export class AtifHandler implements PostProcessHandler {
     const { requestId, runId, iteration } = message;
 
     // Fetch the current document to get turn data
-    const doc = await ctx.collection.findOne({ _id: requestId } as any) as any;
+    const doc = await ctx.collection.findOne(ctx.ownerFilter);
     if (!doc?.run?.turns?.length) {
       await ctx.log("info", "No turns found, skipping ATIF generation");
       return;
@@ -79,17 +79,18 @@ export class AtifHandler implements PostProcessHandler {
         const result = await parseHar(tempHarPath);
 
         // Upload trajectory.json
-        const trajectoryBlobName = `${requestId}/runs/${runId}/iteration-${turn.iteration}/atif.trajectory.json`;
+        const trajectoryBlobName = `${requestId}/runs/${runId}/iteration-${turn.iteration}/${ctx.claimId}/atif.trajectory.json`;
         const trajectoryUrl = await ctx.blobStorage.uploadJson(
           trajectoryBlobName,
           result.trajectory,
         );
 
         // Update the turn's atifUrl in the document
-        await ctx.collection.updateOne(
-          { _id: requestId, "run.turns.iteration": turn.iteration } as any,
-          { $set: { "run.turns.$.atifUrl": trajectoryUrl } } as any,
+        const published = await ctx.collection.updateOne(
+          { ...ctx.ownerFilter, "run.turns.iteration": turn.iteration },
+          { $set: { "run.turns.$.atifUrl": trajectoryUrl } },
         );
+        if (!published.matchedCount) return; // A successor owns publication.
 
         processedCount++;
         await ctx.log("info", `Iteration ${turn.iteration}: ATIF generated`);

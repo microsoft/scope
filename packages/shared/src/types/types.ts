@@ -373,6 +373,10 @@ export interface QueueMessagePayload {
 /** Status of a single post-process handler for a specific run. */
 export interface HandlerRunStatus {
   status: "queued" | "processing" | "done" | "failed";
+  /** Unique per acquisition, retained on completion to fence delayed notifications. */
+  claimId?: string;
+  /** Renewable, handler-scoped ownership deadline; only meaningful while processing. */
+  leaseExpiresAt?: Date;
   version?: number;
   updatedAt?: Date;
   error?: string;

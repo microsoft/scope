@@ -378,8 +378,8 @@ describe("HandlerDispatcher — buildDispatchFilter", () => {
 
     const filter = d.buildDispatchFilter(autoBackfillHandler, HANDLERS, d.buildGraph(HANDLERS));
 
-    expect(filter[`run.handlerStatus.${autoBackfillHandler._id}.status`]).toEqual({
-      $nin: ["queued", "processing"],
+    expect(filter.$and[0].$or).toContainEqual({
+      "run.handlerStatus.pp-atif.status": { $nin: ["queued", "processing"] },
     });
     expect(filter.$or).toEqual([
       { [`run.handlerStatus.${autoBackfillHandler._id}.version`]: { $exists: false } },
@@ -393,8 +393,8 @@ describe("HandlerDispatcher — buildDispatchFilter", () => {
 
     const filter = d.buildDispatchFilter(noBackfillHandler, HANDLERS, d.buildGraph(HANDLERS));
 
-    expect(filter[`run.handlerStatus.${noBackfillHandler._id}.status`]).toEqual({
-      $nin: ["queued", "processing", "done"],
+    expect(filter.$and[0].$or).toContainEqual({
+      "run.handlerStatus.pp-example.status": { $nin: ["queued", "processing", "done"] },
     });
   });
 
@@ -433,7 +433,7 @@ describe("HandlerDispatcher — buildDispatchFilter", () => {
           _id: "req-1",
           "run._id": "run-1",
           "run.status": "done",
-          "run.handlerStatus.pp-atif.status": { $nin: ["queued", "processing"] },
+          $and: expect.any(Array),
           $or: [
             { "run.handlerStatus.pp-atif.version": { $exists: false } },
             { "run.handlerStatus.pp-atif.version": { $lt: 1 } },
