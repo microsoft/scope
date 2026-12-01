@@ -35,7 +35,7 @@ import {
   resolveResourceParams,
   validateGateConfigs,
   isCriterionCompatibleWithGate,
-  orderGates,
+  normalizeGates,
   computeTaskPromptId,
 } from "shared";
 import type {
@@ -255,12 +255,13 @@ async function validateGatesForSubmit(
 ): Promise<string | null> {
   const shapeErrors = validateGateConfigs(gates, defaultMaxIterations);
   if (shapeErrors.length > 0) return shapeErrors.join(" ");
+  if (!projectId) return "A projectId is required to resolve gate criteria.";
 
   // Collect all referenced criterion ids and resolve them in one query, scoped
   // to the run's project so a gate can only reference criteria in its project.
   const allCriterionIds = [...new Set(gates.flatMap((g) => g.criteria ?? []))];
   const criteriaDocs = allCriterionIds.length
-    ? await ctx.criteriaCollection.find({ id: { $in: allCriterionIds }, projectId }).toArray()
+    ? await ctx.criteriaCollection.find({ id: { $in: allCriterionIds }, projectId, deletedAt: { $exists: false } }).toArray()
     : [];
   const criteriaById = new Map(criteriaDocs.map((c) => [c.id, c]));
 
@@ -269,9 +270,6 @@ async function validateGatesForSubmit(
       const doc = criteriaById.get(cid);
       if (!doc) {
         return `Gate '${gc.gate}' references unknown criterion '${cid}'.`;
-      }
-      if ((doc.kind ?? "gate") !== "gate") {
-        return `Criterion '${cid}' is an observation and cannot be used as a gate criterion.`;
       }
       if (!isCriterionCompatibleWithGate(doc.gates as GateId[] | undefined, gc.gate)) {
         return `Criterion '${cid}' is not compatible with the '${gc.gate}' gate.`;
@@ -296,32 +294,6 @@ async function validateGatesForSubmit(
     }
   }
 
-  return null;
-}
-
-/**
- * Validate the submit payload's observation-criteria ids: each must be an
- * active kind:"observation" criterion. Gate ids are rejected. Empty/absent is
- * valid (no observations evaluated). See issue #1156.
- */
-async function validateObservationsForSubmit(
-  ctx: RouteContext,
-  observations: string[],
-  projectId: string,
-): Promise<string | null> {
-  if (observations.length === 0) return null;
-  const ids = [...new Set(observations)];
-  const docs = await ctx.criteriaCollection
-    .find({ projectId, id: { $in: ids }, deletedAt: { $exists: false } })
-    .toArray();
-  const byId = new Map(docs.map((c) => [c.id, c]));
-  for (const id of ids) {
-    const doc = byId.get(id);
-    if (!doc) return `Observation references unknown criterion '${id}'.`;
-    if ((doc.kind ?? "gate") !== "observation") {
-      return `Criterion '${id}' is a gate and cannot be used as an observation.`;
-    }
-  }
   return null;
 }
 
@@ -488,7 +460,7 @@ apiRoute(ctx.app, ctx.registry, {
   successStatus: 201,
   handler: async (req, res) => {
     const projectId = getQueryProjectId(req);
-    const { scenario: scenarioObj, persona: personaObj, maxIterations, personaInstructions, count = 1, model: requestedModel, reasoningEffort: requestedReasoningEffort, mcpServers: mcpServerSlugs, skills: skillSlugs, extensions: extensionIds, agentVersion: requestedAgentVersion, profileId: requestedProfileSpec, profileVariations, priority: requestedPriority, agentsMd: requestedAgentsMd, agentsMdParentIds: requestedAgentsMdParentIds, gates: requestedGates, observations: requestedObservations, codebase: codebaseSpec, codebaseRevisionId: requestedCodebaseRevisionId, resources: resourceSpecs } = req.body;
+    const { scenario, persona: personaObj, maxIterations, personaInstructions, count = 1, model: requestedModel, reasoningEffort: requestedReasoningEffort, mcpServers: mcpServerSlugs, skills: skillSlugs, extensions: extensionIds, agentVersion: requestedAgentVersion, profileId: requestedProfileSpec, profileVariations, priority: requestedPriority, agentsMd: requestedAgentsMd, agentsMdParentIds: requestedAgentsMdParentIds, gates: requestedGates, codebase: codebaseSpec, codebaseRevisionId: requestedCodebaseRevisionId, resources: resourceSpecs } = req.body;
     let worker = req.query.worker as string | undefined;
 
     const typedProfileVariations: string[] = Array.isArray(profileVariations)
@@ -528,6 +500,35 @@ apiRoute(ctx.app, ctx.registry, {
         return;
       }
     }
+
+    // The body schema checked the scenario shape. Retain the legacy rule that
+    // only a one-shot request can omit criteria, even with explicit gates.
+    if (!scenario.task) {
+      res.status(400).json({ error: "scenario.task is required and must be a string" });
+      return;
+    }
+    if (!scenario.criteria.length && (maxIterations ?? MULTI_TURN_DEFAULTS.MAX_ITERATIONS) !== 1) {
+      res.status(400).json({ error: "At least one criterion is required in scenario.criteria when maxIterations > 1" });
+      return;
+    }
+    const mode = scenario.criteria.length > 0 ? "multi-turn" : "one-shot";
+
+    // Validate exactly the gates the worker will run (including implicit Select)
+    // before either the ordinary or comparative submission can fan out.
+    const explicitGates = requestedGates?.length
+      ? await resolveGatePromptText(ctx, requestedGates, projectId)
+      : undefined;
+    const gates = normalizeGates({ gates: explicitGates, scenarioCriteria: scenario.criteria, maxIterations });
+    const gateError = await validateGatesForSubmit(ctx, gates, maxIterations, projectId);
+    if (gateError) {
+      res.status(400).json({ error: gateError });
+      return;
+    }
+
+    // Keep implicit Select in the legacy scenario fields rather than persisting a
+    // synthetic gate. Explicit Select always points at the resolved task prompt.
+    const gatesForTask = (taskPromptId: string): GateConfig[] | undefined =>
+      explicitGates ? gates.map((g) => g.gate === "select" ? { ...g, promptId: taskPromptId } : g) : undefined;
 
     // AGENTS.md body + lineage (for any caller that wants to attach an
     // AGENTS.md instruction file to a run).
@@ -588,26 +589,6 @@ apiRoute(ctx.app, ctx.registry, {
     };
 
     if (isVariationSubmit) {
-      if (!scenarioObj || typeof scenarioObj !== "object" || !scenarioObj.task || typeof scenarioObj.task !== "string") {
-        res.status(400).json({ error: "scenario.task is required and must be a string" });
-        return;
-      }
-
-      if (scenarioObj.criteria !== undefined) {
-        if (!Array.isArray(scenarioObj.criteria) || !scenarioObj.criteria.every((c: unknown) => typeof c === "string")) {
-          res.status(400).json({ error: "scenario.criteria must be an array of strings" });
-          return;
-        }
-      }
-
-      const effectiveMaxIter = maxIterations ?? MULTI_TURN_DEFAULTS.MAX_ITERATIONS;
-      if (effectiveMaxIter !== 1) {
-        if (!scenarioObj.criteria || !Array.isArray(scenarioObj.criteria) || scenarioObj.criteria.length === 0) {
-          res.status(400).json({ error: "At least one criterion is required in scenario.criteria when maxIterations > 1" });
-          return;
-        }
-      }
-
       const baseParsed = (() => {
         try { return parseProfileSpec(requestedProfileSpec!); }
         catch (err) { res.status(400).json({ error: (err as Error).message }); return null; }
@@ -638,37 +619,9 @@ apiRoute(ctx.app, ctx.registry, {
         return;
       }
 
-      const scenario: RequestDocument["scenario"] = {
-        task: scenarioObj.task as string,
-        criteria: Array.isArray(scenarioObj.criteria) ? (scenarioObj.criteria as string[]) : [],
-        ...(scenarioObj.version === "v1" || scenarioObj.version === "v2" ? { version: scenarioObj.version } : {}),
-      };
-
-      const mode = scenario.criteria.length > 0 ? "multi-turn" : "one-shot";
       const taskPrompt = await ctx.taskPromptStore.findOrCreate(projectId, scenario.task);
       const taskPromptId = taskPrompt._id;
-
-      // Gates are the shared evaluation harness for the whole comparative
-      // submission, not a per-variation controlled field: every variation
-      // (including the base) runs the same gate configuration. Resolve, validate
-      // and canonicalize them up front so an invalid config fails the whole
-      // submit before any inserts (docs/design/gates.md §4.3), mirroring the
-      // single-profile branch below.
-      const variationGatesProvided = Array.isArray(requestedGates) && requestedGates.length > 0;
-      let persistedVariationGates: GateConfig[] | undefined;
-      if (variationGatesProvided) {
-        const resolvedGates = await resolveGatePromptText(ctx, requestedGates as GateConfig[], projectId);
-        const gateError = await validateGatesForSubmit(ctx, resolvedGates, maxIterations, projectId);
-        if (gateError) {
-          res.status(400).json({ error: gateError });
-          return;
-        }
-        // Order canonically and point the Select gate's prompt at the resolved
-        // task prompt, identical to the single-profile path.
-        persistedVariationGates = orderGates(resolvedGates).map((g) =>
-          g.gate === "select" ? { ...g, promptId: taskPromptId } : g,
-        );
-      }
+      const persistedVariationGates = gatesForTask(taskPromptId);
 
       // Per-variation resolved config — collected in pass 1 so we can fail
       // the whole submit atomically before any insert.
@@ -1014,68 +967,12 @@ apiRoute(ctx.app, ctx.registry, {
     const effectiveSkills = profileVersion ? (profileVersion.skillRevisions ?? undefined) : skillSlugs;
     const effectiveExtensions = profileVersion ? (profileVersion.extensions ?? undefined) : extensionIds;
 
-    if (!scenarioObj || typeof scenarioObj !== "object" || !scenarioObj.task || typeof scenarioObj.task !== "string") {
-      res.status(400).json({ error: "scenario.task is required and must be a string" });
-      return;
-    }
-
     if (!worker) {
       res.status(400).json({ 
         error: "Worker query parameter is required",
         example: "/api/v1/requests?worker=worker-1"
       });
       return;
-    }
-
-    // Validate scenario.criteria if provided
-    if (scenarioObj.criteria !== undefined) {
-      if (!Array.isArray(scenarioObj.criteria) || !scenarioObj.criteria.every((c: unknown) => typeof c === "string")) {
-        res.status(400).json({ error: "scenario.criteria must be an array of strings" });
-        return;
-      }
-    }
-
-    // At least one criterion is required — unless maxIterations is explicitly 1
-    // (single-iteration mode allows running the agent without judge evaluation)
-    const effectiveMaxIter = maxIterations ?? MULTI_TURN_DEFAULTS.MAX_ITERATIONS;
-    if (effectiveMaxIter !== 1) {
-      if (!scenarioObj.criteria || !Array.isArray(scenarioObj.criteria) || scenarioObj.criteria.length === 0) {
-        res.status(400).json({ error: "At least one criterion is required in scenario.criteria when maxIterations > 1" });
-        return;
-      }
-    }
-
-    // Validate maxIterations if provided
-    if (maxIterations !== undefined) {
-      if (typeof maxIterations !== "number" || maxIterations < 1 || maxIterations > 50) {
-        res.status(400).json({ error: "maxIterations must be a number between 1 and 50" });
-        return;
-      }
-    }
-
-    // Validate the per-gate configuration if provided (docs/design/gates.md §4.3).
-    // Free-text gate prompts are materialized into typed prompt entities first so
-    // validation and persistence both see resolved `promptId`s.
-    const gatesProvided = Array.isArray(requestedGates) && requestedGates.length > 0;
-    let resolvedGates: GateConfig[] = gatesProvided ? (requestedGates as GateConfig[]) : [];
-    if (gatesProvided) {
-      resolvedGates = await resolveGatePromptText(ctx, resolvedGates, projectId);
-      const gateError = await validateGatesForSubmit(ctx, resolvedGates, maxIterations, projectId);
-      if (gateError) {
-        res.status(400).json({ error: gateError });
-        return;
-      }
-    }
-
-    // Validate the optional observation-criteria selection (issue #1156).
-    const observationsProvided = Array.isArray(requestedObservations) && requestedObservations.length > 0;
-    const resolvedObservations: string[] = observationsProvided ? (requestedObservations as string[]) : [];
-    if (observationsProvided) {
-      const obsError = await validateObservationsForSubmit(ctx, resolvedObservations, projectId);
-      if (obsError) {
-        res.status(400).json({ error: obsError });
-        return;
-      }
     }
 
     // Validate count if provided
@@ -1251,15 +1148,6 @@ apiRoute(ctx.app, ctx.registry, {
       }
     }
 
-    // Normalize scenario: ensure criteria is always an array, preserve version
-    const scenario: RequestDocument['scenario'] = {
-      task: scenarioObj.task as string,
-      criteria: Array.isArray(scenarioObj.criteria) ? scenarioObj.criteria as string[] : [],
-      ...(scenarioObj.version === 'v1' || scenarioObj.version === 'v2' ? { version: scenarioObj.version } : {}),
-    };
-
-    const mode = scenario.criteria.length > 0 ? "multi-turn" : "one-shot";
-
     // Ensure a TaskPrompt entity exists for this task text (idempotent)
     const taskPrompt = await ctx.taskPromptStore.findOrCreate(projectId, scenario.task);
     const taskPromptId = taskPrompt._id;
@@ -1268,19 +1156,7 @@ apiRoute(ctx.app, ctx.registry, {
     const agentsMdPromptId = await resolveAgentsMdPromptId();
     const agentsMdFields = buildAgentsMdFields(agentsMdPromptId);
 
-    // Build the persisted gate configs: order canonically and point the Select
-    // gate's prompt at the resolved task prompt (docs/design/gates.md §4.3).
-    const persistedGates: GateConfig[] | undefined = gatesProvided
-      ? orderGates(resolvedGates).map((g) =>
-          g.gate === "select" ? { ...g, promptId: taskPromptId } : g,
-        )
-      : undefined;
-
-    // Persisted observation-criteria selection (issue #1156); deduped, evaluated
-    // by the pp-taxonomy post-processor. Absent/empty = no observations evaluated.
-    const persistedObservations: string[] | undefined = observationsProvided
-      ? [...new Set(resolvedObservations)]
-      : undefined;
+    const persistedGates = gatesForTask(taskPromptId);
 
     // Generate a submission ID to group all runs from this request
     const submissionId = uuidv4();
@@ -1317,7 +1193,6 @@ apiRoute(ctx.app, ctx.registry, {
           ...(profileId ? { profileId } : {}),
           ...(profileVersionId ? { profileVersionId } : {}),
           ...(persistedGates ? { gates: persistedGates } : {}),
-          ...(persistedObservations ? { observations: persistedObservations } : {}),
           submissionId,
           ...agentsMdFields,
           // Mint a distinct run id for the first attempt. Blob artifacts
@@ -1380,7 +1255,6 @@ apiRoute(ctx.app, ctx.registry, {
       ...(profileId ? { profileId } : {}),
       ...(profileVersionId ? { profileVersionId } : {}),
       ...(persistedGates ? { gates: persistedGates } : {}),
-      ...(persistedObservations ? { observations: persistedObservations } : {}),
       submissionId,
       ...agentsMdFields,
       // Mint a distinct run id for the first attempt. Blob artifacts
@@ -2074,6 +1948,21 @@ apiRoute(ctx.app, ctx.registry, {
     const newDocs: RequestDocument[] = [];
 
     for (const original of originalRuns) {
+      // Validate the effective iteration budget and the same gates that will be
+      // copied to each new request; dropping explicit gates would change the run.
+      const effectiveMaxIterations = overrides?.maxIterations !== undefined ? overrides.maxIterations : original.maxIterations;
+      const gates = normalizeGates({
+        gates: original.gates,
+        scenarioCriteria: original.scenario.criteria,
+        maxIterations: effectiveMaxIterations ?? undefined,
+        taskPromptId: original.taskPromptId,
+      });
+      const gateError = await validateGatesForSubmit(ctx, gates, effectiveMaxIterations ?? undefined, original.projectId);
+      if (gateError) {
+        res.status(400).json({ error: gateError, originalRequestId: original._id });
+        return;
+      }
+
       for (let i = 0; i < count; i++) {
         const requestId = uuidv4();
         const runId = uuidv4();
@@ -2114,7 +2003,6 @@ apiRoute(ctx.app, ctx.registry, {
         const effectiveReasoningEffort = activeProfileVersion?.reasoningEffort
           ? activeProfileVersion.reasoningEffort
           : (overrides?.reasoningEffort !== undefined ? overrides.reasoningEffort : original.reasoningEffort);
-        const effectiveMaxIterations = overrides?.maxIterations !== undefined ? overrides.maxIterations : original.maxIterations;
         const effectiveMcpServers = activeProfileVersion
           ? (activeProfileVersion.mcpServers ?? null)
           : (overrides?.mcpServers !== undefined ? overrides.mcpServers : original.mcpServers);
@@ -2205,6 +2093,7 @@ apiRoute(ctx.app, ctx.registry, {
           ...(original.taskPromptId ? { taskPromptId: original.taskPromptId } : {}),
           ...(effectiveProfileId ? { profileId: effectiveProfileId } : {}),
           ...(effectiveProfileVersionId ? { profileVersionId: effectiveProfileVersionId } : {}),
+          ...(original.gates?.length ? { gates } : {}),
           // Preserve AGENTS.md lineage across re-submits.
           ...(original.agentsMdPromptId ? { agentsMdPromptId: original.agentsMdPromptId } : {}),
           ...(original.agentsMdParentIds && original.agentsMdParentIds.length > 0 ? { agentsMdParentIds: original.agentsMdParentIds } : {}),
@@ -2258,11 +2147,19 @@ apiRoute(ctx.app, ctx.registry, {
     ).toArray();
     const existingIds = new Set(existingDocs.map(d => d._id));
 
-    // Soft-delete all matching documents
+    // Soft-delete all matching documents and their associated reports.
+    // Use one timestamp so the cascade is traceable as a single deletion event.
+    const deletedAt = new Date();
     const result = await ctx.requestCollection.updateMany(
       { _id: { $in: ids }, deletedAt: { $exists: false } },
-      { $set: { deletedAt: new Date() } }
+      { $set: { deletedAt } }
     );
+    if (existingIds.size > 0) {
+      await ctx.reportCollection.updateMany(
+        { requestId: { $in: [...existingIds] }, deletedAt: { $exists: false } },
+        { $set: { deletedAt, updatedAt: deletedAt } },
+      );
+    }
 
     // Determine which IDs were not found or already deleted
     const notFound = ids.filter(id => !existingIds.has(id));
@@ -2286,20 +2183,37 @@ apiRoute(ctx.app, ctx.registry, {
   handler: async (req, res) => {
     const { id } = req.params;
 
+    const deletedAt = new Date();
     const result = await ctx.requestCollection.updateOne(
       { _id: id, deletedAt: { $exists: false } },
-      { $set: { deletedAt: new Date() } }
+      { $set: { deletedAt } }
     );
 
     if (result.matchedCount === 0) {
       const exists = await ctx.requestCollection.findOne({ _id: id });
       if (!exists) {
         res.status(404).json({ error: "Request not found" });
-      } else {
-        res.status(410).json({ error: "Request already deleted" });
+        return;
       }
+
+      // Retrying a delete after the request was already soft-deleted should still
+      // finish the report cascade. The first attempt may have deleted the request
+      // and then failed before reaching the report update.
+      const cascadeDeletedAt =
+        exists.deletedAt instanceof Date ? exists.deletedAt : deletedAt;
+      await ctx.reportCollection.updateMany(
+        { requestId: id, deletedAt: { $exists: false } },
+        { $set: { deletedAt: cascadeDeletedAt, updatedAt: cascadeDeletedAt } },
+      );
+
+      res.status(410).json({ error: "Request already deleted" });
       return;
     }
+
+    await ctx.reportCollection.updateMany(
+      { requestId: id, deletedAt: { $exists: false } },
+      { $set: { deletedAt, updatedAt: deletedAt } },
+    );
 
     res.json({ id, deleted: true });
   },
@@ -2529,7 +2443,9 @@ async function finalizePendingRun(
     throw new ImportError(400, `Failed to parse run.yaml: ${parseErr}`);
   }
 
-  const ImportSchema = RequestResponseSchema.extend({ run: RunStateSchema });
+  // Publication plans belong to the target project. Never trust a source
+  // environment's template selection (including a decision to publish none).
+  const ImportSchema = RequestResponseSchema.extend({ run: RunStateSchema.omit({ reportTriggerTemplateIds: true }) });
   const parsed = ImportSchema.safeParse(runDocRaw);
   if (!parsed.success) {
     const issues = parsed.error.issues.map(i => ({

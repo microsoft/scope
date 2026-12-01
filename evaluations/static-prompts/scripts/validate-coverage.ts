@@ -6,7 +6,8 @@ import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
-import { listTargets, listStandaloneTargets } from "../adapter/registry.js";
+import { listTargets } from "../adapter/registry.js";
+import { listStandaloneTargets } from "../adapter/standalone.js";
 
 interface EvaluationManifest {
   qualityFamilies: Array<{ id: string; variants: string[] }>;

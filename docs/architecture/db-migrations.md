@@ -96,6 +96,13 @@ When you run a command:
 3. `status` — prints a table showing applied (`up`) and pending migrations
 4. `new` — scaffolds a new migration file in the migrations directory
 
+The runner identifies an applied migration by **class name**, while the API
+readiness check compares the stored **filename** against `REQUIRED_MIGRATIONS`.
+Keep both identities for migrations required by a deployment; renumbering an
+applied file breaks readiness without making the runner apply it again. A
+database shared with a different feature build can contain extra migration
+records. Readiness ignores these; do not roll them back or reuse their names.
+
 ## Existing Migrations
 
 | Migration | Description |
@@ -114,10 +121,19 @@ When you run a command:
 | `027-uuid-keys-mcp-profileversions` | Opaque UUID `_id` + reference key for `mcp-servers` (`slug`) and `profile-versions` (`ref`) with `{projectId,slug}` / `{projectId,ref}` indexes; drops dead `prompt-feature-extractions` (see [db.md](db.md#per-project-entity-keying-migration-027)) |
 | `028-isolate-mcp-secrets-per-project` | Reconciles the token-manager `mcp-secrets` unique index — drops the legacy global-unique `{mcpId,name}` and (re)creates the per-project `{projectId,mcpId,name}` (see [token-manager.md](token-manager.md#mcp-secrets)) |
 | `029-create-users-collection` | Creates the database-enforced unique identity index for authentication; uses Cosmos collection-creation extensions for continuous-backup accounts and preserves native MongoDB index creation (see below) |
-| `030-create-resource-indexes` | Creates project-scoped resource indexes |
+| `030-create-resource-indexes` | Creates lookup, sort, soft-delete, and project-scoping indexes for resources and resource revisions |
+| `031-add-reports-soft-delete-index` | Adds `{ deletedAt: 1 }` on `reports` so soft-deleted reports can be excluded efficiently |
 | `031-migrate-services-to-handler-dag` | Replaces the legacy single `post-processor` service row with per-handler service registrations and dependencies |
 | `032-add-handler-status-index` | Adds a handler-specific dispatch index for `pp-atif` polling |
 | `033-backfill-handler-status` | Backfills `run.handlerStatus.pp-atif` from deprecated `run.postProcessorStatus` / `run.postProcessorVersion` fields |
+| `038-establish-dag-report-cutover` | Records the first DAG report epoch (`services/dag-report-cutover.finishedAtFrom`) using `$setOnInsert`. No request or report is changed; rollback and reapplication retain this epoch so pending new runs are not lost. |
+
+For the first DAG rollout, drain legacy report-producing workers, apply 038, then
+enable DAG workers and the scheduler. Use synchronized clocks: eligibility compares
+the terminal writer's `run.finishedAt` to the migration's UTC epoch. Runs completed
+before it (or without a finish timestamp) do not generate automatic reports even
+when handlers backfill them. Do not reset the cutoff during a restart or rollback.
+Keep existing migration filenames, including the historic 031 numbering in the stack.
 
 ### Migration 029: users identity uniqueness
 

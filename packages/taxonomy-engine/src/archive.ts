@@ -72,7 +72,7 @@ const archiveRootSchema = z.object({
 const toolCallLineSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
-  arguments: z.record(z.unknown()),
+  arguments: z.record(z.string(), z.unknown()),
   response: z.unknown().optional(),
   timestamp: z.string().optional(),
 }).passthrough();
