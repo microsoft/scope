@@ -167,12 +167,6 @@ describe("ExperimentCoordinator", () => {
               status: "done",
               outcome: "failed",
               logsUrl: "https://logs",
-              observationResults: [{
-                criterionId: "criterion-1",
-                evaluated: true,
-                passed: false,
-                feedback: "Valid negative evidence",
-              }],
               handlerStatus: {
                 "pp-observations": {
                   status: "done",
@@ -335,53 +329,53 @@ describe("ExperimentCoordinator", () => {
 
   it.each([
     {
-      name: "failed observations",
+      name: "trajectory generation failed",
       services: [
         {
-          _id: "pp-observations",
+          _id: "pp-atif",
           type: "post-process-handler" as const,
           version: 1,
-          queue: "queue-pp-observations",
-          selector: "observations",
+          queue: "post-processor-queue",
+          selector: "atif",
           autoBackfill: false,
           dependsOn: [],
         },
       ],
       handlerStatus: {
-        "pp-observations": {
+        "pp-atif": {
           status: "failed" as const,
           version: 1,
           updatedAt: now,
-          error: "Observation processing failed",
+          error: "Trajectory generation failed",
         },
       },
       expectedState: "failed",
       expectedReason: "dependency-failed",
     },
     {
-      name: "dependency-blocked observations",
+      name: "a trajectory prerequisite failed",
       services: [
         {
-          _id: "observation-prerequisite",
+          _id: "trajectory-prerequisite",
           type: "post-process-handler" as const,
           version: 1,
-          queue: "queue-observation-prerequisite",
-          selector: "observation-prerequisite",
+          queue: "queue-trajectory-prerequisite",
+          selector: "trajectory-prerequisite",
           autoBackfill: false,
           dependsOn: [],
         },
         {
-          _id: "pp-observations",
+          _id: "pp-atif",
           type: "post-process-handler" as const,
           version: 1,
-          queue: "queue-pp-observations",
-          selector: "observations",
+          queue: "post-processor-queue",
+          selector: "atif",
           autoBackfill: false,
-          dependsOn: ["observation-prerequisite"],
+          dependsOn: ["trajectory-prerequisite"],
         },
       ],
       handlerStatus: {
-        "observation-prerequisite": {
+        "trajectory-prerequisite": {
           status: "failed" as const,
           version: 1,
           updatedAt: now,
@@ -406,16 +400,16 @@ describe("ExperimentCoordinator", () => {
     const projectedRequest: ExperimentRequestState = {
       ...initialRequest,
       dependencies: [{
-        handlerId: "pp-observations",
+        handlerId: "pp-atif",
         state: expectedState as "failed" | "blocked",
       }],
       blockers: [{
         requestId: "request-1",
         runId: "run-1",
-        handlerId: "pp-observations",
+        handlerId: "pp-atif",
         reason: expectedReason as "dependency-failed" | "dependency-blocked",
         ...(expectedReason === "dependency-failed"
-          ? { error: "Observation processing failed" }
+          ? { error: "Trajectory generation failed" }
           : {}),
       }],
     };
@@ -431,10 +425,11 @@ describe("ExperimentCoordinator", () => {
     vi.spyOn(
       ExperimentStore.prototype,
       "casUpdateRequestStates",
-    ).mockResolvedValue({
-      status: "applied",
-      experiment: projected,
-      requests: [projectedRequest],
+    ).mockImplementation(async ({ requests }) => {
+      // An absent or unrelated dependency could also prevent dispatch. Check
+      // that the coordinator identified the real blocker before persisting it.
+      expect(requests[0].blockers).toEqual(projectedRequest.blockers);
+      return { status: "applied", experiment: projected, requests };
     });
     const enqueue = vi.fn().mockResolvedValue(undefined);
     const coordinator = new ExperimentCoordinator(
@@ -464,7 +459,7 @@ describe("ExperimentCoordinator", () => {
             queue: "queue-pp-readout",
             selector: "readout",
             autoBackfill: false,
-            dependsOn: ["pp-observations"],
+            dependsOn: ["pp-atif"],
             dependencyMode: "all-runs",
           },
         ],

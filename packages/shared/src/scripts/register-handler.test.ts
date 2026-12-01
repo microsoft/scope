@@ -1,7 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 import { parseHandlerDocument } from "./register-handler.js";
 
 describe("parseHandlerDocument", () => {
@@ -52,17 +54,18 @@ describe("parseHandlerDocument", () => {
     expect(() => parseHandlerDocument("nope")).toThrow(/mapping/);
   });
 
-  it("accepts the pp-readout Experiment handler contract", () => {
-    const readout = {
+  it("registers the shipped readout against the shipped ATIF producer", async () => {
+    const workers = new URL("../../../../apps/workers/", import.meta.url);
+    async function readHandler(path: string) {
+      return parseHandlerDocument(parseYaml(await readFile(new URL(path, workers), "utf8")));
+    }
+    const atif = await readHandler("post-processor/handler.yaml");
+    const readout = await readHandler("readout/handler.yaml");
+    expect(readout).toMatchObject({
       _id: "pp-readout",
       type: "experiment-handler",
-      version: 1,
-      queue: "pp-readout-queue",
-      selector: "readout",
-      autoBackfill: false,
-      dependsOn: ["pp-observations"],
+      dependsOn: [atif._id],
       dependencyMode: "all-runs",
-    };
-    expect(parseHandlerDocument(readout)).toEqual(readout);
+    });
   });
 });

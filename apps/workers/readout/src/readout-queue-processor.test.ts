@@ -19,6 +19,7 @@ vi.mock("./readout-generator.js", () => ({
 }));
 
 import { ReadoutQueueProcessor } from "./readout-queue-processor.js";
+import type { ExperimentEvidence } from "./readout-builder.js";
 
 const now = new Date("2026-10-13T12:00:00.000Z");
 const experiment: ExperimentDocument = {
@@ -48,7 +49,7 @@ const experiment: ExperimentDocument = {
       entries: [{
         requestId: "request-1",
         runId: "run-1",
-        dependencies: [{ handlerId: "pp-observations", state: "ready" }],
+        dependencies: [{ handlerId: "pp-atif", state: "ready" }],
         blockers: [],
       }],
     },
@@ -158,8 +159,6 @@ describe("readout queue orchestration", () => {
         totalRuns: 1,
         succeededRuns: 0,
         failedRuns: 1,
-        passedObservations: 0,
-        failedObservations: 1,
       },
       profiles: [],
       runs: [],
@@ -231,21 +230,20 @@ describe("readout queue orchestration", () => {
     );
   });
 
-  it("loads the archived run named by the immutable exact execution vector", async () => {
+  it("loads the archived run's gate evidence and ATIF, not the current attempt", async () => {
     const { instance } = processor();
     delete (instance as unknown as Record<string, unknown>).loadEvidence;
     vi.spyOn(ExperimentStore.prototype, "readExecutionRequests")
       .mockResolvedValue([{
         requestId: "request-1",
         runId: "run-1",
-        dependencies: [{ handlerId: "pp-observations", state: "ready" }],
+        dependencies: [{ handlerId: "pp-atif", state: "ready" }],
         blockers: [],
       }]);
     const request = {
       _id: "request-1",
       projectId: "project-1",
       workerType: "coder-acp-copilot",
-      observations: ["observation-criterion"],
       scenario: { task: "Task", criteria: ["task-criterion"] },
       createdAt: now,
       priority: 0,
@@ -254,6 +252,10 @@ describe("readout queue orchestration", () => {
         attemptNumber: 2,
         status: "done",
         outcome: "succeeded",
+        turns: [{
+          iteration: 1, passed: true, snapshotUrl: "new-snapshot", judgeFeedback: "",
+          timestamp: now, atifUrl: "new-trajectory",
+        }],
       },
     } satisfies RequestDocument;
     const archivedRun = {
@@ -263,11 +265,12 @@ describe("readout queue orchestration", () => {
       attemptNumber: 1,
       status: "done",
       outcome: "failed",
-      observationResults: [{
-        criterionId: "result-criterion",
-        evaluated: true,
-        passed: false,
-        feedback: "Archived evidence",
+      turns: [{
+        iteration: 1, passed: false, snapshotUrl: "old-snapshot", judgeFeedback: "Archived evidence",
+        timestamp: now, atifUrl: "old-trajectory",
+        criteriaResults: [{
+          criterionId: "result-criterion", evaluated: true, passed: false, feedback: "Archived evidence",
+        }],
       }],
     } satisfies RunHistoryDocument;
     const criteria = [
@@ -278,14 +281,8 @@ describe("readout queue orchestration", () => {
         createdAt: now,
       },
       {
-        id: "observation-criterion",
-        prompt: "Configured observation",
-        projectId: "project-1",
-        createdAt: now,
-      },
-      {
         id: "result-criterion",
-        prompt: "Archived observation result",
+        prompt: "Archived gate criterion",
         projectId: "project-1",
         createdAt: now,
       },
@@ -294,7 +291,15 @@ describe("readout queue orchestration", () => {
     const criteriaFind = vi.fn(() => ({
       toArray: vi.fn().mockResolvedValue(criteria),
     }));
+    // ATIF's native tool observations are part of the unmodified trajectory.
+    const trajectory = {
+      schema_version: "ATIF-v1.7", session_id: "archived", agent: { name: "test" },
+      steps: [{ step_id: 1, source: "agent", message: "Running tests",
+        observation: { results: [{ content: "API check failed" }] } }],
+    };
+    const downloadJson = vi.fn().mockResolvedValue(trajectory);
     Object.assign(instance as object, {
+      blobStorage: { downloadJson },
       db: {
         collection: vi.fn((name: string) => {
           if (name === "requests") {
@@ -312,9 +317,7 @@ describe("readout queue orchestration", () => {
     });
 
     const evidence = await (instance as unknown as {
-      loadEvidence(value: typeof payload): Promise<{
-        runs: Array<{ run: RunHistoryDocument }>;
-      }>;
+      loadEvidence(value: typeof payload): Promise<ExperimentEvidence>;
     }).loadEvidence(payload);
 
     expect(historyFindOne).toHaveBeenCalledWith({
@@ -324,9 +327,12 @@ describe("readout queue orchestration", () => {
     });
     expect(evidence.runs[0]?.run._id).toBe("run-1");
     expect(evidence.runs[0]?.run.outcome).toBe("failed");
-    expect(evidence.runs[0]?.run.observationResults?.[0]).toMatchObject({
-      passed: false,
-      feedback: "Archived evidence",
+    expect(evidence.runs[0]?.request).not.toHaveProperty("run");
+    expect(evidence.runs[0]?.run.turns[0].criteriaResults).toEqual(archivedRun.turns[0].criteriaResults);
+    expect(criteriaFind).toHaveBeenCalledWith({
+      projectId: "project-1", id: { $in: ["task-criterion", "result-criterion"] },
     });
+    expect(downloadJson.mock.calls).toEqual([["old-trajectory"]]);
+    expect(evidence.runs[0]?.trajectories).toEqual([{ iteration: 1, trajectory }]);
   });
 });

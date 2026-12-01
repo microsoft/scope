@@ -237,7 +237,7 @@ export function composeReportRequest(
         adapterId: "run-report/experiment-readout",
         productionSources: [
           "apps/workers/readout/src/prompt.ts#READOUT_SYSTEM_PROMPT",
-          "apps/workers/readout/src/readout-generator.ts#composeReadoutUserPrompt",
+          "apps/workers/readout/src/prompt.ts#composeReadoutUserPrompt",
         ],
         fidelity: "exact",
       },

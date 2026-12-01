@@ -522,7 +522,7 @@ describe("ExperimentDetail", () => {
         ...currentExecution,
         readiness: "blocked",
         handlerProgress: {
-          "pp-observations": { status: "done" },
+          "pp-atif": { status: "done" },
           "pp-readout": {
             status: "failed",
             error: "A dependency must be retried.",
@@ -538,7 +538,7 @@ describe("ExperimentDetail", () => {
         await screen.findByRole("tab", { name: "Processing" })
       ).getAttribute("data-state"),
     ).toBe("active");
-    expect(screen.getByText("pp-observations")).toBeTruthy();
+    expect(screen.getByText("pp-atif")).toBeTruthy();
     expect(screen.getByText("pp-readout")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Retry processing" }));
     await waitFor(() => {
