@@ -125,6 +125,13 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
       return;
     }
 
+    // During a rolling upgrade the old image must leave the delivery for a
+    // worker capable of stamping the version the scheduler actually requested.
+    if (msg.handlerVersion !== undefined && msg.handlerVersion > handler.version) {
+      await this.safeDeferMessage(message.messageId, heartbeat.stop(), 30);
+      return;
+    }
+
     const handlerId = `pp-${msg.type}`;
     const claimId = randomUUID();
     const path = `run.handlerStatus.${handlerId}`;

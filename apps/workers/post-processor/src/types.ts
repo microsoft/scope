@@ -9,6 +9,8 @@ export interface PostProcessorMessage {
   type: string;        // "atif" | future handler types
   requestId: string;
   runId: string;
+  /** Target from registration. Absent on legacy queue messages. */
+  handlerVersion?: number;
   iteration?: number;  // If omitted, process all iterations in the run
 }
 

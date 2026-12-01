@@ -485,6 +485,7 @@ export class HandlerDispatcher implements NotifyHandler {
     const message = Buffer.from(
       JSON.stringify({
         type: handler.selector,
+        handlerVersion: handler.version,
         requestId,
         runId,
       }),
