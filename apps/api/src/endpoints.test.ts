@@ -273,7 +273,7 @@ describe("API Endpoints", () => {
     it("creates an observation criterion with a taxonomy element", async () => {
       (mocks.criteriaCollection.findOne as any).mockResolvedValue(null);
 
-      const res = await request(app)
+      const res = await request(testServer())
         .post(`/api/v1/criteria?projectId=${TEST_PROJECT_ID}`)
         .send({
           id: "obs_crit",
@@ -291,17 +291,18 @@ describe("API Endpoints", () => {
     it("rejects an unknown taxonomyElementId", async () => {
       (mocks.criteriaCollection.findOne as any).mockResolvedValue(null);
 
-      const res = await request(app)
+      const res = await request(testServer())
         .post(`/api/v1/criteria?projectId=${TEST_PROJECT_ID}`)
         .send({ id: "bad_tax", prompt: "x", dependsOn: [], kind: "observation", taxonomyElementId: "dimension:nope" });
 
       expect(res.status).toBe(400);
+      expect(res.body.details).toContainEqual(expect.objectContaining({ path: "taxonomyElementId" }));
     });
 
     it("defaults an observation's subject to 'run'", async () => {
       (mocks.criteriaCollection.findOne as any).mockResolvedValue(null);
 
-      const res = await request(app)
+      const res = await request(testServer())
         .post(`/api/v1/criteria?projectId=${TEST_PROJECT_ID}`)
         .send({ id: "obs_subj", prompt: "Did the agent add then remove a dep?", dependsOn: [], kind: "observation" });
 
@@ -312,7 +313,7 @@ describe("API Endpoints", () => {
     it("creates an observation with an explicit subject:'iteration' override", async () => {
       (mocks.criteriaCollection.findOne as any).mockResolvedValue(null);
 
-      const res = await request(app)
+      const res = await request(testServer())
         .post(`/api/v1/criteria?projectId=${TEST_PROJECT_ID}`)
         .send({ id: "obs_iter", prompt: "x", dependsOn: [], kind: "observation", subject: "iteration" });
 
@@ -323,11 +324,12 @@ describe("API Endpoints", () => {
     it("rejects subject:'run' on a gate criterion", async () => {
       (mocks.criteriaCollection.findOne as any).mockResolvedValue(null);
 
-      const res = await request(app)
+      const res = await request(testServer())
         .post(`/api/v1/criteria?projectId=${TEST_PROJECT_ID}`)
         .send({ id: "gate_run", prompt: "x", dependsOn: [], kind: "gate", subject: "run" });
 
       expect(res.status).toBe(400);
+      expect(res.body.error).toContain("subject 'run' is not allowed for gate criteria");
     });
   });
 
