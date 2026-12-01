@@ -42,6 +42,14 @@ These options apply to `run`, `eval`, and `optimize`:
 
 Each artifact's embedded `element_id` scopes replay. Duplicate artifacts, artifacts for unselected/code elements, historical formats, and taxonomy/model/contract mismatches fail before model submission.
 
+The default is a comparison pin, not a guarantee of external access.
+[GitHub's supported-model reference](https://docs.github.com/en/copilot/reference/ai-models/supported-models)
+lists models by plan and client; it does not establish access to this exact
+SDK model ID for every account. For prompt-backed `run`, `eval`, or
+`optimize`, pass `--model <id>` with a model your Copilot account can use.
+Taxonome does not silently substitute another model. Replay requires the
+same model used to create the artifact; code-only runs need no model.
+
 ## `run`
 
 Supply exactly one positional input or one `--files-from` option.
@@ -95,10 +103,10 @@ The artifact format is `scope/taxonome-ax/v2`. Replay checks the taxonomy digest
 
 ### Prompt execution and optimization source
 
-<CanonicalSource id="source-prompt-contract" file="packages/taxonomy-engine/src/prompt.ts" start={23} end={50} />
-<CanonicalSource id="source-runtime-correction" file="packages/taxonomy-engine/src/copilot.ts" start={493} end={566} />
-<CanonicalSource id="source-raw-metric" file="packages/taxonomy-engine/src/optimization-v2.ts" start={103} end={164} />
-<CanonicalSource id="source-ax-optimization" file="packages/taxonomy-engine/src/optimization-v2.ts" start={239} end={380} />
+<CanonicalSource id="source-prompt-contract" file="packages/taxonomy-engine/src/prompt.ts" from="YAML_OBSERVATION_CONTRACT" through="TaxonomyPromptProgramOptions" />
+<CanonicalSource id="source-runtime-correction" file="packages/taxonomy-engine/src/copilot.ts" from="taxonomyPromptExecutor" />
+<CanonicalSource id="source-raw-metric" file="packages/taxonomy-engine/src/optimization-v2.ts" from="OptimizationCandidateScore" through="scoreOptimizationCandidate" />
+<CanonicalSource id="source-ax-optimization" file="packages/taxonomy-engine/src/optimization-v2.ts" from="optimizePromptElementV2" />
 
 The Ax prompt program and the executor's scoped assertion validate parsed
 assessments with at most one correction retry. Invalid output requires a
@@ -123,5 +131,9 @@ Readout has no `--json` switch because it emits JSON by default. It rechecks exa
 Code-only evaluation needs no credentials. Prompt execution uses the first nonempty `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN`, otherwise the active `gh auth token`. Authenticate through `gh auth login` when using that fallback. Model initialization is lazy for `run`/`eval`; preconditions may avoid a model call.
 
 Human-readable output is the default for `run`, `eval`, and `optimize`. Interactive evaluation displays a fixed dashboard; prompt/code rows and execution states have distinct native colors. `NO_COLOR` disables color. Non-TTY stderr uses append-only lifecycle events. `--json` keeps stdout ANSI-free while progress remains on stderr. Keep both streams attached in interactive examples.
+
+Summaries and progress escape control characters in archive labels, paths,
+and model responses before writing to the terminal. Machine JSON retains
+the original values.
 
 Ctrl-C stops new scheduling, aborts active prompt requests, closes runtimes, restores terminal state, and returns a nonzero status. Evaluation mismatches and execution/cleanup failures also yield nonzero status. Check diagnostics instead of interpreting any nonzero exit as a detector finding.

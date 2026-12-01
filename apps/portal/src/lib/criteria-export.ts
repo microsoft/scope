@@ -19,6 +19,7 @@ function criterionToYaml(c: CriteriaConfig): string {
   if (c.dependsOn && c.dependsOn.length > 0) {
     doc.depends_on = c.dependsOn;
   }
+  if (c.gates?.length) doc.gates = c.gates;
   return yamlStringify(doc, { lineWidth: 0 }).trimEnd();
 }
 

@@ -3,7 +3,7 @@
 // Licensed under the MIT License.
 
 import { createCli } from "./cli.js";
-import { createTaxonomeStyle } from "./style.js";
+import { createTaxonomeStyle, terminalText } from "./style.js";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -35,7 +35,7 @@ if (isMain) {
       : [error instanceof Error ? error.message : String(error)];
 
     const label = machineJson ? "taxonome:" : style.error("taxonome:");
-    process.stderr.write(`${label} ${messages.join("; ")}\n`);
+    process.stderr.write(`${label} ${terminalText(messages.join("; "))}\n`);
     process.exitCode =
       typeof error === "object" &&
         error !== null &&

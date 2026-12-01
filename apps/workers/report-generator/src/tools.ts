@@ -5,7 +5,7 @@ import { defineTool } from "@github/copilot-sdk";
 import { readFileSync, readdirSync, statSync, existsSync } from "fs";
 import { join } from "path";
 import { execSync } from "child_process";
-import type { RequestDocument } from "shared";
+import type { RequestDocument, RunState } from "shared";
 
 /**
  * Create tools for the report agent to access run data via the REST API
@@ -15,8 +15,25 @@ export function createReportTools(
   apiBaseUrl: string,
   requestId: string,
   snapshotsDir: string,
-  reportId: string
+  reportId: string,
+  runId?: string,
 ) {
+  const requestUrl = `${apiBaseUrl}/api/v1/requests/${encodeURIComponent(requestId)}`;
+  const attemptUrl = runId ? `${requestUrl}/runs/${encodeURIComponent(runId)}` : requestUrl;
+
+  // Keep the request's scenario/persona, but never substitute a newer attempt's
+  // evidence when an automatic report is consumed after a retry.
+  async function loadRequest(): Promise<RequestDocument> {
+    const response = await fetch(requestUrl);
+    if (!response.ok) throw new Error(`Failed to fetch run: ${response.status} ${response.statusText}`);
+    const request: RequestDocument = await response.json();
+    if (!runId || request.run?._id === runId) return request;
+    const historical = await fetch(attemptUrl);
+    if (!historical.ok) throw new Error(`Failed to fetch attempt: ${historical.status} ${historical.statusText}`);
+    const run: RunState = await historical.json();
+    if (run._id !== runId) throw new Error("Run attempt mismatch");
+    return { ...request, run };
+  }
   const getRunSummary = defineTool("get_run_summary", {
     description:
       "Get the summary of the benchmark run including scenario, worker type, persona, status, iteration count, and criteria list.",
@@ -26,11 +43,7 @@ export function createReportTools(
     },
     handler: async () => {
       try {
-        const response = await fetch(`${apiBaseUrl}/api/v1/requests/${requestId}`);
-        if (!response.ok) {
-          return { error: `Failed to fetch run: ${response.status} ${response.statusText}` };
-        }
-        const request: RequestDocument = await response.json();
+        const request = await loadRequest();
         const run = request.run;
         return {
           id: request._id,
@@ -62,11 +75,7 @@ export function createReportTools(
     },
     handler: async () => {
       try {
-        const response = await fetch(`${apiBaseUrl}/api/v1/requests/${requestId}`);
-        if (!response.ok) {
-          return { error: `Failed to fetch run: ${response.status} ${response.statusText}` };
-        }
-        const request: RequestDocument = await response.json();
+        const request = await loadRequest();
         const run = request.run;
         const turns = (run?.turns || []).map((turn: any) => ({
           iteration: turn.iteration,
@@ -103,11 +112,7 @@ export function createReportTools(
     },
     handler: async (args: { iteration: number }) => {
       try {
-        const response = await fetch(`${apiBaseUrl}/api/v1/requests/${requestId}`);
-        if (!response.ok) {
-          return { error: `Failed to fetch run: ${response.status} ${response.statusText}` };
-        }
-        const request: RequestDocument = await response.json();
+        const request = await loadRequest();
         const run = request.run;
         const turn = (run?.turns || []).find((t: any) => t.iteration === args.iteration);
         if (!turn) {
@@ -139,11 +144,7 @@ export function createReportTools(
     },
     handler: async () => {
       try {
-        const response = await fetch(`${apiBaseUrl}/api/v1/requests/${requestId}`);
-        if (!response.ok) {
-          return { error: `Failed to fetch run: ${response.status} ${response.statusText}` };
-        }
-        const request: RequestDocument = await response.json();
+        const request = await loadRequest();
         const run = request.run;
         const turns = run?.turns || [];
 
@@ -201,7 +202,7 @@ export function createReportTools(
 
       try {
         const response = await fetch(
-          `${apiBaseUrl}/api/v1/requests/${requestId}/snapshots/${args.iteration}`
+          `${attemptUrl}/snapshots/${args.iteration}`
         );
         if (!response.ok) {
           return { error: `Failed to download snapshot: ${response.status} ${response.statusText}` };
@@ -365,7 +366,7 @@ export function createReportTools(
     },
     handler: async (args: { iteration: number }) => {
       try {
-        const url = `${apiBaseUrl}/api/v1/requests/${requestId}/atif?iteration=${args.iteration}`;
+        const url = `${attemptUrl}/atif?iteration=${args.iteration}`;
         const response = await fetch(url);
         if (!response.ok) {
           if (response.status === 404) {

@@ -86,7 +86,6 @@ export const ConversationTurnSchema = z
     passed: z.boolean(),
     timestamp: z.coerce.date(),
     criteriaResults: z.array(CriterionResultSchema).optional(),
-    observationResults: z.array(CriterionResultSchema).optional(),
     harUrl: z.string().optional(),
     videoUrls: z.array(z.string()).optional(),
     tokenUsage: TokenUsageSchema.optional(),
@@ -159,7 +158,6 @@ export const CreateRequestInputSchema = z
     // [i, j] = merge of two parents.
     agentsMdParentIds: z.array(z.string()).optional(),
     gates: z.array(GateConfigSchema).optional(),
-    observations: z.array(z.string()).optional(),
     reportTemplateIds: z.array(z.string().min(1)).optional(),
   })
   .openapi("CreateRequestInput");
@@ -207,7 +205,6 @@ export const RequestResponseSchema = z
     experimentMembershipRevisionId: z.string().optional(),
     priority: z.number().int().default(0),
     gates: z.array(GateConfigSchema).optional(),
-    observations: z.array(z.string()).optional(),
     gateSummaries: z.array(GateRunSummarySchema).optional(),
     // Per-attempt state lives in the run sub-document.
     run: z
@@ -274,16 +271,16 @@ export const RunStateSchema = z
     rawChatFormat: z.string().optional(),
     pausedAt: z.coerce.date().optional(),
     resumedAt: z.coerce.date().optional(),
-    /** Whole-run observation results (one per selected subject:"run" observation
-     *  criterion), evaluated once against the merged trajectory. Per-iteration
-     *  observation results live on each turn's `observationResults`. #1156. */
-    observationResults: z.array(CriterionResultSchema).optional(),
     /** Canonical run-scoped report-template IDs frozen for this exact attempt. */
     reportTemplateIds: z.array(z.string().min(1)).optional(),
     reportsTriggeredAt: z.coerce.date().optional(),
     reportsTriggerCompletedAt: z.coerce.date().optional(),
     reportPublicationIds: z.array(z.string()).optional(),
     reportPublicationVersion: z.number().int().nonnegative().optional(),
+    reportTriggerTemplateIds: z.array(z.string()).optional(),
+    reportTriggerTemplatePins: z.array(z.object({
+      id: z.string(), currentVersionId: z.string(), currentVersion: z.number().int().positive(), contentFingerprint: z.string(),
+    })).optional(),
   })
   .openapi("RunState");
 

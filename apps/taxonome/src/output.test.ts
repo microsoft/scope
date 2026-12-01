@@ -42,6 +42,18 @@ const positive: Evaluation = {
 };
 
 describe("Taxonome human output", () => {
+  it("keeps archive labels and model reasons on one display line without changing the result", () => {
+    const reason = "line one\nline two";
+    const evaluation: Evaluation = { ...positive, result: { state: "indeterminate", reason } };
+    const output = renderRunHuman({ id: "fixture", version: "1" }, {
+      id: "run\tone", scenario: { id: "s", label: "a\rb" }, profile: { id: "p", label: "fixture" },
+    }, [evaluation]);
+
+    expect(output).toContain("Run: run\\u0009one\nScenario: a\\u000db (s)");
+    expect(output).toContain("Reason: line one\\u000aline two");
+    expect(evaluation.result).toEqual({ state: "indeterminate", reason });
+  });
+
   it("renders run state, strategy, observation, and grounded references", () => {
     const output = renderRunHuman(
       { id: "agent-behavior", version: "2.0.0" },

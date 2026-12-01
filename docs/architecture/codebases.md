@@ -191,7 +191,8 @@ The archive-download proxy route is registered before the generic revision `/:id
 
 ## Run Integration
 
-Run submission accepts either an already-resolved `codebaseRevisionId` or a `codebase` spec:
+Standalone and Experiment submission accept either an already-resolved `codebaseRevisionId` or a `codebase` spec.
+Both resolve slugs and revision refs in the submitting project and reject revision UUIDs belonging to another project:
 
 - Raw revision UUID
 - `{slug}@r{N}`

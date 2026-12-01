@@ -26,7 +26,7 @@ export class MigrateServicesToHandlerDag implements MigrationInterface {
     await services.updateOne(
       { _id: "post-processor" } as any,
       {
-        $set: { version: 2 },
+        $set: { version: 1 },
         $unset: {
           type: "",
           queue: "",

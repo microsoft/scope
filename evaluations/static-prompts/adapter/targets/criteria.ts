@@ -71,14 +71,14 @@ function parseCriteriaInput(input: unknown): CriteriaInput {
   };
 }
 
-export const criteriaAuthoringAdapter: PromptTargetAdapter = {
+export const criteriaAuthoringAdapter: PromptTargetAdapter<ReturnType<typeof parseCriteriaAuthoringResponse>> = {
   family: "criteria-authoring",
   variants: ["default"],
   async run(input, _variant, context) {
     const parsed = parseCriteriaInput(input);
     const request = normalizeProductionChatRequest(
       "criteria-authoring/default",
-      ["apps/api/src/llm.ts#buildCriteriaAuthoringRequest"],
+      ["apps/api/src/llm.ts#buildCriteriaAuthoringRequest", "apps/api/src/llm.ts#parseCriteriaAuthoringResponse"],
       buildCriteriaAuthoringRequest(
         parsed.behavior,
         parsed.gates,

@@ -24,6 +24,7 @@ import { HEARTBEAT_VISIBILITY_SECONDS } from "./visibility-heartbeat.js";
 import { BlobStorage } from "../storage/blob-storage.js";
 import { withRetry } from "../utils/retry.js";
 import { durationSetFields } from "../run-duration.js";
+import { schedulerControlHeaders } from "../scheduler-control.js";
 import { sanitizeHarFile } from "../har/har-parser.js";
 import { JudgeClient } from "../judge/judge-client.js";
 import { runGatedLoop, ResolvedGate } from "../judge/gated-loop.js";
@@ -78,12 +79,18 @@ export function pairBindingsWithConfigs(
  * including judge evaluation loops, workspace snapshots, and visibility timeout extension.
  */
 export class CodingAgentQueueProcessor extends BaseQueueProcessor<RequestDocument> {
+  readonly #schedulerUrl = process.env.SCHEDULER_URL;
+  readonly #schedulerToken = process.env.SCHEDULER_CONTROL_TOKEN;
   private processor: WorkerProcessor;
   private readonly runtimeAgentVersion: string;
   private postProcessorQueueClient: QueueClient | null = null;
 
   constructor(config: QueueProcessorConfig, processor: WorkerProcessor) {
     super(config, processor.workerName);
+    // One coordinator per coder process. Retain its credentials privately, not in
+    // the environment inherited by task commands, ACP agents, or resource scripts.
+    delete process.env.SCHEDULER_CONTROL_TOKEN;
+    delete process.env.SCHEDULER_URL;
     this.processor = processor;
     this.runtimeAgentVersion =
       process.env.SCOPE_AGENT_VERSION?.trim() ||
@@ -119,12 +126,14 @@ export class CodingAgentQueueProcessor extends BaseQueueProcessor<RequestDocumen
    * Falls back to legacy queue enqueue if SCHEDULER_URL is not configured.
    */
   private async notifyRunTerminal(requestId: string, runId: string): Promise<void> {
-    const schedulerUrl = process.env.SCHEDULER_URL;
+    const schedulerUrl = this.#schedulerUrl;
     if (schedulerUrl) {
       try {
         const response = await fetch(`${schedulerUrl}/notify/run-terminal`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: schedulerControlHeaders(this.#schedulerToken ?? ""),
+          redirect: "error",
+          signal: AbortSignal.timeout(5_000),
           body: JSON.stringify({ requestId, runId }),
         });
         if (response.ok) {
