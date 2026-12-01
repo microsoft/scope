@@ -2,6 +2,9 @@
 // Licensed under the MIT License.
 
 import { MongoClient, type Collection, type Db } from "mongodb";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { DequeuedMessageItem, QueueClient } from "@azure/storage-queue";
 import { readHandlerDocument, type ReportDocument, type RequestDocument } from "shared";
@@ -80,15 +83,21 @@ describe("handler DAG delivery with a disposable store", () => {
     expect(await services.findOne({ _id: "post-processor" })).toBeNull();
   });
 
-  it("recovers a v2 delivery, fences its late owner and wakes the next handler before polling", async () => {
+  it("recovers a v2 delivery, fences its late owner and wakes the next handler before polling", async ({ onTestFinished }) => {
     const requests = db.collection<RequestDocument>("requests");
     const messages: Record<string, unknown>[] = [];
     const queue = { createIfNotExists: async () => {}, sendMessage: async (body: string) => {
       messages.push(JSON.parse(Buffer.from(body, "base64").toString("utf8")));
     } };
     const dispatcher = new HandlerDispatcher(requests, db, () => queue as unknown as QueueClient);
-    const registered = readHandlerDocument(new URL("../../workers/post-processor/handler.yaml", import.meta.url));
-    const atifV2 = { ...registered, version: 2 };
+    const directory = await mkdtemp(join(tmpdir(), "scope-dag-metadata-"));
+    onTestFinished(() => rm(directory, { recursive: true }));
+    const metadataPath = join(directory, "handler.yaml");
+    const source = await readFile(new URL("../../workers/post-processor/handler.yaml", import.meta.url), "utf8");
+    await writeFile(metadataPath, source.replace(/^version:.*$/m, "version: 1"));
+    vi.stubEnv("HANDLER_YAML_PATH", metadataPath);
+    const registered = readHandlerDocument(metadataPath);
+    const oldImage = new AtifHandler();
     await new EstablishDagReportCutover().up(db);
     await requests.insertMany([request("old", new Date(0)), request("new", new Date())]);
     const posted: Record<string, unknown>[] = [];
@@ -114,13 +123,14 @@ describe("handler DAG delivery with a disposable store", () => {
     expect(posted).toEqual([]);
 
     // A YAML upgrade generates an actual scheduler message; an old worker leaves it intact.
-    await dispatcher.registerHandler(atifV2);
+    await writeFile(metadataPath, source.replace(/^version:.*$/m, "version: 2"));
+    await dispatcher.registerHandler(readHandlerDocument(metadataPath));
     await dispatcher.registerHandler({ ...registered, selector: "child", _id: "pp-child", dependsOn: ["pp-atif"] });
     await dispatcher.onRunTerminal("new", "run-new");
     const [delivery] = messages;
     expect(delivery).toMatchObject({ type: "atif", handlerVersion: 2 });
     const worker = new TestWorker(requests);
-    worker.registerHandler(new AtifHandler(registered));
+    worker.registerHandler(oldImage);
     await worker.deliver(delivery);
     expect(worker.defer).toHaveBeenCalledOnce();
 
@@ -128,7 +138,7 @@ describe("handler DAG delivery with a disposable store", () => {
     // by expiring only that claim at the store boundary (no clock sleeps).
     const entered = latch(), resume = latch();
     let lateWrite: number | undefined;
-    const slow = new AtifHandler(atifV2);
+    const slow = new AtifHandler();
     slow.process = async (_message, ctx: HandlerContext) => {
       entered.release();
       await resume.wait;
@@ -146,7 +156,7 @@ describe("handler DAG delivery with a disposable store", () => {
         { $set: { "run.handlerStatus.pp-atif.leaseExpiresAt": new Date(0), "run.handlerStatus.pp-atif.version": 2 } });
 
       const successor = new TestWorker(requests);
-      successor.registerHandler(new AtifHandler(atifV2));
+      successor.registerHandler(new AtifHandler());
       await dispatcher.onRunTerminal("new", "run-new");
       await successor.deliver(messages[1]);
       expect(messages.map(msg => msg.type)).toEqual(["atif", "atif", "child"]);

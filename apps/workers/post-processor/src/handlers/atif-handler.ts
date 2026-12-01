@@ -34,7 +34,8 @@ export class AtifHandler implements PostProcessHandler {
   readonly version: number;
   readonly autoBackfill: boolean;
 
-  constructor(metadata = readHandlerDocument(process.env.HANDLER_YAML_PATH ?? new URL("../../handler.yaml", import.meta.url))) {
+  constructor() {
+    const metadata = readHandlerDocument(process.env.HANDLER_YAML_PATH ?? new URL("../../handler.yaml", import.meta.url));
     if (metadata.selector !== this.type) throw new Error(`ATIF handler cannot execute selector '${metadata.selector}'`);
     this.version = metadata.version;
     this.autoBackfill = metadata.autoBackfill;

@@ -165,7 +165,7 @@ flowchart LR
 
 **Where it runs:**
 
-- **Docker Compose:** one `register-handler-<worker>` init service per handler (e.g. `pp-atif`) runs the generic script via `tsx`, gated on the scheduler being up. The worker waits for its registration service to complete.
+- **Docker Compose:** one `register-handler-<worker>` init service per handler (e.g. `pp-atif`) runs the packaged `register-handler.js`, gated on the scheduler being up. The worker waits for its registration service to complete.
 - **Kubernetes:** deployment manifests are external to this checkout. Set `SCHEDULER_URL` on the registration Job and notifying workers to the **actual deployed Service URL**; no Kubernetes DNS name is assumed. Provision the same bearer from a Secret on trusted workloads and restrict network access. The Job runs `node packages/shared/dist/scripts/register-handler.js`.
 
 To **add or change a handler**, edit its `handler.yaml` (bump `version`, adjust `dependsOn`, etc.) — no code or migration changes are needed for registration.
