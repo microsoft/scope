@@ -483,9 +483,14 @@ Profile fan-out mode is also supported for comparative runs:
 4. Expanded requests persist `profileId` and `profileVersionId` on each `RequestDocument` for indexing and traceability
 
 Request-level profile-managed fields are rejected in fan-out mode. Portal and
-CLI submit only shared intent (scenario, gates, codebase, count, priority, and
+CLI submit only shared intent (scenario, gates, observations, codebase, count, priority, and
 AGENTS.md); they do not materialize baseline profile values into the request.
 This keeps API, CLI, and Portal submissions behaviorally identical.
+
+The API validates observation IDs against active observation criteria in the
+submission's project before fan-out. Every request, including the base profile
+and every occurrence of each variation, stores the same deduplicated selection.
+Bulk resubmission revalidates and copies each original's selection in its own project.
 
 ## Runs List Query API
 
