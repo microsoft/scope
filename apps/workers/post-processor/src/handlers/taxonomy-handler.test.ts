@@ -23,7 +23,7 @@ function makeCtx(
     blobStorage: {} as any,
     collection: {
       findOne: vi.fn().mockResolvedValue(scopedDoc),
-      updateOne: vi.fn().mockResolvedValue({ modifiedCount: 1 }),
+      updateOne: vi.fn().mockResolvedValue({ matchedCount: 1, modifiedCount: 1 }),
     } as any,
     criteriaCollection: {
       find: vi.fn().mockReturnValue({ toArray: vi.fn().mockResolvedValue(metas) }),
@@ -43,6 +43,29 @@ describe("TaxonomyHandler", () => {
 
   it("has type 'taxonomy'", () => {
     expect(new TaxonomyHandler(judge as unknown as JudgeClient).type).toBe("taxonomy");
+  });
+
+  it("only reads the claimed attempt and stops when it has been replaced", async () => {
+    const ctx = makeCtx(null);
+    await new TaxonomyHandler(judge as unknown as JudgeClient).process(msg, ctx);
+    expect(ctx.collection.findOne).toHaveBeenCalledWith({ _id: msg.requestId, "run._id": msg.runId });
+    expect(judge.evaluate).not.toHaveBeenCalled();
+    expect(ctx.collection.updateOne).not.toHaveBeenCalled();
+  });
+
+  it("drops a stale iteration write and stops before judging another turn or the whole run", async () => {
+    const ctx = makeCtx({
+      observations: ["per_turn", "whole_run"],
+      run: { turns: [{ iteration: 1, snapshotUrl: "s://1" }, { iteration: 2, snapshotUrl: "s://2" }] },
+    }, [{ id: "per_turn", subject: "iteration" }, { id: "whole_run", subject: "run" }]);
+    // The run was replaced while the first judge call was in flight.
+    judge.evaluate.mockResolvedValue({ passed: true, feedback: "", criteriaResults: [] });
+    vi.mocked(ctx.collection.updateOne).mockResolvedValueOnce({ matchedCount: 0 });
+
+    await new TaxonomyHandler(judge as unknown as JudgeClient).process(msg, ctx);
+    expect(judge.evaluate).toHaveBeenCalledTimes(1);
+    expect(ctx.collection.updateOne).toHaveBeenCalledTimes(1);
+    expect(ctx.log).toHaveBeenCalledWith("info", expect.stringContaining("dropping observations"));
   });
 
   it("no-ops when no observations are selected", async () => {
@@ -92,7 +115,7 @@ describe("TaxonomyHandler", () => {
       expect(call.toolCallsUrl).toBeUndefined();
       expect(call.atifUrls).toBeUndefined();
       expect(ctx.collection.updateOne).toHaveBeenCalledWith(
-        { _id: "req-1", "run.turns.iteration": 1 },
+        { _id: "req-1", "run._id": "run-1", "run.turns.iteration": 1 },
         { $set: { "run.turns.$.observationResults": [{ criterionId: "uses_ts", passed: true, feedback: "tsconfig present", evaluated: true }] } },
       );
     });
@@ -155,7 +178,7 @@ describe("TaxonomyHandler", () => {
       expect(call.atifUrl).toBeUndefined();
       // Written at the RUN level, not on any turn.
       expect(ctx.collection.updateOne).toHaveBeenCalledWith(
-        { _id: "req-1" },
+        { _id: "req-1", "run._id": "run-1" },
         { $set: { "run.observationResults": [{ criterionId: "dep_added_then_removed", passed: true, feedback: "left-pad added then removed", evaluated: true }] } },
       );
     });
@@ -177,9 +200,21 @@ describe("TaxonomyHandler", () => {
       const call = judge.evaluate.mock.calls[0][0];
       expect(call.atifUrls).toEqual(["a://1"]);
       expect(ctx.collection.updateOne).toHaveBeenCalledWith(
-        { _id: "req-1" },
+        { _id: "req-1", "run._id": "run-1" },
         expect.objectContaining({ $set: expect.objectContaining({ "run.observationResults": [] }) }),
       );
+    });
+
+    it("does not report success when the attempt changes during whole-run evaluation", async () => {
+      const ctx = makeCtx({
+        observations: ["whole_run"], run: { turns: [{ iteration: 1, snapshotUrl: "s://1" }] },
+      }, [{ id: "whole_run", subject: "run" }]);
+      judge.evaluate.mockResolvedValue({ passed: true, feedback: "", criteriaResults: [] });
+      vi.mocked(ctx.collection.updateOne).mockResolvedValueOnce({ matchedCount: 0 });
+
+      await new TaxonomyHandler(judge as unknown as JudgeClient).process(msg, ctx);
+      expect(ctx.log).toHaveBeenCalledWith("info", expect.stringContaining("dropping observations"));
+      expect(ctx.log).not.toHaveBeenCalledWith("info", expect.stringContaining("whole-run observation(s) recorded"));
     });
 
     it("throws on judge infrastructure error during the run-subject evaluation", async () => {

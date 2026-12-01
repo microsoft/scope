@@ -55,12 +55,17 @@ export class TaxonomyHandler implements PostProcessHandler {
   }
 
   async process(message: PostProcessorMessage, ctx: HandlerContext): Promise<void> {
-    const { requestId, iteration } = message;
+    const { requestId, runId } = message;
 
-    const doc = (await ctx.collection.findOne({ _id: requestId } as any)) as RequestDoc | null;
-    const observations = doc?.observations ?? [];
-    const turns = doc?.run?.turns ?? [];
-    const projectId = doc?.projectId;
+    const attempt: Record<string, unknown> = { _id: requestId, "run._id": runId };
+    const doc = await ctx.collection.findOne<RequestDoc>(attempt);
+    if (!doc) {
+      await ctx.log("info", `Run ${runId} is no longer current, stopping taxonomy evaluation`);
+      return;
+    }
+    const observations = doc.observations ?? [];
+    const turns = doc.run?.turns ?? [];
+    const projectId = doc.projectId;
 
     if (observations.length === 0) {
       await ctx.log("info", "No observations selected, skipping taxonomy evaluation");
@@ -87,21 +92,22 @@ export class TaxonomyHandler implements PostProcessHandler {
     const iterationObs = observations.filter((id) => subjectById.get(id) === "iteration");
     const runObs = observations.filter((id) => subjectById.get(id) !== "iteration");
 
-    await this.evaluateIterationObservations(iterationObs, turns, iteration, requestId, projectId, ctx);
-    await this.evaluateRunObservations(runObs, turns, iteration, requestId, projectId, ctx);
+    if (await this.evaluateIterationObservations(iterationObs, turns, message, projectId, ctx)) {
+      await this.evaluateRunObservations(runObs, turns, message, projectId, ctx);
+    }
   }
 
   /** Per-iteration observations → `turn.observationResults` (one judge call per turn). */
   private async evaluateIterationObservations(
     iterationObs: string[],
     turns: ConversationTurn[],
-    iteration: number | undefined,
-    requestId: string,
+    message: PostProcessorMessage,
     projectId: string,
     ctx: HandlerContext,
-  ): Promise<void> {
-    if (iterationObs.length === 0) return;
+  ): Promise<boolean> {
+    if (iterationObs.length === 0) return true;
 
+    const { iteration, requestId, runId } = message;
     const turnsToProcess = iteration ? turns.filter((t) => t.iteration === iteration) : turns;
     let processedCount = 0;
 
@@ -123,10 +129,14 @@ export class TaxonomyHandler implements PostProcessHandler {
 
         const observationResults: CriterionResult[] = result.criteriaResults ?? [];
 
-        await ctx.collection.updateOne(
-          { _id: requestId, "run.turns.iteration": turn.iteration } as any,
+        const write = await ctx.collection.updateOne(
+          { _id: requestId, "run._id": runId, "run.turns.iteration": turn.iteration } as any,
           { $set: { "run.turns.$.observationResults": observationResults } } as any,
         );
+        if (write.matchedCount === 0) {
+          await ctx.log("info", `Run ${runId} or iteration ${turn.iteration} no longer matches; dropping observations and stopping`);
+          return false;
+        }
 
         processedCount++;
         await ctx.log("info", `Iteration ${turn.iteration}: ${observationResults.length} observations recorded`);
@@ -144,6 +154,7 @@ export class TaxonomyHandler implements PostProcessHandler {
       "info",
       `Iteration-subject evaluation complete: ${processedCount}/${turnsToProcess.length} iterations processed`,
     );
+    return true;
   }
 
   /**
@@ -155,12 +166,12 @@ export class TaxonomyHandler implements PostProcessHandler {
   private async evaluateRunObservations(
     runObs: string[],
     turns: ConversationTurn[],
-    iteration: number | undefined,
-    requestId: string,
+    message: PostProcessorMessage,
     projectId: string,
     ctx: HandlerContext,
   ): Promise<void> {
     if (runObs.length === 0) return;
+    const { iteration, requestId, runId } = message;
     if (iteration) {
       await ctx.log(
         "info",
@@ -193,10 +204,14 @@ export class TaxonomyHandler implements PostProcessHandler {
 
       const runObservationResults: CriterionResult[] = result.criteriaResults ?? [];
 
-      await ctx.collection.updateOne(
-        { _id: requestId } as any,
+      const write = await ctx.collection.updateOne(
+        { _id: requestId, "run._id": runId } as any,
         { $set: { "run.observationResults": runObservationResults } } as any,
       );
+      if (write.matchedCount === 0) {
+        await ctx.log("info", `Run ${runId} no longer matches; dropping observations and stopping`);
+        return;
+      }
 
       await ctx.log(
         "info",

@@ -83,7 +83,7 @@ Gate criteria are always `subject: "iteration"` (the API rejects `"run"` for gat
 
 ### Flow
 
-1. Reads the run's `observations: string[]` (observation-criteria ids chosen at submit). Empty/absent ⇒ no-op, handler `done`.
+1. Reads the request's `observations: string[]` (observation-criteria ids chosen at submit). Empty/absent ⇒ no-op. The read and every observation write match both request ID and `run._id`. If the attempt is replaced during evaluation, the worker drops the stale result and stops before judging further turns.
 2. Resolves each selected criterion's `subject` and splits them into **iteration-subject** and **run-subject** buckets.
 3. **Iteration-subject:** for each iteration with a `snapshotUrl`, calls the existing judge via the shared `JudgeClient` (`POST /api/v1/evaluate`) with `snapshotUrl` + `atifUrl` + the iteration-subject ids. Writes the returned `{criterionId, passed, feedback}` to that turn's **`turn.observationResults`**.
 4. **Run-subject:** evaluates **once** with `snapshotUrl` = final turn's snapshot, `atifUrls` = every turn's `atifUrl` (the judge downloads + merges them into one `AgentTrajectory`), and the full `conversationHistory`. Writes the verdicts to **`run.observationResults`** (run level).
