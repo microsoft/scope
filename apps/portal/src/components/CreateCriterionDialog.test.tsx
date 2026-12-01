@@ -8,12 +8,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
 import { CreateCriterionDialog } from "./CreateCriterionDialog";
 import { api } from "@/lib/api";
+import type { CriteriaDocument } from "@/types";
 
 vi.mock("@/lib/api", () => ({
   api: {
     listCriteria: vi.fn(),
     generateCriteriaPrompt: vi.fn(),
     createCriterion: vi.fn(),
+    getCriterion: vi.fn(),
+    updateCriterion: vi.fn(),
   },
 }));
 
@@ -94,6 +97,51 @@ describe("CreateCriterionDialog modes", () => {
     expect(screen.getByLabelText("Evaluation subject")).toBeTruthy();
   });
 
+  it("only accepts and links observations from mixed-kind AI suggestions", async () => {
+    // Both kinds exist in the library, so a gate is a known but invalid dependency.
+    const criteria: CriteriaDocument[] = [
+      { id: "gate_parent", kind: "gate", prompt: "Gate parent", createdAt: "" },
+      { id: "obs_parent", kind: "observation", prompt: "Observation parent", createdAt: "" },
+      { id: "gate_child", kind: "gate", prompt: "Gate child", createdAt: "" },
+      { id: "obs_child", kind: "observation", prompt: "Observation child", createdAt: "" },
+    ];
+    vi.mocked(api.listCriteria).mockResolvedValue(criteria);
+    vi.mocked(api.generateCriteriaPrompt).mockResolvedValue({
+      prompt: "Record the test results.",
+      suggestedId: "test_results",
+      suggestedParents: ["gate_parent", "obs_parent"],
+      suggestedChildren: ["gate_child", "obs_child"],
+    });
+    vi.mocked(api.getCriterion).mockImplementation(async (id) => {
+      const child = criteria.find((criterion) => criterion.id === id);
+      if (!child) throw new Error(`Unknown criterion: ${id}`);
+      return { ...child, dependents: [] };
+    });
+
+    const { onCreated } = renderDialog({ mode: "observation" });
+    fireEvent.change(screen.getByLabelText(/What behavior do you want to observe/), {
+      target: { value: "Test results" },
+    });
+    const next = screen.getByRole("button", { name: "Continue" });
+    await waitFor(() => expect(next.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(next);
+
+    // No manual removals: inspect the auto-selected chips and submit them as shown.
+    await screen.findByText("obs_parent");
+    expect.soft(api.generateCriteriaPrompt).toHaveBeenCalledWith("Test results", undefined, undefined, "observation");
+    expect(screen.getByText("obs_child")).toBeTruthy();
+    expect.soft(screen.queryByText("gate_parent")).toBeNull();
+    expect.soft(screen.queryByText("gate_child")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Create Observation" }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith("test_results"));
+
+    // Parents travel on create; child links are written separately before onCreated.
+    expect.soft(vi.mocked(api.createCriterion).mock.calls[0]?.[0].dependsOn).toEqual(["obs_parent"]);
+    expect(vi.mocked(api.updateCriterion).mock.calls).toEqual([
+      ["obs_child", { dependsOn: ["test_results"] }],
+    ]);
+  });
+
   it("fixes the Observation kind and creates a run-subject observation without gates", async () => {
     const { onCreated, onOpenChange } = renderDialog({
       mode: "observation",
@@ -134,6 +182,5 @@ describe("CreateCriterionDialog modes", () => {
       expect(onCreated).toHaveBeenCalledWith("has_unit_tests");
       expect(onOpenChange).toHaveBeenCalledWith(false);
     });
-    expect(api.generateCriteriaPrompt).toHaveBeenCalledWith("Has unit tests", undefined, undefined);
   });
 });

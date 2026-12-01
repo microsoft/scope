@@ -406,7 +406,6 @@ describe("useCriteriaWizard Observation creation", () => {
     act(() => result.current.handleBehaviorChange("Has tests"));
     act(() => result.current.handleContinue());
     await waitFor(() => expect(result.current.subject).toBe("iteration"));
-    expect(generateCriteriaPrompt).toHaveBeenCalledWith("Has tests", undefined, undefined);
     act(() => result.current.setSubject("run"));
     expect(result.current.subject).toBe("run");
   });
