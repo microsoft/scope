@@ -1,31 +1,23 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { Collection, Db } from "mongodb";
+import { Collection, Db, type Filter } from "mongodb";
+import { randomUUID } from "node:crypto";
 import { QueueClient } from "@azure/storage-queue";
-import type {
-  RequestDocument,
-  HandlerServiceDocument,
-  HandlerRunStatus,
-  ServiceHandlerDocument,
-} from "shared";
-import { DependencyGraph, withRetry } from "shared";
+import type { ServiceHandlerDocument, DependencyClaims, RequestDocument, HandlerServiceDocument, HandlerRunStatus } from "shared";
+import { DependencyGraph, dependencyClaimFilter, handlerEligibility, withRetry } from "shared";
 import type { RetryOptions } from "shared";
 import type { NotifyHandler } from "./notify-routes.js";
 
 function isHandlerDagDrained(
   handlers: readonly HandlerServiceDocument[],
+  graph: DependencyGraph,
   handlerStatus: Record<string, HandlerRunStatus> | undefined,
 ): boolean {
-  const graph = new DependencyGraph(
-    handlers.map((handler) => ({
-      id: handler._id,
-      dependsOn: handler.dependsOn,
-    })),
-  );
-  return handlers.every((handler) => {
-    const status = handlerStatus?.[handler._id]?.status;
-    if (status === "done" || status === "failed") return true;
+  return handlers.length > 0 && handlers.every((handler) => {
+    const state = handlerStatus?.[handler._id];
+    const status = state?.status;
+    if (status === "done" || status === "failed") return !handler.autoBackfill || (state?.version ?? 0) >= handler.version;
     if (status !== undefined) return false;
     return [...graph.getAncestors(handler._id)].some(
       (ancestorId) => handlerStatus?.[ancestorId]?.status === "failed",
@@ -49,6 +41,9 @@ export class HandlerDispatcher implements NotifyHandler {
   private interval: ReturnType<typeof setInterval> | null = null;
   private dispatching = false;
   private queueClients = new Map<string, QueueClient>();
+  /** A finite _id range per sweep: even a growing tail cannot postpone wrap forever. */
+  private reportScan?: { through: string; after?: string };
+  private reportCutover?: Date;
 
   /** Cached handler topology. The `services` collection changes only on deploys
    *  (via registerHandler), yet loadHandlers() sits on the notify/poll hot path
@@ -70,7 +65,8 @@ export class HandlerDispatcher implements NotifyHandler {
     maxRetries: 4,
     baseDelayMs: 250,
     maxDelayMs: 2_000,
-    isRetryable: () => true,
+    isRetryable: err => err instanceof TypeError || (err instanceof Error &&
+      (err.name === "TimeoutError" || /HTTP (429|5\d\d)\b/.test(err.message))),
   };
 
   constructor(
@@ -115,7 +111,7 @@ export class HandlerDispatcher implements NotifyHandler {
       }
     }
 
-    // A run with no handlers (or an already-drained DAG) triggers reports now.
+    // A non-empty, already-drained DAG can trigger reports immediately.
     await this.maybeTriggerReports(requestId, runId);
   }
 
@@ -124,25 +120,20 @@ export class HandlerDispatcher implements NotifyHandler {
     runId: string,
     handlerId: string,
     status: "done" | "failed",
+    claimId: string,
   ): Promise<void> {
     console.log(
       `[HandlerDispatcher] Notify: handler-complete ${handlerId} for ${requestId} (status=${status})`,
     );
 
-    // Only apply terminal status from an active in-flight execution.
-    // This avoids stale/duplicate notifies regressing a newly re-dispatched
-    // handler back to "done" or "failed".
-    const updateResult = await this.collection.updateOne(
-      { _id: requestId, [`run.handlerStatus.${handlerId}.status`]: "processing" } as any,
-      {
-        $set: {
-          [`run.handlerStatus.${handlerId}.status`]: status,
-          [`run.handlerStatus.${handlerId}.updatedAt`]: new Date(),
-        },
-      } as any,
-    );
-
-    if (updateResult.matchedCount === 0) {
+    // The worker is the sole terminal writer. A notification can only wake
+    // evaluation for the exact persisted terminal generation, never change it.
+    const completed = await this.collection.findOne({
+      _id: requestId, "run._id": runId, "run.status": "done",
+      [`run.handlerStatus.${handlerId}.status`]: status,
+      [`run.handlerStatus.${handlerId}.claimId`]: claimId,
+    }, { projection: { _id: 1 } });
+    if (!completed) {
       console.log(
         `[HandlerDispatcher] Ignored stale/duplicate completion for ${handlerId} on ${requestId}`,
       );
@@ -230,79 +221,89 @@ export class HandlerDispatcher implements NotifyHandler {
 
   private isDagDrained(
     handlers: HandlerServiceDocument[],
-    _graph: DependencyGraph,
+    graph: DependencyGraph,
     handlerStatus: Record<string, HandlerRunStatus> | undefined,
   ): boolean {
-    return isHandlerDagDrained(handlers, handlerStatus);
+    return isHandlerDagDrained(handlers, graph, handlerStatus);
+  }
+
+  /** Migration 038 is insert-once; absence or corrupt data must never open the historical backlog. */
+  private async getReportCutover(): Promise<Date> {
+    if (!this.reportCutover) {
+      const doc = await this.db.collection<{ _id: string; finishedAtFrom: Date }>("services")
+        .findOne({ _id: "dag-report-cutover" });
+      if (!(doc?.finishedAtFrom instanceof Date) || !Number.isFinite(doc.finishedAtFrom.getTime())) {
+        throw new Error("DAG report cutover is not available; apply migration 038 before enabling report delivery");
+      }
+      this.reportCutover = doc.finishedAtFrom;
+    }
+    return this.reportCutover;
   }
 
   /**
-   * If the run's handler DAG has drained and reports have not yet been
-   * triggered, atomically claim the exactly-once guard and POST to the API's
-   * report-trigger endpoint. Rolls the guard back on failure so the poll
-   * safety net retries.
-   *
-   * All reads/writes are scoped to the specific attempt (`run._id === runId`)
-   * so a stale notify or a concurrent retry can never trigger reports for, or
-   * roll back the guard of, a different attempt.
+   * Lease delivery of the report intent; only API acknowledgement completes it.
+   * A lost HTTP response or process death leaves a recoverable, attempt-scoped intent.
    */
   private async maybeTriggerReports(requestId: string, runId: string): Promise<void> {
-    const doc = await this.collection.findOne({ _id: requestId } as any);
+    const doc = await this.collection.findOne({ _id: requestId, "run._id": runId });
     const run = doc?.run;
     if (!run || run._id !== runId || run.status !== "done") return;
-    if ((run as any).reportsTriggeredAt) return;
+    if (run.reportsTriggeredAt || !doc.projectId) return;
 
     const handlers = await this.loadHandlers();
-    const handlerStatus = (run as any).handlerStatus as
-      | Record<string, HandlerRunStatus>
-      | undefined;
-
-    if (!this.isDagDrained(handlers, this.buildGraph(handlers), handlerStatus)) return;
-
-    // Atomically claim the trigger so concurrent notify/poll paths fire once.
+    if (!handlers.length) return;
+    const cutoff = await this.getReportCutover();
+    if (!run.finishedAt || run.finishedAt < cutoff) return;
+    const graph = this.buildGraph(handlers);
+    if (!run.reportTriggerClaim && !this.isDagDrained(handlers, graph, run.handlerStatus)) return;
+    const claimId = randomUUID();
+    const attempt = {
+      _id: requestId, projectId: doc.projectId, "run._id": runId, "run.status": "done",
+      "run.finishedAt": { $gte: cutoff },
+    };
+    // Fence the first drain decision against concurrent handler reruns.
+    // Retries deliver the already-decided intent regardless of topology changes.
     const claimed = await this.collection.findOneAndUpdate(
       {
-        _id: requestId,
-        "run._id": runId,
-        "run.status": "done",
+        ...attempt,
         "run.reportsTriggeredAt": { $exists: false },
-      } as any,
-      { $set: { "run.reportsTriggeredAt": new Date() } } as any,
+        ...(run.reportTriggerClaim
+          ? { "run.reportTriggerClaim.leaseExpiresAt": { $lte: new Date() } }
+          : { "run.reportTriggerClaim": { $exists: false },
+              "run.handlerStatus": run.handlerStatus ?? { $exists: false } }),
+      },
+      { $set: { "run.reportTriggerClaim": { claimId, leaseExpiresAt: new Date(Date.now() + 120_000) } } },
       { returnDocument: "after" },
     );
     if (!claimed) return; // Another path already claimed it.
 
     try {
-      await this.triggerReports(requestId);
-      console.log(
-        `[HandlerDispatcher] Triggered report generation for ${requestId} (DAG drained)`,
+      await this.triggerReports(requestId, runId, doc.projectId);
+      await this.collection.updateOne(
+        { ...attempt, "run.reportTriggerClaim.claimId": claimId },
+        { $set: { "run.reportsTriggeredAt": new Date() }, $unset: { "run.reportTriggerClaim": "" } },
       );
     } catch (err) {
-      // Roll back the guard so a later poll retries — scoped to this attempt so
-      // a concurrent retry's valid guard is never cleared.
-      await this.collection.updateOne(
-        { _id: requestId, "run._id": runId } as any,
-        { $unset: { "run.reportsTriggeredAt": "" } } as any,
-      );
-      console.error(
-        `[HandlerDispatcher] Report trigger failed for ${requestId}, rolled back guard:`,
-        err,
-      );
+      console.error(`[HandlerDispatcher] Report intent pending retry for ${requestId}/${runId}:`, err);
     }
   }
 
   /** POSTs to the API's report-trigger endpoint with retry on transient errors. */
-  private async triggerReports(requestId: string): Promise<void> {
+  private async triggerReports(requestId: string, runId: string, projectId: string): Promise<void> {
     const url = `${this.apiUrl}/api/v1/reports/trigger`;
     await withRetry(async () => {
       const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ requestId }),
+        body: JSON.stringify({ requestId, runId, projectId }),
+        signal: AbortSignal.timeout(15_000),
+        redirect: "error",
       });
-      if (!res.ok) {
+      // Only the trigger endpoint's completed response acknowledges the plan,
+      // not a redirect to a health/login page or a merely accepted (202) job.
+      if (res.status !== 201) {
         const text = await res.text().catch(() => "");
-        throw new Error(`POST ${url} -> ${res.status} ${text}`.trim());
+        throw new Error(`POST ${url}: HTTP ${res.status} ${text}`.trim());
       }
     }, this.reportRetryOptions);
   }
@@ -319,28 +320,23 @@ export class HandlerDispatcher implements NotifyHandler {
         const graph = this.buildGraph(handlers);
 
         for (const handler of handlers) {
-          const filter = this.buildDispatchFilter(handler, handlers, graph);
-          if (!filter) continue;
-
-          const candidates = await this.collection
-            .find(filter as any, {
-              projection: { _id: 1, "run._id": 1 },
-              sort: { updatedAt: -1 },
-              limit: this.batchSize,
-            })
-            .toArray();
-
-          for (const candidate of candidates) {
-            const runId = (candidate as any).run?._id as string | undefined;
-            if (!runId) continue;
-            await this.dispatchIfEligible(candidate._id, runId, handler, graph, handlers);
+          try {
+            const filter = this.buildDispatchFilter(handler, handlers, graph);
+            const candidates = await this.collection.find(filter, {
+              projection: { _id: 1, "run._id": 1 }, sort: { updatedAt: -1 }, limit: this.batchSize,
+            }).toArray();
+            for (const candidate of candidates) {
+              if (candidate.run?._id) await this.dispatchIfEligible(candidate._id, candidate.run._id, handler, graph, handlers);
+            }
+          } catch (err) {
+            console.error(`[HandlerDispatcher] Poll failed for handler ${handler._id}:`, err);
           }
         }
       }
 
       // Safety net: trigger reports for any done run whose DAG has drained but
       // whose report trigger was missed (e.g. a dropped notify).
-      await this.pollTriggerReports();
+      if (handlers.length) await this.pollTriggerReports();
     } catch (err) {
       console.error("[HandlerDispatcher] Error during poll dispatch:", err);
     } finally {
@@ -353,20 +349,26 @@ export class HandlerDispatcher implements NotifyHandler {
    * the drain check on each. Bounded by `batchSize` per poll.
    */
   private async pollTriggerReports(): Promise<void> {
-    const candidates = await this.collection
-      .find({
-        "run.status": "done",
-        "run.reportsTriggeredAt": { $exists: false },
-        deletedAt: { $exists: false },
-      } as any)
-      .limit(this.batchSize)
-      .toArray();
+    const filter = {
+      "run.status": "done", "run.reportsTriggeredAt": { $exists: false }, deletedAt: { $exists: false },
+      "run.finishedAt": { $gte: await this.getReportCutover() },
+    };
+    if (!this.reportScan) {
+      const last = await this.collection.findOne(filter, { sort: { _id: -1 }, projection: { _id: 1 } });
+      if (!last) return;
+      this.reportScan = { through: last._id };
+    }
+
+    const { after, through } = this.reportScan;
+    const candidates = await this.collection.find({
+      ...filter, _id: { ...(after && { $gt: after }), $lte: through },
+    }, { sort: { _id: 1 }, limit: this.batchSize, projection: { _id: 1, "run._id": 1 } }).toArray();
 
     for (const doc of candidates) {
-      const runId = (doc as any).run?._id as string | undefined;
-      if (!runId) continue;
-      await this.maybeTriggerReports(doc._id, runId);
+      this.reportScan.after = doc._id; // Advance even when this DAG is not ready.
+      if (doc.run?._id) await this.maybeTriggerReports(doc._id, doc.run._id);
     }
+    if (candidates.length < this.batchSize || this.reportScan.after === through) this.reportScan = undefined;
   }
 
   // ── Dispatch logic ──────────────────────────────────────────────────
@@ -378,67 +380,44 @@ export class HandlerDispatcher implements NotifyHandler {
     graph: DependencyGraph,
     allHandlers: HandlerServiceDocument[],
   ): Promise<void> {
-    // Check if all dependencies are satisfied for this request
-    const doc = await this.collection.findOne({ _id: requestId } as any);
-    if (!doc?.run || doc.run.status !== "done") return;
-    if (doc.run._id !== runId) return;
-
-    const handlerStatus = (doc.run as any).handlerStatus as
-      | Record<string, HandlerRunStatus>
-      | undefined;
-
-    // Check dependencies are all "done"
-    if (handler.dependsOn && handler.dependsOn.length > 0) {
-      for (const depId of handler.dependsOn) {
-        const depStatus = handlerStatus?.[depId]?.status;
-        if (depStatus !== "done") return; // Dependency not satisfied
-      }
-    }
-
-    // Check whether this handler still needs work.
-    const currentStatus = handlerStatus?.[handler._id]?.status;
-    const currentVersion = handlerStatus?.[handler._id]?.version;
-    const statusExclusions = handler.autoBackfill
-      ? ["queued", "processing"]
-      : ["queued", "processing", "done"];
-
-    if (currentStatus && statusExclusions.includes(currentStatus)) {
-      return;
-    }
-
-    if (handler.autoBackfill) {
-      if (currentVersion !== undefined && currentVersion >= handler.version) {
-        return;
-      }
-    } else if (currentVersion !== undefined) {
-      return;
-    }
+    const filter = { _id: requestId, "run._id": runId, ...this.buildDispatchFilter(handler, allHandlers, graph) };
+    const doc = await this.collection.findOne(filter, { projection: { "run.handlerStatus": 1 } });
+    if (!doc) return;
+    const state = doc.run?.handlerStatus?.[handler._id];
+    const delivery = handler.dependsOn.length ? {
+      dispatchId: randomUUID(),
+      dependencyClaims: Object.fromEntries(handler.dependsOn.map(id => [id, doc.run?.handlerStatus?.[id]?.claimId ?? null])),
+    } : undefined;
 
     // Queue FIRST, then write the best-effort "queued" marker back to Mongo.
     // The queue message is the durable work signal; the DB status is only an
     // optimization / observability hint. If we crash after sendMessage() but
     // before this update, the worker entrypoint claim still makes the message
     // safe and prevents a permanent "queued" wedge.
-    const enqueued = await this.enqueueToHandler(handler, requestId, runId);
-    if (!enqueued) return;
+    const enqueued = await this.enqueueToHandler(handler, requestId, runId, delivery);
+    // Let the worker take over an expired claim atomically. In particular do
+    // not clear a claim that renewed while this recovery send was in flight.
+    if (!enqueued || state?.status === "processing") return;
 
     // This is NOT the authoritative processing claim. It only records that a
     // message was successfully placed on the queue and is expected to be picked
     // up soon. The worker performs the real claim when it atomically flips the
     // handler from eligible -> processing for this specific run attempt.
-    const queueMarkFilter = this.buildDispatchFilter(handler, allHandlers, graph);
     const queueMarkResult = await this.collection.updateOne(
       {
-        _id: requestId,
-        "run._id": runId,
-        ...(queueMarkFilter ?? {}),
-      } as any,
+        ...filter,
+        ...dependencyClaimFilter(delivery?.dependencyClaims),
+        [`run.handlerStatus.${handler._id}.status`]: state?.status ?? { $exists: false },
+        [`run.handlerStatus.${handler._id}.claimId`]: state?.claimId ?? { $exists: false },
+      },
       {
         $set: {
           [`run.handlerStatus.${handler._id}.status`]: "queued",
+          [`run.handlerStatus.${handler._id}.targetVersion`]: handler.version,
+          ...(delivery && { [`run.handlerStatus.${handler._id}.dispatchId`]: delivery.dispatchId }),
           [`run.handlerStatus.${handler._id}.updatedAt`]: new Date(),
         },
-      } as any,
+      },
     );
 
     if ((queueMarkResult.matchedCount ?? 0) === 0) {
@@ -457,33 +436,20 @@ export class HandlerDispatcher implements NotifyHandler {
     handler: HandlerServiceDocument,
     allHandlers: HandlerServiceDocument[],
     _graph: DependencyGraph,
-  ): Record<string, unknown> | null {
-    const statusExclusions = handler.autoBackfill
-      ? ["queued", "processing"]
-      : ["queued", "processing", "done"];
-
-    const filter: Record<string, unknown> = {
+  ): Filter<RequestDocument> {
+    const filter: Filter<RequestDocument> = {
       "run.status": "done",
       deletedAt: { $exists: false },
-      [`run.handlerStatus.${handler._id}.status`]: { $nin: statusExclusions },
+      ...handlerEligibility(handler._id, handler, "dispatch"),
     };
 
     // All dependencies must be "done"
     if (handler.dependsOn && handler.dependsOn.length > 0) {
       for (const depId of handler.dependsOn) {
         filter[`run.handlerStatus.${depId}.status`] = "done";
+        const dep = allHandlers.find(h => h._id === depId);
+        if (dep?.autoBackfill) filter[`run.handlerStatus.${depId}.version`] = { $gte: dep.version };
       }
-    }
-
-    // Backfill: version check
-    if (handler.autoBackfill) {
-      filter.$or = [
-        { [`run.handlerStatus.${handler._id}.version`]: { $exists: false } },
-        { [`run.handlerStatus.${handler._id}.version`]: { $lt: handler.version } },
-      ];
-    } else {
-      // Only dispatch if never processed
-      filter[`run.handlerStatus.${handler._id}.version`] = { $exists: false };
     }
 
     return filter;
@@ -493,17 +459,20 @@ export class HandlerDispatcher implements NotifyHandler {
     handler: HandlerServiceDocument,
     requestId: string,
     runId: string,
+    delivery?: { dispatchId: string; dependencyClaims: DependencyClaims },
   ): Promise<boolean> {
-    const queueClient = await this.getOrCreateQueueClient(handler.queue);
     const message = Buffer.from(
       JSON.stringify({
         type: handler.selector,
+        handlerVersion: handler.version,
+        ...delivery,
         requestId,
         runId,
       }),
     ).toString("base64");
 
     try {
+      const queueClient = await this.getOrCreateQueueClient(handler.queue);
       await queueClient.sendMessage(message);
       return true;
     } catch (err) {

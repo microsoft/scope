@@ -187,9 +187,9 @@ Validation diagnostics distinguish unknown roles, role cardinality, duplicate re
 These panels read the actual source files as text during the website build.
 They never import the modules or initialize a model.
 
-<CanonicalSource id="authoring-schema-source" file="packages/taxonomy-engine/src/taxonomy.ts" start={21} end={76} />
-<CanonicalSource id="safe-yaml-source" file="packages/taxonomy-engine/src/taxonomy.ts" start={320} end={398} />
-<CanonicalSource id="assessment-source" file="packages/taxonomy-engine/src/assessment.ts" start={6} end={96} />
+<CanonicalSource id="authoring-schema-source" file="packages/taxonomy-engine/src/taxonomy.ts" from="TAXONOMY_SCHEMA_VERSION" through="taxonomyDocumentSchema" />
+<CanonicalSource id="safe-yaml-source" file="packages/taxonomy-engine/src/taxonomy.ts" from="parseSafeYamlText" through="resolveElementPath" />
+<CanonicalSource id="assessment-source" file="packages/taxonomy-engine/src/assessment.ts" from="NORMALIZED_ATIF_VERSION" through="EvidenceContract" />
 
 Canonical sources are the manifest/element authoring schemas in `packages/taxonomy-engine/src/taxonomy.ts`, shared assessment contracts in `packages/taxonomy-engine/src/assessment.ts`, and the normative Trajectory Taxonomy Format. The shipped manifest and element YAML live under `packages/ax-taxonomy/taxonomy/`; see the [elements reference](/reference/taxonome-elements/).
 

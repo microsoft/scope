@@ -53,10 +53,10 @@ import { useStrictAgentCapabilities } from "@/hooks/useStrictAgentCapabilities";
 import { useModelCapabilities, ModelSelectItems } from "@/components/ReasoningEffortSelect";
 import { formatDate, formatId, formatDuration, truncate, cn } from "@/lib/utils";
 import { isAgentAvailable, isAgentVersionAvailable, STATUS_LIST, OUTCOME_LIST } from "@/types";
-import type { Run, RunStatus, RunOutcome, IterationOp, BulkResubmitOverrides, RunSortField, RunFacetBucket } from "@/types";
+import type { Run, RunStatus, RunOutcome, IterationOp, BulkResubmitOverrides, RunSortField, RunFacetBucket, GroupByKey } from "@/types";
 import { buildRunWorkerFilterOptions } from "./run-worker-filter-options";
 
-const FILTER_KEYS = ["worker", "status", "outcome", "taskPromptId", "experimentId", "criteria", "model", "profile", "os", "priority", "version", "dateFrom", "dateTo", "groupBy", "turns", "turnsOp", "maxIter", "maxIterOp"] as const;
+const FILTER_KEYS = ["worker", "status", "outcome", "taskPromptId", "experimentId", "submissionId", "criteria", "model", "profile", "os", "priority", "version", "dateFrom", "dateTo", "groupBy", "turns", "turnsOp", "maxIter", "maxIterOp"] as const;
 
 /**
  * Describes how to fetch a given (1-based) page from the cursor-paginated
@@ -137,12 +137,14 @@ const GROUP_MEMBER_PAGE = 100;
  * the `__empty__` sentinel so the API matches rows lacking the field).
  */
 function groupKeyExtraFilter(
-  groupBy: "task" | "experimentId" | "profile",
+  groupBy: Exclude<GroupByKey, "none">,
   key: string,
-): { taskPromptId?: string; experimentId?: string; profileId?: string[] } {
+): { taskPromptId?: string; experimentId?: string; submissionId?: string; profileId?: string[] } {
   if (groupBy === "task") return { taskPromptId: key };
   if (groupBy === "profile")
     return { profileId: [key === "no-profile" ? EMPTY_FILTER_VALUE : key] };
+  if (groupBy === "submissionId")
+    return { submissionId: key === "no-submission" ? EMPTY_FILTER_VALUE : key };
   return { experimentId: key === "no-experiment" ? EMPTY_FILTER_VALUE : key };
 }
 
@@ -314,6 +316,7 @@ const COLUMN_OPTIONS: CustomizeColumnsOption[] = [
   { id: "status", label: "Status" },
   { id: "outcome", label: "Outcome" },
   { id: "experiment", label: "Experiment" },
+  { id: "submission", label: "Submission" },
   { id: "task", label: "Task" },
   { id: "criteria", label: "Criteria" },
   { id: "worker", label: "Worker" },
@@ -339,18 +342,19 @@ const COLUMN_IDS = COLUMN_OPTIONS.map((o) => o.id);
 
 // Segmented toggle used in the list header for the Group By control. Kept
 // inline because it is only used here.
-const GROUP_BY_OPTIONS: ReadonlyArray<{ value: "profile" | "task" | "experimentId"; label: string }> = [
+const GROUP_BY_OPTIONS: ReadonlyArray<{ value: Exclude<GroupByKey, "none">; label: string }> = [
   { value: "profile", label: "Profile" },
   { value: "task", label: "Task" },
   { value: "experimentId", label: "Experiment" },
+  { value: "submissionId", label: "Submission" },
 ];
 
 function GroupByToggle({
   value,
   onChange,
 }: {
-  value: "none" | "profile" | "task" | "experimentId";
-  onChange: (next: "none" | "profile" | "task" | "experimentId") => void;
+  value: GroupByKey;
+  onChange: (next: GroupByKey) => void;
 }) {
   return (
     <div
@@ -502,7 +506,7 @@ export function RunsList() {
   const [groupMemberPages, setGroupMemberPages] = useState<Record<string, number>>({});
   
   // Get groupBy from URL state
-  const groupBy = (state.getFilter("groupBy") ?? "none") as "none" | "profile" | "task" | "experimentId";
+  const groupBy = (state.getFilter("groupBy") ?? "none") as GroupByKey;
 
   // Cursor pagination — keep a stack of cursors that map a virtual page number
   // to a fetch instruction. Each entry describes how to fetch that page:
@@ -535,6 +539,7 @@ export function RunsList() {
         outcome: state.getFilterList("outcome"),
         taskPromptId: state.getFilter("taskPromptId"),
         experimentId: state.getFilter("experimentId"),
+        submissionId: state.getFilter("submissionId"),
         criteria: state.getFilter("criteria"),
         model: state.getFilterList("model"),
         profile: state.getFilterList("profile"),
@@ -580,6 +585,7 @@ export function RunsList() {
   const versions = state.getFilterList("version");
   const taskPromptId = state.getFilter("taskPromptId") ?? undefined;
   const experimentId = state.getFilter("experimentId") ?? undefined;
+  const submissionId = state.getFilter("submissionId") ?? undefined;
   const criteria = state.getFilter("criteria") ?? undefined;
   const dateFrom = state.getFilter("dateFrom");
   const dateTo = state.getFilter("dateTo");
@@ -632,6 +638,7 @@ export function RunsList() {
       profileId: asArray(profiles),
       taskPromptId,
       experimentId,
+      submissionId,
       criteria,
       search: searchValue,
       createdAfter,
@@ -653,6 +660,7 @@ export function RunsList() {
       profiles.join(","),
       taskPromptId,
       experimentId,
+      submissionId,
       criteria,
       searchValue,
       createdAfter,
@@ -741,7 +749,7 @@ export function RunsList() {
     enabled: groupBy !== "none",
     queryFn: () =>
       api.listRunGroups({
-        groupBy: groupBy as "task" | "experimentId" | "profile",
+        groupBy: groupBy as Exclude<GroupByKey, "none">,
         ...runFilterArgs,
         sortBy,
         sortDir,
@@ -776,7 +784,7 @@ export function RunsList() {
     // Keep the already-loaded member rows visible while a "Load more" refetch runs.
     placeholderData: keepPreviousData,
     queryFn: async () => {
-      const gb = groupBy as "task" | "experimentId" | "profile";
+      const gb = groupBy as Exclude<GroupByKey, "none">;
       const entries = await Promise.all(
         expandedKeyList.map(async (key) => {
           // Walk the list cursor up to the group's requested page count. The list
@@ -1342,6 +1350,13 @@ export function RunsList() {
       sticky: "left",
       stickyOffset: "40px",
       cell: (r) => <ShortId id={r._id} label="run ID" />,
+    },
+    {
+      id: "submission",
+      header: "Submission",
+      width: "120px",
+      hidden: columnVisibility.isHidden("submission"),
+      cell: (r) => r.submissionId ? <ShortId id={r.submissionId} label="submission ID" /> : "—",
     },
     {
       id: "experiment",
@@ -1959,7 +1974,7 @@ export function RunsList() {
           searchPlaceholder="Search runs…"
           refreshing={isRefetching}
           sortablePageKey="runs"
-          defaultSectionOrder={["created", "iterations", "worker", "status", "outcome", "model", "profile", "version", "os", "priority", "groupby"]}
+          defaultSectionOrder={["created", "iterations", "worker", "status", "outcome", "model", "profile", "version", "os", "priority", "correlation", "groupby"]}
           footer={
             <>
               <ClearFiltersLink onClick={state.clearFilters} disabled={!state.hasActiveFilters} />
@@ -1967,6 +1982,10 @@ export function RunsList() {
             </>
           }
         >
+          <FilterSection title="Correlation IDs" storageKey="runs-correlation" sortableId="correlation" defaultOpen={false}>
+            <Input aria-label="Filter by submission ID" placeholder="Submission ID prefix" value={submissionId ?? ""} onChange={(e) => state.setFilter("submissionId", e.target.value || null)} />
+            <Input aria-label="Filter by experiment ID" placeholder="Experiment ID prefix" value={experimentId ?? ""} onChange={(e) => state.setFilter("experimentId", e.target.value || null)} />
+          </FilterSection>
           <FilterSection title="Created" storageKey="runs-created" sortableId="created">
             <DateRangeFilter
               from={dateFrom}
@@ -2248,6 +2267,8 @@ export function RunsList() {
                       return run.taskPromptId ?? "";
                     case "experimentId":
                       return run.experimentId ?? "no-experiment";
+                    case "submissionId":
+                      return run.submissionId ?? "no-submission";
                     default:
                       return "";
                   }
@@ -2512,6 +2533,8 @@ export function RunsList() {
                   switch (column.id) {
                     case "experiment":
                       return distinct("experiments", (r) => r.experimentId);
+                    case "submission":
+                      return distinct("submissions", (r) => r.submissionId);
                     case "task":
                       return distinct("tasks", (r) => r.scenario?.task);
                     case "worker":
@@ -2665,11 +2688,13 @@ export function RunsList() {
                   return runs[0] ? column.cell(runs[0]) : null;
                 },
                 renderGroupHeader: (groupKey, runs, expanded) => {
-                  const groupLabel = groupBy === "experimentId" ? "Experiment ID" : groupBy === "profile" ? "Profile" : "Task";
+                  const groupLabel = groupBy === "experimentId" ? "Experiment ID" : groupBy === "submissionId" ? "Submission ID" : groupBy === "profile" ? "Profile" : "Task";
                   const groupDisplayKey =
                     groupBy === "profile" && groupKey !== "no-profile"
                       ? (profileNameById.get(groupKey) ?? formatId(groupKey))
-                      : groupKey;
+                      : groupKey === "no-submission" || groupKey === "no-experiment"
+                        ? (groupByKey.get(groupKey)?.label ?? groupKey)
+                        : groupKey;
                   return (
                     <div className="w-full bg-muted/30 px-4 py-3 text-sm flex items-center justify-between gap-3 hover:bg-muted/40 transition-colors">
                       <button

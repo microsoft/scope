@@ -6,6 +6,12 @@ import type { Command } from "commander";
 
 type StyleFormat = Parameters<typeof styleText>[0];
 
+/** Escape field controls before adding our own line breaks, color or cursor movement. */
+export function terminalText(text: string): string {
+  return text.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu,
+    char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
 /** Stream capability used for color decisions; production passes `process.stderr`. */
 export interface ColorStream {
   /** True only when the diagnostic/help stream is attached to an interactive terminal. */

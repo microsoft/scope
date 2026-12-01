@@ -171,6 +171,7 @@ export function buildGroupingPipeline(
         label: {
           $switch: {
             branches: [
+              { case: { $eq: ["$_id", "no-submission"] }, then: "No submission ID" },
               { case: { $eq: ["$_id", "no-experiment"] }, then: "No experiment ID" },
               { case: { $eq: ["$_id", "no-profile"] }, then: "No profile" },
             ],

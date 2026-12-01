@@ -1,10 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { readFile } from "node:fs/promises";
-import { describe, expect, it } from "vitest";
-import { parse as parseYaml } from "yaml";
-import { parseHandlerDocument } from "./register-handler.js";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseHandlerDocument, registerHandlerFromYaml } from "./register-handler.js";
+import { readHandlerDocument } from "../handler-document.js";
 
 describe("parseHandlerDocument", () => {
   const valid = {
@@ -34,6 +34,12 @@ describe("parseHandlerDocument", () => {
     expect(() => parseHandlerDocument({ ...valid, type: "agent" })).toThrow(/type/);
   });
 
+  it.each(["ab", "a".repeat(64), "Example", "-queue", "queue-", "test--queue"])(
+    "rejects a name Azure cannot create: %s", (queue) => {
+      expect(() => parseHandlerDocument({ ...valid, queue })).toThrow(/queue/);
+    },
+  );
+
   it("rejects a non-numeric version", () => {
     expect(() => parseHandlerDocument({ ...valid, version: "1" })).toThrow(/version/);
   });
@@ -56,16 +62,51 @@ describe("parseHandlerDocument", () => {
 
   it("registers the shipped readout against the shipped ATIF producer", async () => {
     const workers = new URL("../../../../apps/workers/", import.meta.url);
-    async function readHandler(path: string) {
-      return parseHandlerDocument(parseYaml(await readFile(new URL(path, workers), "utf8")));
-    }
-    const atif = await readHandler("post-processor/handler.yaml");
-    const readout = await readHandler("readout/handler.yaml");
+    const readHandler = (path: string) => readHandlerDocument(new URL(path, workers));
+    const atif = readHandler("post-processor/handler.yaml");
+    const readout = readHandler("readout/handler.yaml");
     expect(readout).toMatchObject({
       _id: "pp-readout",
       type: "experiment-handler",
       dependsOn: [atif._id],
       dependencyMode: "all-runs",
     });
+  });
+});
+
+describe("registerHandlerFromYaml", () => {
+  const manifest = fileURLToPath(new URL("../../../../apps/workers/post-processor/handler.yaml", import.meta.url));
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it("sends credentials only on the mutation and fails immediately if they are rejected", async () => {
+    vi.stubEnv("SCHEDULER_CONTROL_TOKEN", "test-control");
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }));
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(registerHandlerFromYaml(manifest, "http://scheduler.test")).rejects.toThrow("HTTP 401");
+
+    const [[healthUrl, healthOptions], [registerUrl, registerOptions]] = fetch.mock.calls;
+    expect(healthUrl).toBe("http://scheduler.test/health");
+    expect(healthOptions).not.toHaveProperty("headers");
+    expect(registerUrl).toBe("http://scheduler.test/handlers/register");
+    expect(registerOptions).toMatchObject({
+      headers: { Authorization: "Bearer test-control" }, redirect: "error", method: "POST",
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not make any calls without a credential", async () => {
+    vi.stubEnv("SCHEDULER_CONTROL_TOKEN", undefined);
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(registerHandlerFromYaml(manifest, "http://scheduler.test")).rejects.toThrow("SCHEDULER_CONTROL_TOKEN");
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

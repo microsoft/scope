@@ -57,8 +57,9 @@ export class CodebaseStore {
   }
 
   /** Get a codebase by its unique slug (excludes soft-deleted by default). */
-  async getBySlug(slug: string, opts?: { includeDeleted?: boolean }): Promise<CodebaseDocument | null> {
+  async getBySlug(slug: string, opts?: { includeDeleted?: boolean; projectId?: string }): Promise<CodebaseDocument | null> {
     const filter: Record<string, unknown> = { slug };
+    if (opts?.projectId !== undefined) filter.projectId = opts.projectId;
     if (!opts?.includeDeleted) filter.deletedAt = { $exists: false };
     return this.collection.findOne(filter as object) as Promise<CodebaseDocument | null>;
   }

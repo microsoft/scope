@@ -13,6 +13,7 @@ import {
   CreateReportInputSchema,
   InsightResponseSchema,
   ReportResponseSchema,
+  ReportStatusSchema,
   TriggerReportsInputSchema,
   evaluateTrigger,
   withRetry,
@@ -22,12 +23,12 @@ import { apiRoute } from "../openapi/api-route.js";
 import type {
   InsightReference,
   ReportDocument,
-  RequestDocument,
   RouteContext,
 } from "../route-context.js";
 import { subscribeClient, unsubscribeClient } from "../utils/sse.js";
 import type { SSEClient } from "../utils/sse.js";
 import { getQueryProjectId } from "../utils/project-scope.js";
+import { ReportTriggerError, triggerReports } from "./report-trigger.js";
 
 export function registerReportsRoutes(ctx: RouteContext): void {
 
@@ -57,7 +58,7 @@ apiRoute(ctx.app, ctx.registry, {
       }
 
       // Verify the run exists
-      const run = await ctx.requestCollection.findOne({ _id: requestId });
+      const run = await ctx.requestCollection.findOne({ _id: requestId, deletedAt: { $exists: false } });
       if (!run) {
         res.status(404).json({ error: `Run ${requestId} not found` });
         return;
@@ -130,7 +131,7 @@ apiRoute(ctx.app, ctx.registry, {
       const experimentIdFilter = req.query.experimentId as string;
       const experimentExecutionIdFilter =
         req.query.experimentExecutionId as string;
-      const filter: Record<string, unknown> = {};
+      const filter: Record<string, unknown> = { deletedAt: { $exists: false } };
       if (requestIdFilter) {
         // Parent-scoped: the run id already pins the project.
         filter.requestId = requestIdFilter;
@@ -193,7 +194,7 @@ apiRoute(ctx.app, ctx.registry, {
       }
 
       // Verify all runs exist
-      const runs = await ctx.requestCollection.find({ _id: { $in: requestIds } as any }).toArray();
+      const runs = await ctx.requestCollection.find({ _id: { $in: requestIds } as any, deletedAt: { $exists: false } }).toArray();
       const foundIds = new Set(runs.map(r => r._id));
       const notFound = requestIds.filter(id => !foundIds.has(id));
 
@@ -286,7 +287,7 @@ apiRoute(ctx.app, ctx.registry, {
 
       // Find the latest report for each requestId
       const reports = await ctx.reportCollection
-        .find({ requestId: { $in: requestIds } })
+        .find({ requestId: { $in: requestIds }, deletedAt: { $exists: false } })
         .sort({ createdAt: -1 })
         .toArray();
 
@@ -331,7 +332,7 @@ apiRoute(ctx.app, ctx.registry, {
       // Aggregation: group by (requestId, templateId), keep latest status per
       // template, then roll up into per-requestId status counts.
       const pipeline = [
-        { $match: { requestId: { $in: requestIds } } },
+        { $match: { requestId: { $in: requestIds }, deletedAt: { $exists: false } } },
         { $sort: { createdAt: -1 as const } },
         // Keep only the latest report per (requestId, templateId)
         {
@@ -387,7 +388,7 @@ apiRoute(ctx.app, ctx.registry, {
     try {
       const { id } = req.params;
 
-      const report = await ctx.reportCollection.findOne({ _id: id });
+      const report = await ctx.reportCollection.findOne({ _id: id, deletedAt: { $exists: false } });
 
       if (!report) {
         res.status(404).json({ error: "Report not found" });
@@ -418,7 +419,7 @@ apiRoute(ctx.app, ctx.registry, {
       const { id } = req.params;
       const fromStart = req.query.fromStart === "true";
 
-      const report = await ctx.reportCollection.findOne({ _id: id });
+      const report = await ctx.reportCollection.findOne({ _id: id, deletedAt: { $exists: false } });
 
       if (!report) {
         res.status(404).json({ error: "Report not found" });
@@ -536,80 +537,31 @@ apiRoute(ctx.app, ctx.registry, {
   },
 });
 
-// POST /api/v1/reports/trigger — evaluate all report templates' triggers for a completed run
-// Called by coding agent workers after a run completes. Creates a report per matching template.
+// A manual re-trigger creates new reports; scheduler deliveries replay the same attempt plan.
 apiRoute(ctx.app, ctx.registry, {
   method: "post",
   path: "/api/v1/reports/trigger",
   tags: ["Reports"],
   summary: "Trigger reports",
   body: TriggerReportsInputSchema,
-  response: z.object({ triggered: z.number(), reports: z.array(ReportResponseSchema) }),
+  response: z.object({
+    triggered: z.number(),
+    reports: z.array(z.object({ id: z.string(), requestId: z.string(), templateId: z.string(), status: ReportStatusSchema })),
+  }),
   successStatus: 201,
   errorResponses: {
     400: { description: "Invalid input" },
-    404: { description: "Run not found" },
+    404: { description: "Request or completed attempt not found in project" },
+    503: { description: "Report delivery in progress; retry the same attempt" },
   },
   handler: async (req, res, next) => {
     try {
-      const { requestId } = req.body;
-
-      if (!requestId || typeof requestId !== "string") {
-        res.status(400).json({ error: "requestId is required and must be a string" });
-        return;
-      }
-
-      // Fetch the completed run
-      const run = await ctx.requestCollection.findOne({ _id: requestId });
-      if (!run) {
-        res.status(404).json({ error: `Run ${requestId} not found` });
-        return;
-      }
-
-      // Fetch task prompt document (needed for promptFeature trigger evaluation)
-      let taskPrompt: TaskPromptDocument | null = null;
-      if (run.taskPromptId) {
-        taskPrompt = await ctx.taskPromptCollection.findOne({ _id: run.taskPromptId });
-      }
-
-      // Load all active report templates
-      const templates = await ctx.reportTemplateCollection
-        .find({ deletedAt: { $exists: false } })
-        .toArray();
-
-      // Evaluate each template's trigger against the run
-      const created: Array<{ id: string; requestId: string; templateId: string; status: string }> = [];
-
-      for (const template of templates) {
-        // Cast the run to the shared RequestDocument shape for evaluateTrigger
-        const triggerResult = evaluateTrigger(
-          template.trigger as any,
-          run as any,
-          taskPrompt as any
-        );
-
-        if (triggerResult) {
-          const reportId = uuidv4();
-          const reportDoc: ReportDocument = {
-            _id: reportId,
-            projectId: run.projectId,
-            requestId,
-            templateId: template.id,
-            status: "pending",
-            createdAt: new Date(),
-          };
-          await ctx.reportCollection.insertOne(reportDoc);
-          const messageContent = Buffer.from(JSON.stringify({ reportId })).toString("base64");
-          await ctx.reportQueueClient.sendMessage(messageContent);
-
-          created.push({ id: reportId, requestId, templateId: template.id, status: "pending" });
-          console.log(`Trigger matched template '${template.id}' — created report ${reportId} for run ${requestId}`);
-        }
-      }
-
-      console.log(`Trigger evaluation for run ${requestId}: ${created.length}/${templates.length} templates matched`);
-      res.status(201).json({ triggered: created.length, reports: created });
+      res.status(201).json(await triggerReports(ctx, req.body));
     } catch (error) {
+      if (error instanceof ReportTriggerError) {
+        res.status(error.status).json({ error: error.message });
+        return;
+      }
       next(error);
     }
   },
@@ -637,7 +589,7 @@ apiRoute(ctx.app, ctx.registry, {
       }
 
       // Fetch runs
-      const runs = await ctx.requestCollection.find({ _id: { $in: requestIds } as any }).toArray();
+      const runs = await ctx.requestCollection.find({ _id: { $in: requestIds } as any, deletedAt: { $exists: false } }).toArray();
       const foundIds = new Set(runs.map(r => r._id));
       const notFound = requestIds.filter(id => !foundIds.has(id));
 
@@ -710,7 +662,7 @@ apiRoute(ctx.app, ctx.registry, {
   handler: async (req, res, next) => {
     try {
       const { id } = req.params;
-      const report = await ctx.reportCollection.findOne({ _id: id });
+      const report = await ctx.reportCollection.findOne({ _id: id, deletedAt: { $exists: false } });
       if (!report) {
         res.status(404).json({ error: "Report not found" });
         return;
@@ -774,7 +726,7 @@ apiRoute(ctx.app, ctx.registry, {
         return;
       }
 
-      const report = await ctx.reportCollection.findOne({ _id: id });
+      const report = await ctx.reportCollection.findOne({ _id: id, deletedAt: { $exists: false } });
       if (!report) {
         res.status(404).json({ error: "Report not found" });
         return;

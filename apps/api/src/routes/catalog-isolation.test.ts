@@ -10,6 +10,8 @@ import type { RouteContext } from "../route-context.js";
 import { registerSkillsRoutes } from "./skills.js";
 import { registerExtensionsRoutes } from "./extensions.js";
 import { registerPromptFeaturesRoutes } from "./prompt-features.js";
+import { registerCriteriaRoutes } from "./criteria.js";
+import { useTestServer } from "../test-server.js";
 
 extendZodWithOpenApi(z);
 
@@ -30,6 +32,10 @@ function matches(doc: any, filter: any): boolean {
       if ((cond as any).$exists === false && has) return false;
       continue;
     }
+    if (cond && typeof cond === "object" && "$in" in cond && Array.isArray(cond.$in)) {
+      if (!cond.$in.includes(doc[key])) return false;
+      continue;
+    }
     if (doc[key] !== cond) return false;
   }
   return true;
@@ -44,8 +50,12 @@ function fakeCollection() {
       docs.push({ ...doc });
       return { insertedId: doc._id };
     }),
-    updateOne: vi.fn(async (filter: any, update: any) => {
-      const doc = docs.find((d) => matches(d, filter));
+    updateOne: vi.fn(async (filter: any, update: any, options?: { upsert?: boolean }) => {
+      let doc = docs.find((d) => matches(d, filter));
+      if (!doc && options?.upsert) {
+        doc = { ...filter, ...update.$setOnInsert };
+        docs.push(doc);
+      }
       if (doc) {
         if (update.$set) Object.assign(doc, update.$set);
         if (update.$unset) for (const k of Object.keys(update.$unset)) delete doc[k];
@@ -87,6 +97,51 @@ function buildCtx(
   );
   return { app, ctx };
 }
+
+describe("criteria catalog — scoped mutations", () => {
+  const criteriaCollection = fakeCollection();
+  const { app } = buildCtx(registerCriteriaRoutes, { criteriaCollection });
+  const server = useTestServer(app);
+  const base = "/api/v1/criteria";
+
+  it("preserves scoped gates and validates dependencies activated by later imports", async () => {
+    // Same id in the source and destination projects must not interfere.
+    const seed = (project: string, criteria: unknown[]) =>
+      request(server()).post(`${base}/seed?projectId=${project}`).send({ criteria });
+    const criterion = {
+      id: "build_clean", prompt: "Did the build complete?", gates: ["build"], dependsOn: ["baseline"],
+    };
+    await seed("source", [{ id: criterion.id, prompt: "Original gate" }]).expect(200);
+    // Forward references within the batch and references to future partial imports are legal.
+    await seed("destination", [criterion, { id: "baseline", prompt: "Baseline?", gates: ["build", "test"], dependsOn: ["future"] }])
+      .expect(200, { seeded: 2, errors: [] });
+    await seed("destination", [{ id: criterion.id, prompt: "Do not replace" }]).expect(200);
+
+    const read = (project: string, id: string) => request(server()).get(`${base}/${id}?projectId=${project}`);
+    expect((await read("destination", criterion.id).expect(200)).body).toMatchObject(criterion);
+    expect((await read("source", criterion.id).expect(200)).body.prompt).toBe("Original gate");
+
+    // Revive the stored gate, not the replacement content in the import.
+    await request(server()).delete(`${base}/${criterion.id}?projectId=destination`).expect(200);
+    await seed("destination", [{ id: criterion.id, prompt: "Still not a replacement" }]).expect(200);
+    expect((await read("destination", criterion.id).expect(200)).body).toMatchObject(criterion);
+
+    // A later import that resolves the previously absent parent must validate its reverse edge.
+    await seed("destination", [{ id: "future", prompt: "Only build", gates: ["build"] }]).expect(400);
+    await read("destination", "future").expect(404);
+  });
+
+  it("rejects a gate-incompatible edge before inserting any row", async () => {
+    const project = "invalid";
+    await request(server()).post(`${base}/seed?projectId=${project}`).send({
+      criteria: [
+        { id: "new_gate", prompt: "Build only", gates: ["build"] },
+        { id: "invalid", prompt: "Test", gates: ["test"], dependsOn: ["new_gate"] },
+      ],
+    }).expect(400);
+    expect((await request(server()).get(`${base}?projectId=${project}`).expect(200)).body).toEqual([]);
+  });
+});
 
 // ─── skills ──────────────────────────────────────────────────────────────────
 

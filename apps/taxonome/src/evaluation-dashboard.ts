@@ -12,7 +12,7 @@ import type {
   EvaluationJobOutcome,
 } from "./evaluation-jobs.js";
 import { elementProgressLabel } from "./evaluation-progress.js";
-import type { TaxonomeStyle } from "./style.js";
+import { terminalText, type TaxonomeStyle } from "./style.js";
 
 type DashboardStream = NodeJS.WritableStream & {
   isTTY?: boolean;
@@ -106,11 +106,11 @@ export class EvaluationDashboard {
       this.requestRedraw();
     } else {
       this.stream.write(
-        `START ${elementProgressLabel({
+        terminalText(`START ${elementProgressLabel({
           id: job.element_id,
           label: job.element_label,
           implementation: job.implementation,
-        })} :: ${job.input.source_file} :: ${job.input.id} :: sample=${job.sample + 1}\n`,
+        })} :: ${job.input.source_file} :: ${job.input.id} :: sample=${job.sample + 1}`) + "\n",
       );
     }
   }
@@ -132,11 +132,11 @@ export class EvaluationDashboard {
       this.requestRedraw();
     } else {
       this.stream.write(
-        `${passed ? "PASS" : "FAIL"} ${elementProgressLabel({
+        terminalText(`${passed ? "PASS" : "FAIL"} ${elementProgressLabel({
           id: outcome.job.element_id,
           label: outcome.job.element_label,
           implementation: outcome.job.implementation,
-        })} :: ${outcome.job.input.source_file} :: ${outcome.job.input.id} :: sample=${outcome.job.sample + 1}\n`,
+        })} :: ${outcome.job.input.source_file} :: ${outcome.job.input.id} :: sample=${outcome.job.sample + 1}`) + "\n",
       );
     }
   }
@@ -268,7 +268,7 @@ export class EvaluationDashboard {
     const contextText = fullContext.length <= width
       ? fullContext
       : compactContext;
-    const context = this.options.style.dim(contextText.slice(0, width));
+    const context = this.options.style.dim(terminalText(contextText).slice(0, width));
     const compact = width < 90;
     const statusWidth = compact ? 4 : 6;
     const typeWidth = compact ? 4 : 7;
@@ -319,7 +319,7 @@ export class EvaluationDashboard {
         ? this.options.style.prompt(typeText.padEnd(typeWidth))
         : this.options.style.code(typeText.padEnd(typeWidth));
       const fixed = truncate(
-        `${state.label} (${state.id})`,
+        terminalText(`${state.label} (${state.id})`),
         elementWidth,
       ).padEnd(elementWidth);
       const countValues = [
@@ -336,7 +336,7 @@ export class EvaluationDashboard {
         this.options.style.command(countValues[3]),
         this.options.style.dim(countValues[4]),
       ].join(" ");
-      const active = truncate(state.active, activeWidth);
+      const active = truncate(terminalText(state.active), activeWidth);
       lines.push(`${status} ${type} ${fixed} ${counts} ${active}`);
     }
 

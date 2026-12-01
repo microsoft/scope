@@ -3,7 +3,7 @@
 
 import { z } from "zod";
 
-export const jsonObjectSchema = z.record(z.unknown());
+export const jsonObjectSchema = z.record(z.string(), z.unknown());
 const nonnegativeInteger = z.number().int().nonnegative();
 
 export const agentSchema = z.object({
@@ -12,9 +12,9 @@ export const agentSchema = z.object({
   model_name: z.string().min(1).nullable().optional(),
   tool_definitions: z.array(z.object({
     type: z.literal("function"),
-    function: z.record(z.unknown()),
+    function: z.record(z.string(), z.unknown()),
   }).strict()).nullable().optional(),
-  extra: z.record(z.unknown()).nullable().optional(),
+  extra: z.record(z.string(), z.unknown()).nullable().optional(),
 }).strict();
 
 export const metricsSchema = z.object({
@@ -25,7 +25,7 @@ export const metricsSchema = z.object({
   prompt_token_ids: z.array(z.number().int()).nullable().optional(),
   completion_token_ids: z.array(z.number().int()).nullable().optional(),
   logprobs: z.array(z.number().finite()).nullable().optional(),
-  extra: z.record(z.unknown()).nullable().optional(),
+  extra: z.record(z.string(), z.unknown()).nullable().optional(),
 }).strict();
 
 export const finalMetricsSchema = z.object({
@@ -34,7 +34,7 @@ export const finalMetricsSchema = z.object({
   total_cached_tokens: z.number().int().nullable().optional(),
   total_cost_usd: z.number().finite().nullable().optional(),
   total_steps: nonnegativeInteger.nullable().optional(),
-  extra: z.record(z.unknown()).nullable().optional(),
+  extra: z.record(z.string(), z.unknown()).nullable().optional(),
 }).strict();
 
 export const imageSourceSchema = z.object({
@@ -118,7 +118,7 @@ export function observationSchema(
     ]).optional(),
     subagent_trajectory_ref: z.array(subagentRef).nullable().optional(),
     ...(resultExtra
-      ? { extra: z.record(z.unknown()).nullable().optional() }
+      ? { extra: z.record(z.string(), z.unknown()).nullable().optional() }
       : {}),
   }).strict();
   return z.object({
@@ -150,7 +150,7 @@ export function stepSchema(options: {
     ...(options.llmCallCount
       ? { llm_call_count: nonnegativeInteger.nullable().optional() }
       : {}),
-    extra: z.record(z.unknown()).nullable().optional(),
+    extra: z.record(z.string(), z.unknown()).nullable().optional(),
   }).strict().superRefine((step, context) => {
     if (step.source !== "agent") {
       for (const field of [
@@ -189,7 +189,7 @@ export function stepSchema(options: {
 
 export function trajectorySchema(options: {
   version: "ATIF-v1.6" | "ATIF-v1.7" | "ATIF-v1.8";
-  step: z.ZodTypeAny;
+  step: ReturnType<typeof stepSchema>;
   sessionRequired: boolean;
   identityFields: boolean;
   embeddedSubagents: z.ZodTypeAny | false;
@@ -207,7 +207,7 @@ export function trajectorySchema(options: {
     notes: z.string().nullable().optional(),
     final_metrics: finalMetricsSchema.nullable().optional(),
     continued_trajectory_ref: z.string().min(1).nullable().optional(),
-    extra: z.record(z.unknown()).nullable().optional(),
+    extra: z.record(z.string(), z.unknown()).nullable().optional(),
     ...(options.embeddedSubagents
       ? {
         subagent_trajectories: z.array(
@@ -218,12 +218,10 @@ export function trajectorySchema(options: {
   }).strict();
   return base.superRefine((trajectory, context) => {
     const toolCallIds = new Set<string>();
-    trajectory.steps.forEach((step: { step_id: number }, index: number) => {
+    trajectory.steps.forEach((step, index) => {
       if (
         index > 0 &&
-        step.step_id <= (
-          trajectory.steps[index - 1] as { step_id: number }
-        ).step_id
+        step.step_id <= trajectory.steps[index - 1].step_id
       ) {
         context.addIssue({
           code: z.ZodIssueCode.custom,

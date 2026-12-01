@@ -143,7 +143,6 @@ describe("API prompt production contracts", () => {
     expect(result.output).toEqual({
       prompt: "Use captured build output.",
       suggestedId: "builds_cleanly",
-      suggestedSubject: "run",
     });
   });
 
@@ -175,7 +174,7 @@ describe("API prompt production contracts", () => {
     const result = await adapter.run(
       input,
       "default",
-      fakeContext(() => '{"suggestions":["has_tests","not_supplied"]}'),
+      fakeContext(() => '{"suggestions":["has_tests","builds","not_supplied"]}'),
     );
     const pool = selectCriteriaDependencyPool(
       direction,

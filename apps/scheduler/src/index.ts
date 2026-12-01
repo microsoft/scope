@@ -6,7 +6,6 @@ import { MongoClient } from "mongodb";
 import { QueueClient } from "@azure/storage-queue";
 import { DefaultAzureCredential } from "@azure/identity";
 import { RequestScheduler } from "./request-scheduler.js";
-import { PostProcessorDispatcher } from "./post-processor-dispatcher.js";
 import { HandlerDispatcher } from "./handler-dispatcher.js";
 import { createHttpServer, type NotifyHandler } from "./notify-routes.js";
 import { StuckRunReaper } from "./stuck-run-reaper.js";
@@ -161,12 +160,6 @@ async function main(): Promise<void> {
     properties: { discovery: "agent-registry" },
   });
 
-  // Start the post-processor dispatcher
-  const postProcessorQueueName = process.env.QUEUE_NAME_POST_PROCESSOR || "post-processor-queue";
-  const postProcessorQueueClient = createQueueClient(postProcessorQueueName);
-  await postProcessorQueueClient.createIfNotExists();
-  console.log(`[Scheduler] Ensured post-processor queue exists: ${postProcessorQueueName}`);
-
   const ppPollIntervalMs = parseInt(
     process.env.SCHEDULER_PP_POLL_INTERVAL_MS || "30000",
     10,
@@ -179,15 +172,6 @@ async function main(): Promise<void> {
     process.env.SCHEDULER_HANDLER_CACHE_TTL_MS || "300000",
     10,
   );
-
-  const postProcessorDispatcher = new PostProcessorDispatcher(
-    collection,
-    db,
-    postProcessorQueueClient,
-    ppPollIntervalMs,
-  );
-  postProcessorDispatcher.start();
-  console.log("[Scheduler] Post-processor dispatch loop started");
 
   // Start the DAG-aware handler dispatcher (replaces legacy PostProcessorDispatcher)
   const handlerDispatcher = new HandlerDispatcher(
@@ -253,12 +237,13 @@ async function main(): Promise<void> {
     onRunTerminal: async (requestId, runId) => {
       await handlerDispatcher.onRunTerminal(requestId, runId);
     },
-    onHandlerComplete: async (requestId, runId, handlerId, status) => {
+    onHandlerComplete: async (requestId, runId, handlerId, status, claimId) => {
       await handlerDispatcher.onHandlerComplete(
         requestId,
         runId,
         handlerId,
         status,
+        claimId,
       );
     },
     onExperimentHandlerClaim: async (input) => {
@@ -286,11 +271,11 @@ async function main(): Promise<void> {
   const shutdown = async () => {
     console.log("[Scheduler] Shutting down...");
     await scheduler.stop();
-    await postProcessorDispatcher.stop();
     await handlerDispatcher.stop();
     if (stuckRunReaper) await stuckRunReaper.stop();
     if (heartbeatStore) await heartbeatStore.close();
-    httpServer.close();
+    await new Promise<void>((resolve, reject) =>
+      httpServer.close(err => err ? reject(err) : resolve()));
     await mongoClient.close();
     await shutdownTelemetry();
     console.log("[Scheduler] Shutdown complete");

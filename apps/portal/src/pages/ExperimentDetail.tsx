@@ -223,7 +223,7 @@ export function ExperimentDetail() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [sortColumn, setSortColumn] =
-    useState<RunSortColumn>("requestId");
+    useState<RunSortColumn | null>(null);
   const [sortDirection, setSortDirection] =
     useState<SortDirection>("asc");
   const columnVisibility = useHiddenColumns({
@@ -237,7 +237,8 @@ export function ExperimentDetail() {
 
   const experimentQuery = useQuery({
     queryKey: ["experiment", id],
-    queryFn: () => api.getExperiment(id!),
+    // The selected attempt owns the paged rows. Poll only root metadata here.
+    queryFn: () => api.getExperiment(id!, { requestLimit: 0 }),
     enabled: Boolean(id),
     refetchInterval: (query) => {
       const readiness = query.state.data?.readiness;
@@ -259,10 +260,14 @@ export function ExperimentDetail() {
   const isViewingHistorical =
     Boolean(selectedExecutionId) &&
     selectedExecutionId !== currentExecutionId;
+  const activeExecutionId = selectedExecutionId ?? currentExecutionId;
   const selectedExecutionQuery = useQuery({
-    queryKey: ["experiment-execution", id, selectedExecutionId],
-    queryFn: () => api.getExperimentExecution(id!, selectedExecutionId!),
-    enabled: Boolean(id && selectedExecutionId && isViewingHistorical),
+    queryKey: ["experiment-execution", id, activeExecutionId, page, pageSize],
+    queryFn: () => api.getExperimentExecution(id!, activeExecutionId!, {
+      requestOffset: (page - 1) * pageSize, requestLimit: pageSize,
+    }),
+    enabled: Boolean(id && activeExecutionId && experimentQuery.isSuccess),
+    refetchInterval: !isViewingHistorical && !["done", "failed", "blocked"].includes(experimentQuery.data?.readiness ?? "") ? 5_000 : false,
   });
   const reportsQuery = useQuery({
     queryKey: ["experiment-reports", id, reportExecutionId],
@@ -330,9 +335,7 @@ export function ExperimentDetail() {
     selectedExecutionQuery.data,
   ]);
 
-  const activeExecution = isViewingHistorical
-    ? selectedExecutionQuery.data
-    : experimentQuery.data?.execution;
+  const activeExecution = selectedExecutionQuery.data;
   const activeExperiment =
     experimentQuery.data && activeExecution
       ? selectedExperimentView(experimentQuery.data, activeExecution)
@@ -436,6 +439,7 @@ export function ExperimentDetail() {
 
   const sortedRequests = useMemo(() => {
     if (!activeExecution) return [];
+    if (!sortColumn) return activeExecution.requests;
     const direction = sortDirection === "asc" ? 1 : -1;
     return [...activeExecution.requests].sort((left, right) => {
       const compared = requestSortValue(left, sortColumn).localeCompare(
@@ -450,12 +454,7 @@ export function ExperimentDetail() {
 
   useEffect(() => {
     setPage(1);
-  }, [activeExecution?.experimentExecutionId, pageSize, sortColumn, sortDirection]);
-
-  const pagedRequests = useMemo(() => {
-    const start = (page - 1) * pageSize;
-    return sortedRequests.slice(start, start + pageSize);
-  }, [page, pageSize, sortedRequests]);
+  }, [activeExecutionId, pageSize]);
 
   const columns = useMemo<DataTableColumn<ExperimentRequestSummaryView>[]>(() => {
     const naturalColumns: DataTableColumn<ExperimentRequestSummaryView>[] = [
@@ -747,12 +746,12 @@ export function ExperimentDetail() {
         </div>
       </header>
 
-      {selectedExecutionQuery.isLoading && isViewingHistorical && (
+      {selectedExecutionQuery.isLoading && (
         <p className="text-sm text-muted-foreground">
           Loading processing attempt…
         </p>
       )}
-      {selectedExecutionQuery.isError && isViewingHistorical && (
+      {selectedExecutionQuery.isError && (
         <Card className="border-destructive/40">
           <CardContent className="py-4 text-sm text-destructive">
             {selectedExecutionQuery.error instanceof Error
@@ -800,7 +799,7 @@ export function ExperimentDetail() {
                     )}
                     <div className="min-w-0 flex-1">
                       <DataTable
-                        items={pagedRequests}
+                        items={sortedRequests}
                         columns={columns}
                         getRowId={(request) => request.requestId}
                         onRowClick={(request) =>
@@ -820,11 +819,11 @@ export function ExperimentDetail() {
                           </div>
                         }
                       />
-                      {sortedRequests.length > 0 && (
+                      {activeExecution.requestCount > 0 && (
                         <Pagination
                           page={page}
                           pageSize={pageSize}
-                          total={sortedRequests.length}
+                          total={activeExecution.requestCount}
                           pageSizeOptions={[10, 25, 50]}
                           onPageChange={setPage}
                           onPageSizeChange={setPageSize}
