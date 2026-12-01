@@ -152,11 +152,9 @@ sequenceDiagram
     Store->>Chunks: verify complete FixedPayload
     Store->>Current: CAS set finalizedAt
 
-    Client->>Store: freezeCurrent(expected execution version)
-    Store->>Current: CAS set frozenAt
-    Client->>Store: rollover or retry
+    Client->>Store: rollover or retry(expected execution version)
     Store->>Chunks: prepare next execution payload
-    Store->>Current: CAS publish rollover claim
+    Store->>Current: CAS freeze and publish exact rollover claim together
     Store->>History: archive old execution with setOnInsert
     Store->>Current: install next execution
 ```
@@ -170,9 +168,10 @@ sequenceDiagram
   handler version/status, and an unfrozen execution with no rollover claim.
 - Freeze competes through the same execution-version compare-and-swap. A
   writer/freezer race has one winner.
-- Rollover requires the current execution to be frozen and records an embedded
-  claim containing the complete next execution before replacing the current
-  pointer.
+- Retry and drift rollover compete on an unfrozen execution with no active
+  request-state update. The winning write freezes it **and** records the exact
+  successor ID, payload, and reason atomically. Repair only acts on that journal;
+  it never clears or takes over an unrelated bare freeze.
 
 ### Finalization, archive, and repair
 

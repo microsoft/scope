@@ -156,6 +156,10 @@ export class ExperimentCoordinator {
         experiment = repaired;
         rolled = true;
       }
+      if (experiment.execution.frozenAt) {
+        // Only a journalled rollover belongs to this reconciler.
+        return { experiment, readiness: currentReadiness(experiment), rolled, dispatched: false };
+      }
 
       const requests = await this.readRequests(experiment);
       const requestDocs = await this.collections.requests
@@ -184,37 +188,12 @@ export class ExperimentCoordinator {
             handlers,
           );
         });
-        const frozen = await this.store.freezeCurrent({
-          projectId,
-          experimentId,
-          experimentExecutionId:
-            experiment.execution.experimentExecutionId,
-          expectedExecutionVersion: experiment.execution.version,
-        });
-        if (!frozen) {
-          const latest = await this.store.get(projectId, experimentId);
-          if (
-            !latest ||
-            latest.execution.experimentExecutionId !==
-              experiment.execution.experimentExecutionId
-          ) {
-            return latest
-              ? {
-                  experiment: latest,
-                  readiness: currentReadiness(latest),
-                  rolled: true,
-                  dispatched: false,
-                }
-              : null;
-          }
-          continue;
-        }
         const next = await this.store.rollover({
           projectId,
           experimentId,
           expectedExperimentExecutionId:
             experiment.execution.experimentExecutionId,
-          expectedExecutionVersion: frozen.execution.version,
+          expectedExecutionVersion: experiment.execution.version,
           nextExperimentExecutionId: randomUUID(),
           requests: nextRequests,
           reason: "rollover",

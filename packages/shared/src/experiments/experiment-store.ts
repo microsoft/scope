@@ -691,7 +691,8 @@ export class ExperimentStore {
       experiment.execution.experimentExecutionId !==
         input.expectedExperimentExecutionId ||
       experiment.execution.version !== input.expectedExecutionVersion ||
-      !experiment.execution.frozenAt
+      experiment.execution.frozenAt ||
+      experiment.execution.requestStateUpdate
     ) {
       return null;
     }
@@ -727,6 +728,9 @@ export class ExperimentStore {
       requests,
       now,
     );
+    // Prepare while writable, then freeze and journal the exact successor in ONE
+    // CAS. A crash before it leaves the source writable; after it repair owns the
+    // stored successor. A bare freeze (e.g. deletion) never authorizes rollover.
     const claimed = await this.collections.experiments.findOneAndUpdate(
       {
         _id: input.experimentId,
@@ -734,11 +738,13 @@ export class ExperimentStore {
         "execution.experimentExecutionId":
           input.expectedExperimentExecutionId,
         "execution.version": input.expectedExecutionVersion,
-        "execution.frozenAt": { $exists: true },
+        "execution.frozenAt": { $exists: false },
+        "execution.requestStateUpdate": { $exists: false },
         "execution.rollover": { $exists: false },
       } as Document,
       {
         $set: {
+          "execution.frozenAt": now,
           "execution.rollover": {
             nextExecution,
             reason: input.reason,
@@ -752,7 +758,8 @@ export class ExperimentStore {
       { returnDocument: "after" },
     );
     if (!claimed) return null;
-    return this.repairRollover(input.projectId, input.experimentId);
+    const repaired = await this.repairRollover(input.projectId, input.experimentId);
+    return repaired?.execution.experimentExecutionId === input.nextExperimentExecutionId ? repaired : null;
   }
 
   async retryCurrent(input: Omit<RolloverExperimentInput, "requests" | "reason">): Promise<ExperimentDocument | null> {

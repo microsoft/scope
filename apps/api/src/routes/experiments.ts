@@ -654,27 +654,12 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         });
         return;
       }
-      const frozen = await experimentStore.freezeCurrent({
-        projectId,
-        experimentId: req.params.id,
-        experimentExecutionId: req.body.experimentExecutionId,
-        expectedExecutionVersion: current.execution.version,
-      });
-      if (!frozen) {
-        res.status(409).json({
-          error: "Experiment retry contention",
-          experimentExecutionId:
-            current.execution.experimentExecutionId,
-          blockers: current.execution.blocking,
-        });
-        return;
-      }
       const retried = await experimentStore.retryCurrent({
         projectId,
         experimentId: req.params.id,
         expectedExperimentExecutionId:
           req.body.experimentExecutionId,
-        expectedExecutionVersion: frozen.execution.version,
+        expectedExecutionVersion: current.execution.version,
         nextExperimentExecutionId: uuidv4(),
       });
       if (!retried) {
