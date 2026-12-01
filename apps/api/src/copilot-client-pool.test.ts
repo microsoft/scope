@@ -88,13 +88,8 @@ function makeSession(overrides: Partial<MockSession> = {}): MockSession {
   };
 }
 
-function makePool(): PortalCopilotClientPool {
-  const tokenClient = {
-    acquireToken: vi.fn(async () => "copilot-token"),
-  };
-  const pool = new PortalCopilotClientPool(
-    tokenClient as unknown as ConstructorParameters<typeof PortalCopilotClientPool>[0],
-  );
+function makePool(acquireToken = vi.fn(async () => "copilot-token")): PortalCopilotClientPool {
+  const pool = new PortalCopilotClientPool({ acquireToken });
   pools.push(pool);
   return pool;
 }
@@ -144,6 +139,40 @@ afterEach(async () => {
 });
 
 describe("PortalCopilotClientPool", () => {
+  it.each(["Unauthorized", "Forbidden", "invalid token", "not entitled"])(
+    "retires a client on '%s' without credential fallback, then acquires a fresh token",
+    async (message) => {
+      const acquire = vi.fn().mockResolvedValueOnce("revoked").mockResolvedValueOnce("rotated");
+      const session = makeSession({
+        sendAndWait: vi.fn().mockRejectedValue(new Error(message)),
+      });
+      mocks.sessionFactory.mockResolvedValueOnce(session);
+      const pool = makePool(acquire);
+
+      await expect(complete(pool)).rejects.toThrow(`Copilot SDK request failed: ${message}`);
+      expect(mocks.clients[0].forceStop).toHaveBeenCalledOnce();
+      expect(mocks.clients[0].ping).not.toHaveBeenCalledWith("scope-portal-ai-health");
+      await expect(complete(pool)).resolves.toBe("response-session-2");
+      expect(mocks.clientOptions.map((options) => options.gitHubToken)).toEqual(["revoked", "rotated"]);
+    },
+  );
+
+  it("does not turn a retry's startup failure into permission to switch providers", async () => {
+    vi.useFakeTimers();
+    const acquire = vi.fn().mockResolvedValueOnce("first").mockRejectedValueOnce(new Error("no key"));
+    const session = makeSession({
+      sendAndWait: vi.fn().mockRejectedValue(new Error("connection lost: ECONNRESET")),
+    });
+    mocks.sessionFactory.mockResolvedValueOnce(session);
+    const failed = expect(complete(makePool(acquire))).rejects.toThrow(
+      "Copilot SDK request failed: No Copilot SDK credential",
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    await failed;
+    expect(acquire).toHaveBeenCalledTimes(2);
+    expect(session.sendAndWait).toHaveBeenCalledOnce();
+  });
+
   it("fails a hung create on time and never sends on a late-created session", async () => {
     vi.useFakeTimers();
     vi.stubEnv("PORTAL_COPILOT_REQUEST_TIMEOUT_MS", "40");

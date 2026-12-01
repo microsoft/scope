@@ -156,6 +156,15 @@ describe("completePortalLlm provider resolution", () => {
     expect(mocks.modelPost).toHaveBeenCalledOnce();
   });
 
+  it("does not submit the prompt to GitHub Models after a Copilot inference credential is rejected", async () => {
+    vi.stubEnv("GITHUB_TOKEN", "copilot-token");
+    vi.stubEnv("GITHUB_MODELS_API_KEY", "available-fallback");
+    mocks.copilotComplete.mockRejectedValue(new Error("Copilot SDK request failed: Unauthorized"));
+
+    await expect(completePortalLlm(request)).rejects.toThrow("Unauthorized");
+    expect(mocks.modelPost).not.toHaveBeenCalled();
+  });
+
   it("uses an explicit GitHub Models key when no Copilot credential is configured", async () => {
     vi.stubEnv("GITHUB_MODELS_API_KEY", "github-models-key");
     mocks.modelPost.mockResolvedValue(completion("from-github-models-env"));

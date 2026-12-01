@@ -100,17 +100,14 @@ function errorText(error: unknown): string {
 
 function isRetryableCopilotError(error: unknown): boolean {
   // Tarn may attach a transport-related message to an expired acquisition.
-  if (error instanceof PoolTimeoutError || error instanceof CopilotCredentialUnavailableError) return false;
-  const text = errorText(error).toLowerCase();
   if (
-    text.includes("authentication") ||
-    text.includes("unauthorized") ||
-    text.includes("forbidden") ||
-    text.includes("invalid token") ||
-    text.includes("protocol version mismatch")
-  ) {
-    return false;
-  }
+    error instanceof PoolTimeoutError ||
+    error instanceof CopilotCredentialUnavailableError ||
+    isCopilotCredentialFailure(error) ||
+    isResponseDeadline(error)
+  ) return false;
+  const text = errorText(error).toLowerCase();
+  if (text.includes("protocol version mismatch")) return false;
   return [
     "fetch failed",
     "econnreset",
@@ -167,7 +164,7 @@ const denyPermissions: PermissionHandler = () => ({
 });
 
 export class PortalCopilotClientPool {
-  private readonly tokenClient: TokenManagerClient;
+  private readonly tokenClient: Pick<TokenManagerClient, "acquireToken">;
   private readonly resources = new Set<CopilotPoolResource>();
   private readonly pool: Pool<CopilotPoolResource>;
   private readonly requestTimeoutMs: number;
@@ -178,7 +175,7 @@ export class PortalCopilotClientPool {
   private sessionsDeleted = 0;
   private shuttingDown = false;
 
-  constructor(tokenClient = new TokenManagerClient()) {
+  constructor(tokenClient: Pick<TokenManagerClient, "acquireToken"> = new TokenManagerClient()) {
     this.tokenClient = tokenClient;
     const max = positiveInt("PORTAL_COPILOT_POOL_SIZE", DEFAULT_POOL_SIZE);
     const acquireTimeoutMillis = positiveInt(
@@ -248,14 +245,19 @@ export class PortalCopilotClientPool {
       throw new Error("Copilot SDK pool is shutting down");
     }
 
+    let providerSelected = false;
     try {
       return await withRetry(
-        () => this.completeOnce(request),
+        async () => {
+          const resource = await this.pool.acquire().promise;
+          providerSelected = true;
+          return this.completeOnce(resource, request);
+        },
         {
           maxRetries: 2,
           baseDelayMs: 500,
           maxDelayMs: 5_000,
-          isRetryable: isRetryableCopilotError,
+          isRetryable: (error) => !this.shuttingDown && isRetryableCopilotError(error),
           onRetry: (error: unknown, attempt: number) => {
             console.warn(
               `[portal-copilot] completion attempt ${attempt} failed: ${errorText(error)}`,
@@ -264,7 +266,9 @@ export class PortalCopilotClientPool {
         },
       );
     } catch (error) {
-      if (error instanceof CopilotCredentialUnavailableError) throw error;
+      // Only initial credential discovery can fall through to a REST provider.
+      // Failed credential discovery on a transport retry is still a Copilot failure.
+      if (!providerSelected && error instanceof CopilotCredentialUnavailableError) throw error;
       throw new Error(`Copilot SDK request failed: ${errorText(error)}`, {
         cause: error,
       });
@@ -370,9 +374,10 @@ export class PortalCopilotClientPool {
     }
   }
 
-  private async completeOnce(request: CopilotCompletionRequest): Promise<string> {
-    const pending = this.pool.acquire();
-    const resource = await pending.promise;
+  private async completeOnce(
+    resource: CopilotPoolResource,
+    request: CopilotCompletionRequest,
+  ): Promise<string> {
     let session: CopilotSession | undefined;
     let unsubscribe: (() => void) | undefined;
     let reusable = true;
@@ -428,11 +433,10 @@ export class PortalCopilotClientPool {
       );
     } catch (error) {
       expired = isResponseDeadline(error);
+      const text = errorText(error).toLowerCase();
       reusable = !expired && !(
-        errorText(error).toLowerCase().includes("authentication") ||
-        errorText(error).toLowerCase().includes("protocol") ||
-        errorText(error).toLowerCase().includes("connection") ||
-        errorText(error).toLowerCase().includes("process exited")
+        isCopilotCredentialFailure(error) ||
+        text.includes("protocol") || text.includes("connection") || text.includes("process exited")
       );
       throw error;
     } finally {

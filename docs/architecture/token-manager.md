@@ -276,6 +276,10 @@ Each successful acquisition logs the selected source. GitHub Models remains
 available for compatibility, but new deployments should use Foundry or Copilot
 SDK credentials.
 
+An authorization or entitlement failure on a borrowed Copilot client evicts
+that client and fails the request. The next request can acquire a fresh token;
+the failed prompt is not sent to another provider.
+
 For production deployments, prefer Foundry or another direct chat-completions
 endpoint over Copilot SDK. The SDK launches Copilot CLI child processes and
 requires Scope to operate a bounded client pool, whereas a direct endpoint
