@@ -17,10 +17,9 @@ export type PostProcessorStatus = "queued" | "processing" | "done" | "failed";
  * the DAG is terminal.
  *
  * Known topology: pp-atif always runs; pp-taxonomy is expected whenever the run
- * has configured observations. We treat taxonomy as still-pending until
- * pp-taxonomy reaches a terminal state, which also covers the brief window
- * after pp-atif finishes but before the scheduler has dispatched pp-taxonomy
- * (so it isn't yet present in `handlerStatus`).
+ * has configured observations. An absent taxonomy status is pending until it
+ * can be dispatched, unless pp-atif failed: the scheduler never dispatches
+ * descendants of a failed handler.
  *
  * Falls back to the legacy `postProcessorStatus` scalar for runs that predate
  * the handler DAG (no `handlerStatus` map).
@@ -36,10 +35,11 @@ export function deriveEnrichmentStatus(
     return run.postProcessorStatus;
   }
   const statuses = Object.values(handlerStatus).map((h) => h?.status);
-  const taxonomyStatus = handlerStatus["pp-taxonomy"]?.status;
-  const taxonomyPending =
-    hasConfiguredObservations && taxonomyStatus !== "done" && taxonomyStatus !== "failed";
-  if (taxonomyPending || statuses.some((s) => s === "queued" || s === "processing")) {
+  const awaitingTaxonomyDispatch =
+    hasConfiguredObservations &&
+    !handlerStatus["pp-taxonomy"]?.status &&
+    handlerStatus["pp-atif"]?.status !== "failed";
+  if (awaitingTaxonomyDispatch || statuses.some((s) => s === "queued" || s === "processing")) {
     return "processing";
   }
   if (statuses.some((s) => s === "failed")) return "failed";

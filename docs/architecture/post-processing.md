@@ -85,9 +85,9 @@ Gate criteria are always `subject: "iteration"` (the API rejects `"run"` for gat
 
 1. Reads the request's `observations: string[]` (observation-criteria ids chosen at submit). Empty/absent ⇒ no-op. The read and every observation write match both request ID and `run._id`. If the attempt is replaced during evaluation, the worker drops the stale result and stops before judging further turns.
 2. Resolves each selected criterion's `subject` and splits them into **iteration-subject** and **run-subject** buckets.
-3. **Iteration-subject:** for each iteration with a `snapshotUrl`, calls the existing judge via the shared `JudgeClient` (`POST /api/v1/evaluate`) with `snapshotUrl` + `atifUrl` + the iteration-subject ids. Writes the returned `{criterionId, passed, feedback}` to that turn's **`turn.observationResults`**.
+3. **Iteration-subject:** for each iteration with a `snapshotUrl`, calls the judge (`POST /api/v1/evaluate`) with that turn's snapshot, ATIF, explicit iteration number, and **only that turn** in `conversationHistory`. The judge can therefore load only that iteration's captured tool log, never an earlier or later turn's. Writes the verdicts to that turn's **`turn.observationResults`**.
 4. **Run-subject:** evaluates **once** with `snapshotUrl` = final turn's snapshot, `atifUrls` = every turn's `atifUrl` (the judge downloads + merges them into one `AgentTrajectory`), and the full `conversationHistory`. Writes the verdicts to **`run.observationResults`** (run level).
-   - In all judge calls there is no persona, no gate, no taxonomyElementId (the classifier lives on the criterion). ATIF supersedes per-turn `toolCallsUrl`, so only ATIF is sent.
+   - In all judge calls there is no persona, no gate, no taxonomyElementId (the classifier lives on the criterion). `conversationHistory` carries the relevant turns' tool log URLs in addition to the ATIF evidence.
    - Result shape/storage mirrors gate `criteriaResults`. No new blob, no `run.taxonomyUrl`.
    - **Runs exactly once per run:** the scheduler dispatches `pp-taxonomy` a single time (it never sets `message.iteration`), so the run-subject branch needs no idempotency guard.
 5. Stamps `run.handlerStatus["pp-taxonomy"] = { status: "done", version: N }` and notifies the scheduler.
@@ -274,6 +274,11 @@ stateDiagram-v2
 | `processing` | Worker is actively processing |
 | `done` | Post-processing completed successfully |
 | `failed` | Handler threw an error (may be retried by scheduler on next poll) |
+
+When `pp-atif` fails, the scheduler does not dispatch its dependent
+`pp-taxonomy`. For a finished run with no other handler in flight, the
+Portal therefore shows **Failed** and stops polling; an absent taxonomy
+status after a *successful* ATIF is still pending when observations were requested.
 
 ## Configuration
 

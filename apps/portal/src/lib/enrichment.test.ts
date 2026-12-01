@@ -67,6 +67,15 @@ describe("deriveEnrichmentStatus", () => {
     const run = makeRun({
       handlerStatus: { "pp-atif": { status: "done" }, "pp-taxonomy": { status: "failed" } },
     });
+
+    expect(deriveEnrichmentStatus(run, true)).toBe("failed");
+  });
+
+  it("reports a terminal failure when pp-atif blocks the configured taxonomy handler", () => {
+    const run = makeRun({
+      postProcessorStatus: "processing",
+      handlerStatus: { "pp-atif": { status: "failed" } },
+    });
     expect(deriveEnrichmentStatus(run, true)).toBe("failed");
   });
 
