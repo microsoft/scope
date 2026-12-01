@@ -27,8 +27,8 @@ describe("committed Taxonome evidence integrity", () => {
         remaining: z.literal(244),
         finished: z.literal(256),
       }).passthrough(),
-      artifact_sha256: z.record(z.string()),
-      case_packet_sha256: z.record(z.string()),
+      artifact_sha256: z.record(z.string(), z.string()),
+      case_packet_sha256: z.record(z.string(), z.string()),
     }).passthrough().parse(await json("evidence/manifest.json"));
 
     for (const [name, expected] of Object.entries(manifest.artifact_sha256)) {
@@ -70,7 +70,7 @@ describe("committed Taxonome evidence integrity", () => {
     calls,
   }) => {
     const manifest = z.object({
-      artifact_sha256: z.record(z.string()),
+      artifact_sha256: z.record(z.string(), z.string()),
     }).passthrough().parse(
       await json(`evidence/${directory}/manifest.json`),
     );

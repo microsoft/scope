@@ -41,6 +41,7 @@ function makeDoc(overrides: Partial<RequestDocument["run"]> = {}): RequestDocume
 function makeProcessor() {
   const processor = new PostProcessor(CONFIG);
   const collection = {
+    findOne: vi.fn(),
     findOneAndUpdate: vi.fn(),
     updateOne: vi.fn(),
   };
@@ -48,9 +49,6 @@ function makeProcessor() {
 
   (processor as any).collection = collection;
   (processor as any).blobStorage = blobStorage;
-  (processor as any).db = {
-    collection: vi.fn().mockReturnValue({}),
-  };
 
   const safeDeleteMessage = vi
     .spyOn(processor as any, "safeDeleteMessage")
@@ -126,11 +124,10 @@ describe("PostProcessor", () => {
         _id: "req-1",
         "run._id": "run-1",
         "run.status": "done",
-        "run.handlerStatus.pp-atif.status": { $nin: ["processing"] },
-        $or: [
-          { "run.handlerStatus.pp-atif.version": { $exists: false } },
-          { "run.handlerStatus.pp-atif.version": { $lt: 1 } },
-        ],
+        $or: expect.arrayContaining([{
+          "run.handlerStatus.pp-atif.status": { $nin: ["processing"] },
+          "run.handlerStatus.pp-atif.version": { $not: { $gte: 1 } },
+        }]),
       }),
       expect.any(Object),
       expect.objectContaining({ returnDocument: "after" }),
@@ -171,6 +168,7 @@ describe("PostProcessor", () => {
         _id: "req-1",
         "run._id": "run-1",
         "run.handlerStatus.pp-atif.status": "processing",
+        "run.handlerStatus.pp-atif.claimId": expect.any(String),
       },
       {
         $set: expect.objectContaining({
@@ -180,9 +178,11 @@ describe("PostProcessor", () => {
           "run.handlerStatus.pp-atif.version": 1,
           "run.handlerStatus.pp-atif.updatedAt": expect.any(Date),
         }),
+        $unset: { "run.handlerStatus.pp-atif.leaseExpiresAt": "" },
       },
     );
-    expect(notifyHandlerComplete).toHaveBeenCalledWith("req-1", "run-1", "pp-atif", "done");
+    expect(notifyHandlerComplete).toHaveBeenCalledWith("req-1", "run-1", "pp-atif", "done",
+      collection.updateOne.mock.calls[0][0]["run.handlerStatus.pp-atif.claimId"]);
     expect(safeDeleteMessage).toHaveBeenCalledWith("message-1", "pop-1");
   });
 
@@ -214,7 +214,9 @@ describe("PostProcessor", () => {
         _id: "req-1",
         "run._id": "run-1",
         "run.status": "done",
-        "run.handlerStatus.pp-atif.status": { $nin: ["processing"] },
+        $or: expect.arrayContaining([
+          expect.objectContaining({ "run.handlerStatus.pp-atif.status": { $nin: ["processing"] } }),
+        ]),
       }),
       expect.any(Object),
       expect.objectContaining({ returnDocument: "after" }),
@@ -228,15 +230,61 @@ describe("PostProcessor", () => {
         _id: "req-1",
         "run._id": "run-1",
         "run.handlerStatus.pp-atif.status": "processing",
+        "run.handlerStatus.pp-atif.claimId": expect.any(String),
       },
       {
         $set: expect.objectContaining({
           "run.handlerStatus.pp-atif.status": "done",
           "run.handlerStatus.pp-atif.version": 1,
         }),
+        $unset: { "run.handlerStatus.pp-atif.leaseExpiresAt": "" },
       },
     );
-    expect(notifyHandlerComplete).toHaveBeenCalledWith("req-1", "run-1", "pp-atif", "done");
+    expect(notifyHandlerComplete).toHaveBeenCalledWith("req-1", "run-1", "pp-atif", "done",
+      collection.updateOne.mock.calls[0][0]["run.handlerStatus.pp-atif.claimId"]);
     expect(safeDeleteMessage).toHaveBeenCalledWith("message-1", "pop-1");
+  });
+
+  it("re-defers a live duplicate using its latest receipt", async () => {
+    const { processor, collection, safeDeleteMessage } = makeProcessor();
+    processor.registerHandler(handler);
+    collection.findOneAndUpdate.mockResolvedValue(null);
+    collection.findOne.mockResolvedValue({ _id: "req-1" });
+    const defer = vi.spyOn(processor as any, "safeDeferMessage").mockResolvedValue(undefined);
+    await (processor as any).handleRequest(makeDoc(), makeMessage(), makeHeartbeat(), log,
+      { type: "atif", requestId: "req-1", runId: "run-1" });
+    expect(defer).toHaveBeenCalledWith("message-1", "pop-1", 120);
+    expect(safeDeleteMessage).not.toHaveBeenCalled();
+  });
+
+  it("renews only the acquired handler generation and stops renewing on completion", async () => {
+    vi.useFakeTimers();
+    const { processor, collection } = makeProcessor();
+    let finish!: () => void;
+    const work = new Promise<void>(resolve => { finish = resolve; });
+    const entered = new Promise<void>(resolve => {
+      handler.process = async () => { resolve(); await work; };
+    });
+    processor.registerHandler(handler);
+    collection.findOneAndUpdate.mockResolvedValue(makeDoc());
+    collection.updateOne.mockResolvedValue({ matchedCount: 1 });
+    const processing = (processor as any).handleRequest(makeDoc(), makeMessage(), makeHeartbeat(), log,
+      { type: "atif", requestId: "req-1", runId: "run-1" });
+    try {
+      await entered;
+      const acquired = collection.findOneAndUpdate.mock.calls[0][1].$set;
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(collection.updateOne).toHaveBeenCalledWith({
+        _id: "req-1", "run._id": "run-1", "run.handlerStatus.pp-atif.status": "processing",
+        "run.handlerStatus.pp-atif.claimId": acquired["run.handlerStatus.pp-atif.claimId"],
+      }, { $max: { "run.handlerStatus.pp-atif.leaseExpiresAt": new Date(Date.now() + 120_000) } });
+      finish();
+      await processing;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(collection.updateOne).toHaveBeenCalledTimes(2);
+    } finally {
+      finish();
+      vi.useRealTimers();
+    }
   });
 });

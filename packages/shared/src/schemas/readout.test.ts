@@ -9,7 +9,7 @@ import {
 } from "./readout.js";
 
 describe("experimentReadoutSchema", () => {
-  it("accepts a one-request readout with empty selected observations", () => {
+  it("accepts an outcome-only readout when no trajectory was recorded", () => {
     expect(experimentReadoutSchema.parse({
       meta: {
         schemaId: EXPERIMENT_READOUT_SCHEMA_ID,
@@ -20,12 +20,10 @@ describe("experimentReadoutSchema", () => {
       },
       summary: {
         title: "Experiment readout",
-        executiveSummary: "The single run completed without selected observations.",
+        executiveSummary: "The single run succeeded.",
         totalRuns: 1,
         succeededRuns: 1,
         failedRuns: 0,
-        passedObservations: 0,
-        failedObservations: 0,
       },
       profiles: [{
         requestIds: ["request-1"],
@@ -38,7 +36,6 @@ describe("experimentReadoutSchema", () => {
         workerType: "copilot",
         status: "done",
         outcome: "succeeded",
-        observations: [],
         trajectoryHighlights: [],
       }],
       findings: [],

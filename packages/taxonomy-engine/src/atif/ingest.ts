@@ -61,9 +61,10 @@ function issuePath(issue: z.ZodIssue): string {
 
 function diagnosticIssue(error: z.ZodError): z.ZodIssue {
   const flatten = (issue: z.ZodIssue): z.ZodIssue[] => {
-    if (issue.code !== z.ZodIssueCode.invalid_union) return [issue];
-    return issue.unionErrors.flatMap(unionError =>
-      unionError.issues.flatMap(flatten)
+    if (issue.code !== "invalid_union" || !issue.errors.length) return [issue];
+    // Zod 4 reports branch paths relative to their containing union.
+    return issue.errors.flat().flatMap(child =>
+      flatten({ ...child, path: [...issue.path, ...child.path] })
     );
   };
   return error.issues

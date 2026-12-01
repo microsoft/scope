@@ -30,6 +30,8 @@ describe("AtifHandler WebSocket HAR extraction (real atifact)", () => {
     const harBuffer = await readFile(join(fixtureDir, "websocket-capture.har.json"));
 
     ctx = {
+      claimId: "owner",
+      ownerFilter: { _id: "req-ws", "run._id": "run-ws", "run.handlerStatus.pp-atif.claimId": "owner", "run.handlerStatus.pp-atif.status": "processing" },
       blobStorage: {
         downloadBlobToBuffer: async () => harBuffer,
         uploadJson: async (name: string, json: any) => {
@@ -51,9 +53,8 @@ describe("AtifHandler WebSocket HAR extraction (real atifact)", () => {
             ],
           },
         }),
-        updateOne: async () => ({ modifiedCount: 1 }),
+        updateOne: async () => ({ matchedCount: 1 }),
       } as any,
-      criteriaCollection: {} as any,
       log: async () => undefined,
     };
   });
@@ -69,7 +70,7 @@ describe("AtifHandler WebSocket HAR extraction (real atifact)", () => {
     await handler.process(message, ctx);
 
     expect(uploaded).toBeDefined();
-    expect(uploaded!.name).toBe("req-ws/runs/run-ws/iteration-1/atif.trajectory.json");
+    expect(uploaded!.name).toBe("req-ws/runs/run-ws/iteration-1/owner/atif.trajectory.json");
 
     const trajectory = uploaded!.json;
     expect(trajectory.schema_version).toBe("ATIF-v1.7");

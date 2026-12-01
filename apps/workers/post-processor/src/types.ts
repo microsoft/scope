@@ -1,24 +1,30 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import type { Collection } from "mongodb";
-import type { BlobStorage, LogEvent } from "shared";
+import type { Collection, Filter } from "mongodb";
+import type { BlobStorage, DependencyClaims, LogEvent, RequestDocument } from "shared";
 
 /** Queue message dispatched by the PostProcessorDispatcher in the scheduler. */
 export interface PostProcessorMessage {
   type: string;        // "atif" | future handler types
   requestId: string;
   runId: string;
+  /** Target from registration. Absent on legacy queue messages. */
+  handlerVersion?: number;
+  /** Downstream deliveries pin their parent generations and identify their own queued marker. */
+  dependencyClaims?: DependencyClaims;
+  dispatchId?: string;
   iteration?: number;  // If omitted, process all iterations in the run
 }
 
 /** Context passed to each handler's `process()` method. */
 export interface HandlerContext {
   blobStorage: BlobStorage;
-  collection: Collection;
-  /** The `criteria` collection — lets handlers resolve criterion metadata
-   *  (e.g. observation `subject`/`taxonomyElementId`) by id. #1156. */
-  criteriaCollection: Collection;
+  collection: Collection<RequestDocument>;
+  /** Namespace for immutable artifacts. A takeover must never overwrite another owner's output. */
+  claimId: string;
+  /** Include in every authoritative result write, not just a pre-write ownership check. */
+  ownerFilter: Filter<RequestDocument>;
   log: (level: LogEvent["level"], msg: string, data?: Record<string, unknown>) => Promise<void>;
 }
 

@@ -20,9 +20,7 @@ COPY packages/telemetry/tsconfig.json ./packages/telemetry/
 COPY packages/telemetry/src ./packages/telemetry/src/
 COPY apps/workers/post-processor/tsconfig.json ./apps/workers/post-processor/
 COPY apps/workers/post-processor/src ./apps/workers/post-processor/src/
-# Copy every handler manifest (handler.yaml = pp-atif, handler.taxonomy.yaml =
-# pp-taxonomy, plus any future handlers). The registration jobs read these by
-# HANDLER_YAML_PATH, so all must be present in the image.
+# Registration jobs select their manifest via HANDLER_YAML_PATH.
 COPY apps/workers/post-processor/handler*.yaml ./apps/workers/post-processor/
 
 RUN pnpm --filter shared build && pnpm --filter telemetry build && pnpm --filter post-processor build

@@ -54,11 +54,12 @@ POST /api/v1/experiments?projectId=project-123
 Content-Type: application/json
 
 {
+  "mode": "compose",
   "metadata": {
     "name": "Copilot and Claude comparison",
     "description": "Five occurrences per pinned profile"
   },
-  "request": {
+  "requests": [{
     "scenario": {
       "task": "Implement the feature.",
       "criteria": ["builds", "tests-pass"]
@@ -66,14 +67,13 @@ Content-Type: application/json
     "profileId": "copilot-profile@3",
     "profileVariations": ["claude-profile@2"],
     "count": 5
-  }
+  }]
 }
 ```
 
 The run configuration is unchanged except that it moves under
-`request`. Experiment metadata is new. The response changes from an
-expanded request result to a public Experiment view with
-`createdRequestIds`.
+`requests[]`. Experiment metadata is new. The response contains the public
+view in `experiment` and the expanded identifiers in `requestIds`.
 
 ## CLI migration
 

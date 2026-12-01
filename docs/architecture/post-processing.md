@@ -6,17 +6,19 @@ The post-processing pipeline generates derived artifacts from completed benchmar
 
 ```mermaid
 flowchart LR
-    CW[Coder Worker] -->|queue message<br/>on run completion| PP[Post-Processor Worker]
-    SC[Scheduler] -->|backfill / upgrade| PP
-    PP --> AH[AtifHandler]
-    PP --> FH[Future Handlers...]
+    CW[Coder worker] -->|run-terminal wake-up| SC[Scheduler]
+    SC -->|queue message| PP[Post-process handler]
+    PP -->|persist terminal claim, then notify| SC
+    SC -->|eligible attempt, drained DAG| API[Report trigger API]
 ```
 
-Two paths trigger post-processing:
-
-1. **Event-driven (primary):** Coder workers enqueue a post-processing message immediately when a run completes, currently setting the deprecated `run.postProcessorStatus: "queued"` compatibility field atomically in the same DB write while the system migrates to per-handler status.
-2. **Scheduler backfill:** The `PostProcessorDispatcher` polls every 30 seconds for runs that have `status: "done"` but no post-processing marker set (or a stale handler version). During the migration window this may consult the deprecated flat fields; the long-term source of truth is `run.handlerStatus[handlerId]`. This catches runs that completed before the event-driven dispatch was deployed, or that need re-processing after a version bump.
-3. **Scheduler notify & registration server:** The scheduler also exposes `GET /health`, `POST /notify/run-terminal`, `POST /notify/handler-complete`, and `POST /handlers/register` on a lightweight `node:http` server. Workers and post-process handlers use the notify endpoints to signal terminal states so the scheduler can re-evaluate which root or downstream handlers are ready to dispatch. The `/handlers/register` endpoint is the single writer to the `services` collection — see [Handler Registration](#handler-registration). All POST endpoints cap the request body at 64 KB (`MAX_BODY_BYTES` in `notify-routes.ts`); oversized payloads are rejected with `413 Payload Too Large` and `Connection: close` before the body is fully buffered, guarding the singleton scheduler against unbounded-memory requests.
+`HandlerDispatcher` is the only post-process scheduler. It evaluates persisted
+state on notifications and in a bounded polling safety net. The legacy flat
+post-processor fields remain for compatibility, not as dispatch authority.
+`GET /health` is public. `POST /handlers/register` and both `/notify/*`
+routes require `Authorization: Bearer <SCHEDULER_CONTROL_TOKEN>` and cap
+the body at 64 KB. Provision the credential only for the scheduler and its
+trusted clients; missing credentials do not open the control plane.
 
 ## ATIF Generation
 
@@ -30,41 +32,22 @@ Two paths trigger post-processing:
 
     - Downloads the HAR blob from Azure Blob Storage
     - Calls `atifact`'s `parseHar()` to convert HAR → ATIF v1.7 trajectory
-    - Uploads `atif.trajectory.json` to blob storage at `{requestId}/runs/{runId}/iteration-{N}/atif.trajectory.json`
-    - Updates `run.turns.$.atifUrl` in the request document
+    - Uploads a claim-specific `atif.trajectory.json` (a late owner cannot overwrite its successor's blob)
+    - Updates `run.turns.$.atifUrl` only under the current handler ownership filter
 
 4. On success, stamps `run.handlerStatus["pp-atif"] = { status: "done", version: N }` (while legacy `run.postProcessorVersion` / `run.postProcessorStatus` may still be mirrored during the transition)
-5. Triggers the downstream taxonomy handler once the scheduler sees the dependency graph is satisfied. (Reports are **not** a DAG handler — see [Report Triggering](#report-triggering-on-dag-drain).)
-
-## Taxonomy Generation
-
-The taxonomy handler (`apps/workers/taxonomy/`) consumes messages from the dedicated `pp-taxonomy-queue` and produces a structured JSON artifact for a completed run. It uses the GitHub Copilot SDK with a tool-backed session to fetch run metadata and ATIF trajectories from the API, then validates the generated JSON against the shared taxonomy Zod schema.
-
-### Flow
-
-1. Queue message arrives: `{ type: "taxonomy", requestId, runId }`
-2. Worker fetches the request document from MongoDB and marks `run.handlerStatus["pp-taxonomy"].status = "processing"`
-3. Copilot SDK session calls:
-   - `get_run_data` to fetch the request + active run from the API
-   - `get_atif_trajectory` to fetch per-iteration ATIF JSON from the API (`GET /api/v1/requests/:id/runs/:runId/atif?iteration=N`)
-4. The worker validates the assistant response with `taxonomySchema.safeParse()`
-5. If validation fails, the worker feeds the schema errors back into the same session and retries up to 3 total attempts
-6. On success, the worker uploads `taxonomy.json` to `{requestId}/runs/{runId}/taxonomy.json`
-7. The worker stamps `run.handlerStatus["pp-taxonomy"] = { status: "done", version: 1 }` and calls `POST /notify/handler-complete`
+5. Triggers any downstream handlers once the scheduler sees the dependency graph is satisfied. (Reports are **not** a DAG handler — see [Report Triggering](#report-triggering-on-dag-drain).)
 
 ### Blob Storage Layout
 
 ```javascript
 {requestId}/
   runs/{runId}/
-    iteration-1/
+    iteration-1/{claimId}/
       atif.trajectory.json
-    iteration-2/
+    iteration-2/{claimId}/
       atif.trajectory.json
-    taxonomy.json
 ```
-
-The completed run stores the taxonomy blob URL on `run.taxonomyUrl`.
 
 ### API Endpoints
 
@@ -72,84 +55,8 @@ The completed run stores the taxonomy blob URL on `run.taxonomyUrl`.
 | --- | --- |
 | `GET /api/v1/requests/:id/atif?iteration=N` | Download ATIF for the latest run |
 | `GET /api/v1/requests/:id/runs/:runId/atif?iteration=N` | Download ATIF for a specific run |
-| `GET /api/v1/requests/:id/taxonomy` | Download taxonomy JSON for the latest run |
-| `GET /api/v1/requests/:id/runs/:runId/taxonomy` | Download taxonomy JSON for a specific run |
 
-The `iteration` query parameter is mandatory only for the ATIF endpoints. ATIF files are also included in archive exports as `iteration-{N}.atif.trajectory.json`.
-
-### Local troubleshooting: taxonomy CLI
-
-The Copilot SDK generation loop lives in `apps/workers/taxonomy/src/taxonomy-generator.ts` (`generateTaxonomy()`), shared by both the queue processor and a standalone developer CLI (`src/cli.ts`). The CLI invokes generation directly against an existing `requestId`, streams the session events live, and saves the validated taxonomy to a local file — **it never writes to MongoDB, blob storage, or the scheduler** (read-only). It is a developer tool and is intentionally not part of the Scope CLI.
-
-Because both taxonomy tools (`get_run_data` and `get_atif_trajectory`) read through the API, the CLI needs only an API URL and a Copilot token — no storage connection string. This lets it run against any environment (local or a remote deployment such as integration) given a reachable API.
-
-```bash
-# Local stack (use your worktree's host-mapped API port):
-SCOPE_MT_API_URL=http://localhost:3001 \
-GITHUB_TOKEN=$(gh auth token) \
-pnpm taxonomy <requestId> [--run <runId>] [--model <model>] [--timeout <ms>] [-o out.json] [--stdout] [--quiet]
-
-# Integration (read-only against the deployed API):
-SCOPE_MT_API_URL=https://msscope-int.azurewebsites.net \
-GITHUB_TOKEN=$(gh auth token) \
-pnpm taxonomy <requestId> -o taxonomy-int.json
-```
-
-The root `pnpm taxonomy` script proxies to `pnpm --filter taxonomy-handler taxonomy` (i.e. `tsx src/cli.ts`).
-
-| Option | Description |
-| --- | --- |
-| `--run, -r <runId>` | Run id used in the prompt/logging (default: active run resolved from the API) |
-| `--model <model>` | Override `TAXONOMY_MODEL` (e.g. A/B a reasoning model vs the `gpt-5.4` default) |
-| `--timeout <ms>` | Override `SESSION_TIMEOUT_MS` (per-attempt session timeout) |
-| `--output, -o <file>` | Output file path (default: `taxonomy-<requestId>.json` in the cwd) |
-| `--stdout` | Also print the taxonomy JSON to stdout |
-| `--quiet` | Suppress live session-event streaming on stderr |
-
-Live progress (tool calls, errors, deltas) is written to stderr so the saved JSON file stays clean. The CLI exits non-zero on failure (empty response, JSON/schema validation failure after 3 attempts, timeout, or model rate limit) and surfaces the underlying error message — making it well suited to diagnosing the oversized-`get_atif_trajectory` paging loop and Copilot model rate limits.
-
-## Taxonomy Observations (`pp-taxonomy`)
-
-The `pp-taxonomy` handler records **observation criteria** — boolean outcomes +
-evidence about the codebase and the agent's trajectory, **without gating or steering**
-the coding agent (issue #1156). It is a DAG node `dependsOn: [pp-atif]`, because some
-observations are only derivable from the trajectory (ATIF), not the final snapshot.
-
-### Evaluation subject (`run` vs `iteration`)
-
-Each observation criterion carries a **`subject: "run" | "iteration"`** that decides
-*how* and *where* it is evaluated:
-
-- **`subject: "iteration"`** — evaluated on **each iteration in isolation**; the verdict is
-  stored on that turn (`turn.observationResults`).
-- **`subject: "run"`** (the default for observations) — evaluated **once** against the
-  **whole run**: the final iteration's `snapshotUrl` + the **merged trajectory** (every
-  turn's ATIF concatenated, tool definitions unioned) + the full conversation history. The
-  single verdict is stored at **run level** (`run.observationResults`). This is what makes
-  cross-iteration observations correct — e.g. `dependency_added_then_removed`, where a
-  package is installed in one iteration and removed in a later one, is invisible to any
-  single-iteration evaluation but clearly `true` across the merged trajectory.
-
-Gate criteria are always `subject: "iteration"` (the API rejects `"run"` for gates);
-`subject` is honored only by this handler.
-
-### Flow
-
-1. Reads the run's `observations: string[]` (observation-criteria ids chosen at submit). Empty/absent ⇒ no-op, handler `done`.
-2. Resolves each selected criterion's `subject` and splits them into **iteration-subject** and **run-subject** buckets.
-3. **Iteration-subject:** for each iteration with a `snapshotUrl`, calls the existing judge via the shared `JudgeClient` (`POST /api/v1/evaluate`) with `snapshotUrl` + `atifUrl` + the iteration-subject ids. Writes the returned `{criterionId, passed, feedback}` to that turn's **`turn.observationResults`**.
-4. **Run-subject:** evaluates **once** with `snapshotUrl` = final turn's snapshot, `atifUrls` = every turn's `atifUrl` (the judge downloads + merges them into one `AgentTrajectory`), and the full `conversationHistory`. Writes the verdicts to **`run.observationResults`** (run level).
-   - In all judge calls there is no persona, no gate, no taxonomyElementId (the classifier lives on the criterion). ATIF supersedes per-turn `toolCallsUrl`, so only ATIF is sent.
-   - Result shape/storage mirrors gate `criteriaResults`. No new blob, no `run.taxonomyUrl`.
-   - **Runs exactly once per run:** the scheduler dispatches `pp-taxonomy` a single time (it never sets `message.iteration`), so the run-subject branch needs no idempotency guard.
-5. Stamps `run.handlerStatus["pp-taxonomy"] = { status: "done", version: N }` and notifies the scheduler.
-
-Dimension grouping is **derived at read time** by joining each result's
-`criterionId` → criterion `taxonomyElementId` (the three R&A Readout
-dimensions; unset = unclassified). It never feeds back to the agent and never
-affects pass/fail. Experiment readout synthesis consumes these classifications
-after every exact-vector dependency is ready.
-
+The `iteration` query parameter is mandatory for the ATIF endpoints. ATIF files are also included in archive exports as `iteration-{N}.atif.trajectory.json`.
 
 ## Handler Interface
 
@@ -167,12 +74,15 @@ interface PostProcessorMessage {
   type: string;        // Handler type to invoke ("atif" | future types)
   requestId: string;
   runId: string;
+  handlerVersion?: number; // Absent on legacy deliveries
   iteration?: number;  // If omitted, process all iterations
 }
 
 interface HandlerContext {
   blobStorage: BlobStorage;
-  collection: Collection;
+  collection: Collection<RequestDocument>;
+  claimId: string;
+  ownerFilter: Filter<RequestDocument>;
   log: (level: string, msg: string) => Promise<void>;
 }
 ```
@@ -182,7 +92,6 @@ Handlers are registered at startup in `index.ts`:
 ```typescript
 const processor = new PostProcessor(config);
 processor.registerHandler(new AtifHandler());
-processor.registerHandler(new TaxonomyHandler());
 processor.start();
 ```
 
@@ -194,14 +103,10 @@ To keep this safe, idempotency is enforced at the **post-processor worker entryp
 
 1. The scheduler decides whether work is needed from `run.handlerStatus[handlerId]` + handler metadata (`version`, `autoBackfill`).
 2. The worker re-checks that same eligibility when a message is dequeued, scoped to the specific `runId`.
-3. The worker atomically claims the handler by transitioning its status to `processing`. The claim filter accepts both the *absent* state and the `queued` marker as valid source states — it only excludes `processing` (another worker is mid-flight) and, for non-backfill handlers, `done` (already complete; for `autoBackfill` handlers a stale `done` is re-claimable via the version gate). Because the scheduler writes the best-effort `queued` marker in-process immediately after enqueueing (enqueue-before-claim), a dequeued message almost always sees `queued`; excluding `queued` from the claim filter would make the worker discard its own message and strand the run at `queued` forever (the 30s backfill poll also skips `queued`), so `queued → processing` **must** be a permitted worker transition.
-4. If the message is stale, duplicated, or the handler is already current, the worker deletes the queue message and no-ops.
-
-This means:
-
-- A crash after queue send but before the scheduler writes `queued` no longer wedges the run forever.
-- Duplicate queue messages are harmless.
-- Handler implementations can stay simple; correctness does not depend on each handler re-implementing duplicate guards.
+3. Each acquisition writes a new UUID `claimId` and a two-minute `leaseExpiresAt` on `run.handlerStatus[handlerId]`. The worker renews every 40 seconds under `ownerFilter`: request `_id`, exact `run._id`, `processing`, and the same claim ID. A live duplicate defers its delivery. An expired or pre-lease claim is recoverable by queue redelivery or scheduler redispatch. Stop old workers that do not honor these fences before cutover.
+4. **Artifact publishers:** put blobs in the claim namespace and include `ctx.ownerFilter` in the database write that publishes each result pointer. An ownership check *before* uploading to a shared blob key is not a fence. Old claim blobs may remain unreferenced; readers use the persisted pointer.
+5. Only a matched worker terminal write may notify. `POST /notify/handler-complete` carries `{requestId, runId, handlerId, status, claimId}`. The scheduler reads the exact persisted generation; it never sets terminal status from the payload. Matching duplicates re-evaluate eligibility, while stale callbacks have no effect.
+6. Downstream messages also carry `dispatchId` and `dependencyClaims` (immediate parent ID to terminal claim ID, or `null` for a migrated row). Include `dependencyClaimFilter(dependencyClaims)` when acquiring, renewing, and publishing. If a parent changes before pickup, discard the stale message and remove **only** the matching `queued`/`dispatchId` entry. If it changes during execution, the old owner cannot publish or renew; a fresh delivery can take over after expiry.
 
 ### Adding a New Handler
 
@@ -221,7 +126,7 @@ The `AtifHandler` has two complementary test suites:
 
 The post-processor uses a version-based re-processing scheme:
 
-- Each handler is registered independently in the `services` collection using a `post-process-handler` document keyed by handler ID (for example `pp-atif`, `pp-taxonomy`)
+- Each handler is registered independently in the `services` collection using a `post-process-handler` document keyed by handler ID (for example `pp-atif`)
 - Each registration stores the handler `version`, queue name, selector, `autoBackfill` behavior, and `dependsOn` DAG edges
 - The scheduler compares each request's per-handler status/version state (for example `run.handlerStatus["pp-atif"]`) against the registered handler entry for that selector
 - Requests with missing or outdated handler state are re-dispatched for that specific handler once its dependencies are satisfied
@@ -230,25 +135,26 @@ This allows deploying handler improvements and having them automatically applied
 
 ## Handler Registration
 
-Each post-process handler declares its DAG metadata in a `handler.yaml` file colocated with the worker (e.g. `apps/workers/taxonomy/handler.yaml`). This mirrors the coding-agent `agent.yaml` registration pattern.
+Each post-process handler declares its DAG metadata in a `handler.yaml` file colocated with the worker (e.g. `apps/workers/post-processor/handler.yaml`). This mirrors the coding-agent `agent.yaml` registration pattern.
 
 ```yaml
-# apps/workers/taxonomy/handler.yaml
-_id: pp-taxonomy
+# apps/workers/post-processor/handler.yaml
+_id: pp-atif
 type: post-process-handler
 version: 1
-queue: pp-taxonomy-queue
-selector: taxonomy
-autoBackfill: false
-dependsOn:
-  - pp-atif
+queue: post-processor-queue
+selector: atif
+autoBackfill: true
+dependsOn: []
 ```
 
 On deploy, a generic registration script — `packages/shared/src/scripts/register-handler.ts` — reads the `handler.yaml` pointed to by `HANDLER_YAML_PATH`, waits for the scheduler's `/health`, and POSTs the parsed document to `${SCHEDULER_URL}/handlers/register` (with retry). The scheduler validates the document, runs a cycle check against the existing topology, and upserts it into the `services` collection via `HandlerDispatcher.registerHandler`. **Workers never write to the `services` collection directly** — the scheduler is the sole owner.
 
-Because handler topology is read on the dispatch hot path (every notify reads it 2–3 times, and every poll cycle once) but only changes on deploys, the scheduler caches it in-memory with a TTL (default 5 min, `SCHEDULER_HANDLER_CACHE_TTL_MS`). Coherence comes primarily from invalidation, not expiry: `registerHandler` invalidates the cache immediately after upserting, and since the scheduler is a singleton (`replicas: 1`, `Recreate`) and the sole writer of the `services` collection, a change is reflected at once regardless of TTL. The TTL is therefore only a defensive backstop for out-of-band writes or a future scale-out to more than one replica, and is deliberately kept well above the poll interval so the poll loop doesn't force a fresh read every cycle. Cycle-check validation always reads fresh (bypassing the cache).
+Because handler topology changes only on registration, the scheduler caches it
+for five minutes by default (`SCHEDULER_HANDLER_CACHE_TTL_MS`). Registration
+checks the graph against a fresh read and invalidates the cache after upsert.
 
-> **Limitation — the topology cache assumes a single scheduler replica.** In-memory cache invalidation is process-local, so it is only correct while the scheduler runs as one replica. This holds today (`deploy/base/scheduler.yaml`: `replicas: 1`, `strategy: Recreate`, so pods never overlap). **If the scheduler is ever scaled beyond one replica, this cache becomes stale-prone:** a `registerHandler` on one replica invalidates only that replica's cache, so the others keep serving old topology for up to the TTL. The blast radius is bounded — with idempotent dispatch a newly added handler is still dispatched by whichever replica has fresh topology, and a removed/re-wired handler self-heals within the TTL — but it is real. Before scaling out, replace process-local invalidation with a cross-replica signal (e.g. Redis pub/sub on `registerHandler`, or a change-stream watcher on the `services` collection), or lower `SCHEDULER_HANDLER_CACHE_TTL_MS` to shrink the staleness window.
+> The topology cache assumes a single scheduler replica. Registration invalidation is process-local. Before scaling out, add cross-replica invalidation or account for stale topology until the TTL expires.
 
 ```mermaid
 flowchart LR
@@ -259,25 +165,29 @@ flowchart LR
 
 **Where it runs:**
 
-- **Docker Compose:** one `register-handler-<worker>` init service per handler (e.g. `pp-atif`) runs the generic script via `tsx`, gated on the scheduler being up. The worker waits for its registration service to complete.
-- **Kubernetes:** a `register-handler-post-processor` Job runs the compiled script (`node packages/shared/dist/scripts/register-handler.js`) on each deploy. `pp-atif` and `pp-taxonomy` are registered in K8s via their respective registration Jobs (`register-handler-taxonomy` points its `HANDLER_YAML_PATH` at `handler.taxonomy.yaml`). The scheduler exposes a `Service` (`scheduler.scoped.svc.cluster.local:8080`) so Jobs and workers can reach `/handlers/register` and the notify endpoints.
+- **Docker Compose:** one `register-handler-<worker>` init service per handler (e.g. `pp-atif`) runs the packaged `register-handler.js`, gated on the scheduler being up. The worker waits for its registration service to complete.
+- **Kubernetes:** deployment manifests are external to this checkout. Set `SCHEDULER_URL` on the registration Job and notifying workers to the **actual deployed Service URL**; no Kubernetes DNS name is assumed. Provision the same bearer from a Secret on trusted workloads and restrict network access. The Job runs `node packages/shared/dist/scripts/register-handler.js`.
 
 ## Experiment handlers
 
 Experiment handlers use the same `services` registration endpoint but declare
 `type: experiment-handler` and `dependencyMode: all-runs`. Their dependencies
-name run-level DAG handlers. The coordinator projects those dependencies for the current Experiment's exact
-request/run vector and dispatches only its embedded current execution.
+name run-level DAG handlers. The coordinator projects those dependencies for
+the current Experiment's exact request/run vector and dispatches only its
+embedded current execution.
 
-The built-in `pp-readout` handler has `dependencyMode: all-runs` and depends on
-`pp-observations`. A `done` observation handler is evidence even when the
-coding outcome is `failed` or an observation has `passed: false`; failed or
-dependency-blocked observations prevent dispatch, while unrelated handler
-failures do not. Its queue message is attempt-scoped and includes the exact
-`experimentId`, `experimentExecutionId`, execution version, handler version,
-and claim token.
+The built-in `pp-readout` waits for `pp-atif` on **every exact run**. Run the
+`post-processor` and `readout` Compose profiles together. An ATIF handler
+failure blocks dispatch; a failed coding outcome is still reportable.
+A completed ATIF handler may have no trajectory for a turn without a HAR.
+Readout uses the available gate and outcome evidence for that turn, without
+inventing trajectory steps.
 
-The public surface remains generic:
+The queue message identifies the Experiment and execution, execution version,
+handler version, and claim token. The worker loads each vector member from
+the embedded or archived run with that exact ID. It downloads the ATIF JSON
+for each recorded iteration, including tool calls and results.
+
 `GET /api/v1/experiments/:id/executions/:experimentExecutionId/reports` returns
 the exact execution's reports newest first. The global report endpoint resolves
 the same append-only document, and the nested `/structured` route proxies its
@@ -291,10 +201,12 @@ through
 `GET /api/v1/experiments/:id/executions/:experimentExecutionId/logs`. Queue
 processors use `experimentExecutionId` as the log attempt key, so superseded
 executions remain independently replayable and cannot inherit logs from a newer
-current attempt. See [Experiments](experiments.md#built-in-readout) for the
-full stale-work, storage, and final compare-and-swap contract.
+current attempt. See [Experiments](experiments.md) for the execution and
+rollover contracts.
 
-To **add or change a handler**, edit its `handler.yaml` (bump `version`, adjust `dependsOn`, etc.) — no code or migration changes are needed for registration.
+The post-processor image includes all `handler*.yaml` manifests from its package.
+Each registration job sets `HANDLER_YAML_PATH` to the manifest it registers.
+To **change a registration**, edit that manifest (bump `version`, adjust `dependsOn`, etc.) — no code or migration changes are needed for registration.
 
 ## Report Triggering on DAG Drain
 
@@ -312,9 +224,9 @@ active template's trigger and creates the properly-templated `ReportDocument`(s)
 
 ```mermaid
 flowchart LR
-    RT["run done"] --> DAG["scheduler dispatches DAG<br/>(pp-atif → pp-taxonomy)"]
+    RT["run done"] --> DAG["scheduler dispatches DAG<br/>(pp-atif → …)"]
     DAG -->|"all handlers terminal"| DR{DAG drained?}
-    DR -->|yes| TRIG["POST /api/v1/reports/trigger<br/>{ requestId }"]
+    DR -->|yes| TRIG["POST /api/v1/reports/trigger<br/>{ projectId, requestId, runId }"]
     TRIG --> API["API evaluates each template trigger<br/>→ ReportDocument + report-queue {reportId}"]
     API --> RG["report-generator (unchanged)"]
 ```
@@ -322,29 +234,47 @@ flowchart LR
 **Drain definition.** A handler is _terminal_ when its status is `done` or
 `failed`, **or** when its status is absent but a transitive dependency `failed`
 (so it can never run — effectively blocked). The DAG is drained when every
-registered handler is terminal. A run with **zero** registered handlers is
-vacuously drained, so reports trigger immediately on run completion.
+registered handler is terminal. An **empty registry waits**; it never publishes
+reports or marks a pending attempt complete.
 
-**Trigger regardless of handler success.** A flaky taxonomy must not block report
+**Trigger regardless of handler success.** A flaky handler must not block report
 generation (reports analyze the run/ATIF), so the scheduler triggers reports
 whenever the DAG drains — not only when every handler succeeded.
 
-**Exactly-once, attempt-scoped.** Before POSTing, the scheduler atomically claims
-a per-attempt guard (`run.reportsTriggeredAt`) via `findOneAndUpdate` filtered by
-`{ _id: requestId, "run._id": runId, "run.status": "done", "run.reportsTriggeredAt": { $exists: false } }`.
-Scoping by `run._id` ensures a stale notify or a concurrent retry can never fire
-reports for — or roll back the guard of — a different attempt. If the POST fails,
-the guard is rolled back (also `run._id`-scoped) so the 30s poll safety net
-retries.
+**Durable, attempt-scoped delivery.** Migration 038 records the first eligible
+`run.finishedAt` (see [cutover](db-migrations.md#existing-migrations)). It does
+not backfill reports or mark history complete. The scheduler claims the observed
+terminal handler snapshot with `run.reportTriggerClaim = {claimId, leaseExpiresAt}`.
+Only a successful API acknowledgement and the same project, request, run and
+claim can set `run.reportsTriggeredAt`. A crash or lost response leaves the
+intent for the next owner after expiry. Each report scan advances by `_id` and
+wraps at a fixed upper bound; undrained runs cannot monopolize every batch.
+
+The API persists the first matching template IDs, **including an empty list**,
+on the exact project/request/run. Each match upserts one stable `reportId` for
+`[projectId, requestId, runId, templateId]`; its report row owns queue-delivery
+intent. A partial batch resumes the same plan. `enqueuedAt` is set only after
+the send is acknowledged, under its own `enqueueLease.claimId`. An ambiguous
+send can redeliver `{reportId}` after lease expiry, but cannot create another
+logical report. The report worker claims `pending` (or an expired `generating`
+row) before running the model. Its renewable `generationLease.claimId` fences
+reporter, content and error writes. Live duplicates defer; terminal duplicates
+ack without model work. Temporary snapshots are claim-specific, and automatic
+reports read evidence from their pinned run. A crash can repeat model work, not
+replace a successor's published content. This lease does not provide a
+transaction across separate insight records. Manual `{requestId}` triggers
+intentionally create fresh reports.
+
+Drain old, unfenced consumers and deploy the exact-attempt trigger API before
+starting this scheduler; an older API does not implement this idempotency contract.
 
 **Where it fires.** `maybeTriggerReports(requestId, runId)` runs at the end of
-`onRunTerminal` (handles zero-handler / already-drained runs), both branches of
+`onRunTerminal` (handles already-drained runs), both branches of
 `onHandlerComplete` (success **and** the failure early-return, since a failure can
 drain the DAG by blocking descendants), and a `pollTriggerReports()` scan in the
 scheduler's 30s poll loop (durable backstop for dropped notifications).
 
-The scheduler reaches the API via the `API_URL` env var (`http://api:80` in
-Compose, `http://api.scoped.svc.cluster.local:80` in K8s).
+The scheduler reaches the API via `API_URL` (`http://api:80` in Compose).
 
 ## Status Lifecycle
 
@@ -362,27 +292,26 @@ stateDiagram-v2
 | `queued` | Message sent to queue, awaiting pickup (best-effort marker; the worker entrypoint is authoritative) |
 | `processing` | Worker is actively processing |
 | `done` | Post-processing completed successfully |
-| `failed` | Handler threw an error (may be retried by scheduler on next poll) |
+| `failed` | Handler failed for the stamped version. It is terminal for this generation; an auto-backfill version upgrade can retry it. |
 
 ## Configuration
 
 | Environment Variable | Default | Description |
 | --- | --- | --- |
 | `AZURE_STORAGE_QUEUE_POSTPROCESSOR` | `post-processor-queue` | Queue name for ATIF post-processor messages |
-| `AZURE_STORAGE_QUEUE_TAXONOMY` | `pp-taxonomy-queue` | Queue name for taxonomy-generation jobs |
 | `SCHEDULER_PP_POLL_INTERVAL_MS` | `30000` | Scheduler backfill polling interval |
 | `BATCH_SIZE` | `1` | Messages to process per poll (worker-side) |
 | `POLL_INTERVAL_MS` | `5000` | Worker queue polling interval |
-| `SCOPE_MT_API_URL` / `API_BASE_URL` | `http://localhost:3001` | API URL used by report/taxonomy Copilot tools |
-| `TAXONOMY_MODEL` | `gpt-5.4` | Copilot SDK model used by the taxonomy handler |
-| `SESSION_TIMEOUT_MS` | `300000` | Timeout for report/taxonomy Copilot SDK sessions |
+| `SCOPE_MT_API_URL` / `API_BASE_URL` | `http://localhost:3001` | API URL used by report Copilot tools |
+| `SESSION_TIMEOUT_MS` | `300000` | Timeout for report Copilot SDK sessions |
 | `SCHEDULER_URL` | _(unset)_ | Scheduler base URL — used by handlers to notify completion and by the register-handler script to reach `/handlers/register` |
+| `SCHEDULER_CONTROL_TOKEN` | _(none)_ | Shared bearer for trusted scheduler clients; required for mutations, not for health |
 | `API_URL` | `http://api:80` | API base URL the **scheduler** uses to call `POST /api/v1/reports/trigger` when a run's handler DAG drains |
 | `HANDLER_YAML_PATH` | _(unset)_ | Path to a handler's `handler.yaml`, read by the generic `register-handler` script |
 
 ## Infrastructure
 
-- **Queues:** Azure Storage Queues (`post-processor-queue` for ATIF, `pp-taxonomy-queue` for taxonomy, `report-queue` for reports)
+- **Queues:** Azure Storage Queues (`post-processor-queue` for ATIF, `report-queue` for reports)
 - **Blob Storage:** `snapshots` container (shared with HAR, tool-calls, and other artifacts)
 - **Database:** MongoDB `requests` collection (`run.handlerStatus` map keyed by handler ID, with deprecated `run.postProcessorStatus` / `run.postProcessorVersion` compatibility fields during migration)
 - **KEDA:** ScaledObject scales the worker to zero when queue is empty

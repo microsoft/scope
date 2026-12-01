@@ -460,7 +460,7 @@ registrations continue to require a non-empty queue.
 
 ### Run submission flow
 
-1. User submits via Portal or CLI with: **task**, **criteria** (required), **worker**, **model** (required), and optionally **agentVersion**, a **codebase** selection, record-only **`observations`** criteria, and/or a per-gate **`gates`** configuration (see [Gates](#gates--multi-phase-evaluation-pipeline))
+1. User submits via Portal or CLI with: **task**, **criteria** (required), **worker**, **model** (required), and optionally **agentVersion**, a **codebase** selection, and/or a per-gate **`gates`** configuration (see [Gates](#gates--multi-phase-evaluation-pipeline))
 2. API rejects unknown, deleted, unavailable, versionless, or explicitly inactive targets and resolves `agentVersion`: explicit selection → validate active; omitted → latest active by `createdAt`
 3. API resolves `model`: explicit → validate against `supportedModels`; omitted → `defaultModel`
 4. API validates requested reasoning effort, MCP servers, skills, and extensions when strict capability enforcement is enabled
@@ -504,6 +504,14 @@ CLI submit only shared intent (scenario, gates, codebase, count, priority, and
 AGENTS.md); they do not materialize baseline profile values into the request.
 This keeps API, CLI, and Portal submissions behaviorally identical.
 
+Before fan-out the API validates the same gates the worker will run. When `gates`
+is absent or empty, `scenario.criteria` supplies the implicit Select gate; no
+synthetic gate is persisted. Both explicit and implicit gates require active,
+gate-compatible criteria in the request's project (one-shot requests may have
+no criteria). The base profile and each variation receive the same explicit
+gates. Bulk resubmission revalidates each original's gates in its own project
+and copies them rather than falling back to the implicit Select gate.
+
 ## Runs List Query API
 
 `GET /api/v1/requests` powers the Portal **Runs** list and `scope run list`. All
@@ -529,6 +537,7 @@ A single value compiles to an equality clause; multiple values compile to `$in`.
 | `profileId` | `profileId` |
 | `taskPromptId` | `taskPromptId` |
 | `experimentId` | `experimentId` (prefix match) |
+| `submissionId` | Legacy `submissionId` (prefix match; independent of `experimentId`) |
 | `criteria` | `scenario.criteria` |
 | `turns` / `maxIterations` | `run.turns` size / `maxIterations` |
 
@@ -592,7 +601,7 @@ than a single `$facet`.
 
 ### Grouping
 
-When `groupBy` is set (e.g. `task`, `profile`, `submissionId`), the endpoint returns
+When `groupBy` is set (e.g. `task`, `profile`, `submissionId`, `experimentId`), the endpoint returns
 `RunGroup[]` (via `buildGroupingPipeline`) using the **same** `filter` object, so all filters
 compose with grouping. The Portal consumes this through `api.listRunGroups` (flat list gated
 on `groupBy === "none"`, groups gated otherwise) and **lazily fetches each expanded group's
@@ -747,29 +756,6 @@ Criteria are reusable evaluation rules stored in the database and optionally def
 - **AI-generated prompts** — natural language behavior descriptions can be converted to evaluation prompts via LLM
 - **Traits** — reusable labels for filtering and composition (e.g., `has_azure`, `has_node`)
 - **Gate compatibility** — a `gates: GateId[]` list controls which [gates](#gates--multi-phase-evaluation-pipeline) a criterion may be selected for (empty = all); the list is downward-closed along the DAG
-- **Criterion kind** — `kind: "gate" | "observation"` distinguishes criteria that gate the agent from record-only observations. Observation criteria can optionally set `taxonomyElementId` to one of the hard-coded observation dimensions and a `subject` (`run`|`iteration`) that selects whole-run vs per-iteration evaluation; run detail derives dimension grouping by joining each `observationResults[].criterionId` (per-turn or run-level) back to the criterion metadata.
-- **Kind** — `kind: "gate" | "observation"` (default `gate`). **Gate** criteria steer the coding agent through the gate DAG. **Observation** criteria (issue #1156) are record-only: they produce a boolean + evidence, never feed back to the agent, never pass/fail a gate, and never enter the gate DAG. Dependencies may only reference same-kind criteria.
-- **Taxonomy classification** — observation criteria carry an optional `taxonomyElementId` from a hard-coded enum of the three R&A Readout quality dimensions (`dimension:idiomatic-use`, `dimension:dependency-currency`, `dimension:configuration-correctness`). Classification is static/design-time, not per-run.
-- **Evaluation subject** — `subject: "run" | "iteration"` decides the evaluation granularity of an observation. **`run`** (the default for observations) is evaluated **once** against the final snapshot + the merged trajectory across all iterations and stored at run level (`run.observationResults`); **`iteration`** is evaluated per turn and stored on each turn (`turn.observationResults`). Gate criteria are always `iteration` (the API rejects `run` for gates); `subject` is honored only by the `pp-observations` pipeline. The AI authoring assistant auto-detects the subject and the user can override it.
-
-Observation evaluation happens off the coding-agent critical path in the `pp-observations` post-processor (see [post-processing](post-processing.md)). A run carries the chosen `observations: string[]` (observation-criteria ids); **iteration-subject** results are stored per turn as `turn.observationResults: CriterionResult[]`, while **run-subject** results are stored once at run level as `run.observationResults: CriterionResult[]` (both the same shape as gate `criteriaResults`). Dimension grouping is derived at read time by joining `criterionId` → criterion `taxonomyElementId`.
-
-### Inline Observation authoring
-
-The Portal's **New Run** and composed **New Experiment** forms open the shared
-`CreateCriterionDialog` with `mode="observation"` from **New Observation**.
-This fixes the kind to observation, uses Observation labels throughout both
-wizard steps and notifications, and limits parent/child pickers to
-observations. The existing optional dimension selector and evaluation subject
-remain available: the subject defaults to whole-run, accepts the AI suggestion,
-and can be overridden by the user. Creation omits gate compatibility and adds
-the new ID to selected observations, not gate criteria.
-
-Omitting `mode` retains generic **New Criteria** authoring, including the kind
-selector, `defaultKind`, and gate defaults/locks. This is a presentation-only
-specialization; API payloads, prompt generation, and Observation result contracts
-are unchanged. The CLI already supports observation creation through criterion
-kind/subject options and run selection through observation IDs.
 
 See [`ENV_VARIABLES.md`](../../scope-mt-app/ENV_VARIABLES.md) for related configuration options.
 

@@ -32,6 +32,8 @@ describe("AtifHandler", () => {
   beforeEach(() => {
     handler = new AtifHandler();
     ctx = {
+      claimId: "owner",
+      ownerFilter: { _id: "req-1", "run._id": "run-1", "run.handlerStatus.pp-atif.claimId": "owner", "run.handlerStatus.pp-atif.status": "processing" },
       blobStorage: {
         downloadBlobToBuffer: vi.fn().mockResolvedValue(Buffer.from("{}")),
         uploadJson: vi.fn().mockResolvedValue("https://storage.blob.core.windows.net/snapshots/req-1/runs/run-1/iteration-1/atif.trajectory.json"),
@@ -47,9 +49,8 @@ describe("AtifHandler", () => {
             ],
           },
         }),
-        updateOne: vi.fn().mockResolvedValue({ modifiedCount: 1 }),
+        updateOne: vi.fn().mockResolvedValue({ matchedCount: 1 }),
       } as any,
-      criteriaCollection: {} as any,
       log: vi.fn().mockResolvedValue(undefined),
     };
   });
@@ -70,10 +71,13 @@ describe("AtifHandler", () => {
     expect(ctx.blobStorage.downloadBlobToBuffer).toHaveBeenCalledTimes(2);
     expect(ctx.blobStorage.uploadJson).toHaveBeenCalledTimes(2);
     expect(ctx.blobStorage.uploadJson).toHaveBeenCalledWith(
-      "req-1/runs/run-1/iteration-1/atif.trajectory.json",
+      "req-1/runs/run-1/iteration-1/owner/atif.trajectory.json",
       expect.objectContaining({ schema_version: "ATIF-v1.7" }),
     );
     expect(ctx.collection.updateOne).toHaveBeenCalledTimes(2);
+    expect(ctx.collection.updateOne).toHaveBeenCalledWith(
+      { ...ctx.ownerFilter, "run.turns.iteration": 1 }, expect.any(Object),
+    );
   });
 
   it("processes only specified iteration when set", async () => {

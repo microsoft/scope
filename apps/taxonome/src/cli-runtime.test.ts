@@ -51,6 +51,7 @@ describe("Taxonome lazy prompt runtime wrapper", () => {
     await lazy.evaluate(element, input, controller.signal);
     await lazy.evaluate(element, input, controller.signal);
     expect(start).toHaveBeenCalledOnce();
+    expect(start).toHaveBeenCalledWith(controller.signal);
     expect(underlying.evaluate).toHaveBeenCalledTimes(2);
   });
 });

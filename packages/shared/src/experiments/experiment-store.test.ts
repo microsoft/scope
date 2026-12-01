@@ -512,6 +512,44 @@ describe("ExperimentStore CAS contracts", () => {
     expect(chunks.documents.size).toBe(0);
   });
 
+  it("resumes the journalled successor after a crash without stealing a later freeze", async () => {
+    const experiments = atomicCollection(experiment());
+    const history = chunkCollection();
+    const db = {
+      experiments: experiments as unknown as Collection<ExperimentDocument>,
+      executions: history as unknown as Collection<ExperimentExecutionHistoryDocument>,
+      chunks: {} as Collection,
+    };
+    const retry = {
+      projectId: "project-1", experimentId: "experiment-1", expectedExperimentExecutionId: "execution-1",
+      expectedExecutionVersion: 1, nextExperimentExecutionId: "successor",
+    };
+    // The claim is durable, the immutable archive exists, but pointer installation crashes.
+    experiments.failOnFindOneAndUpdate(2);
+    await expect(new ExperimentStore(db).retryCurrent(retry)).rejects.toThrow("injected");
+    expect(experiments.current().execution).toMatchObject({
+      frozenAt: expect.any(Date), rollover: { reason: "retry", nextExecution: { experimentExecutionId: "successor" } },
+    });
+
+    const restarted = new ExperimentStore(db);
+    const [a, b] = await Promise.all([1, 2].map(() => restarted.repairRollover("project-1", "experiment-1")));
+    for (const result of [a, b]) {
+      expect(result?.execution).toMatchObject({ attemptNumber: 2, experimentExecutionId: "successor" });
+    }
+    // A subsequent independent freeze is not a retry journal. Neither replay of
+    // the old request nor a fresh retry of the frozen successor can appropriate it.
+    const frozen = await restarted.freezeCurrent({
+      projectId: retry.projectId, experimentId: retry.experimentId,
+      experimentExecutionId: "successor", expectedExecutionVersion: 1,
+    });
+    expect(frozen?.execution.frozenAt).toBeInstanceOf(Date);
+    expect(await restarted.retryCurrent(retry)).toBeNull();
+    expect(await restarted.retryCurrent({
+      ...retry, expectedExperimentExecutionId: "successor", expectedExecutionVersion: 2, nextExperimentExecutionId: "wrong",
+    })).toBeNull();
+    expect(await restarted.repairRollover("project-1", "experiment-1")).toEqual(frozen);
+  });
+
   it("allows exactly one winner in a writer-freezer race", async () => {
     const experiments = atomicCollection(experiment());
     const store = new ExperimentStore({
@@ -665,7 +703,7 @@ describe("ExperimentStore CAS contracts", () => {
         requestId: "request-1",
         runId: "run-1",
         dependencies: [
-          { handlerId: "observations", state: "ready" as const },
+          { handlerId: "pp-taxonomy", state: "ready" as const },
         ],
         blockers: [],
       },
@@ -749,7 +787,7 @@ describe("ExperimentStore CAS contracts", () => {
         requestId: "request-1",
         runId: "run-1",
         dependencies: [
-          { handlerId: "observations", state: "ready" as const },
+          { handlerId: "pp-taxonomy", state: "ready" as const },
         ],
         blockers: [],
       },
@@ -827,7 +865,7 @@ describe("ExperimentStore CAS contracts", () => {
     const projected = entries.map((entry) => ({
       ...entry,
       dependencies: [
-        { handlerId: "observations", state: "ready" as const },
+        { handlerId: "pp-taxonomy", state: "ready" as const },
       ],
     }));
 

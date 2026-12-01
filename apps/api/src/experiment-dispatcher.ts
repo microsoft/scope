@@ -11,10 +11,24 @@ import type {
   ServiceHandlerDocument,
 } from "shared";
 import { ExperimentStore } from "shared";
+import { creationIntents } from "./experiment-creation.js";
 import {
   ExperimentCoordinator,
   type ExperimentDispatchMessage,
 } from "./experiment-coordinator.js";
+
+const DEFAULT_POLL_INTERVAL_MS = 30_000;
+
+/** Node treats invalid or overflowing timer delays as 1ms. Don't hammer the DB. */
+export function parseExperimentPollInterval(raw: string | undefined): number {
+  if (raw === undefined) return DEFAULT_POLL_INTERVAL_MS;
+  const ms = Number(raw);
+  if (/^\d+$/.test(raw.trim()) && ms > 0 && ms <= 2_147_483_647) return ms;
+  console.warn(
+    `[ExperimentDispatcher] Invalid EXPERIMENT_POLL_INTERVAL_MS=${JSON.stringify(raw)}; using ${DEFAULT_POLL_INTERVAL_MS}ms`,
+  );
+  return DEFAULT_POLL_INTERVAL_MS;
+}
 
 export class ExperimentDispatcher {
   private interval: ReturnType<typeof setInterval> | null = null;
@@ -30,11 +44,12 @@ export class ExperimentDispatcher {
     private readonly chunks: Collection,
     db: Db,
     private readonly createQueueClient: (queueName: string) => QueueClient,
-    private readonly pollIntervalMs = 30_000,
+    private readonly pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
     private readonly batchSize = 30,
   ) {
     this.coordinator = new ExperimentCoordinator(
       {
+        creationIntents: creationIntents(db),
         requests,
         experiments,
         executions,
@@ -141,10 +156,14 @@ export class ExperimentDispatcher {
           ? candidates.at(-1)?._id ?? null
           : null;
       for (const candidate of candidates) {
-        await this.coordinator.reconcile(
-          candidate.projectId,
-          candidate._id,
-        );
+        try {
+          await this.coordinator.reconcile(candidate.projectId, candidate._id);
+        } catch (error) {
+          console.error(
+            `[ExperimentDispatcher] Reconciliation failed for ${candidate.projectId}/${candidate._id}:`,
+            error,
+          );
+        }
       }
     } catch (error) {
       console.error("[ExperimentDispatcher] Poll failed:", error);

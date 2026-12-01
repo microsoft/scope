@@ -6,14 +6,6 @@ import { z } from "zod";
 export const EXPERIMENT_READOUT_SCHEMA_ID = "scope.experiment-readout";
 export const EXPERIMENT_READOUT_SCHEMA_VERSION = "1.0";
 
-export const readoutObservationSchema = z.object({
-  criterionId: z.string().min(1),
-  taxonomyElementId: z.string().optional(),
-  subject: z.enum(["run", "iteration"]),
-  passed: z.boolean(),
-  feedback: z.string(),
-});
-
 export const readoutEvidenceSchema = z.object({
   experimentExecutionId: z.string().min(1),
   requestId: z.string().min(1),
@@ -33,7 +25,6 @@ export const readoutRunSchema = z.object({
   profileVersionId: z.string().optional(),
   status: z.string(),
   outcome: z.string().optional(),
-  observations: z.array(readoutObservationSchema),
   trajectoryHighlights: z.array(z.string().min(1)),
 });
 
@@ -67,8 +58,6 @@ export const experimentReadoutSchema = z.object({
     totalRuns: z.number().int().min(1),
     succeededRuns: z.number().int().min(0),
     failedRuns: z.number().int().min(0),
-    passedObservations: z.number().int().min(0),
-    failedObservations: z.number().int().min(0),
   }),
   profiles: z.array(z.object({
     profileId: z.string().optional(),
