@@ -314,9 +314,9 @@ export const api = {
     return parseExperimentPage(value);
   },
 
-  getExperiment: async (id: string): Promise<ExperimentView> => {
+  getExperiment: async (id: string, opts?: { requestLimit?: number }): Promise<ExperimentView> => {
     const value = await request<unknown>(
-      `/experiments/${encodeURIComponent(id)}`,
+      `/experiments/${encodeURIComponent(id)}${qs({ requestLimit: opts?.requestLimit?.toString() })}`,
       undefined,
       { scoped: true },
     );
@@ -341,9 +341,12 @@ export const api = {
   getExperimentExecution: async (
     id: string,
     experimentExecutionId: string,
+    page?: { requestOffset: number; requestLimit: number },
   ): Promise<ExperimentExecutionView> => {
     const value = await request<unknown>(
-      `/experiments/${encodeURIComponent(id)}/executions/${encodeURIComponent(experimentExecutionId)}`,
+      `/experiments/${encodeURIComponent(id)}/executions/${encodeURIComponent(experimentExecutionId)}${qs({
+        requestOffset: page?.requestOffset.toString(), requestLimit: page?.requestLimit.toString(),
+      })}`,
       undefined,
       { scoped: true },
     );

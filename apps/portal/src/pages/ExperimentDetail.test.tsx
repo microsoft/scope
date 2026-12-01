@@ -115,11 +115,12 @@ function renderDetail(initialEntry = "/experiments/experiment-1") {
     items: [currentExecution, historicalExecution],
   });
   vi.mocked(api.getExperimentExecution).mockImplementation(
-    async (_experimentId, executionId) => {
+    async (_experimentId, executionId, page) => {
       if (executionId === historicalExecution.experimentExecutionId) {
         return historicalExecution;
       }
-      return currentExecution;
+      const offset = page?.requestOffset ?? 0;
+      return { ...currentExecution, requests: currentRequests.slice(offset, offset + (page?.requestLimit ?? 10)) };
     },
   );
 
@@ -173,6 +174,9 @@ describe("ExperimentDetail", () => {
     fireEvent.click(screen.getByRole("button", { name: "Next page" }));
     expect((await screen.findAllByText("Current task 11")).length).toBeGreaterThan(0);
     expect(screen.queryAllByText("Current task 1")).toHaveLength(0);
+    expect(api.getExperimentExecution).toHaveBeenCalledWith("experiment-1", "execution-current", {
+      requestOffset: 10, requestLimit: 10,
+    });
 
     fireEvent.click(
       screen.getByRole("button", { name: "Customize Columns" }),

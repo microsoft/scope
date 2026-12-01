@@ -157,8 +157,9 @@ describe("experiment commands", () => {
   });
 
   it("gets an exact project-scoped execution", async () => {
-    const { requests } = mockFetchWith(experiment.execution);
-    vi.spyOn(console, "log").mockImplementation(() => {});
+    const { requests } = mockFetchWith({ ...experiment.execution, requestCount: 21, requestOffset: 20,
+      requests: [{ requestId: "last", runId: "old-attempt", status: "deleted" }] });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
     await makeProgram().parseAsync(
       [
@@ -166,6 +167,7 @@ describe("experiment commands", () => {
         "executions",
         "experiment-1",
         "execution-1",
+        "--request-offset", "20", "--request-limit", "10", "--output", "json",
         "--project",
         "project-1",
         "--url",
@@ -175,8 +177,23 @@ describe("experiment commands", () => {
     );
 
     expect(requests[0]?.url).toBe(
-      "http://localhost:3100/api/v1/experiments/experiment-1/executions/execution-1?projectId=project-1",
+      "http://localhost:3100/api/v1/experiments/experiment-1/executions/execution-1?requestOffset=20&requestLimit=10&projectId=project-1",
     );
+    expect(JSON.parse(String(log.mock.calls[0][0]))).toMatchObject([{
+      requestCount: 21, requestOffset: 20, requests: [{ requestId: "last", runId: "old-attempt" }],
+    }]);
+  });
+
+  it("can request current metadata without printing a non-advancing member cursor", async () => {
+    const { requests } = mockFetchWith({
+      ...experiment, execution: { ...experiment.execution, requestCount: 80, requestOffset: 0 },
+    });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await makeProgram().parseAsync([
+      "experiment", "get", "experiment-1", "--request-limit", "0", "--project", "p", "--url", "http://localhost:3100",
+    ], { from: "user" });
+    expect(new URL(requests[0].url).searchParams.get("requestLimit")).toBe("0");
+    expect(log.mock.calls.flat().join(" ")).not.toContain("Next page:");
   });
 
   it("retries with the current execution identifier", async () => {

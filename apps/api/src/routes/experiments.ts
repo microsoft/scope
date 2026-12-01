@@ -14,6 +14,7 @@ import {
 import { creationIntents, publishExperimentCreation } from "../experiment-creation.js";
 import type { RequestDocument, RouteContext } from "../route-context.js";
 import { apiRoute } from "../openapi/api-route.js";
+import { executionProjection, readMemberPage } from "./experiment-members.js";
 import { ExperimentRequestInputSchema, MAX_EXPERIMENT_MEMBERS, expandedMemberCount, prepareExperimentRequests } from "./experiment-composition.js";
 import { SubmissionError } from "./requests/submission-profile.js";
 import {
@@ -69,6 +70,21 @@ const HandlerProgressSchema = z.record(
   }),
 );
 
+const MemberPageQuery = ProjectIdQuerySchema.extend({
+  requestOffset: z.coerce.number().int().min(0).max(2_147_483_647).default(0),
+  requestLimit: z.coerce.number().int().min(0).max(100).default(25),
+});
+
+const MemberFields = {
+  requestCount: z.number().int().nonnegative(),
+  requestOffset: z.number().int().nonnegative().optional(),
+  requests: z.array(z.object({
+    requestId: z.string(), runId: z.string(), status: z.string(), outcome: z.string().optional(),
+    task: z.string().describe("Task preview, up to 256 Unicode code points").optional(),
+    workerType: z.string().optional(), model: z.string().optional(), profileId: z.string().optional(),
+  })).max(100).optional(),
+};
+
 const ReadinessSchema = z.enum([
   "empty",
   "waiting",
@@ -93,6 +109,7 @@ const ExperimentResponseSchema = z
       createdAt: z.coerce.date(),
     }),
     currentExecution: z.object({
+      ...MemberFields,
       experimentExecutionId: z.string(),
       attemptNumber: z.number().int(),
       readiness: ReadinessSchema,
@@ -134,6 +151,7 @@ const ExperimentListResponseSchema = z
 
 const ExecutionResponseSchema = z
   .object({
+    ...MemberFields,
     experimentExecutionId: z.string(),
     attemptNumber: z.number().int(),
     readiness: ReadinessSchema,
@@ -225,6 +243,7 @@ function readiness(execution: ExperimentExecution): Readiness {
 
 function executionResponse(execution: ExperimentExecution) {
   return {
+    requestCount: execution.requests.entryCount,
     experimentExecutionId: execution.experimentExecutionId,
     attemptNumber: execution.attemptNumber,
     readiness: readiness(execution),
@@ -363,14 +382,15 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
     query: PageQuerySchema,
     response: ExperimentListResponseSchema,
     handler: async (req, res) => {
-      const page = await store(ctx).listPage({
-        projectId: getQueryProjectId(req),
-        limit: req.query.limit,
-        afterExperimentId: req.query.after,
-      });
+      const { limit, after } = req.query;
+      // List views never fetch vectors, chunks, member runs, or unpublished journals.
+      const rows = await ctx.experimentCollection.find({
+        projectId: getQueryProjectId(req), finalizedAt: { $exists: true },
+        ...(after ? { _id: { $gt: after } } : {}),
+      }, { projection: executionProjection(true) }).sort({ _id: 1 }).limit(limit + 1).toArray();
       res.json({
-        data: page.experiments.map(experimentResponse),
-        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+        data: rows.slice(0, limit).map(experimentResponse),
+        ...(rows.length > limit ? { nextCursor: rows[limit - 1].experimentId } : {}),
       });
     },
   });
@@ -381,19 +401,21 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
     tags: ["Experiments"],
     summary: "Get an experiment",
     params: z.object({ id: z.string().min(1) }),
-    query: ProjectIdQuerySchema,
+    query: MemberPageQuery,
     response: ExperimentResponseSchema,
     errorResponses: { 404: { description: "Experiment not found" } },
     handler: async (req, res) => {
-      const experiment = await store(ctx).get(
-        getQueryProjectId(req),
-        req.params.id,
-      );
+      const projectId = getQueryProjectId(req);
+      const experiment = await ctx.experimentCollection.findOne({
+        projectId, _id: req.params.id, finalizedAt: { $exists: true },
+      }, { projection: executionProjection(true, req.query) });
       if (!experiment) {
         res.status(404).json({ error: "Experiment not found" });
         return;
       }
-      res.json(experimentResponse(experiment));
+      const response = experimentResponse(experiment);
+      const page = await readMemberPage(ctx, projectId, req.params.id, experiment.execution, req.query);
+      res.json({ ...response, currentExecution: { ...response.currentExecution, ...page } });
     },
   });
 
@@ -415,7 +437,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         _id: req.params.id,
         projectId,
         finalizedAt: { $exists: true },
-      });
+      }, { projection: executionProjection(true) });
       if (!experiment) {
         res.status(404).json({ error: "Experiment not found" });
         return;
@@ -433,7 +455,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         attemptNumber: { $lt: Math.min(after ?? Infinity, experiment.execution.attemptNumber) },
       };
       const raw = await ctx.experimentExecutionsCollection
-        .find(historyFilter)
+        .find(historyFilter, { projection: executionProjection(false) })
         .sort({ attemptNumber: -1 })
         .limit(req.query.limit + 1)
         .toArray();
@@ -462,7 +484,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
       id: z.string().min(1),
       experimentExecutionId: z.string().min(1),
     }),
-    query: ProjectIdQuerySchema,
+    query: MemberPageQuery,
     response: ExecutionResponseSchema,
     errorResponses: { 404: { description: "Experiment execution not found" } },
     handler: async (req, res) => {
@@ -471,21 +493,22 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         _id: req.params.id,
         projectId,
         finalizedAt: { $exists: true },
-      });
+      }, { projection: executionProjection(true, req.query) });
       if (!experiment) {
         res.status(404).json({ error: "Experiment execution not found" });
         return;
       }
-      const execution = await store(ctx).getExecution({
-        projectId: experiment.projectId,
-        experimentId: req.params.id,
-        experimentExecutionId: req.params.experimentExecutionId,
-      });
+      const execution = experiment.execution.experimentExecutionId === req.params.experimentExecutionId
+        ? experiment.execution
+        : await ctx.experimentExecutionsCollection.findOne({
+            _id: req.params.experimentExecutionId, projectId, experimentId: req.params.id,
+          }, { projection: executionProjection(false, req.query) });
       if (!execution) {
         res.status(404).json({ error: "Experiment execution not found" });
         return;
       }
-      res.json(executionResponse(execution));
+      const page = await readMemberPage(ctx, projectId, req.params.id, execution, req.query);
+      res.json({ ...executionResponse(execution), ...page });
     },
   });
 
