@@ -19,8 +19,10 @@ import {
   type RequestDocument,
   type ServiceHandlerDocument,
 } from "shared";
+import { repairExperimentCreations, type ExperimentCreationIntents } from "./experiment-creation.js";
 
 export interface ExperimentCoordinatorCollections {
+  creationIntents: ExperimentCreationIntents;
   requests: Collection<RequestDocument>;
   experiments: Collection<ExperimentDocument>;
   executions: Collection<ExperimentExecutionHistoryDocument>;
@@ -282,53 +284,7 @@ export class ExperimentCoordinator {
   }
 
   async recoverInterruptedCreations(limit = 30): Promise<number> {
-    const candidates = await this.collections.requests
-      .find({
-        experimentId: { $exists: true },
-        experimentExpectedRequestCount: { $exists: true },
-        experimentFinalizedAt: { $exists: false },
-        deletedAt: { $exists: false },
-      } as Document)
-      .sort({ _id: 1 })
-      .limit(limit)
-      .toArray();
-    let recovered = 0;
-    for (const experimentId of new Set(
-      candidates.flatMap((request) =>
-        request.experimentId ? [request.experimentId] : [],
-      ),
-    )) {
-      const member = candidates.find(
-        (request) => request.experimentId === experimentId,
-      );
-      if (!member) continue;
-      const raw = await this.collections.experiments.findOne({
-        _id: experimentId,
-        projectId: member.projectId,
-      } as Document);
-      if (!raw) continue;
-      const existing =
-        raw.finalizedAt
-          ? raw
-          : await this.store.finalizeCreation({
-              projectId: member.projectId,
-              experimentId,
-              expectedExperimentExecutionId:
-                raw.execution.experimentExecutionId,
-              expectedStateVersion: raw.stateVersion,
-            });
-      if (!existing) continue;
-      await this.collections.requests.updateMany(
-        {
-          projectId: member.projectId,
-          experimentId,
-          experimentFinalizedAt: { $exists: false },
-        } as Document,
-        { $set: { experimentFinalizedAt: new Date() } } as Document,
-      );
-      recovered += 1;
-    }
-    return recovered;
+    return repairExperimentCreations(this.collections, this.store, limit);
   }
 
   private async readRequests(

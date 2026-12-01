@@ -149,12 +149,13 @@ export class ExperimentStore {
     });
     const document = parseExperiment(shell(payload));
     await this.collections.experiments.updateOne(
-      { _id: document._id } as Document,
+      { _id: document._id, projectId: document.projectId } as Document,
       { $setOnInsert: document } as Document,
       { upsert: true },
     );
     const raw: unknown = await this.collections.experiments.findOne({
       _id: document._id,
+      projectId: document.projectId,
     } as Document);
     if (!raw) {
       throw new Error(`Experiment ${document.experimentId} was not persisted`);

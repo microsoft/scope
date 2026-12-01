@@ -119,6 +119,26 @@ When you run a command:
 | `032-add-handler-status-index` | Adds a handler-specific dispatch index for `pp-atif` polling |
 | `033-backfill-handler-status` | Backfills `run.handlerStatus.pp-atif` from deprecated `run.postProcessorStatus` / `run.postProcessorVersion` fields |
 | `034-create-experiment-storage-indexes` | Adds the project paging and immutable execution-history indexes for canonical Experiment storage; request payload chunks remain point-read by deterministic `_id` only |
+| `039-experiment-creation-repair` | Verifies creation and bounded-read indexes, and seeds the Experiment publication journal for old interrupted writes. |
+
+### Migration 039: Experiment publication recovery
+
+039 verifies single-field indexes on `experiment-creation-intents.repairAfter`,
+`requests.experimentId`, `experiment-executions.attemptNumber` (descending),
+and `experiment-chunks.ownerId` / `entries.position`. It makes one streaming
+pass over native unmarked requests and pending roots (including empty ones).
+It does not synthesize request configuration, rewrite children, or publish a
+root. Drain old API writers before migration so new writes cannot miss that pass.
+
+The coordinator polls due intents, not the requests collection. It checks every
+initial request index, pinned run ID, expected count and membership fingerprint.
+An interrupted insertion with missing members stays unpublished; the intent's
+`lastError` and exponential `repairAfter` (up to 24 h) identify it for inspection.
+If an old native group lacks a root, its intent is parked with `lastError` and
+**no `repairAfter`**. Only requeue it (set `repairAfter` to the current date)
+after restoring the provable original root and member identities from a trusted
+source. Legacy correlations without native creation fields are not repair jobs.
+`down()` does not delete data or indexes.
 
 ### Migration 029: users identity uniqueness
 

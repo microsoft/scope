@@ -10,9 +10,8 @@ import {
   type ExperimentDocument,
   type ExperimentExecution,
   type ExperimentExecutionHistoryDocument,
-  type ExperimentMetadata,
-  type ExperimentRequestState,
 } from "shared";
+import { creationIntents, publishExperimentCreation } from "../experiment-creation.js";
 import type { RequestDocument, RouteContext } from "../route-context.js";
 import { apiRoute } from "../openapi/api-route.js";
 import { ExperimentRequestInputSchema, MAX_EXPERIMENT_MEMBERS, experimentConfigurations } from "./experiment-composition.js";
@@ -404,61 +403,15 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         res.status(error.status).json(error.payload);
         return;
       }
-      if (requestDocs.length > 0) {
-        await ctx.requestCollection.insertMany(requestDocs);
-      }
-      const requestStates: ExperimentRequestState[] = requestDocs.map((doc) => ({
-        requestId: doc._id,
-        runId: doc.run!._id,
-        dependencies: [],
-        blockers: [],
-      }));
-      const metadata: ExperimentMetadata = req.body.metadata;
-      const experimentStore = store(ctx);
-      const pending = await experimentStore.createPending({
-        experimentId,
-        projectId,
-        metadata,
-        revision: {
-          experimentRevisionId,
-          revisionNumber: 1,
-          memberCount: requestStates.length,
-          membershipFingerprint: fingerprintExperimentPayload(
-            requestStates.map(({ requestId, runId }) => ({ requestId, runId })),
-          ),
-          definitionFingerprint: fingerprintExperimentPayload({
-            metadata,
-            requests: req.body.requests,
-          }),
-          createdAt: now,
-        },
-        experimentExecutionId,
-        requests: requestStates,
-        now,
-      });
-      const finalized = await experimentStore.finalizeCreation({
-        projectId,
-        experimentId,
-        expectedExperimentExecutionId: experimentExecutionId,
-        expectedStateVersion: pending.stateVersion,
-        now,
+      const { metadata } = req.body;
+      const finalized = await publishExperimentCreation({
+        experimentId, projectId, experimentRevisionId, experimentExecutionId, metadata, now, requestDocs,
+        definitionFingerprint: fingerprintExperimentPayload({ metadata, requests: req.body.requests }),
+        intents: creationIntents(ctx.db), requests: ctx.requestCollection, store: store(ctx),
       });
       if (!finalized) {
         res.status(409).json({ error: "Experiment finalization contention" });
         return;
-      }
-      if (requestDocs.length > 0) {
-        await ctx.requestCollection.updateMany(
-          {
-            _id: { $in: requestDocs.map((doc) => doc._id) },
-            projectId,
-            experimentId,
-            experimentInitialRunId: {
-              $in: requestDocs.map((doc) => doc.run!._id),
-            },
-          },
-          { $set: { experimentFinalizedAt: now } },
-        );
       }
       res.status(201).json({
         experiment: experimentResponse(finalized),

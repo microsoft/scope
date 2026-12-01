@@ -87,9 +87,16 @@ function collections(input: {
 }): ExperimentCoordinatorCollections {
   const updates = [...(input.updatedExperiments ?? [])];
   return {
+    creationIntents: {
+      find: vi.fn().mockReturnValue(cursor([{
+        _id: "legacy", projectId: "project-1", experimentId: "experiment-1", repairAfter: now,
+      }])),
+      updateOne: vi.fn().mockResolvedValue({ modifiedCount: 1 }),
+      deleteOne: vi.fn(),
+    } as unknown as ExperimentCoordinatorCollections["creationIntents"],
     requests: {
       find: vi.fn().mockReturnValue(cursor(input.requests)),
-      updateMany: vi.fn(),
+      updateMany: vi.fn().mockResolvedValue({ matchedCount: 1 }),
     } as unknown as Collection<RequestDocument>,
     experiments: {
       findOne: vi.fn().mockResolvedValue(input.currentExperiment ?? null),
@@ -427,6 +434,8 @@ describe("ExperimentCoordinator", () => {
       blockers: [],
     };
     const pending = experiment([requestState]);
+    pending.revision.membershipFingerprint = pending.execution.vectorFingerprint =
+      fingerprintExperimentPayload([{ requestId: requestState.requestId, runId: requestState.runId }]);
     delete pending.finalizedAt;
     const finalized = { ...pending, finalizedAt: now };
     const experimentCollections = collections({

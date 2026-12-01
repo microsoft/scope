@@ -23,6 +23,7 @@ function harness(overrides: Partial<RouteContext> = {}) {
   registerExperimentsRoutes({
     app,
     registry,
+    db: { collection: () => ({ insertOne: vi.fn(), deleteOne: vi.fn() }) },
     ...overrides,
   } as unknown as RouteContext);
   return { app, registry };
@@ -241,6 +242,12 @@ describe("Experiment API contract", () => {
       experimentExecutionsCollection: {},
       experimentChunksCollection: {},
       requestCollection: { insertMany, updateMany },
+      agentCollection: {
+        findOne: vi.fn().mockResolvedValue({
+          _id: "coder", available: true, supportedModels: [],
+          versions: [{ agentVersion: "1", status: "active", queueName: "fixture", createdAt: new Date() }],
+        }),
+      },
       taskPromptStore: {
         findOrCreate: vi.fn().mockResolvedValue({ _id: "prompt-1" }),
       },

@@ -11,6 +11,7 @@ import type {
   ServiceHandlerDocument,
 } from "shared";
 import { ExperimentStore } from "shared";
+import { creationIntents } from "./experiment-creation.js";
 import {
   ExperimentCoordinator,
   type ExperimentDispatchMessage,
@@ -48,6 +49,7 @@ export class ExperimentDispatcher {
   ) {
     this.coordinator = new ExperimentCoordinator(
       {
+        creationIntents: creationIntents(db),
         requests,
         experiments,
         executions,
