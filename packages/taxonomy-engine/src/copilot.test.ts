@@ -389,7 +389,7 @@ describe("Ax custom SDK provider contract (offline)", () => {
           "JSON property-name casing is significant",
         );
         expect(user).toContain("$.occurrences[0].evidence");
-        expect(user).toContain("'Evidence'");
+        expect(user).toContain('"Evidence"');
         return {
           content: `Observation: ${JSON.stringify({
             state: "completed",

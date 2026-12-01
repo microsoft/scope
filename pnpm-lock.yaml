@@ -849,8 +849,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/taxonomy-engine
       zod:
-        specifier: 3.25.76
-        version: 3.25.76
+        specifier: 4.6.6
+        version: 4.6.6
     devDependencies:
       '@types/node':
         specifier: ^22.7.0
@@ -871,8 +871,8 @@ importers:
         specifier: workspace:*
         version: link:../taxonomy-engine
       zod:
-        specifier: 3.25.76
-        version: 3.25.76
+        specifier: 4.6.6
+        version: 4.6.6
     devDependencies:
       '@types/node':
         specifier: ^22.7.0
@@ -1034,7 +1034,7 @@ importers:
     dependencies:
       '@ax-llm/ax':
         specifier: 25.3.2
-        version: 25.3.2(zod@3.25.76)
+        version: 25.3.2(zod@4.6.6)
       '@github/copilot-sdk':
         specifier: 1.0.1
         version: 1.0.1(typescript@5.9.3)
@@ -1048,8 +1048,8 @@ importers:
         specifier: 2.8.3
         version: 2.8.3
       zod:
-        specifier: 3.25.76
-        version: 3.25.76
+        specifier: 4.6.6
+        version: 4.6.6
     devDependencies:
       '@types/node':
         specifier: ^22.7.0
@@ -7134,11 +7134,11 @@ packages:
     resolution: {integrity: sha512-zK7YHHz4ZXpW89AHXUPbQVGKI7uvkd3hzusTdotCg1UxyaVtg0zFJSTfW/Dq5f7OBBVnq6cZIaC8Ti4hb6dtCA==}
     engines: {node: '>= 14'}
 
-  zod@3.25.76:
-    resolution: {integrity: sha1-JoQcP2/SKmonYOfMtxkXl2hHHjQ=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/zod/-/zod-3.25.76.tgz}
-
   zod@4.3.6:
     resolution: {integrity: sha512-rftlrkhHZOcjDwkGlnUtZZkvaPHCsDATp4pGpuOOMDaTdDDXF91wuVDJoWoPsKX/3YPQ5fHuF3STjcYyKr+Qhg==}
+
+  zod@4.6.6:
+    resolution: {integrity: sha512-4UmzQUF5fxvfcYHlbjBmejU+w+hbDnWFx4aS8kBx7nPBHcO2SqPbpAG8snbdg+Xse4pRefR98hgjFgIMCI/UhA==}
 
   zustand@4.5.7:
     resolution: {integrity: sha512-CHOUy7mu3lbD6o6LJLfllpjkzhHXSBlX8B9+qPddUsIfeF5S/UZ5q0kmCsnRqT1UHFQZchNFDDzMbQsuesHWlw==}
@@ -7199,11 +7199,11 @@ snapshots:
       openapi3-ts: 4.5.0
       zod: 4.3.6
 
-  '@ax-llm/ax@25.3.2(zod@3.25.76)':
+  '@ax-llm/ax@25.3.2(zod@4.6.6)':
     dependencies:
       '@opentelemetry/api': 1.9.1
     optionalDependencies:
-      zod: 3.25.76
+      zod: 4.6.6
 
   '@azure-rest/ai-inference@1.0.0-beta.6':
     dependencies:
@@ -13957,9 +13957,9 @@ snapshots:
       compress-commons: 6.0.2
       readable-stream: 4.7.0
 
-  zod@3.25.76: {}
-
   zod@4.3.6: {}
+
+  zod@4.6.6: {}
 
   zustand@4.5.7(@types/react@19.2.13)(react@19.2.4):
     dependencies:
