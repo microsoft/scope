@@ -25,8 +25,6 @@ interface CriteriaPickerProps {
   gate?: GateId;
   /** Restrict suggestions by criterion kind. Missing kind is treated as "gate". */
   kind?: CriterionKind;
-  /** User-facing noun used by specialized creation flows. */
-  entityLabel?: "criteria" | "observations";
   /**
    * Additional predicate restricting which criteria are offered as suggestions.
    * Used to enforce gate-compatibility invariants (e.g. only show criteria that
@@ -35,17 +33,7 @@ interface CriteriaPickerProps {
   filter?: (criterion: CriteriaDocument) => boolean;
 }
 
-export function CriteriaPicker({
-  selected,
-  onChange,
-  aiSuggested = [],
-  inputId,
-  trailingAction,
-  gate,
-  kind,
-  entityLabel,
-  filter,
-}: CriteriaPickerProps) {
+export function CriteriaPicker({ selected, onChange, aiSuggested = [], inputId, trailingAction, gate, kind, filter }: CriteriaPickerProps) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [highlightIdx, setHighlightIdx] = useState(0);
@@ -227,15 +215,7 @@ export function CriteriaPicker({
           }}
           onFocus={() => setOpen(true)}
           onKeyDown={handleKeyDown}
-          placeholder={
-            entityLabel
-              ? `Search ${entityLabel}…`
-              : kind === "observation"
-                ? "Search observation criteria…"
-                : gate
-                  ? `Search ${GATE_METADATA[gate].label} criteria…`
-                  : "Type to search criteria…"
-          }
+          placeholder={kind === "observation" ? "Search observation criteria…" : gate ? `Search ${GATE_METADATA[gate].label} criteria…` : "Type to search criteria…"}
           className="h-9 font-mono text-sm"
         />
         {trailingAction}
@@ -269,7 +249,7 @@ export function CriteriaPicker({
 
       {open && query && suggestions.length === 0 && createPortal(
         <div ref={dropdownRef} data-criteria-picker-portal style={dropdownStyle} className="rounded-md border bg-popover shadow-md p-3 text-sm text-muted-foreground text-center">
-          No matching {entityLabel ?? "criteria"}
+          No matching criteria
         </div>,
         document.body,
       )}

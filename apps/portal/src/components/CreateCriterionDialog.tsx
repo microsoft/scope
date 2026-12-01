@@ -28,25 +28,13 @@ interface CreateCriterionDialogProps {
   lockedGates?: GateId[];
   /** Pre-populated criteria kind (defaults to gate) */
   defaultKind?: CriterionKind;
-  /** Specialized creation experience for inline observation entry points. */
-  mode?: "criteria" | "observation";
 }
 
-export function CreateCriterionDialog({
-  open,
-  onOpenChange,
-  onCreated,
-  defaultGates,
-  lockedGates,
-  defaultKind,
-  mode = "criteria",
-}: CreateCriterionDialogProps) {
-  const observationMode = mode === "observation";
+export function CreateCriterionDialog({ open, onOpenChange, onCreated, defaultGates, lockedGates, defaultKind }: CreateCriterionDialogProps) {
   const wizard = useCriteriaWizard({
     initialGates: defaultGates,
     lockedGates,
-    initialKind: observationMode ? "observation" : defaultKind,
-    entityLabel: observationMode ? "Observation" : "Criterion",
+    initialKind: defaultKind,
     onSuccess: (id) => {
       onCreated(id);
       handleOpenChange(false);
@@ -77,20 +65,14 @@ export function CreateCriterionDialog({
         {wizard.step === 1 ? (
           <>
             <DialogHeader>
-              <DialogTitle>{observationMode ? "New Observation" : "New Criteria"}</DialogTitle>
+              <DialogTitle>New Criteria</DialogTitle>
               <DialogDescription>
-                {observationMode
-                  ? "Describe the behavior to observe"
-                  : "Describe the behavior to evaluate"}
+                Describe the behavior to evaluate
               </DialogDescription>
             </DialogHeader>
 
             <div className="py-2">
-              <CriteriaWizardStep1
-                wizard={wizard}
-                idPrefix="dialog-"
-                observationMode={observationMode}
-              />
+              <CriteriaWizardStep1 wizard={wizard} idPrefix="dialog-" />
             </div>
 
             <DialogFooter>
@@ -108,16 +90,14 @@ export function CreateCriterionDialog({
         ) : (
           <>
             <DialogHeader>
-              <DialogTitle>
-                {observationMode ? "Review & Create Observation" : "Review & Create"}
-              </DialogTitle>
+              <DialogTitle>Review & Create</DialogTitle>
               <DialogDescription>
                 {wizard.behavior}
               </DialogDescription>
             </DialogHeader>
 
             <div className="py-2">
-              <CriteriaWizardStep2 wizard={wizard} observationMode={observationMode} />
+              <CriteriaWizardStep2 wizard={wizard} />
             </div>
 
             <DialogFooter className="flex-row justify-between sm:justify-between">
@@ -140,7 +120,7 @@ export function CreateCriterionDialog({
                 ) : (
                   <Sparkles className="h-4 w-4" />
                 )}
-                {observationMode ? "Create Observation" : "Create"}
+                Create
               </Button>
             </DialogFooter>
           </>

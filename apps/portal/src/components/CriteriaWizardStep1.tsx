@@ -13,14 +13,9 @@ interface CriteriaWizardStep1Props {
   wizard: CriteriaWizardState;
   /** HTML id prefix to avoid collisions when rendered in different contexts */
   idPrefix?: string;
-  observationMode?: boolean;
 }
 
-export function CriteriaWizardStep1({
-  wizard,
-  idPrefix = "",
-  observationMode = false,
-}: CriteriaWizardStep1Props) {
+export function CriteriaWizardStep1({ wizard, idPrefix = "" }: CriteriaWizardStep1Props) {
   const {
     behavior,
     handleBehaviorChange,
@@ -46,34 +41,27 @@ export function CriteriaWizardStep1({
       {/* Behavior description */}
       <div className="space-y-2">
         <Label htmlFor={`${idPrefix}behavior`} className="text-sm font-semibold">
-          {observationMode
-            ? "What behavior do you want to observe?"
-            : "What behavior do you want to track?"}
+          What behavior do you want to track?
         </Label>
         <Textarea
           id={`${idPrefix}behavior`}
-          placeholder={
-            observationMode
-              ? "Describe the behavior or pattern you want to observe (e.g., 'uses Azure Bicep for IaC', 'has unit tests', 'follows REST conventions')"
-              : "Describe the behavior or pattern you want to detect (e.g., 'uses Azure Bicep for IaC', 'has unit tests', 'follows REST conventions')"
-          }
+          placeholder="Describe the behavior or pattern you want to detect (e.g., 'uses Azure Bicep for IaC', 'has unit tests', 'follows REST conventions')"
           value={behavior}
           onChange={(e) => handleBehaviorChange(e.target.value)}
           rows={4}
           className="resize-none"
         />
         <p className="text-xs text-muted-foreground">
-          {observationMode
-            ? "Describe the evidence you want the judge to record"
-            : "Describe what you want the judge to detect in your codebase"}
+          Describe what you want the judge to detect in your codebase
         </p>
       </div>
 
+      {/* Criteria ID */}
       <div className="space-y-2">
         <Label htmlFor={`${idPrefix}criteria-id`} className="text-sm font-semibold">
-          {observationMode ? "Observation ID" : "Criteria ID"}{" "}
+          Criteria ID{" "}
           <span className="font-normal text-muted-foreground">
-            ({observationMode ? "when the observation is true" : "when judge returns true"})
+            (when judge returns true)
           </span>
         </Label>
         <Input
@@ -94,7 +82,7 @@ export function CriteriaWizardStep1({
         )}
         {id && idValid && idExists && (
           <p className="text-xs text-destructive">
-            {observationMode ? "Observation" : "Criteria"} "{id}" already exists — choose a different ID
+            Criteria "{id}" already exists — choose a different ID
           </p>
         )}
         {id && idValid && criteriaLoading && (
@@ -105,33 +93,30 @@ export function CriteriaWizardStep1({
         <p className="text-xs text-muted-foreground">
           {id && !wizard.idManuallyEdited
             ? "Auto-generated from behavior — edit to customize"
-            : observationMode
-              ? "This ID will be attached to results when the observation is true"
-              : "This ID will be attached to evaluations when the judge evaluates them as positive"}
+            : "This ID will be attached to evaluations when the judge evaluates them as positive"}
         </p>
       </div>
 
-      {!observationMode && (
-        <div className="space-y-2">
-          <Label htmlFor={`${idPrefix}criteria-kind`} className="text-sm font-semibold">
-            Criteria kind
-          </Label>
-          <Select value={kind} onValueChange={(value) => setKind(value as typeof kind)}>
-            <SelectTrigger id={`${idPrefix}criteria-kind`}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="gate">Gate — steers the agent (pass/fail feedback shapes its next iteration)</SelectItem>
-              <SelectItem value="observation">Observation — records evidence; never shown to the agent</SelectItem>
-            </SelectContent>
-          </Select>
-          <p className="text-xs text-muted-foreground">
-            Gate criteria steer the agent — their pass/fail verdict is fed back into the coding
-            session and shapes what it does next. Observations are recorded for analysis only:
-            never shown to the agent and never change its behavior.
-          </p>
-        </div>
-      )}
+      {/* Criteria kind */}
+      <div className="space-y-2">
+        <Label htmlFor={`${idPrefix}criteria-kind`} className="text-sm font-semibold">
+          Criteria kind
+        </Label>
+        <Select value={kind} onValueChange={(value) => setKind(value as typeof kind)}>
+          <SelectTrigger id={`${idPrefix}criteria-kind`}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="gate">Gate — steers the agent (pass/fail feedback shapes its next iteration)</SelectItem>
+            <SelectItem value="observation">Observation — records evidence; never shown to the agent</SelectItem>
+          </SelectContent>
+        </Select>
+        <p className="text-xs text-muted-foreground">
+          Gate criteria steer the agent — their pass/fail verdict is fed back into the coding
+          session and shapes what it does next. Observations are recorded for analysis only:
+          never shown to the agent and never change its behavior.
+        </p>
+      </div>
 
       {/* Gate compatibility */}
       {kind === "gate" ? (

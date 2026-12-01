@@ -1145,14 +1145,14 @@ export function SubmitRun() {
                   onClick={() => setCreateObservationOpen(true)}
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  New Observation
+                  New…
                 </Button>
               )}
             />
             <CreateCriterionDialog
               open={createObservationOpen}
               onOpenChange={setCreateObservationOpen}
-              mode="observation"
+              defaultKind="observation"
               onCreated={(id) => setPickedObservations((prev) => [...prev, id])}
             />
             <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
