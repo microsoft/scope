@@ -42,6 +42,14 @@ These options apply to `run`, `eval`, and `optimize`:
 
 Each artifact's embedded `element_id` scopes replay. Duplicate artifacts, artifacts for unselected/code elements, historical formats, and taxonomy/model/contract mismatches fail before model submission.
 
+The default is a comparison pin, not a guarantee of external access.
+[GitHub's supported-model reference](https://docs.github.com/en/copilot/reference/ai-models/supported-models)
+lists models by plan and client; it does not establish access to this exact
+SDK model ID for every account. For prompt-backed `run`, `eval`, or
+`optimize`, pass `--model <id>` with a model your Copilot account can use.
+Taxonome does not silently substitute another model. Replay requires the
+same model used to create the artifact; code-only runs need no model.
+
 ## `run`
 
 Supply exactly one positional input or one `--files-from` option.
