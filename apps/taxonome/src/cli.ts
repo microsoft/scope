@@ -164,12 +164,12 @@ interface LoadedExecution {
 
 /** Creates one lazy executor while preserving cancellation through the wrapper. */
 export function createLazyPromptExecutor(
-  start: () => Promise<PromptExecutor>,
+  start: (signal?: AbortSignal) => Promise<PromptExecutor>,
 ): PromptExecutor {
   let starting: Promise<PromptExecutor> | undefined;
   return {
     async evaluate(element, input, signal) {
-      starting ??= start();
+      starting ??= start(signal);
       return (await starting).evaluate(element, input, signal);
     },
   };
@@ -304,13 +304,13 @@ async function createRuntime(
   let startFailed = false;
 
   /** Creates one SDK transport after artifacts have been validated eagerly. */
-  async function start(): Promise<PromptExecutor> {
+  async function start(signal?: AbortSignal): Promise<PromptExecutor> {
     const {
       copilotAI,
       openCopilotTransport,
       taxonomyPromptExecutor,
     } = await import("taxonomy-engine/copilot");
-    transport = await openCopilotTransport(options.model);
+    transport = await openCopilotTransport(options.model, undefined, signal);
     executor = taxonomyPromptExecutor(
       copilotAI(transport, options.model),
       artifacts.values,
@@ -318,9 +318,9 @@ async function createRuntime(
     return executor;
   }
 
-  const lazyExecutor = createLazyPromptExecutor(async () => {
+  const lazyExecutor = createLazyPromptExecutor(async signal => {
     try {
-      return await start();
+      return await start(signal);
     } catch (error) {
       startFailed = true;
       throw error;

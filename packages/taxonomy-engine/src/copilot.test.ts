@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import type { CopilotSession, SessionEvent } from "@github/copilot-sdk";
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const sdkMocks = vi.hoisted(() => ({
@@ -10,9 +10,13 @@ const sdkMocks = vi.hoisted(() => ({
     env?: Record<string, string | undefined>;
     [key: string]: unknown;
   }>,
-  start: vi.fn(async () => undefined),
+  start: vi.fn(async (): Promise<void> => {}),
   getAuthStatus: vi.fn(async () => ({ isAuthenticated: true })),
-  stop: vi.fn(async () => undefined),
+  stop: vi.fn(async (): Promise<Error[]> => []),
+  forceStop: vi.fn(async () => {}),
+  creating: vi.fn(async (): Promise<void> => {}),
+  sendAndWait: vi.fn(async () => ({ data: { content: "ok" } })),
+  disconnect: vi.fn(async () => {}),
   sessionOptions: [] as Array<Record<string, unknown>>,
   deleteSession: vi.fn(async () => undefined),
 }));
@@ -22,15 +26,17 @@ vi.mock("@github/copilot-sdk", () => ({
     start = sdkMocks.start;
     getAuthStatus = sdkMocks.getAuthStatus;
     stop = sdkMocks.stop;
+    forceStop = sdkMocks.forceStop;
     deleteSession = sdkMocks.deleteSession;
     createSession = vi.fn(async (options: Record<string, unknown>) => {
       sdkMocks.sessionOptions.push(options);
+      await sdkMocks.creating();
       return {
         sessionId: "auth-test-session",
         on: vi.fn(() => () => { }),
-        sendAndWait: vi.fn(async () => ({ data: { content: "ok" } })),
+        sendAndWait: sdkMocks.sendAndWait,
         abort: vi.fn(async () => { }),
-        disconnect: vi.fn(async () => { }),
+        disconnect: sdkMocks.disconnect,
       };
     });
 
@@ -62,10 +68,11 @@ beforeEach(() => {
   sdkMocks.sessionOptions.length = 0;
   sdkMocks.start.mockResolvedValue(undefined);
   sdkMocks.getAuthStatus.mockResolvedValue({ isAuthenticated: true });
-  sdkMocks.stop.mockResolvedValue(undefined);
+  sdkMocks.stop.mockResolvedValue([]);
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
 });
 
@@ -83,6 +90,77 @@ function fixture() {
 }
 
 describe("Copilot SDK authentication boundary (offline)", () => {
+  it.each(["cancel", "timeout"])("retires interrupted startup and disposes a late client: %s", async mode => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    let finishStartup!: () => void;
+    sdkMocks.start.mockImplementationOnce(() => new Promise(resolve => { finishStartup = resolve; }));
+    const opening = openCopilotTransport("fixture", async () => ({ token: "fixture", source: "environment" }), controller.signal);
+    await vi.waitFor(() => expect(sdkMocks.start).toHaveBeenCalledOnce());
+    const home = sdkMocks.clientOptions[0].env!.HOME!;
+    const rejection = expect(opening).rejects.toThrow(`startup ${mode === "cancel" ? "cancelled" : "timed out"}`);
+    if (mode === "cancel") controller.abort();
+    else await vi.advanceTimersByTimeAsync(30_000);
+    await rejection;
+    expect(sdkMocks.forceStop).toHaveBeenCalledOnce();
+    await expect(access(home)).rejects.toMatchObject({ code: "ENOENT" });
+
+    // A provider ignoring cancellation cannot advance to auth or publish the client.
+    finishStartup();
+    await vi.waitFor(() => expect(sdkMocks.forceStop).toHaveBeenCalledTimes(2));
+    expect(sdkMocks.getAuthStatus).not.toHaveBeenCalled();
+  });
+
+  it.each(["cancel", "timeout"])("never submits to a late-created session: %s", async mode => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const transport = await openCopilotTransport("fixture", async () => ({ token: "fixture", source: "environment" }));
+    let finishCreation!: () => void;
+    sdkMocks.creating.mockImplementationOnce(() => new Promise(resolve => { finishCreation = resolve; }));
+
+    const call = transport.complete("system", "fixture", controller.signal);
+    const rejection = expect(call).rejects.toThrow(`session creation ${mode === "cancel" ? "cancelled" : "timed out"}`);
+    if (mode === "cancel") controller.abort();
+    else await vi.advanceTimersByTimeAsync(30_000);
+    await rejection;
+    expect(transport.isHealthy?.()).toBe(false);
+    await expect(transport.complete("system", "fixture")).rejects.toThrow("new transport");
+    await transport.close();
+    expect(sdkMocks.forceStop).toHaveBeenCalledOnce();
+
+    finishCreation();
+    await vi.waitFor(() => expect(sdkMocks.disconnect).toHaveBeenCalledOnce());
+    expect(sdkMocks.sendAndWait).not.toHaveBeenCalled();
+  });
+
+  it("does not start credential resolution or a client after pre-cancellation", async () => {
+    const credential = vi.fn(async () => ({ token: "fixture", source: "environment" as const }));
+    await expect(openCopilotTransport("fixture", credential, AbortSignal.abort())).rejects.toThrow("cancelled");
+    expect(credential).not.toHaveBeenCalled();
+    expect(sdkMocks.start).not.toHaveBeenCalled();
+  });
+
+  it("bounds shutdown after interrupted session creation even when forceStop stalls", async () => {
+    vi.useFakeTimers();
+    const transport = await openCopilotTransport("fixture", async () => ({ token: "fixture", source: "environment" }));
+    const home = sdkMocks.clientOptions[0].env!.HOME!;
+    sdkMocks.creating.mockImplementationOnce(() => new Promise(() => {}));
+    sdkMocks.forceStop.mockImplementationOnce(() => new Promise(() => {}));
+    const controller = new AbortController();
+    const call = transport.complete("system", "fixture", controller.signal);
+    const rejection = expect(call).rejects.toMatchObject({
+      errors: [
+        expect.objectContaining({ message: "Copilot SDK session creation cancelled" }),
+        expect.objectContaining({ errors: [expect.objectContaining({ message: "Copilot SDK force stop timed out after 5000ms" })] }),
+      ],
+    });
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await rejection;
+    await expect(access(home)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(sdkMocks.sendAndWait).not.toHaveBeenCalled();
+  });
+
   it("prefers supported environment tokens without invoking GitHub CLI", async () => {
     const readGhToken = vi.fn(async () => "unused-gh-token");
 
