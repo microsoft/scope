@@ -32,6 +32,8 @@ describe("AtifHandler", () => {
   beforeEach(() => {
     handler = new AtifHandler();
     ctx = {
+      claimId: "claim-1",
+      ownerFilter: { _id: "req-1", "run._id": "run-1" },
       blobStorage: {
         downloadBlobToBuffer: vi.fn().mockResolvedValue(Buffer.from("{}")),
         uploadJson: vi.fn().mockResolvedValue("https://storage.blob.core.windows.net/snapshots/req-1/runs/run-1/iteration-1/atif.trajectory.json"),
@@ -49,7 +51,6 @@ describe("AtifHandler", () => {
         }),
         updateOne: vi.fn().mockResolvedValue({ modifiedCount: 1 }),
       } as any,
-      criteriaCollection: {} as any,
       log: vi.fn().mockResolvedValue(undefined),
     };
   });

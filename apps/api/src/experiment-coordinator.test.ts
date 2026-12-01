@@ -20,6 +20,7 @@ import {
 } from "./experiment-coordinator.js";
 
 const now = new Date("2026-01-01T00:00:00.000Z");
+const taxonomy = { taxonomyRevisionId: "revision-taxonomy", ref: "catalog@r1", contentSha256: "a".repeat(64) };
 
 function experiment(
   requests: ExperimentRequestState[],
@@ -105,64 +106,6 @@ afterEach(() => {
 });
 
 describe("ExperimentCoordinator", () => {
-  it("projects the registered Taxonome handler as the readout dependency", () => {
-    const coordinator = new ExperimentCoordinator(
-      collections({ requests: [], services: [] }),
-    );
-    const request = {
-      _id: "request-1",
-      projectId: "project-1",
-      scenario: { task: "task", criteria: [] },
-      workerType: "worker",
-      createdAt: now,
-      priority: 0,
-      run: {
-        _id: "run-1",
-        attemptNumber: 1,
-        status: "done",
-        handlerStatus: {
-          "pp-taxonomy": {
-            status: "done",
-            version: 1,
-            updatedAt: now,
-          },
-        },
-      },
-    } as RequestDocument;
-    const handler = {
-      _id: "pp-taxonomy",
-      type: "post-process-handler",
-      version: 1,
-      queue: "post-processor-queue",
-      selector: "taxonomy",
-      autoBackfill: true,
-      dependsOn: ["pp-atif"],
-    } as ServiceHandlerDocument;
-
-    const projected = (
-      coordinator as unknown as {
-        projectRequest(
-          requestId: string,
-          runId: string,
-          request: RequestDocument,
-          handlers: ServiceHandlerDocument[],
-        ): ExperimentRequestState;
-      }
-    ).projectRequest(request._id, request.run!._id, request, [handler]);
-
-    expect(projected).toEqual({
-      requestId: "request-1",
-      runId: "run-1",
-      dependencies: [{
-        handlerId: "pp-taxonomy",
-        state: "ready",
-        version: 1,
-        updatedAt: now,
-      }],
-      blockers: [],
-    });
-  });
-
   it("queues ready Experiment reports independently from unused linked templates", async () => {
     const requestState: ExperimentRequestState = {
       requestId: "request-1",
@@ -443,7 +386,7 @@ describe("ExperimentCoordinator", () => {
     );
   });
 
-  it("projects authoritative run status and dispatches an exact execution message", async () => {
+  it.each([false, true])("dispatches the generic readout after ATIF and projects Taxonome only when pinned (pinned=%s)", async (pinned) => {
     const initialRequest: ExperimentRequestState = {
       requestId: "request-1",
       runId: "run-1",
@@ -454,19 +397,22 @@ describe("ExperimentCoordinator", () => {
       ...initialRequest,
       dependencies: [
         {
-          handlerId: "pp-observations",
+          handlerId: "pp-atif",
           state: "ready",
           version: 3,
           updatedAt: now,
         },
+        ...(pinned ? [{
+          handlerId: "pp-taxonomy", state: "ready" as const, version: 3, updatedAt: now,
+        }] : []),
       ],
     };
-    const initial = experiment([initialRequest]);
+    const initial = experiment([initialRequest], pinned ? { taxonomy } : {});
     const projected = experiment([projectedRequest], { version: 2 });
     const queued = experiment([projectedRequest], {
       version: 3,
       handlerSummary: {
-        "experiment-processing": {
+        "pp-readout": {
           status: "queued",
           version: 2,
           claimToken: "claim-1",
@@ -505,18 +451,13 @@ describe("ExperimentCoordinator", () => {
               status: "done",
               outcome: "failed",
               logsUrl: "https://logs",
-              observationResults: [{
-                criterionId: "criterion-1",
-                evaluated: true,
-                passed: false,
-                feedback: "Valid negative evidence",
-              }],
               handlerStatus: {
-                "pp-observations": {
+                "pp-atif": {
                   status: "done",
                   version: 3,
                   updatedAt: now,
                 },
+                ...(pinned ? { "pp-taxonomy": { status: "done" as const, version: 3, updatedAt: now } } : {}),
                 "unrelated-handler": {
                   status: "failed",
                   version: 1,
@@ -528,23 +469,42 @@ describe("ExperimentCoordinator", () => {
           },
         ],
         services: [
+          // A stale registration must not add another prerequisite to this vector.
           {
             _id: "pp-observations",
             type: "post-process-handler",
-            version: 3,
-            queue: "queue-pp-observations",
+            version: 1,
+            queue: "post-processor-queue",
             selector: "observations",
             autoBackfill: false,
             dependsOn: [],
           },
           {
-            _id: "experiment-processing",
+            _id: "pp-atif",
+            type: "post-process-handler",
+            version: 3,
+            queue: "post-processor-queue",
+            selector: "atif",
+            autoBackfill: true,
+            dependsOn: [],
+          },
+          {
+            _id: "pp-taxonomy",
+            type: "post-process-handler",
+            version: 3,
+            queue: "post-processor-queue",
+            selector: "taxonomy",
+            autoBackfill: true,
+            dependsOn: ["pp-atif"],
+          },
+          {
+            _id: "pp-readout",
             type: "experiment-handler",
             version: 2,
-            queue: "queue-experiment-processing",
-            selector: "experiment-processing",
+            queue: "pp-readout-queue",
+            selector: "readout",
             autoBackfill: false,
-            dependsOn: ["pp-observations"],
+            dependsOn: ["pp-atif"],
             dependencyMode: "all-runs",
           },
         ],
@@ -556,14 +516,17 @@ describe("ExperimentCoordinator", () => {
     const result = await coordinator.reconcile("project-1", "experiment-1");
 
     expect(result?.dispatched).toBe(true);
+    expect(ExperimentStore.prototype.casUpdateRequestStates).toHaveBeenCalledWith(
+      expect.objectContaining({ requests: [projectedRequest] }),
+    );
     expect(enqueue).toHaveBeenCalledWith(
-      expect.objectContaining({ _id: "experiment-processing" }),
+      expect.objectContaining({ _id: "pp-readout" }),
       {
-        type: "experiment-processing",
+        type: "readout",
         projectId: "project-1",
         experimentId: "experiment-1",
         experimentExecutionId: "execution-1",
-        handlerId: "experiment-processing",
+        handlerId: "pp-readout",
         handlerVersion: 2,
         claimToken: expect.any(String),
         executionVersion: 3,
@@ -586,7 +549,7 @@ describe("ExperimentCoordinator", () => {
         ...request,
         dependencies: [
           {
-            handlerId: "pp-observations",
+            handlerId: "pp-taxonomy",
             state: "waiting",
           },
         ],
@@ -594,13 +557,13 @@ describe("ExperimentCoordinator", () => {
           {
             requestId: request.requestId,
             runId: request.runId,
-            handlerId: "pp-observations",
+            handlerId: "pp-taxonomy",
             reason: "dependency-not-ready",
           },
         ],
       }),
     );
-    const initial = experiment(requests);
+    const initial = experiment(requests, { taxonomy });
     const projected = experiment(projectedRequests, { version: 2 });
     const bounded = experiment(projectedRequests, {
       version: 3,
@@ -641,11 +604,11 @@ describe("ExperimentCoordinator", () => {
       })),
       services: [
         {
-          _id: "pp-observations",
+          _id: "pp-taxonomy",
           type: "post-process-handler",
           version: 1,
-          queue: "queue-pp-observations",
-          selector: "observations",
+          queue: "post-processor-queue",
+          selector: "taxonomy",
           autoBackfill: false,
           dependsOn: [],
         },
@@ -673,53 +636,53 @@ describe("ExperimentCoordinator", () => {
 
   it.each([
     {
-      name: "failed observations",
+      name: "failed taxonomy evaluation",
       services: [
         {
-          _id: "pp-observations",
+          _id: "pp-taxonomy",
           type: "post-process-handler" as const,
           version: 1,
-          queue: "queue-pp-observations",
-          selector: "observations",
+          queue: "post-processor-queue",
+          selector: "taxonomy",
           autoBackfill: false,
           dependsOn: [],
         },
       ],
       handlerStatus: {
-        "pp-observations": {
+        "pp-taxonomy": {
           status: "failed" as const,
           version: 1,
           updatedAt: now,
-          error: "Observation processing failed",
+          error: "Taxonomy evaluation failed",
         },
       },
       expectedState: "failed",
       expectedReason: "dependency-failed",
     },
     {
-      name: "dependency-blocked observations",
+      name: "ATIF blocks taxonomy evaluation",
       services: [
         {
-          _id: "observation-prerequisite",
+          _id: "pp-atif",
           type: "post-process-handler" as const,
           version: 1,
-          queue: "queue-observation-prerequisite",
-          selector: "observation-prerequisite",
+          queue: "post-processor-queue",
+          selector: "atif",
           autoBackfill: false,
           dependsOn: [],
         },
         {
-          _id: "pp-observations",
+          _id: "pp-taxonomy",
           type: "post-process-handler" as const,
           version: 1,
-          queue: "queue-pp-observations",
-          selector: "observations",
+          queue: "post-processor-queue",
+          selector: "taxonomy",
           autoBackfill: false,
-          dependsOn: ["observation-prerequisite"],
+          dependsOn: ["pp-atif"],
         },
       ],
       handlerStatus: {
-        "observation-prerequisite": {
+        "pp-atif": {
           status: "failed" as const,
           version: 1,
           updatedAt: now,
@@ -744,16 +707,16 @@ describe("ExperimentCoordinator", () => {
     const projectedRequest: ExperimentRequestState = {
       ...initialRequest,
       dependencies: [{
-        handlerId: "pp-observations",
+        handlerId: "pp-taxonomy",
         state: expectedState as "failed" | "blocked",
       }],
       blockers: [{
         requestId: "request-1",
         runId: "run-1",
-        handlerId: "pp-observations",
+        handlerId: "pp-taxonomy",
         reason: expectedReason as "dependency-failed" | "dependency-blocked",
         ...(expectedReason === "dependency-failed"
-          ? { error: "Observation processing failed" }
+          ? { error: "Taxonomy evaluation failed" }
           : {}),
       }],
     };
@@ -796,13 +759,13 @@ describe("ExperimentCoordinator", () => {
         services: [
           ...services,
           {
-            _id: "pp-readout",
+            _id: "pinned-analysis",
             type: "experiment-handler",
             version: 1,
-            queue: "queue-pp-readout",
-            selector: "readout",
+            queue: "pinned-analysis-queue",
+            selector: "pinned-analysis",
             autoBackfill: false,
-            dependsOn: ["pp-observations"],
+            dependsOn: ["pp-taxonomy"],
             dependencyMode: "all-runs",
           },
         ],
@@ -822,7 +785,7 @@ describe("ExperimentCoordinator", () => {
       runId: "run-1",
       dependencies: [
         {
-          handlerId: "pp-observations",
+          handlerId: "pp-taxonomy",
           state: "ready",
           updatedAt: now,
         },
@@ -863,7 +826,7 @@ describe("ExperimentCoordinator", () => {
               status: "done",
               logsUrl: "https://logs",
               handlerStatus: {
-                "pp-observations": {
+                "pp-taxonomy": {
                   status: "done",
                   updatedAt: now,
                 },
@@ -873,11 +836,11 @@ describe("ExperimentCoordinator", () => {
         ],
         services: [
           {
-            _id: "pp-observations",
+            _id: "pp-taxonomy",
             type: "post-process-handler",
             version: 1,
-            queue: "queue-pp-observations",
-            selector: "observations",
+            queue: "post-processor-queue",
+            selector: "taxonomy",
             autoBackfill: false,
             dependsOn: [],
           },
@@ -888,7 +851,7 @@ describe("ExperimentCoordinator", () => {
             queue: "queue-experiment-processing",
             selector: "experiment-processing",
             autoBackfill: false,
-            dependsOn: ["pp-observations"],
+            dependsOn: ["pp-taxonomy"],
             dependencyMode: "all-runs",
           },
         ],

@@ -8,5 +8,5 @@ queue: pp-readout-queue
 selector: readout
 autoBackfill: false
 dependsOn:
-  - pp-taxonomy
+  - pp-atif
 dependencyMode: all-runs

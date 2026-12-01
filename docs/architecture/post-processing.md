@@ -12,7 +12,8 @@ handlers, and the post-processor worker atomically claims one exact
 flowchart LR
     Run[Exact completed run] --> Atif[pp-atif]
     Atif --> Taxonomy[pp-taxonomy]
-    Taxonomy --> Reports[Run and Experiment report triggers]
+    Atif --> Generic[Generic Experiment readout]
+    Taxonomy --> Typed[Typed Taxonome readout]
 ```
 
 `run.handlerStatus[handlerId]` is authoritative. The deprecated flat
@@ -50,7 +51,15 @@ WebSocket fixture test exercises the real parser.
 ## Taxonome evaluation (`pp-taxonomy`)
 
 `pp-taxonomy` runs after ATIF and evaluates the exact Experiment-pinned taxonomy
-revision against the exact run's ATIF artifacts.
+revision against the exact run's ATIF artifacts. The worker does not need a
+Judge service or a criteria collection. Only pinned executions expect a
+`pp-taxonomy` result for each member. The generic `pp-readout` depends on
+`pp-atif`, not on Taxonome or a Judge observation handler. The typed readout
+is generated separately from the exact runs' Taxonome artifacts.
+
+The Compose registration job passes the packaged `handler.taxonome.yaml` and
+`SCHEDULER_CONTROL_TOKEN` to the shared scheduler registrar. The handler and
+its ATIF prerequisite run in the same post-processor image.
 
 ### Resolution and integrity
 

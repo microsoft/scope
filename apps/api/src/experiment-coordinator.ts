@@ -220,7 +220,14 @@ export class ExperimentCoordinator {
         // attempt. Only an explicitly retried existing run changes the vector.
         return current?.run !== undefined && current.run._id !== request.runId;
       });
-      const handlers = await this.loadRunHandlers();
+      const [handlers, experimentHandlers] = await Promise.all([
+        this.loadRunHandlers(),
+        this.loadExperimentHandlers(),
+      ]);
+      const declared = experimentHandlers.flatMap((service) => service.dependsOn);
+      // Only a pinned execution expects a Taxonome artifact from each exact member.
+      if (experiment.execution.taxonomy) declared.push("pp-taxonomy");
+      const dependencyIds = [...new Set(declared)].sort();
 
       if (runVectorChanged) {
         const nextRequests = requests.map((request) => {
@@ -231,6 +238,7 @@ export class ExperimentCoordinator {
             current.run._id,
             current,
             handlers,
+            dependencyIds,
           );
         });
         const frozen = await this.store.freezeCurrent({
@@ -279,6 +287,7 @@ export class ExperimentCoordinator {
           request.runId,
           byId.get(request.requestId),
           handlers,
+          dependencyIds,
         ),
       );
       const blockers = projected
@@ -339,6 +348,7 @@ export class ExperimentCoordinator {
       const handlerDispatch = await this.dispatchReadyHandlers(
         experiment,
         projected,
+        experimentHandlers,
       );
       let latest =
         (await this.store.get(projectId, experimentId)) ?? experiment;
@@ -469,6 +479,7 @@ export class ExperimentCoordinator {
     runId: string,
     request: RequestDocument | undefined,
     handlers: readonly HandlerServiceDocument[],
+    dependencyIds: readonly string[],
   ): ExperimentRequestState {
     if (!request?.run) {
       return {
@@ -486,16 +497,7 @@ export class ExperimentCoordinator {
       };
     }
     const experimentHandlers = request.run.handlerStatus ?? {};
-    const dependencyIds = handlers
-      .filter(
-        (handler) =>
-          handler.selector === "taxonomy" ||
-          handler.selector === "observations",
-      )
-      .map((handler) => handler._id);
-    const effectiveDependencyIds =
-      dependencyIds.length > 0 ? dependencyIds : ["pp-taxonomy"];
-    const dependencies = effectiveDependencyIds.map((handlerId) => {
+    const dependencies = dependencyIds.map((handlerId) => {
       const source = experimentHandlers[handlerId];
       const state = namedHandlerState(
         handlerId,
@@ -534,9 +536,9 @@ export class ExperimentCoordinator {
   private async dispatchReadyHandlers(
     experiment: ExperimentDocument,
     requests: readonly ExperimentRequestState[],
+    services: readonly ExperimentHandlerServiceDocument[],
   ): Promise<boolean> {
     if (!this.enqueue || requests.length === 0) return false;
-    const services = await this.loadExperimentHandlers();
     let dispatched = false;
     for (const service of services) {
       const existing = experiment.execution.handlerSummary[service._id];

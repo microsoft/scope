@@ -69,7 +69,7 @@ function boundedText(value: string | undefined, maxChars: number) {
 }
 
 /**
- * Keeps exact identities, outcomes, observations, and representative trajectory
+ * Keeps exact identities, outcomes, gate feedback, and representative trajectory
  * evidence while preventing large workspaces or ATIF payloads from overflowing
  * the readout model context.
  */
@@ -100,10 +100,6 @@ export function composeReadoutPromptEvidence(evidence: ExperimentEvidence) {
         outcome: run.outcome,
         error: boundedText(run.error, ERROR_MAX_CHARS),
         result: boundedText(run.result, RESULT_MAX_CHARS),
-        observationResults: (run.observationResults ?? []).map((result) => ({
-          ...result,
-          feedback: boundedText(result.feedback, FEEDBACK_MAX_CHARS),
-        })),
         turns: (run.turns ?? []).map((turn) => ({
           iteration: turn.iteration,
           passed: turn.passed,
@@ -115,7 +111,7 @@ export function composeReadoutPromptEvidence(evidence: ExperimentEvidence) {
             turn.judgeFeedback,
             FEEDBACK_MAX_CHARS,
           ),
-          observationResults: (turn.observationResults ?? []).map((result) => ({
+          criteriaResults: turn.criteriaResults?.map((result) => ({
             ...result,
             feedback: boundedText(result.feedback, FEEDBACK_MAX_CHARS),
           })),
@@ -127,9 +123,6 @@ export function composeReadoutPromptEvidence(evidence: ExperimentEvidence) {
           criterion.prompt,
           CRITERION_PROMPT_MAX_CHARS,
         ),
-        kind: criterion.kind,
-        subject: criterion.subject,
-        taxonomyElementId: criterion.taxonomyElementId,
       })),
       trajectories: trajectories.map(({ iteration, trajectory }) => ({
         iteration,

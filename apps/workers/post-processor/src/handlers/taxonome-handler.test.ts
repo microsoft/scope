@@ -1,13 +1,14 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+import { gunzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import {
   createPromptExecutorFactory,
-  TaxonomyHandler,
-} from "./taxonomy-handler.js";
-import type { PromptExecutor } from "taxonomy-engine";
-import { taxonomyContentSha256 } from "shared";
+  TaxonomeHandler,
+} from "./taxonome-handler.js";
+import { taxonomyRunResultSchema, type PromptExecutor } from "taxonomy-engine";
+import { taxonomyContentSha256, type BlobStorage } from "shared";
 
 const promptElement = {
   schema_version: "scope/taxonomy/v1" as const,
@@ -68,6 +69,18 @@ function atifWithDiscoveries(count: number) {
           surface_id: "surface-mcp",
         })),
       },
+    },
+  };
+}
+
+function claimContext(claimId: string) {
+  return {
+    claimId,
+    ownerFilter: {
+      _id: "request-1",
+      "run._id": "run-1",
+      "run.handlerStatus.pp-taxonomy.claimId": claimId,
+      "run.handlerStatus.pp-atif.claimId": "parent-generation",
     },
   };
 }
@@ -165,12 +178,12 @@ function acceptanceContext(input: {
   };
   const blobStorage = {
     downloadJson: vi.fn(async () => atifWithDiscoveries(input.occurrenceCount)),
-    uploadBuffer: vi.fn(async () => "https://blob/result.json.gz"),
+    uploadBuffer: vi.fn<BlobStorage["uploadBuffer"]>().mockResolvedValue("https://blob/result.json.gz"),
   };
   return { collection, db, blobStorage };
 }
 
-describe("TaxonomyHandler", () => {
+describe("TaxonomeHandler", () => {
   it("uses only the dedicated Taxonome model and omits reasoning effort", async () => {
     const close = vi.fn(async () => undefined);
     const openTransport = vi.fn(async () => ({
@@ -230,11 +243,12 @@ describe("TaxonomyHandler", () => {
   it("does not initialize a prompt executor for runs without a taxonomy", async () => {
     const executorFactory = vi.fn();
     const log = vi.fn(async () => undefined);
-    const handler = new TaxonomyHandler(executorFactory);
+    const handler = new TaxonomeHandler(executorFactory);
 
     await handler.process(
       { type: "taxonomy", requestId: "request-1", runId: "run-1" },
       {
+        ...claimContext("claim-unpinned"),
         blobStorage: {} as never,
         collection: {
           findOne: vi.fn(async () => ({
@@ -244,7 +258,6 @@ describe("TaxonomyHandler", () => {
             run: { _id: "run-1", attemptNumber: 1, status: "done" },
           })),
         } as never,
-        criteriaCollection: {} as never,
         log,
       },
     );
@@ -282,16 +295,15 @@ describe("TaxonomyHandler", () => {
       executor,
       close: async () => undefined,
     }));
-    const handler = new TaxonomyHandler(factory);
+    const handler = new TaxonomeHandler(factory);
 
     await handler.process(
       { type: "taxonomy", requestId: "request-1", runId: "run-1" },
       {
         blobStorage: context.blobStorage as never,
         collection: context.collection as never,
-        criteriaCollection: {} as never,
         db: context.db as never,
-        claimToken: "claim-1",
+        ...claimContext("claim-1"),
         log: vi.fn(async () => undefined),
       },
     );
@@ -304,11 +316,7 @@ describe("TaxonomyHandler", () => {
       "gzip",
     );
     expect(context.collection.updateOne).toHaveBeenCalledWith(
-      expect.objectContaining({
-        _id: "request-1",
-        "run._id": "run-1",
-        "run.handlerStatus.pp-taxonomy.claimToken": "claim-1",
-      }),
+      claimContext("claim-1").ownerFilter,
       expect.objectContaining({
         $set: expect.objectContaining({
           "run.taxonomyEvaluation": expect.objectContaining({
@@ -341,7 +349,7 @@ describe("TaxonomyHandler", () => {
         },
       })),
     };
-    const handler = new TaxonomyHandler(async () => ({
+    const handler = new TaxonomeHandler(async () => ({
       executor,
       close: async () => undefined,
     }));
@@ -351,9 +359,8 @@ describe("TaxonomyHandler", () => {
       {
         blobStorage: context.blobStorage as never,
         collection: context.collection as never,
-        criteriaCollection: {} as never,
         db: context.db as never,
-        claimToken: "claim-builtin",
+        ...claimContext("claim-builtin"),
         log: vi.fn(async () => undefined),
       },
     );
@@ -362,7 +369,7 @@ describe("TaxonomyHandler", () => {
     expect(context.blobStorage.uploadBuffer).toHaveBeenCalledOnce();
   });
 
-  it("does not initialize a model executor for a deterministic-only taxonomy", async () => {
+  it("publishes a typed exact-run artifact from a deterministic pin and ATIF alone", async () => {
     const context = acceptanceContext({
       sourceType: "builtin",
       occurrenceCount: 1,
@@ -371,21 +378,32 @@ describe("TaxonomyHandler", () => {
     const factory = vi.fn(async () => ({
       close: async () => undefined,
     }));
-    const handler = new TaxonomyHandler(factory);
+    const handler = new TaxonomeHandler(factory);
 
     await handler.process(
       { type: "taxonomy", requestId: "request-1", runId: "run-1" },
       {
         blobStorage: context.blobStorage as never,
         collection: context.collection as never,
-        criteriaCollection: {} as never,
         db: context.db as never,
-        claimToken: "claim-code",
+        ...claimContext("claim-code"),
         log: vi.fn(async () => undefined),
       },
     );
 
     expect(factory).toHaveBeenCalledWith(false);
     expect(context.blobStorage.uploadBuffer).toHaveBeenCalledOnce();
+    const [path, compressed] = context.blobStorage.uploadBuffer.mock.calls[0]!;
+    expect(path).toBe("request-1/runs/run-1/taxonomy-evaluation/claim-code/result.json.gz");
+    const result = taxonomyRunResultSchema.parse(JSON.parse(gunzipSync(compressed).toString("utf8")));
+    expect(result).toMatchObject({
+      run: { id: "run-1" },
+      metadata: { taxonomyRevisionId: "taxonomy-revision-1", taxonomyRef: "ax-taxonomy@r1" },
+      results: [{
+        status: "succeeded",
+        element: { id: "beh-discovered" },
+        result: { state: "completed", observed: true },
+      }],
+    });
   });
 });

@@ -23,6 +23,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
     ...original,
     api: {
       ...original.api,
+      listAgents: vi.fn(async () => []),
       getRun: mocks.getRun,
       listRunAttempts: mocks.listRunAttempts,
       getTaxonomyEvaluationJson: mocks.getTaxonomyEvaluationJson,
@@ -150,6 +151,7 @@ describe("RunDetail Taxonomy tab", () => {
     expect(await screen.findByText("Taxonome result")).toBeTruthy();
     expect(screen.getByText("Observed behavior")).toBeTruthy();
     expect(screen.getByText("Completed")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Observations" })).toBeNull();
     expect(mocks.getTaxonomyEvaluationJson).toHaveBeenCalledWith(
       "request-1",
       "run-1",

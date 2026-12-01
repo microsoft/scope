@@ -1364,16 +1364,13 @@ export function RunDetail() {
                 }
               />
             )}
-            <section className="space-y-3">
-              <div>
+            {(hasConfiguredObservations || hasObservationResults) && (
+              <section className="space-y-3">
                 <h3 className="text-lg font-medium">Observations</h3>
-                <p className="text-sm text-muted-foreground">
-                  Boolean observations recorded over the codebase and agent trajectory, grouped by taxonomy dimension. Non-gating — they never steer the agent.
-                </p>
-              </div>
-              <WholeRunObservationsPanel results={activeRun?.observationResults} criteria={observationCriteria} />
-              <ObservationResultsPanel turns={activeRun?.turns} criteria={observationCriteria} />
-            </section>
+                <WholeRunObservationsPanel results={activeRun?.observationResults} criteria={observationCriteria} />
+                <ObservationResultsPanel turns={activeRun?.turns} criteria={observationCriteria} />
+              </section>
+            )}
           </TabsContent>
         )}
 

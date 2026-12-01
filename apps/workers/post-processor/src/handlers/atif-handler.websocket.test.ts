@@ -30,6 +30,8 @@ describe("AtifHandler WebSocket HAR extraction (real atifact)", () => {
     const harBuffer = await readFile(join(fixtureDir, "websocket-capture.har.json"));
 
     ctx = {
+      claimId: "claim-ws",
+      ownerFilter: { _id: "req-ws", "run._id": "run-ws" },
       blobStorage: {
         downloadBlobToBuffer: async () => harBuffer,
         uploadJson: async (name: string, json: any) => {
@@ -53,7 +55,6 @@ describe("AtifHandler WebSocket HAR extraction (real atifact)", () => {
         }),
         updateOne: async () => ({ modifiedCount: 1 }),
       } as any,
-      criteriaCollection: {} as any,
       log: async () => undefined,
     };
   });

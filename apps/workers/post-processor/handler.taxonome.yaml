@@ -1,0 +1,9 @@
+# Evaluate the Experiment's pinned taxonomy using the exact run's ATIF artifacts.
+_id: pp-taxonomy
+type: post-process-handler
+version: 1
+queue: post-processor-queue
+selector: taxonomy
+autoBackfill: true
+dependsOn:
+  - pp-atif

@@ -8,7 +8,7 @@ initTelemetry("scope-post-processor");
 
 import { PostProcessor, type PostProcessorConfig } from "./post-processor.js";
 import { AtifHandler } from "./handlers/atif-handler.js";
-import { TaxonomyHandler } from "./handlers/taxonomy-handler.js";
+import { TaxonomeHandler } from "./handlers/taxonome-handler.js";
 import { resolveTaxonomeModel } from "./taxonomy-config.js";
 
 const config: PostProcessorConfig = {
@@ -34,7 +34,7 @@ console.log(
   "reasoning effort: provider default",
 );
 processor.registerHandler(new AtifHandler());
-processor.registerHandler(new TaxonomyHandler());
+processor.registerHandler(new TaxonomeHandler());
 
 processor.start().catch((err) => {
   console.error("[post-processor] Fatal error:", err);

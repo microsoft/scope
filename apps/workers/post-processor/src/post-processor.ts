@@ -128,6 +128,12 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
 
     const handlerId = `pp-${msg.type}`;
     const claimToken = randomUUID();
+    const ownerFilter = {
+      _id: doc._id,
+      "run._id": msg.runId,
+      [`run.handlerStatus.${handlerId}.status`]: "processing",
+      [`run.handlerStatus.${handlerId}.claimToken`]: claimToken,
+    };
     const currentStatus = doc.run?.handlerStatus?.[handlerId] as HandlerRunStatus | undefined;
 
     // This is the authoritative claim. A queued message alone does not mean the
@@ -174,10 +180,10 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
 
       const ctx: HandlerContext = {
         blobStorage: this.blobStorage,
-        collection: this.collection as any,
-        criteriaCollection: this.db.collection("criteria"),
+        collection: this.collection,
         db: this.db,
-        claimToken,
+        claimId: claimToken,
+        ownerFilter,
         log,
       };
 
@@ -185,12 +191,7 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
 
       // Stamp version and status on success (legacy fields + new handlerStatus)
       const successResult = await this.collection.updateOne(
-        {
-          _id: doc._id,
-          "run._id": msg.runId,
-          [`run.handlerStatus.${handlerId}.status`]: "processing",
-          [`run.handlerStatus.${handlerId}.claimToken`]: claimToken,
-        } as any,
+        ownerFilter,
         {
           $set: {
             "run.postProcessorVersion": handler.version,
@@ -230,12 +231,7 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
 
       // Mark as failed so scheduler doesn't immediately re-dispatch
       const failureResult = await this.collection.updateOne(
-        {
-          _id: doc._id,
-          "run._id": msg.runId,
-          [`run.handlerStatus.${handlerId}.status`]: "processing",
-          [`run.handlerStatus.${handlerId}.claimToken`]: claimToken,
-        } as any,
+        ownerFilter,
         {
           $set: {
             "run.postProcessorStatus": "failed",

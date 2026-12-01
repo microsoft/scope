@@ -23,7 +23,6 @@ import type {
   ExperimentDocument,
   PortableTaxonomyDocument,
   PortableTaxonomyElementDocument,
-  RequestDocument,
   TaxonomyElementRevisionDocument,
   TaxonomyRevisionDocument,
 } from "shared";
@@ -126,7 +125,7 @@ function mergeAtif(values: unknown[]): unknown {
 }
 
 /** Evaluates one exact run with one exact pinned taxonomy revision. */
-export class TaxonomyHandler implements PostProcessHandler {
+export class TaxonomeHandler implements PostProcessHandler {
   readonly type = "taxonomy";
   readonly version = POST_PROCESSOR_VERSION;
   readonly autoBackfill = true;
@@ -140,10 +139,7 @@ export class TaxonomyHandler implements PostProcessHandler {
     message: PostProcessorMessage,
     ctx: HandlerContext,
   ): Promise<void> {
-    const request = await ctx.collection.findOne({
-      _id: message.requestId,
-      "run._id": message.runId,
-    } as never) as unknown as RequestDocument | null;
+    const request = await ctx.collection.findOne(ctx.ownerFilter);
     if (!request?.run || request.run._id !== message.runId) {
       throw new Error("Exact run no longer exists");
     }
@@ -151,8 +147,8 @@ export class TaxonomyHandler implements PostProcessHandler {
       await ctx.log("info", "Run is not attached to an Experiment; skipping Taxonome");
       return;
     }
-    if (!ctx.db || !ctx.claimToken) {
-      throw new Error("Taxonome handler requires database and claim context");
+    if (!ctx.db) {
+      throw new Error("Taxonome handler requires database context");
     }
 
     const experiment = await ctx.db
@@ -257,7 +253,7 @@ export class TaxonomyHandler implements PostProcessHandler {
       const contentSha256 = createHash("sha256").update(json).digest("hex");
       const blobName =
         `${message.requestId}/runs/${message.runId}/taxonomy-evaluation/` +
-        `${ctx.claimToken}/result.json.gz`;
+        `${ctx.claimId}/result.json.gz`;
       const url = await ctx.blobStorage.uploadBuffer(
         blobName,
         compressed,
@@ -265,12 +261,7 @@ export class TaxonomyHandler implements PostProcessHandler {
         "gzip",
       );
       const publication = await ctx.collection.updateOne(
-        {
-          _id: message.requestId,
-          "run._id": message.runId,
-          "run.handlerStatus.pp-taxonomy.status": "processing",
-          "run.handlerStatus.pp-taxonomy.claimToken": ctx.claimToken,
-        } as never,
+        ctx.ownerFilter,
         {
           $set: {
             "run.taxonomyEvaluation": {

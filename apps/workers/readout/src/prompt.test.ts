@@ -37,6 +37,12 @@ function largeEvidence(): ExperimentEvidence {
           iteration: 1,
           codingAgentResponse: "response".repeat(20_000),
           judgeFeedback: "feedback".repeat(20_000),
+          criteriaResults: [{
+            criterionId: `criterion-${index}`,
+            evaluated: true,
+            passed: true,
+            feedback: "All checks passed.",
+          }],
           passed: true,
           snapshotUrl: "https://storage.invalid/snapshot.tar.gz",
           timestamp: new Date(),
@@ -48,8 +54,6 @@ function largeEvidence(): ExperimentEvidence {
         projectId: "project-1",
         name: `Criterion ${index}`,
         prompt: "criterion prompt".repeat(10_000),
-        kind: "observation",
-        subject: "run",
         createdAt: new Date(),
         updatedAt: new Date(),
       }],
@@ -79,6 +83,9 @@ describe("Experiment readout prompt composition", () => {
       Math.ceil((READOUT_SYSTEM_PROMPT.length + prompt.length) / 3),
     ).toBeLessThan(100_000);
     expect(prompt).toContain("... [truncated]");
+    expect(projected.runs[0]?.run.turns[0]?.criteriaResults).toEqual(
+      evidence.runs[0]?.run.turns?.[0]?.criteriaResults,
+    );
   });
 
   it("keeps the empty exact-execution envelope stable", () => {

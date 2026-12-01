@@ -1,8 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import type { Collection, Db } from "mongodb";
-import type { BlobStorage, LogEvent } from "shared";
+import type { Collection, Db, Filter } from "mongodb";
+import type { BlobStorage, LogEvent, RequestDocument } from "shared";
 
 /** Queue message dispatched by the PostProcessorDispatcher in the scheduler. */
 export interface PostProcessorMessage {
@@ -15,12 +15,12 @@ export interface PostProcessorMessage {
 /** Context passed to each handler's `process()` method. */
 export interface HandlerContext {
   blobStorage: BlobStorage;
-  collection: Collection;
-  /** The `criteria` collection — lets handlers resolve criterion metadata
-   *  (e.g. observation `subject`/`taxonomyElementId`) by id. #1156. */
-  criteriaCollection: Collection;
+  collection: Collection<RequestDocument>;
   db?: Db;
-  claimToken?: string;
+  /** Namespace for artifacts produced by this delivery. */
+  claimId: string;
+  /** Worker-owned fence for publishing into the exact run attempt. */
+  ownerFilter: Filter<RequestDocument>;
   log: (level: LogEvent["level"], msg: string, data?: Record<string, unknown>) => Promise<void>;
 }
 

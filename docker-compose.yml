@@ -944,8 +944,7 @@ services:
     restart: "no"
     entrypoint: ["npx", "tsx", "packages/shared/src/scripts/register-handler.ts"]
 
-  # Registers the pp-taxonomy handler (observation evaluator) — shares the
-  # post-processor worker + post-processor-queue, depends on pp-atif. Issue #1156.
+  # Registers Taxonome on the same worker and queue as its pp-atif prerequisite.
   register-handler-taxonomy:
     build:
       context: .
@@ -955,13 +954,14 @@ services:
     profiles: [post-processor]
     environment:
       <<: *common-env
-      HANDLER_YAML_PATH: apps/workers/post-processor/handler.taxonomy.yaml
+      HANDLER_YAML_PATH: /app/apps/workers/post-processor/handler.taxonome.yaml
       SCHEDULER_URL: http://scheduler:8080
+      SCHEDULER_CONTROL_TOKEN: ${SCHEDULER_CONTROL_TOKEN:-}
     depends_on:
-      scheduler:
-        condition: service_started
+      register-handler-post-processor:
+        condition: service_completed_successfully
     restart: "no"
-    entrypoint: ["npx", "tsx", "packages/shared/src/scripts/register-handler.ts"]
+    entrypoint: ["node", "/app/packages/shared/dist/scripts/register-handler.js"]
 
   post-processor:
     # Resource limits mirror prod K8s main container
@@ -978,7 +978,6 @@ services:
       AZURE_STORAGE_QUEUE_POSTPROCESSOR: post-processor-queue
       SCOPE_MT_API_URL: http://api:80
       SCHEDULER_URL: http://scheduler:8080
-      JUDGE_SERVICE_URL: http://judge:80
       # Taxonome resolves this lazily only for prompt-based elements.
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       TAXONOME_MODEL: ${TAXONOME_MODEL:-claude-haiku-4.5}

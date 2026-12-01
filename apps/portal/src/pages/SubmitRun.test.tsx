@@ -12,6 +12,7 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import type { ComponentProps, ReactNode } from "react";
 import type { CreateCriterionDialog } from "@/components/CreateCriterionDialog";
@@ -31,6 +32,9 @@ vi.mock("@/lib/api", () => ({
 
 vi.mock("@/hooks/useVisibleGates", () => ({
   useVisibleGates: () => [],
+}));
+vi.mock("@/contexts/FeatureFlagContext", () => ({
+  useFeatureFlags: () => ({ isFeatureEnabledFailClosed: (key: string) => key === "taxonome" }),
 }));
 vi.mock("@/hooks/useStrictAgentCapabilities", () => ({
   useStrictAgentCapabilities: () => false,
@@ -78,19 +82,13 @@ vi.mock("@/components/CriteriaPicker", () => ({
 vi.mock("@/components/CreateCriterionDialog", () => ({
   CreateCriterionDialog: ({
     open,
-    mode,
-    onCreated,
     defaultGates,
     lockedGates,
   }: ComponentProps<typeof CreateCriterionDialog>) =>
     open ? (
       <div role="dialog">
-        <span>{mode ?? "criteria"}</span>
         <span data-testid="default-gates">{defaultGates?.join(",")}</span>
         <span data-testid="locked-gates">{lockedGates?.join(",")}</span>
-        <button onClick={() => onCreated("new_observation")}>
-          Complete creation
-        </button>
       </div>
     ) : null,
 }));
@@ -138,54 +136,19 @@ function renderSubmitRun(mode?: "experiment") {
   );
 }
 
-describe("SubmitRun Observation creation", () => {
-  it("opens the specialized shared wizard and selects the created observation only", async () => {
-    renderSubmitRun();
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "New Observation" }),
-    );
-    expect(screen.getByText("observation", { exact: true })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Complete creation" }));
-    expect(screen.getByTestId("observations").textContent).toContain(
-      "new_observation",
-    );
-    expect(screen.getByTestId("criteria").textContent).not.toContain(
-      "new_observation",
-    );
-  });
-
+describe("SubmitRun criteria selection", () => {
   it("keeps requirements creation generic with locked Select gates", async () => {
     renderSubmitRun();
 
+    expect(screen.queryByTestId("observations")).toBeNull();
+    expect(screen.queryByRole("button", { name: "New Observation" })).toBeNull();
     fireEvent.click(
       within(screen.getByTestId("criteria")).getByRole("button", {
         name: "New…",
       }),
     );
-    expect(screen.getByText("criteria", { exact: true })).toBeTruthy();
     expect(screen.getByTestId("default-gates").textContent).toBe("select");
     expect(screen.getByTestId("locked-gates").textContent).toBe("select");
-  });
-
-  it("opens the shared Observation wizard from New Experiment", async () => {
-    renderSubmitRun("experiment");
-
-    fireEvent.change(screen.getByLabelText(/Task/), {
-      target: { value: "Implement the benchmark task" },
-    });
-    fireEvent.click(
-      await screen.findByRole("button", { name: "New Observation" }),
-    );
-
-    expect(screen.getByText("observation", { exact: true })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Complete creation" }));
-    expect(screen.getByTestId("observations").textContent).toContain(
-      "new_observation",
-    );
-    expect(screen.getByTestId("criteria").textContent).not.toContain(
-      "new_observation",
-    );
   });
 });
 
@@ -211,7 +174,23 @@ describe("SubmitRun legacy composition guidance", () => {
 });
 
 describe("SubmitRun Experiment composition", () => {
-  it("submits a worker and model for a composed experiment", async () => {
+  it("submits an exact taxonomy pin without offering or sending Judge observations", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listTaxonomies).mockResolvedValueOnce([{
+      _id: "root-1",
+      projectId: "project-1",
+      id: "ax-taxonomy",
+      name: "Ax taxonomy",
+      sourceType: "builtin",
+      revisionCounter: 2,
+      latestRevisionId: "revision-2",
+      latestRevision: 2,
+      ref: "ax-taxonomy@r2",
+      version: "1.0.0",
+      elementCount: 1,
+      createdAt: "2026-10-29T00:00:00Z",
+      updatedAt: "2026-10-29T00:00:00Z",
+    }]);
     vi.mocked(api.listAgents).mockResolvedValue([{
       _id: "coder-acp-copilot",
       name: "GitHub Copilot CLI",
@@ -249,6 +228,10 @@ describe("SubmitRun Experiment composition", () => {
     fireEvent.change(screen.getByLabelText("Occurrences"), {
       target: { value: "1" },
     });
+    expect(screen.queryByTestId("observations")).toBeNull();
+    expect(screen.queryByRole("button", { name: "New Observation" })).toBeNull();
+    await user.click(screen.getByRole("combobox", { name: "Taxonomy" }));
+    await user.click(await screen.findByRole("option", { name: /ax-taxonomy@r2/ }));
 
     const submit = await screen.findByRole("button", {
       name: /Create experiment with 1 run/,
@@ -262,6 +245,7 @@ describe("SubmitRun Experiment composition", () => {
       expect(api.createExperiment).toHaveBeenCalledWith({
         metadata: { name: "Copilot comparison" },
         reportTemplateIds: [],
+        taxonomyRevisionId: "revision-2",
         request: expect.objectContaining({
           scenario: {
             task: "Build a hello-world CLI",
@@ -273,6 +257,7 @@ describe("SubmitRun Experiment composition", () => {
           maxIterations: 1,
         }),
       });
+      expect(vi.mocked(api.createExperiment).mock.calls[0]?.[0].request).not.toHaveProperty("observations");
     });
   });
 

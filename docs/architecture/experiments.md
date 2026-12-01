@@ -85,7 +85,8 @@ its canonical ref and content SHA alongside the database ID. Membership,
 report-template, and execution retries preserve that pin; no execution
 duplicates the taxonomy's element vector.
 
-Each exact request/run pair is evaluated by `pp-taxonomy`. The complete SDK
+Each exact request/run pair is evaluated by `pp-taxonomy` from its ATIF
+artifacts, without a Judge service or user-selected observation criteria. The complete SDK
 result is stored as gzip-compressed JSON in Blob Storage and the run stores only:
 
 ```typescript
@@ -470,10 +471,9 @@ The Portal provides `/experiments`, `/experiments/new`, and
 configuration and expansion count and adds Experiment metadata. No selected
 scenario creates an empty Experiment; selecting a scenario reveals the run
 composition controls and creates the expanded run count. Optional description
-editing is collapsed by default and preserves its value when reopened. The
-revealed Observation picker opens the shared authoring wizard in locked
-`mode="observation"` and adds the created ID only to the Experiment
-composition's selected observations. The
+editing is collapsed by default and preserves its value when reopened. When
+Taxonome is enabled, the optional **Taxonomy** picker pins one immutable revision
+to the Experiment, not individual criteria to its member runs. The
 project-scoped creation launcher keeps **New Run** as the primary action and
 expands to expose **New Experiment** on pointer hover or keyboard focus; the
 expanded sidebar and mobile sheet keep both destinations directly available.
@@ -521,7 +521,7 @@ type selector and append-only version selector.
 
 The generic `pp-readout` model prompt uses a bounded projection of the exact
 execution evidence. It preserves every request/run identity, profile, outcome,
-observation, and representative trajectory evidence while truncating large
+gate result, and representative trajectory evidence while truncating large
 task, result, feedback, criterion, and ATIF bodies. The complete persisted
 evidence remains available to the deterministic readout composer for validation
 and rendering; bounding applies only to the model synthesis request so large
