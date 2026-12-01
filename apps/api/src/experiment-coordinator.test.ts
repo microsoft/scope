@@ -111,6 +111,32 @@ afterEach(() => {
 });
 
 describe("ExperimentCoordinator", () => {
+  it("keeps a soft-deleted member on the same blocked execution across polls", async () => {
+    const member = { requestId: "request-1", runId: "run-1", dependencies: [], blockers: [] };
+    const blocker = { requestId: member.requestId, runId: member.runId, handlerId: "request", reason: "request-missing" } as const;
+    const missing = { ...member, blockers: [blocker] };
+    const initial = experiment([member]);
+    const blocked = experiment([missing], { version: 3, blocking: [blocker] });
+    const db = collections({ requests: [], services: [], updatedExperiments: [blocked] });
+    const coordinator = new ExperimentCoordinator(db);
+    vi.spyOn(ExperimentStore.prototype, "get").mockResolvedValueOnce(initial).mockResolvedValue(blocked);
+    const update = vi.spyOn(ExperimentStore.prototype, "casUpdateRequestStates").mockResolvedValue({
+      status: "applied", experiment: experiment([missing], { version: 2 }), requests: [missing],
+    });
+    const roll = vi.spyOn(ExperimentStore.prototype, "rollover");
+
+    // The active-member query must exclude the soft-deleted row; the second pass
+    // sees the published blocker and must not write it or create history again.
+    for (let i = 0; i < 2; i++) {
+      expect(await coordinator.reconcile(initial.projectId, initial.experimentId)).toMatchObject({
+        readiness: "blocked", rolled: false, experiment: { execution: { attemptNumber: 1 } },
+      });
+    }
+    expect(db.requests.find).toHaveBeenCalledWith(expect.objectContaining({ deletedAt: { $exists: false } }));
+    expect(update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requests: [missing] }));
+    expect(roll).not.toHaveBeenCalled();
+  });
+
   it("projects authoritative run status and dispatches an exact execution message", async () => {
     const initialRequest: ExperimentRequestState = {
       requestId: "request-1",

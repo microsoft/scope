@@ -168,7 +168,8 @@ export class ExperimentCoordinator {
       const byId = new Map(requestDocs.map((request) => [request._id, request]));
       const runVectorChanged = requests.some((request) => {
         const current = byId.get(request.requestId);
-        return current?.run?._id !== request.runId;
+        // A missing/deleted member blocks this exact attempt; it cannot supply a new run.
+        return current?.run !== undefined && current.run._id !== request.runId;
       });
       const handlers = await this.loadRunHandlers();
 

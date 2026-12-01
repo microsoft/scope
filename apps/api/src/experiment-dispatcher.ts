@@ -140,10 +140,14 @@ export class ExperimentDispatcher {
           ? candidates.at(-1)?._id ?? null
           : null;
       for (const candidate of candidates) {
-        await this.coordinator.reconcile(
-          candidate.projectId,
-          candidate._id,
-        );
+        try {
+          await this.coordinator.reconcile(candidate.projectId, candidate._id);
+        } catch (error) {
+          console.error(
+            `[ExperimentDispatcher] Reconciliation failed for ${candidate.projectId}/${candidate._id}:`,
+            error,
+          );
+        }
       }
     } catch (error) {
       console.error("[ExperimentDispatcher] Poll failed:", error);
