@@ -562,6 +562,11 @@ the legacy `TOOL_OUTPUTS_GUIDANCE` constant is the
 sections: **`## Your Tools`** and **`## How to Judge`**, listing only the
 evidence sources that actually exist for the iteration.
 
+For workspace tools, `/` names the snapshot root: `/src/app.py` and
+`src/app.py` refer to the same evidence. Only `read_file` and `file_exists`
+also accept absolute paths under the judge's configured trajectory spill
+directory; directory listings and searches remain workspace-only.
+
 The judge's opening framing is also gate-agnostic — it presents the judge as
 "evaluating the tool calls, logs and generated code produced by a coding agent"
 (against one specific criterion, in the independent strategy). The prompt no

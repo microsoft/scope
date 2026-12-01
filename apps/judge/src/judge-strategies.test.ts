@@ -426,6 +426,15 @@ describe("judge file tool handlers (workspace scoping)", () => {
     expect(result.content).toBe("in-workspace");
   });
 
+  it("interprets leading slashes as the snapshot root for reads, existence checks and listings", async () => {
+    expect(await callTool(workspace, "read_file", { path: "/inside.txt" }))
+      .toEqual({ content: "in-workspace" });
+    expect(await callTool(workspace, "file_exists", { path: "/inside.txt" }))
+      .toMatchObject({ exists: true, type: "file" });
+    expect(await callTool(workspace, "list_directory", { path: "/" }))
+      .toMatchObject({ entries: [expect.objectContaining({ name: "inside.txt" })] });
+  });
+
   it("file_exists refuses a sibling-prefix path", async () => {
     const result = (await callTool(workspace, "file_exists", {
       path: "../ws2/secret.txt",
@@ -500,7 +509,7 @@ describe("judge file tools — extraReadRoots (P10 trajectory spill dir)", () =>
     expect(result.exists).toBe(true);
   });
 
-  it("read_file still rejects an absolute path outside the workspace AND the extra roots", async () => {
+  it("read_file treats an absolute path outside the extra roots as a workspace filename", async () => {
     const outside = join(parent, "other", "secret.txt");
     mkdirSync(join(parent, "other"), { recursive: true });
     writeFileSync(outside, "SECRET");
@@ -510,7 +519,7 @@ describe("judge file tools — extraReadRoots (P10 trajectory spill dir)", () =>
       { path: outside },
       { extraReadRoots: [spill] }
     )) as { content?: string; error?: string };
-    expect(result.error).toBe("Path traversal not allowed");
+    expect(result.error).toBe(`File not found: ${outside}`);
     expect(result.content).toBeUndefined();
   });
 
@@ -518,7 +527,7 @@ describe("judge file tools — extraReadRoots (P10 trajectory spill dir)", () =>
     const result = (await callTool(workspace, "read_file", {
       path: join(spill, "big-output.txt"),
     })) as { content?: string; error?: string };
-    expect(result.error).toBe("Path traversal not allowed");
+    expect(result.error).toBe(`File not found: ${join(spill, "big-output.txt")}`);
   });
 
   it("list_directory stays workspace-only — it cannot reveal an extra read root's contents", async () => {

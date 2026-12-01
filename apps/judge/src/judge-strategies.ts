@@ -303,7 +303,13 @@ export abstract class JudgeStrategy {
   ) {
     const workspaceRoot = resolve(workspacePath);
     const extraReadRoots = (opts?.extraReadRoots ?? []).map((root) => resolve(root));
-    const readRoots = [workspaceRoot, ...extraReadRoots];
+    // Only judge-issued spill paths are host-absolute. A leading slash in a
+    // workspace path (including "/") names the snapshot root, not the host root.
+    const resolveReadPath = (path: string): string | undefined => {
+      if (isAbsolute(path) && isWithinAnyRoot(extraReadRoots, path)) return resolve(path);
+      const target = join(workspaceRoot, path);
+      return isWithinWorkspace(workspaceRoot, target) ? target : undefined;
+    };
     const readFile = defineTool("read_file", {
       description:
         "Read the contents of a file in the workspace. Returns the full text content. Use relative paths from the workspace root.",
@@ -323,10 +329,8 @@ export abstract class JudgeStrategy {
         required: ["path"],
       },
       handler: async (args: { path: string }) => {
-        const fullPath = isAbsolute(args.path)
-          ? resolve(args.path)
-          : join(workspaceRoot, args.path);
-        if (!isWithinAnyRoot(readRoots, fullPath)) {
+        const fullPath = resolveReadPath(args.path);
+        if (!fullPath) {
           return { error: "Path traversal not allowed" };
         }
         if (!existsSync(fullPath)) {
@@ -370,9 +374,7 @@ export abstract class JudgeStrategy {
         required: ["path"],
       },
       handler: async (args: { path: string }) => {
-        const fullPath = isAbsolute(args.path)
-          ? resolve(args.path)
-          : join(workspaceRoot, args.path);
+        const fullPath = join(workspaceRoot, args.path);
         if (!isWithinWorkspace(workspaceRoot, fullPath)) {
           return { error: "Path traversal not allowed" };
         }
@@ -498,10 +500,8 @@ export abstract class JudgeStrategy {
         required: ["path"],
       },
       handler: async (args: { path: string }) => {
-        const fullPath = isAbsolute(args.path)
-          ? resolve(args.path)
-          : join(workspaceRoot, args.path);
-        if (!isWithinAnyRoot(readRoots, fullPath)) {
+        const fullPath = resolveReadPath(args.path);
+        if (!fullPath) {
           return { error: "Path traversal not allowed" };
         }
         const exists = existsSync(fullPath);
