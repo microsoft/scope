@@ -792,44 +792,6 @@ export function SubmitRun({
     const baseProfileSpec = selectedProfileId
       ? (selectedProfileVersion ? `${selectedProfileId}@${selectedProfileVersion}` : selectedProfileId)
       : null;
-    const experimentProfileTargets = mode === "experiment" && inVariationMode
-      ? [
-          ...(selectedBaseProfileVersion
-            ? [{
-                profileId: baseProfileSpec ?? selectedProfileId!,
-                worker: selectedBaseProfileVersion.workerType,
-                model: selectedBaseProfileVersion.model,
-                ...(selectedBaseProfileVersion.reasoningEffort
-                  ? { reasoningEffort: selectedBaseProfileVersion.reasoningEffort }
-                  : {}),
-                ...(selectedBaseProfileVersion.agentVersion
-                  ? { agentVersion: selectedBaseProfileVersion.agentVersion }
-                  : {}),
-              }]
-            : []),
-          ...normalizedVariationDrafts.flatMap((draft) => {
-            const profile = profileList.find(candidate => candidate._id === draft.profileId);
-            const version = variationProfileVersions[draft.profileId]
-              ?.find(candidate => candidate.version === draft.profileVersion)
-              ?? profile?.version;
-            if (!version) return [];
-            return [{
-              profileId: draft.profileVersion
-                ? `${draft.profileId}@${draft.profileVersion}`
-                : draft.profileId,
-              worker: version.workerType,
-              model: version.model,
-              ...(version.reasoningEffort
-                ? { reasoningEffort: version.reasoningEffort }
-                : {}),
-              ...(version.agentVersion
-                ? { agentVersion: version.agentVersion }
-                : {}),
-            }];
-          }),
-        ]
-      : undefined;
-
     const request: RunCreateInput = {
       scenario: { task: task.trim(), criteria: pickedCriteria },
       ...(inVariationMode ? {} : { ...(worker ? { worker } : {}) }),
@@ -850,9 +812,6 @@ export function SubmitRun({
         ? {
             ...(baseProfileSpec ? { profileId: baseProfileSpec } : {}),
             profileVariations,
-            ...(experimentProfileTargets
-              ? { experimentProfileTargets }
-              : {}),
           }
         : {
             ...(baseProfileSpec ? { profileId: baseProfileSpec } : {}),
@@ -1345,7 +1304,6 @@ export function SubmitRun({
               onChange={setPickedCriteria}
               inputId="criteria"
               gate="select"
-              kind="gate"
               trailingAction={(
                 <Button
                   type="button"
@@ -1584,7 +1542,6 @@ export function SubmitRun({
                       <Label>{meta.label} criteria</Label>
                       <CriteriaPicker
                         gate={gate}
-                        kind="gate"
                         selected={draft.criteria}
                         onChange={(criteria) => updateGateDraft(gate, { criteria })}
                         trailingAction={(

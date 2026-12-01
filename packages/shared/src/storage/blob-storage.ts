@@ -528,8 +528,7 @@ export class BlobStorage {
 
   /**
    * Downloads and parses a JSON blob. Accepts either a full blob URL (Azure or
-   * Azurite) or a bare blob name within the snapshots container. Used by the
-   * judge to load ATIF trajectory JSON for observation evaluation. Issue #1156.
+   * Azurite) or a bare blob name within the snapshots container.
    */
   async downloadJson<T = unknown>(urlOrBlobName: string): Promise<T> {
     await this.ensureContainer();

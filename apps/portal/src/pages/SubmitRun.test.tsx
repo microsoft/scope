@@ -307,6 +307,7 @@ describe("SubmitRun Experiment composition", () => {
     });
 
     expect(screen.getByText("Gate pipeline")).toBeTruthy();
+    expect(screen.queryByTestId("observations")).toBeNull();
     expect(
       screen.getByRole("switch", { name: "Toggle advanced options" }),
     ).toBeTruthy();

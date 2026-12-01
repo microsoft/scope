@@ -1,7 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+import { readFileSync } from "node:fs";
 import type { Collection, Document } from "mongodb";
+import { parse as parseYaml } from "yaml";
 import {
   EXPERIMENT_STORAGE_PROFILE_VERSION,
   ExperimentStore,
@@ -9,6 +11,7 @@ import {
   fingerprintExperimentPayload,
   type ExperimentDocument,
   type ExperimentExecutionHistoryDocument,
+  type ExperimentHandlerServiceDocument,
   type ExperimentRequestState,
   type RequestDocument,
   type ServiceHandlerDocument,
@@ -19,8 +22,16 @@ import {
   type ExperimentCoordinatorCollections,
 } from "./experiment-coordinator.js";
 
-const now = new Date("2026-01-01T00:00:00.000Z");
 const taxonomy = { taxonomyRevisionId: "revision-taxonomy", ref: "catalog@r1", contentSha256: "a".repeat(64) };
+const now = new Date("2026-01-01T00:00:00.000Z");
+const atif: ServiceHandlerDocument = parseYaml(readFileSync(
+  new URL("../../workers/post-processor/handler.yaml", import.meta.url), "utf8",
+));
+const consumer: ServiceHandlerDocument = {
+  _id: "experiment-processing", type: "experiment-handler", version: 2,
+  queue: "queue-experiment-processing", selector: "experiment-processing", autoBackfill: false,
+  dependsOn: ["pp-atif"], dependencyMode: "all-runs",
+};
 
 function experiment(
   requests: ExperimentRequestState[],
@@ -82,9 +93,16 @@ function collections(input: {
 }): ExperimentCoordinatorCollections {
   const updates = [...(input.updatedExperiments ?? [])];
   return {
+    creationIntents: {
+      find: vi.fn().mockReturnValue(cursor([{
+        _id: "legacy", projectId: "project-1", experimentId: "experiment-1", repairAfter: now,
+      }])),
+      updateOne: vi.fn().mockResolvedValue({ modifiedCount: 1 }),
+      deleteOne: vi.fn(),
+    } as unknown as ExperimentCoordinatorCollections["creationIntents"],
     requests: {
       find: vi.fn().mockReturnValue(cursor(input.requests)),
-      updateMany: vi.fn(),
+      updateMany: vi.fn().mockResolvedValue({ matchedCount: 1 }),
     } as unknown as Collection<RequestDocument>,
     experiments: {
       findOne: vi.fn().mockResolvedValue(input.currentExperiment ?? null),
@@ -93,10 +111,7 @@ function collections(input: {
     executions: {} as Collection<ExperimentExecutionHistoryDocument>,
     chunks: {} as Collection,
     services: {
-      find: vi.fn().mockImplementation((filter: Document) => {
-        const type = filter.type;
-        return cursor(input.services.filter((service) => service.type === type));
-      }),
+      find: vi.fn().mockReturnValue(cursor(input.services)),
     } as unknown as Collection<ServiceHandlerDocument>,
   };
 }
@@ -222,12 +237,15 @@ describe("ExperimentCoordinator", () => {
           experiment: ExperimentDocument,
           requests: readonly ExperimentRequestState[],
           requestById: ReadonlyMap<string, RequestDocument>,
+          services: readonly ExperimentHandlerServiceDocument[],
         ): Promise<boolean>;
       }
     ).dispatchReadyReportTemplates(
       initial,
       [requestState],
       new Map([[request._id, request]]),
+      [{ _id: "pp-readout", type: "experiment-handler", version: 1, queue: "queue-readout",
+        selector: "readout", autoBackfill: false, dependsOn: [], dependencyMode: "all-runs" }],
     );
 
     expect(dispatched).toBe(true);
@@ -365,9 +383,13 @@ describe("ExperimentCoordinator", () => {
           experiment: ExperimentDocument,
           requests: readonly ExperimentRequestState[],
           requestById: ReadonlyMap<string, RequestDocument>,
+          services: readonly ExperimentHandlerServiceDocument[],
         ): Promise<boolean>;
       }
-    ).dispatchReadyReportTemplates(initial, [], new Map());
+    ).dispatchReadyReportTemplates(initial, [], new Map(), [{
+      _id: "pp-readout", type: "experiment-handler", version: 1, queue: "queue-readout",
+      selector: "readout", autoBackfill: false, dependsOn: [], dependencyMode: "all-runs",
+    }]);
 
     expect(dispatched).toBe(false);
     expect(updateMany).toHaveBeenCalledWith(
@@ -382,6 +404,134 @@ describe("ExperimentCoordinator", () => {
         $set: {
           deletedAt: expect.any(Date),
         },
+      },
+    );
+  });
+
+  it("keeps a soft-deleted member on the same blocked execution across polls", async () => {
+    const member = { requestId: "request-1", runId: "run-1", dependencies: [], blockers: [] };
+    const blocker = { requestId: member.requestId, runId: member.runId, handlerId: "request", reason: "request-missing" } as const;
+    const missing = { ...member, blockers: [blocker] };
+    const initial = experiment([member]);
+    const blocked = experiment([missing], { version: 3, blocking: [blocker] });
+    const db = collections({ requests: [], services: [], updatedExperiments: [blocked] });
+    const coordinator = new ExperimentCoordinator(db);
+    vi.spyOn(ExperimentStore.prototype, "get").mockResolvedValueOnce(initial).mockResolvedValue(blocked);
+    const update = vi.spyOn(ExperimentStore.prototype, "casUpdateRequestStates").mockResolvedValue({
+      status: "applied", experiment: experiment([missing], { version: 2 }), requests: [missing],
+    });
+    const roll = vi.spyOn(ExperimentStore.prototype, "rollover");
+
+    // The active-member query must exclude the soft-deleted row; the second pass
+    // sees the published blocker and must not write it or create history again.
+    for (let i = 0; i < 2; i++) {
+      expect(await coordinator.reconcile(initial.projectId, initial.experimentId)).toMatchObject({
+        readiness: "blocked", rolled: false, experiment: { execution: { attemptNumber: 1 } },
+      });
+    }
+    expect(db.requests.find).toHaveBeenCalledWith(expect.objectContaining({ deletedAt: { $exists: false } }));
+    expect(update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requests: [missing] }));
+    expect(roll).not.toHaveBeenCalled();
+  });
+
+  it("projects authoritative run status and dispatches an exact execution message", async () => {
+    const initialRequest: ExperimentRequestState = {
+      requestId: "request-1",
+      runId: "run-1",
+      dependencies: [],
+      blockers: [],
+    };
+    const projectedRequest: ExperimentRequestState = {
+      ...initialRequest,
+      dependencies: [
+        {
+          handlerId: "pp-atif",
+          state: "ready",
+          version: 3,
+          updatedAt: now,
+        },
+      ],
+    };
+    const initial = experiment([initialRequest]);
+    const projected = experiment([projectedRequest], { version: 2 });
+    const queued = experiment([projectedRequest], {
+      version: 3,
+      handlerSummary: {
+        "experiment-processing": {
+          status: "queued",
+          version: 2,
+          claimToken: "claim-1",
+          updatedAt: now,
+        },
+      },
+    });
+
+    vi.spyOn(ExperimentStore.prototype, "get").mockResolvedValue(initial);
+    vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockResolvedValue([
+      initialRequest,
+    ]);
+    vi.spyOn(
+      ExperimentStore.prototype,
+      "casUpdateRequestStates",
+    ).mockResolvedValue({
+      status: "applied",
+      experiment: projected,
+      requests: [projectedRequest],
+    });
+    const enqueue = vi.fn().mockResolvedValue(undefined);
+    const coordinator = new ExperimentCoordinator(
+      collections({
+        requests: [
+          {
+            _id: "request-1",
+            projectId: "project-1",
+            scenario: { task: "task", criteria: [] },
+            workerType: "worker",
+            createdAt: now,
+            taskPromptId: "prompt-1",
+            priority: 0,
+            run: {
+              _id: "run-1",
+              attemptNumber: 1,
+              status: "done",
+              outcome: "failed",
+              logsUrl: "https://logs",
+              handlerStatus: {
+                "pp-atif": {
+                  status: "done",
+                  version: 3,
+                  updatedAt: now,
+                },
+                "unrelated-handler": {
+                  status: "failed",
+                  version: 1,
+                  updatedAt: now,
+                  error: "Unrelated failure",
+                },
+              },
+            },
+          },
+        ],
+        services: [atif, consumer],
+        updatedExperiments: [queued],
+      }),
+      enqueue,
+    );
+
+    const result = await coordinator.reconcile("project-1", "experiment-1");
+
+    expect(result?.dispatched).toBe(true);
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: "experiment-processing" }),
+      {
+        type: "experiment-processing",
+        projectId: "project-1",
+        experimentId: "experiment-1",
+        experimentExecutionId: "execution-1",
+        handlerId: "experiment-processing",
+        handlerVersion: 2,
+        claimToken: expect.any(String),
+        executionVersion: 3,
       },
     );
   });
@@ -549,7 +699,7 @@ describe("ExperimentCoordinator", () => {
         ...request,
         dependencies: [
           {
-            handlerId: "pp-taxonomy",
+            handlerId: "pp-atif",
             state: "waiting",
           },
         ],
@@ -557,13 +707,13 @@ describe("ExperimentCoordinator", () => {
           {
             requestId: request.requestId,
             runId: request.runId,
-            handlerId: "pp-taxonomy",
+            handlerId: "pp-atif",
             reason: "dependency-not-ready",
           },
         ],
       }),
     );
-    const initial = experiment(requests, { taxonomy });
+    const initial = experiment(requests);
     const projected = experiment(projectedRequests, { version: 2 });
     const bounded = experiment(projectedRequests, {
       version: 3,
@@ -602,17 +752,7 @@ describe("ExperimentCoordinator", () => {
           handlerStatus: {},
         },
       })),
-      services: [
-        {
-          _id: "pp-taxonomy",
-          type: "post-process-handler",
-          version: 1,
-          queue: "post-processor-queue",
-          selector: "taxonomy",
-          autoBackfill: false,
-          dependsOn: [],
-        },
-      ],
+      services: [atif, consumer],
       updatedExperiments: [bounded],
     });
     const coordinator = new ExperimentCoordinator(coordinatorCollections);
@@ -636,31 +776,7 @@ describe("ExperimentCoordinator", () => {
 
   it.each([
     {
-      name: "failed taxonomy evaluation",
-      services: [
-        {
-          _id: "pp-taxonomy",
-          type: "post-process-handler" as const,
-          version: 1,
-          queue: "post-processor-queue",
-          selector: "taxonomy",
-          autoBackfill: false,
-          dependsOn: [],
-        },
-      ],
-      handlerStatus: {
-        "pp-taxonomy": {
-          status: "failed" as const,
-          version: 1,
-          updatedAt: now,
-          error: "Taxonomy evaluation failed",
-        },
-      },
-      expectedState: "failed",
-      expectedReason: "dependency-failed",
-    },
-    {
-      name: "ATIF blocks taxonomy evaluation",
+      name: "trajectory generation failed",
       services: [
         {
           _id: "pp-atif",
@@ -671,18 +787,42 @@ describe("ExperimentCoordinator", () => {
           autoBackfill: false,
           dependsOn: [],
         },
-        {
-          _id: "pp-taxonomy",
-          type: "post-process-handler" as const,
-          version: 1,
-          queue: "post-processor-queue",
-          selector: "taxonomy",
-          autoBackfill: false,
-          dependsOn: ["pp-atif"],
-        },
       ],
       handlerStatus: {
         "pp-atif": {
+          status: "failed" as const,
+          version: 1,
+          updatedAt: now,
+          error: "Trajectory generation failed",
+        },
+      },
+      expectedState: "failed",
+      expectedReason: "dependency-failed",
+    },
+    {
+      name: "a trajectory prerequisite failed",
+      services: [
+        {
+          _id: "trajectory-prerequisite",
+          type: "post-process-handler" as const,
+          version: 1,
+          queue: "queue-trajectory-prerequisite",
+          selector: "trajectory-prerequisite",
+          autoBackfill: false,
+          dependsOn: [],
+        },
+        {
+          _id: "pp-atif",
+          type: "post-process-handler" as const,
+          version: 1,
+          queue: "post-processor-queue",
+          selector: "atif",
+          autoBackfill: false,
+          dependsOn: ["trajectory-prerequisite"],
+        },
+      ],
+      handlerStatus: {
+        "trajectory-prerequisite": {
           status: "failed" as const,
           version: 1,
           updatedAt: now,
@@ -707,16 +847,16 @@ describe("ExperimentCoordinator", () => {
     const projectedRequest: ExperimentRequestState = {
       ...initialRequest,
       dependencies: [{
-        handlerId: "pp-taxonomy",
+        handlerId: "pp-atif",
         state: expectedState as "failed" | "blocked",
       }],
       blockers: [{
         requestId: "request-1",
         runId: "run-1",
-        handlerId: "pp-taxonomy",
+        handlerId: "pp-atif",
         reason: expectedReason as "dependency-failed" | "dependency-blocked",
         ...(expectedReason === "dependency-failed"
-          ? { error: "Taxonomy evaluation failed" }
+          ? { error: "Trajectory generation failed" }
           : {}),
       }],
     };
@@ -732,10 +872,11 @@ describe("ExperimentCoordinator", () => {
     vi.spyOn(
       ExperimentStore.prototype,
       "casUpdateRequestStates",
-    ).mockResolvedValue({
-      status: "applied",
-      experiment: projected,
-      requests: [projectedRequest],
+    ).mockImplementation(async ({ requests }) => {
+      // An absent or unrelated dependency could also prevent dispatch. Check
+      // that the coordinator identified the real blocker before persisting it.
+      expect(requests[0].blockers).toEqual(projectedRequest.blockers);
+      return { status: "applied", experiment: projected, requests };
     });
     const enqueue = vi.fn().mockResolvedValue(undefined);
     const coordinator = new ExperimentCoordinator(
@@ -759,13 +900,13 @@ describe("ExperimentCoordinator", () => {
         services: [
           ...services,
           {
-            _id: "pinned-analysis",
+            _id: "pp-readout",
             type: "experiment-handler",
             version: 1,
-            queue: "pinned-analysis-queue",
-            selector: "pinned-analysis",
+            queue: "queue-pp-readout",
+            selector: "readout",
             autoBackfill: false,
-            dependsOn: ["pp-taxonomy"],
+            dependsOn: ["pp-atif"],
             dependencyMode: "all-runs",
           },
         ],
@@ -785,7 +926,7 @@ describe("ExperimentCoordinator", () => {
       runId: "run-1",
       dependencies: [
         {
-          handlerId: "pp-taxonomy",
+          handlerId: "pp-atif",
           state: "ready",
           updatedAt: now,
         },
@@ -826,7 +967,7 @@ describe("ExperimentCoordinator", () => {
               status: "done",
               logsUrl: "https://logs",
               handlerStatus: {
-                "pp-taxonomy": {
+                "pp-atif": {
                   status: "done",
                   updatedAt: now,
                 },
@@ -834,27 +975,7 @@ describe("ExperimentCoordinator", () => {
             },
           },
         ],
-        services: [
-          {
-            _id: "pp-taxonomy",
-            type: "post-process-handler",
-            version: 1,
-            queue: "post-processor-queue",
-            selector: "taxonomy",
-            autoBackfill: false,
-            dependsOn: [],
-          },
-          {
-            _id: "experiment-processing",
-            type: "experiment-handler",
-            version: 2,
-            queue: "queue-experiment-processing",
-            selector: "experiment-processing",
-            autoBackfill: false,
-            dependsOn: ["pp-taxonomy"],
-            dependencyMode: "all-runs",
-          },
-        ],
+        services: [atif, consumer],
       }),
       enqueue,
     );
@@ -880,6 +1001,8 @@ describe("ExperimentCoordinator", () => {
       blockers: [],
     };
     const pending = experiment([requestState]);
+    pending.revision.membershipFingerprint = pending.execution.vectorFingerprint =
+      fingerprintExperimentPayload([{ requestId: requestState.requestId, runId: requestState.runId }]);
     delete pending.finalizedAt;
     const finalized = { ...pending, finalizedAt: now };
     const experimentCollections = collections({

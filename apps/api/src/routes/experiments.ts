@@ -7,23 +7,20 @@ import { z } from "zod";
 import type { Document } from "mongodb";
 import type { Response } from "express";
 import {
-  CreateRequestInputSchema,
   ExperimentStore,
-  MULTI_TURN_DEFAULTS,
   fingerprintExperimentPayload,
   ReportResponseSchema,
   withRetry,
   type ExperimentDocument,
   type ExperimentExecution,
   type ExperimentExecutionHistoryDocument,
-  type ExperimentMetadata,
-  type ExperimentRequestState,
-  type ProfileVersionDocument,
-  parseProfileSpec,
-  taxonomyHandlerSummary,
 } from "shared";
+import { creationIntents, publishExperimentCreation } from "../experiment-creation.js";
 import type { RequestDocument, RouteContext } from "../route-context.js";
 import { apiRoute } from "../openapi/api-route.js";
+import { executionProjection, readMemberPage } from "./experiment-members.js";
+import { ExperimentRequestInputSchema, MAX_EXPERIMENT_MEMBERS, expandedMemberCount, prepareExperimentRequests } from "./experiment-composition.js";
+import { SubmissionError } from "./requests/submission-profile.js";
 import {
   ProjectIdQuerySchema,
   getQueryProjectId,
@@ -39,10 +36,6 @@ import {
   ExperimentLifecycleCoordinator,
   ExperimentLifecycleError,
 } from "../experiment-lifecycle.js";
-import {
-  requestedAgentCapabilities,
-  validateAgentTarget,
-} from "../utils/agent-helpers.js";
 
 const CursorSchema = z.string().min(1).optional();
 const PageQuerySchema = ProjectIdQuerySchema.extend({
@@ -56,23 +49,20 @@ const ExperimentMetadataInputSchema = z.object({
   description: z.string().max(4_096).optional(),
 }).strict();
 
-const ExperimentRequestInputSchema = CreateRequestInputSchema.omit({
-  profileVariations: true,
-}).extend({
-  workerType: z.string().trim().min(1),
-  agentVersion: z.string().trim().min(1).optional(),
-});
-
 const CreateExperimentInputSchema = z
   .object({
     mode: z.enum(["compose", "empty", "existing"]),
     metadata: ExperimentMetadataInputSchema,
-    requests: z.array(ExperimentRequestInputSchema).max(250_000).default([]),
-    requestIds: z.array(z.string().min(1)).max(250_000).default([]),
+    requests: z.array(ExperimentRequestInputSchema).max(MAX_EXPERIMENT_MEMBERS).default([]),
+    requestIds: z.array(z.string().min(1)).max(MAX_EXPERIMENT_MEMBERS).default([]),
     reportTemplateIds: z.array(z.string().min(1)).max(1_000).default([]),
     taxonomyRevisionId: z.string().min(1).optional(),
   })
   .superRefine((value, ctx) => {
+    const total = expandedMemberCount(value.requests);
+    if (total > MAX_EXPERIMENT_MEMBERS) {
+      ctx.addIssue({ code: "custom", path: ["requests"], message: `Composition exceeds ${MAX_EXPERIMENT_MEMBERS} expanded requests.` });
+    }
     if (
       value.mode === "empty" &&
       (value.requests.length !== 0 || value.requestIds.length !== 0)
@@ -114,6 +104,18 @@ const HandlerProgressSchema = z.record(
     error: z.string().optional(),
   }),
 );
+
+function experimentVisibility(includeDeleted?: string) {
+  return includeDeleted === "true" ? {} : {
+    deletedAt: { $exists: false }, "lifecycle.phase": { $nin: ["deleting", "deleted", "restoring"] },
+  };
+}
+
+const MemberPageQuery = ProjectIdQuerySchema.extend({
+  includeDeleted: z.enum(["true", "false"]).optional(),
+  requestOffset: z.coerce.number().int().min(0).max(2_147_483_647).default(0),
+  requestLimit: z.coerce.number().int().min(0).max(100).default(25),
+});
 
 const ReadinessSchema = z.enum([
   "empty",
@@ -167,6 +169,11 @@ const ExperimentRequestSummarySchema = z.object({
     resultAvailable: z.boolean(),
   }).strict().optional(),
 });
+
+const MemberFields = {
+  requestCount: z.number().int().nonnegative(), requestOffset: z.number().int().nonnegative().optional(),
+  requests: z.array(ExperimentRequestSummarySchema).max(100).optional(),
+};
 
 const ExperimentTemplateReportSummarySchema = z.object({
   templateId: z.string(),
@@ -223,12 +230,11 @@ const ExperimentResponseSchema = z
       createdAt: z.coerce.date(),
     }),
     currentExecution: z.object({
+      ...MemberFields,
       experimentExecutionId: z.string(),
       attemptNumber: z.number().int(),
       version: z.number().int().optional(),
       readiness: ReadinessSchema,
-      requestCount: z.number().int().nonnegative(),
-      requests: z.array(ExperimentRequestSummarySchema),
       blockers: z.array(
         z.object({
           requestId: z.string().optional(),
@@ -316,12 +322,11 @@ const ExperimentListResponseSchema = z
 
 const ExecutionResponseSchema = z
   .object({
+    ...MemberFields,
     experimentExecutionId: z.string(),
     attemptNumber: z.number().int(),
     version: z.number().int().optional(),
     readiness: ReadinessSchema,
-    requestCount: z.number().int().nonnegative(),
-    requests: z.array(ExperimentRequestSummarySchema),
     blockers: z.array(z.object({
       requestId: z.string().optional(),
       runId: z.string().optional(),
@@ -552,7 +557,6 @@ function executionResponse(execution: ExperimentExecution) {
     version: execution.version,
     readiness: readiness(execution),
     requestCount: execution.requests.entryCount,
-    requests: [],
     blockers: execution.blocking,
     progress: Object.fromEntries(
       Object.entries(execution.handlerSummary).map(([handlerId, status]) => [
@@ -582,152 +586,6 @@ function executionResponse(execution: ExperimentExecution) {
       ? { supersededReason: execution.supersededReason }
       : {}),
     ...(execution.report ? { report: execution.report } : {}),
-  };
-}
-
-/**
- * Resolves one immutable execution vector into ordered request/run summaries.
- * The vector is read once, active request documents are fetched in one query,
- * and any non-current exact runs are fetched from history in one query.
- */
-async function resolvedExecutionResponse(
-  ctx: RouteContext,
-  input: {
-    projectId: string;
-    experimentId: string;
-    execution: ExperimentExecution;
-    includeDeleted?: boolean;
-  },
-) {
-  const states = await store(ctx).readExecutionRequests({
-    projectId: input.projectId,
-    experimentId: input.experimentId,
-    experimentExecutionId: input.execution.experimentExecutionId,
-    includeDeleted: input.includeDeleted,
-  });
-  if (!states) return executionResponse(input.execution);
-
-  const requestIds = states.map(({ requestId }) => requestId);
-  const requestDocuments = requestIds.length === 0
-    ? []
-    : await ctx.requestCollection
-        .find(
-          {
-            _id: { $in: requestIds },
-            projectId: input.projectId,
-          } as Document,
-          {
-            projection: {
-              _id: 1,
-              "scenario.task": 1,
-              "scenario.criteria": 1,
-              taskPromptId: 1,
-              workerType: 1,
-              model: 1,
-              reasoningEffort: 1,
-              agentVersion: 1,
-              mcpServers: 1,
-              skillRevisions: 1,
-              extensions: 1,
-              profileId: 1,
-              priority: 1,
-              deletedAt: 1,
-              run: 1,
-            },
-          },
-        )
-        .toArray();
-  const requestsById = new Map(
-    requestDocuments.map((request) => [request._id, request]),
-  );
-
-  // Exact historical executions may reference a run no longer embedded on its request.
-  const historicalRunIds = states
-    .filter(({ requestId, runId }) => {
-      const request = requestsById.get(requestId);
-      return request?.run?._id !== runId;
-    })
-    .map(({ runId }) => runId);
-  const historicalRuns = historicalRunIds.length === 0
-    ? []
-    : await ctx.runsCollection
-        .find(
-          {
-            _id: { $in: historicalRunIds },
-            projectId: input.projectId,
-          } as Document,
-          {
-            projection: {
-              _id: 1,
-              status: 1,
-              outcome: 1,
-              attemptNumber: 1,
-              os: 1,
-              worker: 1,
-              lastHeartbeatAt: 1,
-              startedAt: 1,
-              handlerStatus: 1,
-              taxonomyEvaluation: 1,
-            },
-          },
-        )
-        .toArray();
-  const historicalRunsById = new Map(
-    historicalRuns.map((run) => [run._id, run]),
-  );
-
-  const requests = states.map(({ requestId, runId }) => {
-    const request = requestsById.get(requestId);
-    const run = request?.run?._id === runId
-      ? request.run
-      : historicalRunsById.get(runId);
-    const taxonomyHandler = taxonomyHandlerSummary(
-      run,
-      Boolean(input.execution.taxonomy && run),
-    );
-    const status = request?.deletedAt
-      ? "deleted"
-      : (run?.status ?? "missing");
-    return {
-      requestId,
-      runId,
-      ...(request?.scenario.task ? { task: request.scenario.task } : {}),
-      ...(request?.scenario.criteria
-        ? { criteria: request.scenario.criteria }
-        : {}),
-      ...(request?.taskPromptId ? { taskPromptId: request.taskPromptId } : {}),
-      status,
-      ...(run?.outcome ? { outcome: run.outcome } : {}),
-      ...(request?.workerType ? { workerType: request.workerType } : {}),
-      ...(request?.model ? { model: request.model } : {}),
-      ...(request?.reasoningEffort
-        ? { reasoningEffort: request.reasoningEffort }
-        : {}),
-      ...(request?.agentVersion
-        ? { agentVersion: request.agentVersion }
-        : {}),
-      ...(run?.os ? { os: run.os } : {}),
-      ...(request?.mcpServers ? { mcpServers: request.mcpServers } : {}),
-      ...(request?.skillRevisions
-        ? { skillRevisions: request.skillRevisions }
-        : {}),
-      ...(request?.extensions ? { extensions: request.extensions } : {}),
-      ...(request?.profileId ? { profileId: request.profileId } : {}),
-      ...(request?.priority !== undefined ? { priority: request.priority } : {}),
-      ...(run?.attemptNumber ? { attemptNumber: run.attemptNumber } : {}),
-      ...(run?.worker ? { worker: run.worker } : {}),
-      ...(run?.lastHeartbeatAt
-        ? { lastHeartbeatAt: run.lastHeartbeatAt }
-        : {}),
-      ...(run?.startedAt ? { startedAt: run.startedAt } : {}),
-      ...(taxonomyHandler ? { taxonomyHandler } : {}),
-    };
-  });
-
-  return {
-    ...executionResponse(input.execution),
-    requestCount: states.length,
-    requests,
   };
 }
 
@@ -919,36 +777,20 @@ function experimentResponse(experiment: ExperimentDocument) {
   };
 }
 
-/** Returns the detail representation with the exact current execution hydrated. */
-async function resolvedExperimentResponse(
-  ctx: RouteContext,
-  experiment: ExperimentDocument,
-) {
-  return {
-    ...experimentResponse(experiment),
-    currentExecution: await resolvedExecutionResponse(ctx, {
-      projectId: experiment.projectId,
-      experimentId: experiment.experimentId,
-      execution: experiment.execution,
-      includeDeleted: Boolean(experiment.deletedAt || experiment.lifecycle),
-    }),
-  };
+/** Publication responses use the same bounded first member page as detail reads. */
+async function resolvedExperimentResponse(ctx: RouteContext, experiment: ExperimentDocument) {
+  const page = await readMemberPage(ctx, experiment.projectId, experiment.experimentId, experiment.execution, { requestLimit: 25, requestOffset: 0 }, false);
+  const response = experimentResponse(experiment);
+  return { ...response, currentExecution: { ...response.currentExecution, ...page } };
 }
 
-interface ExecutionCursor {
-  attemptNumber: number;
-  experimentExecutionId: string;
-}
-
-function encodeExecutionCursor(cursor: ExecutionCursor): string {
-  return Buffer.from(JSON.stringify({ v: 1, ...cursor }), "utf8").toString(
+function encodeExecutionCursor(attemptNumber: number): string {
+  return Buffer.from(JSON.stringify({ v: 1, attemptNumber }), "utf8").toString(
     "base64url",
   );
 }
 
-function decodeExecutionCursor(
-  cursor: string | undefined,
-): ExecutionCursor | undefined {
+function decodeExecutionCursor(cursor: string): number | undefined {
   if (!cursor) return undefined;
   try {
     const parsed: unknown = JSON.parse(
@@ -958,150 +800,18 @@ function decodeExecutionCursor(
       .object({
         v: z.literal(1),
         attemptNumber: z.number().int().positive(),
-        experimentExecutionId: z.string().min(1),
+        // Accept cursors issued before attemptNumber became the sole sort key.
+        experimentExecutionId: z.string().min(1).optional(),
       })
       .strict()
       .safeParse(parsed);
     if (result.success) {
-      return {
-        attemptNumber: result.data.attemptNumber,
-        experimentExecutionId: result.data.experimentExecutionId,
-      };
+      return result.data.attemptNumber;
     }
   } catch {
     // Converted to the route's standard 400 below.
   }
-  throw new Error("Invalid experiment cursor");
-}
-
-function createRequestDocument(input: {
-  requestId: string;
-  runId: string;
-  experimentId: string;
-  expectedCount: number;
-  index: number;
-  projectId: string;
-  body: z.infer<typeof ExperimentRequestInputSchema>;
-  taskPromptId: string;
-  logsUrl: string;
-  now: Date;
-}): RequestDocument {
-  const { body } = input;
-  return {
-    _id: input.requestId,
-    projectId: input.projectId,
-    scenario: body.scenario,
-    workerType: body.workerType,
-    createdAt: input.now,
-    taskPromptId: input.taskPromptId,
-    priority: body.priority ?? 0,
-    ...(body.model ? { model: body.model } : {}),
-    ...(body.reasoningEffort ? { reasoningEffort: body.reasoningEffort } : {}),
-    ...(body.maxIterations ? { maxIterations: body.maxIterations } : {}),
-    ...(body.personaInstructions
-      ? { personaInstructions: body.personaInstructions }
-      : {}),
-    ...(body.persona ? { persona: body.persona } : {}),
-    ...(body.mcpServers ? { mcpServers: body.mcpServers } : {}),
-    ...(body.skillRevisions ? { skillRevisions: body.skillRevisions } : {}),
-    ...(body.codebaseRevisionId
-      ? { codebaseRevisionId: body.codebaseRevisionId }
-      : {}),
-    ...(body.extensions ? { extensions: body.extensions } : {}),
-    ...(body.agentVersion ? { agentVersion: body.agentVersion } : {}),
-    ...(body.profileId ? { profileId: body.profileId } : {}),
-    ...(body.gates ? { gates: body.gates } : {}),
-    ...(body.observations ? { observations: body.observations } : {}),
-    experimentId: input.experimentId,
-    experimentExpectedRequestCount: input.expectedCount,
-    experimentRequestIndex: input.index,
-    experimentInitialRunId: input.runId,
-    run: {
-      _id: input.runId,
-      attemptNumber: 1,
-      status: "pending",
-      logsUrl: input.logsUrl,
-      ...(body.reportTemplateIds
-        ? { reportTemplateIds: canonicalTemplateIds(body.reportTemplateIds) }
-        : {}),
-    },
-  };
-}
-
-async function resolveProfileControlledRequest(
-  ctx: RouteContext,
-  projectId: string,
-  body: z.infer<typeof ExperimentRequestInputSchema>,
-): Promise<
-  | { ok: true; body: z.infer<typeof ExperimentRequestInputSchema> }
-  | { ok: false; status: 400 | 404; error: string }
-> {
-  if (!body.profileId) return { ok: true, body };
-
-  let parsed: { profileId: string; version?: number };
-  try {
-    parsed = parseProfileSpec(body.profileId);
-  } catch (error) {
-    return {
-      ok: false,
-      status: 400,
-      error: error instanceof Error ? error.message : "Invalid profile reference",
-    };
-  }
-  const profile = await ctx.profileCollection.findOne({
-    _id: parsed.profileId,
-    projectId,
-    deletedAt: { $exists: false },
-  });
-  if (!profile) {
-    return { ok: false, status: 404, error: `Profile not found: ${parsed.profileId}` };
-  }
-  const version = await ctx.profileVersionCollection.findOne({
-    profileId: profile._id,
-    projectId,
-    version: parsed.version ?? profile.latestVersion,
-  }) as ProfileVersionDocument | null;
-  if (!version) {
-    return {
-      ok: false,
-      status: 404,
-      error: `Profile version not found: ${body.profileId}`,
-    };
-  }
-
-  // The API owns profile composition: discard client-materialized controlled
-  // values and independently derive every request from the exact profile.
-  const {
-    workerType: _workerType,
-    model: _model,
-    reasoningEffort: _reasoningEffort,
-    agentVersion: _agentVersion,
-    mcpServers: _mcpServers,
-    skillRevisions: _skillRevisions,
-    resources: _resources,
-    extensions: _extensions,
-    profileId: _profileId,
-    ...sharedIntent
-  } = body;
-  return {
-    ok: true,
-    body: {
-      ...sharedIntent,
-      workerType: version.workerType,
-      model: version.model,
-      ...(version.reasoningEffort
-        ? { reasoningEffort: version.reasoningEffort }
-        : {}),
-      ...(version.agentVersion ? { agentVersion: version.agentVersion } : {}),
-      ...(version.mcpServers ? { mcpServers: version.mcpServers } : {}),
-      ...(version.skillRevisions
-        ? { skillRevisions: version.skillRevisions }
-        : {}),
-      ...(version.resources ? { resources: version.resources } : {}),
-      ...(version.extensions ? { extensions: version.extensions } : {}),
-      profileId: version.ref,
-    },
-  };
+  return undefined;
 }
 
 export function registerExperimentsRoutes(ctx: RouteContext): void {
@@ -1172,75 +882,6 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         });
         return;
       }
-      const targetCache = new Map<
-        string,
-        ReturnType<typeof validateAgentTarget>
-      >();
-      const resolvedRequests: Array<
-        z.infer<typeof ExperimentRequestInputSchema>
-      > = [];
-      for (const requestedBody of req.body.requests) {
-        const effectiveMaxIterations =
-          requestedBody.maxIterations ?? MULTI_TURN_DEFAULTS.MAX_ITERATIONS;
-        if (
-          effectiveMaxIterations > 1 &&
-          requestedBody.scenario.criteria.length === 0
-        ) {
-          res.status(400).json({
-            error:
-              "At least one criterion is required in scenario.criteria when maxIterations > 1",
-          });
-          return;
-        }
-        const profileResolution = await resolveProfileControlledRequest(
-          ctx,
-          projectId,
-          requestedBody,
-        );
-        if (!profileResolution.ok) {
-          res.status(profileResolution.status).json({
-            error: profileResolution.error,
-          });
-          return;
-        }
-        const body = profileResolution.body;
-        const capabilities = requestedAgentCapabilities({
-          reasoningEffort: body.reasoningEffort,
-          mcpServers: body.mcpServers,
-          skillRevisions: body.skillRevisions,
-          extensions: body.extensions,
-          resources: body.resources,
-        });
-        const targetKey = JSON.stringify({
-          workerType: body.workerType,
-          agentVersion: body.agentVersion,
-          model: body.model,
-          capabilities,
-        });
-        let targetPromise = targetCache.get(targetKey);
-        if (!targetPromise) {
-          targetPromise = validateAgentTarget(ctx.agentCollection, {
-            workerType: body.workerType,
-            requestedVersion: body.agentVersion,
-            model: body.model,
-            requirements: capabilities,
-            strictCapabilities: ctx.strictAgentCapabilities,
-            subjectPlural: "Experiment requests",
-          });
-          targetCache.set(targetKey, targetPromise);
-        }
-        const target = await targetPromise;
-        if (!target.ok) {
-          const { ok: _ok, status, ...payload } = target;
-          res.status(status).json(payload);
-          return;
-        }
-        resolvedRequests.push({
-          ...body,
-          agentVersion: target.agentVersion,
-          ...(target.model ? { model: target.model } : {}),
-        });
-      }
       const experimentId = uuidv4();
       const experimentExecutionId = uuidv4();
       const experimentRevisionId = uuidv4();
@@ -1270,91 +911,23 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         }
         return;
       }
-      const identities = resolvedRequests.map(() => ({
-        requestId: uuidv4(),
-        runId: uuidv4(),
-      }));
-      const requestDocs = await Promise.all(
-        resolvedRequests.map(async (body, index) => {
-          const identity = identities[index]!;
-          const taskPrompt = await ctx.taskPromptStore.findOrCreate(
-            projectId,
-            body.scenario.task,
-          );
-          return createRequestDocument({
-            ...identity,
-            experimentId,
-            expectedCount: resolvedRequests.length,
-            index,
-            projectId,
-            body,
-            taskPromptId: taskPrompt._id,
-            logsUrl: ctx.blobStorage.getLogsBlobUrl(
-              `${identity.requestId}/runs/${identity.runId}/run.jsonl`,
-            ),
-            now,
-          });
-        }),
-      );
-      if (requestDocs.length > 0) {
-        await ctx.requestCollection.insertMany(requestDocs);
+      let requestDocs: RequestDocument[];
+      try {
+        requestDocs = await prepareExperimentRequests(ctx, projectId, experimentId, req.body.requests, now);
+      } catch (error) {
+        if (!(error instanceof SubmissionError)) throw error;
+        res.status(error.status).json(error.payload);
+        return;
       }
-      const requestStates: ExperimentRequestState[] = requestDocs.map((doc) => ({
-        requestId: doc._id,
-        runId: doc.run!._id,
-        dependencies: [],
-        blockers: [],
-      }));
-      const metadata: ExperimentMetadata = req.body.metadata;
-      const experimentStore = store(ctx);
-      const pending = await experimentStore.createPending({
-        experimentId,
-        projectId,
-        metadata,
-        revision: {
-          experimentRevisionId,
-          revisionNumber: 1,
-          memberCount: requestStates.length,
-          membershipFingerprint: fingerprintExperimentPayload(
-            requestStates.map(({ requestId, runId }) => ({ requestId, runId })),
-          ),
-          reportTemplateIds,
-          definitionFingerprint: fingerprintExperimentPayload({
-            metadata,
-            requests: resolvedRequests,
-            reportTemplateIds,
-            taxonomy,
-          }),
-          ...(taxonomy ? { taxonomy } : {}),
-          createdAt: now,
-        },
-        experimentExecutionId,
-        requests: requestStates,
-        now,
-      });
-      const finalized = await experimentStore.finalizeCreation({
-        projectId,
-        experimentId,
-        expectedExperimentExecutionId: experimentExecutionId,
-        expectedStateVersion: pending.stateVersion,
-        now,
+      const { metadata } = req.body;
+      const finalized = await publishExperimentCreation({
+        experimentId, projectId, experimentRevisionId, experimentExecutionId, metadata, reportTemplateIds, taxonomy, now, requestDocs,
+        definitionFingerprint: fingerprintExperimentPayload({ metadata, requests: req.body.requests, reportTemplateIds, taxonomy }),
+        intents: creationIntents(ctx.db), requests: ctx.requestCollection, store: store(ctx),
       });
       if (!finalized) {
         res.status(409).json({ error: "Experiment finalization contention" });
         return;
-      }
-      if (requestDocs.length > 0) {
-        await ctx.requestCollection.updateMany(
-          {
-            _id: { $in: requestDocs.map((doc) => doc._id) },
-            projectId,
-            experimentId,
-            experimentInitialRunId: {
-              $in: requestDocs.map((doc) => doc.run!._id),
-            },
-          },
-          { $set: { experimentFinalizedAt: now } },
-        );
       }
       res.status(201).json({
         experiment: await resolvedExperimentResponse(ctx, finalized),
@@ -1429,15 +1002,16 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
     query: PageQuerySchema,
     response: ExperimentListResponseSchema,
     handler: async (req, res) => {
-      const page = await store(ctx).listPage({
-        projectId: getQueryProjectId(req),
-        limit: req.query.limit,
-        afterExperimentId: req.query.after,
-        includeDeleted: req.query.includeDeleted === "true",
-      });
+      const { limit, after } = req.query;
+      // List views never fetch vectors, chunks, member runs, or unpublished journals.
+      const rows = await ctx.experimentCollection.find({
+        projectId: getQueryProjectId(req), finalizedAt: { $exists: true },
+        ...experimentVisibility(req.query.includeDeleted),
+        ...(after ? { _id: { $gt: after } } : {}),
+      }, { projection: executionProjection(true) }).sort({ _id: 1 }).limit(limit + 1).toArray();
       res.json({
-        data: page.experiments.map(experimentResponse),
-        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+        data: rows.slice(0, limit).map(experimentResponse),
+        ...(rows.length > limit ? { nextCursor: rows[limit - 1].experimentId } : {}),
       });
     },
   });
@@ -1448,27 +1022,21 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
     tags: ["Experiments"],
     summary: "Get an experiment",
     params: z.object({ id: z.string().min(1) }),
-    query: ProjectIdQuerySchema.extend({
-      includeDeleted: z.enum(["true", "false"]).optional(),
-    }),
+    query: MemberPageQuery,
     response: ExperimentResponseSchema,
     errorResponses: { 404: { description: "Experiment not found" } },
     handler: async (req, res) => {
-      const experimentStore = store(ctx);
-      const experiment = req.query.includeDeleted === "true"
-        ? await experimentStore.getIncludingDeleted(
-            getQueryProjectId(req),
-            req.params.id,
-          )
-        : await experimentStore.get(
-            getQueryProjectId(req),
-            req.params.id,
-          );
+      const projectId = getQueryProjectId(req);
+      const experiment = await ctx.experimentCollection.findOne({
+        projectId, _id: req.params.id, finalizedAt: { $exists: true }, ...experimentVisibility(req.query.includeDeleted),
+      }, { projection: executionProjection(true, req.query) });
       if (!experiment) {
         res.status(404).json({ error: "Experiment not found" });
         return;
       }
-      res.json(await resolvedExperimentResponse(ctx, experiment));
+      const response = experimentResponse(experiment);
+      const page = await readMemberPage(ctx, projectId, req.params.id, experiment.execution, req.query);
+      res.json({ ...response, currentExecution: { ...response.currentExecution, ...page } });
     },
   });
 
@@ -1681,38 +1249,27 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         _id: req.params.id,
         projectId,
         finalizedAt: { $exists: true },
-        ...(req.query.includeDeleted === "true"
-          ? {}
-          : {
-              deletedAt: { $exists: false },
-              "lifecycle.phase": {
-                $nin: ["deleting", "deleted", "restoring"],
-              },
-            }),
-      });
+        ...experimentVisibility(req.query.includeDeleted),
+      }, { projection: executionProjection(true) });
       if (!experiment) {
         res.status(404).json({ error: "Experiment not found" });
         return;
       }
-      const after = decodeExecutionCursor(req.query.after);
+      const after = req.query.after ? decodeExecutionCursor(req.query.after) : undefined;
+      if (req.query.after && after === undefined) {
+        res.status(400).json({ error: "Invalid experiment cursor" });
+        return;
+      }
+      // Publication advances attemptNumber by one under the source execution CAS.
+      // Exclude the selected current attempt even if it archives between these reads.
       const historyFilter: Document = {
         projectId: experiment.projectId,
         experimentId: req.params.id,
+        attemptNumber: { $lt: Math.min(after ?? Infinity, experiment.execution.attemptNumber) },
       };
-      if (after) {
-        historyFilter.$or = [
-          { attemptNumber: { $lt: after.attemptNumber } },
-          {
-            attemptNumber: after.attemptNumber,
-            experimentExecutionId: {
-              $gt: after.experimentExecutionId,
-            },
-          },
-        ];
-      }
       const raw = await ctx.experimentExecutionsCollection
-        .find(historyFilter)
-        .sort({ attemptNumber: -1, experimentExecutionId: 1 })
+        .find(historyFilter, { projection: executionProjection(false) })
+        .sort({ attemptNumber: -1 })
         .limit(req.query.limit + 1)
         .toArray();
       const executions: ExperimentExecution[] =
@@ -1724,10 +1281,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         data,
         ...(hasMore && last
           ? {
-              nextCursor: encodeExecutionCursor({
-                attemptNumber: last.attemptNumber,
-                experimentExecutionId: last.experimentExecutionId,
-              }),
+              nextCursor: encodeExecutionCursor(last.attemptNumber),
             }
           : {}),
       });
@@ -1743,9 +1297,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
       id: z.string().min(1),
       experimentExecutionId: z.string().min(1),
     }),
-    query: ProjectIdQuerySchema.extend({
-      includeDeleted: z.enum(["true", "false"]).optional(),
-    }),
+    query: MemberPageQuery,
     response: ExecutionResponseSchema,
     errorResponses: { 404: { description: "Experiment execution not found" } },
     handler: async (req, res) => {
@@ -1754,34 +1306,23 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         _id: req.params.id,
         projectId,
         finalizedAt: { $exists: true },
-        ...(req.query.includeDeleted === "true"
-          ? {}
-          : {
-              deletedAt: { $exists: false },
-              "lifecycle.phase": {
-                $nin: ["deleting", "deleted", "restoring"],
-              },
-            }),
-      });
+        ...experimentVisibility(req.query.includeDeleted),
+      }, { projection: executionProjection(true, req.query) });
       if (!experiment) {
         res.status(404).json({ error: "Experiment execution not found" });
         return;
       }
-      const execution = await store(ctx).getExecution({
-        projectId: experiment.projectId,
-        experimentId: req.params.id,
-        experimentExecutionId: req.params.experimentExecutionId,
-      });
+      const execution = experiment.execution.experimentExecutionId === req.params.experimentExecutionId
+        ? experiment.execution
+        : await ctx.experimentExecutionsCollection.findOne({
+            _id: req.params.experimentExecutionId, projectId, experimentId: req.params.id,
+          }, { projection: executionProjection(false, req.query) });
       if (!execution) {
         res.status(404).json({ error: "Experiment execution not found" });
         return;
       }
-      res.json(await resolvedExecutionResponse(ctx, {
-        projectId: experiment.projectId,
-        experimentId: req.params.id,
-        execution,
-        includeDeleted: req.query.includeDeleted === "true",
-      }));
+      const page = await readMemberPage(ctx, projectId, req.params.id, execution, req.query);
+      res.json({ ...executionResponse(execution), ...page });
     },
   });
 
@@ -2093,27 +1634,12 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         });
         return;
       }
-      const frozen = await experimentStore.freezeCurrent({
-        projectId,
-        experimentId: req.params.id,
-        experimentExecutionId: req.body.experimentExecutionId,
-        expectedExecutionVersion: current.execution.version,
-      });
-      if (!frozen) {
-        res.status(409).json({
-          error: "Experiment retry contention",
-          experimentExecutionId:
-            current.execution.experimentExecutionId,
-          blockers: current.execution.blocking,
-        });
-        return;
-      }
       const retried = await experimentStore.retryCurrent({
         projectId,
         experimentId: req.params.id,
         expectedExperimentExecutionId:
           req.body.experimentExecutionId,
-        expectedExecutionVersion: frozen.execution.version,
+        expectedExecutionVersion: current.execution.version,
         nextExperimentExecutionId: uuidv4(),
       });
       if (!retried) {

@@ -16,11 +16,8 @@ import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
 import {
   BulkResubmitInputSchema,
-  CreateRequestInputSchema,
-  ExtensionClient,
   EMPTY_FILTER_VALUE,
   ListRequestsQuerySchema,
-  MULTI_TURN_DEFAULTS,
   PaginatedRunGroupsResponseSchema,
   PaginatedRunsResponseSchema,
   ReportResponseSchema,
@@ -30,12 +27,8 @@ import {
   decodeCursor,
   encodeCursor,
   runDurationMs,
-  parseExtensionSpec,
   parseProfileSpec,
-  resolveResourceParams,
-  validateGateConfigs,
-  isCriterionCompatibleWithGate,
-  orderGates,
+  normalizeGates,
   computeTaskPromptId,
   ExperimentStore,
   TaxonomyExpectationStore,
@@ -44,18 +37,12 @@ import {
 } from "shared";
 import { trackMetric } from "telemetry";
 import type {
-  ProfileDocument,
   ProfileVersionDocument,
-  GateConfig,
-  GateId,
   ResourceBinding,
   ResourceBindingSpec,
-  ResourceRevisionDocument,
 } from "shared";
 import { apiRoute } from "../../openapi/api-route.js";
 import type {
-  ExtensionDocument,
-  McpServerDocument,
   RequestDocument,
   RouteContext,
   WorkerType,
@@ -76,8 +63,12 @@ import {
   sortValueOf,
 } from "./run-query.js";
 import { resolveSkillSpecs } from "../../utils/skill-helpers.js";
-import { findMissingExtensionSlugs } from "../../utils/extension-helpers.js";
-import { resolveCodebaseSpec, createCodebaseArchiveUploader } from "../../utils/codebase-helpers.js";
+import { normalizeResourceBindingSpecs, resolveResourceBindings } from "./submission-resources.js";
+import {
+  validateGatesForSubmit, prepareSubmissionHarness,
+} from "./submission-harness.js";
+import { resolveSubmissionConfig, newPendingRequest, SubmissionInputSchema } from "./submission-config.js";
+import { SubmissionError } from "./submission-profile.js";
 import {
   packRunIntoTar,
 } from "../../archive-har.js";
@@ -346,248 +337,13 @@ function emitLegacyCompositionHeaders(
   });
 }
 
-/**
- * Server-side validation of a request's gate configuration (docs/design/gates.md
- * §4.3). Returns an error string when invalid, or null when valid.
- *
- * Store-backed checks layered on top of the pure `validateGateConfigs` shape
- * check: every criterion must exist and be compatible with its gate, and every
- * gate's prompt must resolve to a prompt whose `type` equals the gate. The
- * downward-closed compatibility invariant (enforced by the criteria editor)
- * guarantees a compatible criterion's ancestors are also compatible, so no
- * extra dependency check is needed here.
- */
-async function validateGatesForSubmit(
-  ctx: RouteContext,
-  gates: GateConfig[],
-  defaultMaxIterations: number | undefined,
-  projectId: string,
-): Promise<string | null> {
-  const shapeErrors = validateGateConfigs(gates, defaultMaxIterations);
-  if (shapeErrors.length > 0) return shapeErrors.join(" ");
-
-  // Collect all referenced criterion ids and resolve them in one query, scoped
-  // to the run's project so a gate can only reference criteria in its project.
-  const allCriterionIds = [...new Set(gates.flatMap((g) => g.criteria ?? []))];
-  const criteriaDocs = allCriterionIds.length
-    ? await ctx.criteriaCollection.find({ id: { $in: allCriterionIds }, projectId }).toArray()
-    : [];
-  const criteriaById = new Map(criteriaDocs.map((c) => [c.id, c]));
-
-  for (const gc of gates) {
-    for (const cid of gc.criteria ?? []) {
-      const doc = criteriaById.get(cid);
-      if (!doc) {
-        return `Gate '${gc.gate}' references unknown criterion '${cid}'.`;
-      }
-      if ((doc.kind ?? "gate") !== "gate") {
-        return `Criterion '${cid}' is an observation and cannot be used as a gate criterion.`;
-      }
-      if (!isCriterionCompatibleWithGate(doc.gates as GateId[] | undefined, gc.gate)) {
-        return `Criterion '${cid}' is not compatible with the '${gc.gate}' gate.`;
-      }
-    }
-
-    // Every configured gate must reference a prompt whose type === gate.
-    // The Select gate's prompt is the request task (resolved separately and
-    // guaranteed to exist), so its prompt is not checked here.
-    if (gc.gate === "select") continue;
-    if (!gc.promptId) {
-      return `Gate '${gc.gate}' is missing a prompt.`;
-    }
-    const prompt = await ctx.taskPromptCollection.findOne({ _id: gc.promptId, projectId });
-    if (!prompt) {
-      return `Gate '${gc.gate}' references unknown prompt '${gc.promptId}'.`;
-    }
-    // Legacy prompts without a type are treated as 'select'.
-    const promptType = (prompt as { type?: string }).type ?? "select";
-    if (promptType !== gc.gate) {
-      return `Gate '${gc.gate}' prompt '${gc.promptId}' has type '${promptType}' (expected '${gc.gate}').`;
-    }
-  }
-
-  return null;
-}
-
-/**
- * Validate the submit payload's observation-criteria ids: each must be an
- * active kind:"observation" criterion. Gate ids are rejected. Empty/absent is
- * valid (no observations evaluated). See issue #1156.
- */
-async function validateObservationsForSubmit(
-  ctx: RouteContext,
-  observations: string[],
-  projectId: string,
-): Promise<string | null> {
-  if (observations.length === 0) return null;
-  const ids = [...new Set(observations)];
-  const docs = await ctx.criteriaCollection
-    .find({ projectId, id: { $in: ids }, deletedAt: { $exists: false } })
-    .toArray();
-  const byId = new Map(docs.map((c) => [c.id, c]));
-  for (const id of ids) {
-    const doc = byId.get(id);
-    if (!doc) return `Observation references unknown criterion '${id}'.`;
-    if ((doc.kind ?? "gate") !== "observation") {
-      return `Criterion '${id}' is a gate and cannot be used as an observation.`;
-    }
-  }
-  return null;
-}
-
-/**
- * Resolve free-text gate prompts into typed prompt entities before validation (see
- * gates.md §4.3/§4.4). For every non-Select gate that supplies `promptText`, the
- * text is content-addressed via `taskPromptStore.findOrCreate(text, gate)` —
- * idempotent and parallel to how the request task prompt is materialized — and
- * the resulting id is written to `promptId`. `promptText` supersedes any provided
- * `promptId` (an edited prompt wins over a stale picked id) and is stripped from
- * the returned config so it never reaches the persisted/running gate.
- *
- * The Select gate is left untouched here: its prompt is the request task, which
- * is resolved separately and stamped onto the Select gate's `promptId` later.
- */
-async function resolveGatePromptText(
-  ctx: RouteContext,
-  gates: GateConfig[],
-  projectId: string,
-): Promise<GateConfig[]> {
-  return Promise.all(
-    gates.map(async (gc) => {
-      const text = gc.promptText?.trim();
-      if (gc.gate === "select" || !text) {
-        // Drop any stray promptText so it never persists.
-        const { promptText: _ignored, ...rest } = gc;
-        return rest;
-      }
-      const prompt = await ctx.taskPromptStore.findOrCreate(projectId, text, gc.gate);
-      const { promptText: _ignored, ...rest } = gc;
-      return { ...rest, promptId: prompt._id };
-    }),
-  );
-}
-
-type ResourceBindingSpecInput = string | ResourceBindingSpec;
-
-function normalizeResourceBindingSpec(input: ResourceBindingSpecInput): ResourceBindingSpec {
-  return typeof input === "string" ? { ref: input } : input;
-}
-
-function normalizeResourceBindingSpecs(input: unknown): ResourceBindingSpec[] | undefined {
-  if (!Array.isArray(input)) return undefined;
-  const specs = input
-    .map((item) => {
-      if (typeof item === "string") {
-        const ref = item.trim();
-        return ref ? { ref } : undefined;
-      }
-      if (item && typeof item === "object" && typeof (item as { ref?: unknown }).ref === "string") {
-        const ref = (item as { ref: string }).ref.trim();
-        if (!ref) return undefined;
-        const params = (item as { params?: unknown }).params;
-        return {
-          ref,
-          ...(params && typeof params === "object" ? { params: params as Record<string, string> } : {}),
-        };
-      }
-      return undefined;
-    })
-    .filter((spec): spec is ResourceBindingSpec => spec !== undefined);
-  return specs.length > 0 ? specs : undefined;
-}
-
-async function resolveResourceRevision(
-  ctx: RouteContext,
-  projectId: string,
-  spec: string,
-): Promise<ResourceRevisionDocument | null> {
-  const at = spec.lastIndexOf("@r");
-  const slug = at > 0 ? spec.slice(0, at) : spec;
-  const revisionNumber = at > 0 ? Number(spec.slice(at + 2)) : undefined;
-
-  let revision: ResourceRevisionDocument | null = null;
-  if (revisionNumber !== undefined && Number.isInteger(revisionNumber) && revisionNumber > 0) {
-    const resource = await ctx.resourceStore.getBySlug(projectId, slug);
-    revision = resource
-      ? await ctx.resourceRevisionStore.getByNumber(resource._id, revisionNumber)
-      : null;
-  } else {
-    // A bare spec is a slug or a revision id; try both before failing.
-    const resource = await ctx.resourceStore.getBySlug(projectId, spec);
-    revision = resource
-      ? await ctx.resourceRevisionStore.getLatest(resource._id)
-      : await ctx.resourceRevisionStore.get(spec);
-  }
-
-  if (revision && revision.projectId !== projectId) return null;
-  return revision;
-}
-
-async function resolveResourceBindings(
-  ctx: RouteContext,
-  projectId: string,
-  requestedSpecs: ResourceBindingSpec[] | undefined,
-  profileSpecs: ResourceBindingSpec[] | undefined,
-): Promise<{ bindings?: ResourceBinding[]; conflicts: string[]; errors: string[] }> {
-  const conflicts: string[] = [];
-  const errors: string[] = [];
-  const effectiveSpecs = profileSpecs ?? requestedSpecs;
-  if (!effectiveSpecs || effectiveSpecs.length === 0) return { conflicts, errors };
-
-  if (profileSpecs && requestedSpecs && requestedSpecs.length > profileSpecs.length) {
-    conflicts.push(`resources: sent ${requestedSpecs.length} binding(s), profile requires ${profileSpecs.length}`);
-  }
-
-  const bindings: ResourceBinding[] = [];
-  for (let index = 0; index < effectiveSpecs.length; index += 1) {
-    const profileSpec = profileSpecs?.[index];
-    const runSpec = requestedSpecs?.[index];
-    const effectiveSpec = normalizeResourceBindingSpec(profileSpec ?? runSpec!);
-
-    const revision = await resolveResourceRevision(ctx, projectId, effectiveSpec.ref);
-    if (!revision) {
-      errors.push(`Resource '${effectiveSpec.ref}' not found in this project`);
-      continue;
-    }
-
-    let runParams = runSpec?.params;
-    if (profileSpec && runSpec) {
-      const normalizedRunSpec = normalizeResourceBindingSpec(runSpec);
-      const runRevision = await resolveResourceRevision(ctx, projectId, normalizedRunSpec.ref);
-      if (!runRevision) {
-        errors.push(`Resource '${normalizedRunSpec.ref}' not found in this project`);
-        runParams = undefined;
-      } else if (runRevision._id !== revision._id) {
-        conflicts.push(`resources[${index}].ref: sent "${normalizedRunSpec.ref}", profile requires "${effectiveSpec.ref}"`);
-        runParams = undefined;
-      }
-    }
-
-    const result = resolveResourceParams({
-      parameters: revision.parameters,
-      profileParams: profileSpec?.params,
-      runParams,
-      ref: revision.ref,
-    });
-    conflicts.push(...result.conflicts);
-    errors.push(...result.errors);
-    bindings.push({
-      ref: revision.ref,
-      revisionId: revision._id,
-      params: result.params,
-    });
-  }
-
-  return { bindings, conflicts, errors };
-}
-
 // Submit a request
 apiRoute(ctx.app, ctx.registry, {
   method: "post",
   path: "/api/v1/requests",
   tags: ["Requests"],
   summary: "Submit request(s)",
-  body: CreateRequestInputSchema.extend({
+  body: SubmissionInputSchema.extend({
     count: z
       .number()
       .min(1)
@@ -598,17 +354,14 @@ apiRoute(ctx.app, ctx.registry, {
         description:
           "Deprecated for composition. Use POST /api/v1/experiments and its requests array.",
       }),
-    skills: z.array(z.string()).optional(),
-    agentVersion: z.string().optional(),
-    codebase: z.string().optional(),
   }),
-  query: ProjectIdQuerySchema,
+  query: ProjectIdQuerySchema.extend({ worker: z.string().trim().min(1).optional() }),
   response: z.union([RequestResponseSchema, z.array(RequestResponseSchema)]),
   successStatus: 201,
   handler: async (req, res) => {
     const projectId = getQueryProjectId(req);
-    const { scenario: scenarioObj, persona: personaObj, maxIterations, personaInstructions, count = 1, model: requestedModel, reasoningEffort: requestedReasoningEffort, mcpServers: mcpServerSlugs, skills: skillSlugs, extensions: extensionIds, agentVersion: requestedAgentVersion, profileId: requestedProfileSpec, profileVariations, priority: requestedPriority, agentsMd: requestedAgentsMd, agentsMdParentIds: requestedAgentsMdParentIds, gates: requestedGates, observations: requestedObservations, codebase: codebaseSpec, codebaseRevisionId: requestedCodebaseRevisionId, resources: resourceSpecs } = req.body;
-    let worker = req.query.worker as string | undefined;
+    const { maxIterations, count = 1, model: requestedModel, reasoningEffort: requestedReasoningEffort, mcpServers: mcpServerSlugs, skills: skillSlugs, extensions: extensionIds, agentVersion: requestedAgentVersion, profileId: requestedProfileSpec, profileVariations, resources: resourceSpecs } = req.body;
+    const worker = req.query.worker;
 
     const typedProfileVariations: string[] = Array.isArray(profileVariations)
       ? profileVariations.filter((v: unknown): v is string => typeof v === "string")
@@ -648,58 +401,6 @@ apiRoute(ctx.app, ctx.registry, {
       }
     }
 
-    // AGENTS.md body + lineage (for any caller that wants to attach an
-    // AGENTS.md instruction file to a run).
-    const agentsMdText =
-      typeof requestedAgentsMd === "string" && requestedAgentsMd.trim()
-        ? requestedAgentsMd
-        : undefined;
-    const agentsMdParentIds = Array.isArray(requestedAgentsMdParentIds)
-      ? requestedAgentsMdParentIds.filter((x: unknown): x is string => typeof x === "string")
-      : undefined;
-
-    // Resolve the AGENTS.md body to an `agents.md`-typed prompt id (idempotent,
-    // content-addressed; large bodies are offloaded to blob by the store).
-    const resolveAgentsMdPromptId = async (): Promise<string | undefined> => {
-      if (!agentsMdText) return undefined;
-      const p = await ctx.taskPromptStore.findOrCreate(projectId, agentsMdText, "agents.md");
-      return p._id;
-    };
-
-    // Common request fields for AGENTS.md delivery + lineage.
-    const buildAgentsMdFields = (agentsMdPromptId?: string) => ({
-      ...(agentsMdPromptId ? { agentsMdPromptId } : {}),
-      ...(agentsMdParentIds && agentsMdParentIds.length ? { agentsMdParentIds } : {}),
-    });
-
-    // Resolve the optional per-run codebase selection into a concrete revision id.
-    // Accepts an already-resolved `codebaseRevisionId`, or a `codebase` spec
-    // (revision id / `{slug}@r{N}` ref / bare slug). A bare git slug resolves the
-    // default branch and creates a new incremental revision at submit time.
-    let resolvedCodebaseRevisionId: string | undefined;
-    {
-      const spec = (codebaseSpec ?? requestedCodebaseRevisionId)?.trim();
-      if (spec) {
-        const uploadArchive = createCodebaseArchiveUploader({
-          storageConnectionString: ctx.storageConnectionString,
-          storageAccountName: ctx.storageAccountName,
-        });
-        const result = await resolveCodebaseSpec(spec, {
-          codebaseStore: ctx.codebaseStore,
-          codebaseRevisionStore: ctx.codebaseRevisionStore,
-          codebaseResolver: ctx.codebaseResolver,
-          uploadArchive,
-        });
-        if (result.error || !result.revisionId) {
-          res.status(400).json({ error: result.error ?? "Failed to resolve codebase" });
-          return;
-        }
-        resolvedCodebaseRevisionId = result.revisionId;
-      }
-    }
-
-    const requestedResourceSpecs = normalizeResourceBindingSpecs(resourceSpecs);
-
     type VariationInput = {
       profileId: string;
       profileVersion?: number;
@@ -713,41 +414,12 @@ apiRoute(ctx.app, ctx.registry, {
     ]);
 
     if (isVariationSubmit) {
-      if (!scenarioObj || typeof scenarioObj !== "object" || !scenarioObj.task || typeof scenarioObj.task !== "string") {
-        res.status(400).json({ error: "scenario.task is required and must be a string" });
-        return;
-      }
-
-      if (scenarioObj.criteria !== undefined) {
-        if (!Array.isArray(scenarioObj.criteria) || !scenarioObj.criteria.every((c: unknown) => typeof c === "string")) {
-          res.status(400).json({ error: "scenario.criteria must be an array of strings" });
-          return;
-        }
-      }
-
-      const effectiveMaxIter = maxIterations ?? MULTI_TURN_DEFAULTS.MAX_ITERATIONS;
-      if (effectiveMaxIter !== 1) {
-        if (!scenarioObj.criteria || !Array.isArray(scenarioObj.criteria) || scenarioObj.criteria.length === 0) {
-          res.status(400).json({ error: "At least one criterion is required in scenario.criteria when maxIterations > 1" });
-          return;
-        }
-      }
-
       const baseParsed = (() => {
         try { return parseProfileSpec(requestedProfileSpec!); }
         catch (err) { res.status(400).json({ error: (err as Error).message }); return null; }
       })();
       if (!baseParsed) return;
       const baseProfileId = baseParsed.profileId;
-      const baseProfile = await ctx.profileCollection.findOne({
-        _id: baseProfileId,
-        deletedAt: { $exists: false },
-      });
-      if (!baseProfile) {
-        res.status(404).json({ error: `Profile not found: ${baseProfileId}` });
-        return;
-      }
-
       const variationEntries: VariationInput[] = [
         { profileId: baseProfileId, profileVersion: baseParsed.version, label: "base" },
       ];
@@ -763,204 +435,28 @@ apiRoute(ctx.app, ctx.registry, {
         return;
       }
 
-      const scenario: RequestDocument["scenario"] = {
-        task: scenarioObj.task as string,
-        criteria: Array.isArray(scenarioObj.criteria) ? (scenarioObj.criteria as string[]) : [],
-        ...(scenarioObj.version === "v1" || scenarioObj.version === "v2" ? { version: scenarioObj.version } : {}),
-      };
-
-      const mode = scenario.criteria.length > 0 ? "multi-turn" : "one-shot";
-      const taskPrompt = await ctx.taskPromptStore.findOrCreate(projectId, scenario.task);
-      const taskPromptId = taskPrompt._id;
-
-      // Gates are the shared evaluation harness for the whole comparative
-      // request batch, not a per-variation controlled field: every variation
-      // (including the base) runs the same gate configuration. Resolve, validate
-      // and canonicalize them up front so an invalid config fails the whole
-      // submit before any inserts (docs/design/gates.md §4.3), mirroring the
-      // single-profile branch below.
-      const variationGatesProvided = Array.isArray(requestedGates) && requestedGates.length > 0;
-      let persistedVariationGates: GateConfig[] | undefined;
-      if (variationGatesProvided) {
-        const resolvedGates = await resolveGatePromptText(ctx, requestedGates as GateConfig[], projectId);
-        const gateError = await validateGatesForSubmit(ctx, resolvedGates, maxIterations, projectId);
-        if (gateError) {
-          res.status(400).json({ error: gateError });
-          return;
-        }
-        // Order canonically and point the Select gate's prompt at the resolved
-        // task prompt, identical to the single-profile path.
-        persistedVariationGates = orderGates(resolvedGates).map((g) =>
-          g.gate === "select" ? { ...g, promptId: taskPromptId } : g,
-        );
+      let materialize: Awaited<ReturnType<typeof prepareSubmissionHarness>>;
+      try {
+        materialize = await prepareSubmissionHarness(ctx, projectId, req.body);
+      } catch (error) {
+        if (!(error instanceof SubmissionError)) throw error;
+        res.status(error.status).json(error.payload);
+        return;
       }
 
-      // Per-variation resolved config — collected in pass 1 so we can fail
-      // the whole submit atomically before any insert.
-      type ResolvedVariation = {
-        entry: VariationInput;
-        profile: ProfileDocument;
-        profileVersion: ProfileVersionDocument;
-        workerType: WorkerType;
-        model?: string;
-        agentVersion: string;
-        mcpServers?: string[];
-        skillRevisions?: string[];
-        resources?: ResourceBinding[];
-        extensions?: string[];
-      };
-
-      // Pass 1: validate and resolve every variation. No writes yet.
-      const resolved: ResolvedVariation[] = [];
-      for (const variationEntry of variationEntries) {
-        const variationProfile = await ctx.profileCollection.findOne({
-          _id: variationEntry.profileId,
-          deletedAt: { $exists: false },
-        });
-        if (!variationProfile) {
-          res.status(404).json({ error: `Profile not found: ${variationEntry.profileId}` });
+      // Preserve the legacy evaluation harness above; profile-controlled configuration uses
+      // the same submit resolver as single requests and Experiment members.
+      const resolved = [];
+      for (const entry of variationEntries) {
+        const profileId = entry.profileVersion ? `${entry.profileId}@${entry.profileVersion}` : entry.profileId;
+        try {
+          const { fields } = await resolveSubmissionConfig(ctx, projectId, { ...req.body, profileId }, undefined, true);
+          resolved.push({ entry, fields });
+        } catch (error) {
+          if (!(error instanceof SubmissionError)) throw error;
+          res.status(error.status).json({ ...error.payload, variationProfileId: entry.profileId });
           return;
         }
-
-        const variationProfileVersion = await ctx.profileVersionCollection.findOne({
-          profileId: variationProfile._id,
-          version: variationEntry.profileVersion ?? variationProfile.latestVersion,
-        });
-        if (!variationProfileVersion) {
-          res.status(404).json({
-            error: `Profile version not found for profile: ${variationEntry.profileId}`,
-            requestedVersion: variationEntry.profileVersion ?? variationProfile.latestVersion,
-          });
-          return;
-        }
-
-        const variationWorkerType = variationProfileVersion.workerType as WorkerType;
-        const effectiveMcpServers = variationProfileVersion.mcpServers ?? undefined;
-        const effectiveSkills = variationProfileVersion.skillRevisions ?? undefined;
-        const effectiveExtensions = variationProfileVersion.extensions ?? undefined;
-        const targetCheck = await validateAgentTarget(ctx.agentCollection, {
-          workerType: variationWorkerType,
-          requestedVersion: variationProfileVersion.agentVersion,
-          model: variationProfileVersion.model,
-          requireModel: true,
-          requirements: requestedAgentCapabilities({
-            reasoningEffort: variationProfileVersion.reasoningEffort,
-            mcpServers: effectiveMcpServers,
-            skillRevisions: effectiveSkills,
-            extensions: effectiveExtensions,
-            resources: normalizeResourceBindingSpecs(variationProfileVersion.resources),
-          }),
-          strictCapabilities: ctx.strictAgentCapabilities,
-        });
-        if (!targetCheck.ok) {
-          const { ok: _ok, status, ...payload } = targetCheck;
-          res.status(status).json({
-            ...payload,
-            variationProfileId: variationEntry.profileId,
-          });
-          return;
-        }
-
-        let validatedMcpServers: string[] | undefined;
-        if (effectiveMcpServers !== undefined && effectiveMcpServers.length > 0) {
-          const existingServers = await ctx.mcpServerCollection
-            .find({
-              projectId,
-              $or: [{ slug: { $in: effectiveMcpServers } }, { _id: { $in: effectiveMcpServers } }],
-              deletedAt: { $exists: false },
-            })
-            .toArray();
-          const existingSlugs = new Set(existingServers.map((s: McpServerDocument) => s.slug ?? s._id));
-          const missingSlugs = effectiveMcpServers.filter((slug: string) => !existingSlugs.has(slug));
-          if (missingSlugs.length > 0) {
-            res.status(400).json({
-              error: `MCP server(s) not found: ${missingSlugs.join(", ")}`,
-              variationProfileId: variationEntry.profileId,
-            });
-            return;
-          }
-          validatedMcpServers = effectiveMcpServers;
-        }
-
-        let resolvedSkillRevisions: string[] | undefined;
-        if (effectiveSkills !== undefined && effectiveSkills.length > 0) {
-          const result = await resolveSkillSpecs(effectiveSkills, ctx, projectId);
-          if (result.error) {
-            const status = result.error.startsWith("Failed to resolve") ? 422 : 400;
-            res.status(status).json({ error: result.error, variationProfileId: variationEntry.profileId });
-            return;
-          }
-          resolvedSkillRevisions = result.refs;
-        }
-
-        let validatedExtensions: string[] | undefined;
-        if (effectiveExtensions !== undefined && effectiveExtensions.length > 0) {
-          const parsedSpecs = effectiveExtensions.map((spec: string) => parseExtensionSpec(spec));
-          const bareIds = parsedSpecs.map((s) => s.id);
-          const missingIds = await findMissingExtensionSlugs(bareIds, ctx.extensionCollection, projectId);
-          if (missingIds.length > 0) {
-            res.status(400).json({
-              error: `Extension(s) not found: ${missingIds.join(", ")}`,
-              variationProfileId: variationEntry.profileId,
-            });
-            return;
-          }
-
-          const extensionClient = new ExtensionClient("");
-          const resolvedSpecs: string[] = [];
-          for (const spec of parsedSpecs) {
-            if (spec.version) {
-              resolvedSpecs.push(`${spec.id}@${spec.version}`);
-            } else {
-              const versions = await extensionClient.getVersions(spec.id, false);
-              if (versions.length === 0) {
-                res.status(422).json({
-                  error: `No stable versions found for extension "${spec.id}"`,
-                  variationProfileId: variationEntry.profileId,
-                });
-                return;
-              }
-              resolvedSpecs.push(`${spec.id}@${versions[0].version}`);
-            }
-          }
-          validatedExtensions = resolvedSpecs;
-        }
-
-        const resourceResult = await resolveResourceBindings(
-          ctx,
-          projectId,
-          undefined,
-          normalizeResourceBindingSpecs(variationProfileVersion.resources),
-        );
-        if (resourceResult.errors.length > 0) {
-          res.status(400).json({
-            error: resourceResult.errors.join("; "),
-            errors: resourceResult.errors,
-            variationProfileId: variationEntry.profileId,
-          });
-          return;
-        }
-        if (resourceResult.conflicts.length > 0) {
-          res.status(400).json({
-            error: `Profile "${variationEntry.profileId}" controls these fields. Either omit them or match the profile values.`,
-            conflicts: resourceResult.conflicts,
-            variationProfileId: variationEntry.profileId,
-          });
-          return;
-        }
-
-        resolved.push({
-          entry: variationEntry,
-          profile: variationProfile,
-          profileVersion: variationProfileVersion,
-          workerType: variationWorkerType,
-          model: targetCheck.model,
-          agentVersion: targetCheck.agentVersion,
-          mcpServers: validatedMcpServers,
-          skillRevisions: resolvedSkillRevisions,
-          resources: resourceResult.bindings,
-          extensions: validatedExtensions,
-        });
       }
 
       // Preserve the legacy request-batch correlation value. Experiments remain
@@ -969,52 +465,19 @@ apiRoute(ctx.app, ctx.registry, {
       const allNewIds: string[] = [];
       const newDocs: RequestDocument[] = [];
       const variationResults: Array<{ profileId: string; label?: string; ids: string[] }> = [];
-      const agentsMdPromptId = await resolveAgentsMdPromptId();
-      const agentsMdFields = buildAgentsMdFields(agentsMdPromptId);
+      const harness = await materialize();
+      const { scenario, gates } = harness;
+      const mode = scenario.criteria.length ? "multi-turn" : "one-shot";
 
-      for (const r of resolved) {
-        const newIds: string[] = [];
+      for (const { entry, fields } of resolved) {
+        const ids: string[] = [];
         for (let i = 0; i < count; i++) {
-          const requestId = uuidv4();
-          const runId = uuidv4();
-          newIds.push(requestId);
-          allNewIds.push(requestId);
-
-          const requestDoc: RequestDocument = {
-            _id: requestId,
-            projectId,
-            scenario,
-            workerType: r.workerType,
-            taskPromptId,
-            createdAt: new Date(),
-            priority: requestedPriority ?? 0,
-            ...(r.model ? { model: r.model } : {}),
-            ...(r.profileVersion.reasoningEffort
-              ? { reasoningEffort: r.profileVersion.reasoningEffort }
-              : {}),
-            ...(maxIterations ? { maxIterations } : {}),
-            ...(personaInstructions ? { personaInstructions } : {}),
-            ...(personaObj ? { persona: personaObj } : {}),
-            ...(r.mcpServers ? { mcpServers: r.mcpServers } : {}),
-            ...(r.skillRevisions ? { skillRevisions: r.skillRevisions } : {}),
-            ...(resolvedCodebaseRevisionId ? { codebaseRevisionId: resolvedCodebaseRevisionId } : {}),
-            ...(r.resources ? { resources: r.resources } : {}),
-            ...(r.extensions ? { extensions: r.extensions } : {}),
-            agentVersion: r.agentVersion,
-            profileId: r.profile._id,
-            profileVersionId: r.profileVersion.ref ?? r.profileVersion._id,
-            ...(persistedVariationGates ? { gates: persistedVariationGates } : {}),
-            submissionId,
-            ...agentsMdFields,
-            run: { _id: runId, attemptNumber: 1, status: "pending", logsUrl: ctx.blobStorage.getLogsBlobUrl(`${requestId}/runs/${runId}/run.jsonl`) },
-          };
-          newDocs.push(requestDoc);
+          const doc = newPendingRequest(ctx, { ...harness, ...fields, submissionId }, new Date());
+          ids.push(doc._id);
+          allNewIds.push(doc._id);
+          newDocs.push(doc);
         }
-        variationResults.push({
-          profileId: r.profile._id,
-          label: r.entry.label,
-          ids: newIds,
-        });
+        variationResults.push({ profileId: entry.profileId, label: entry.label, ids });
       }
 
       await ctx.requestCollection.insertMany(newDocs);
@@ -1030,507 +493,40 @@ apiRoute(ctx.app, ctx.registry, {
         message: `${allNewIds.length} request(s) submitted across ${variationResults.length} profile(s)`,
         scenario,
         ...(maxIterations ? { maxIterations } : {}),
-        ...(persistedVariationGates ? { gates: persistedVariationGates.length } : {}),
+        ...(gates ? { gates: gates.length } : {}),
       });
       return;
     }
 
-    // --- Profile resolution: if profileId is provided, resolve the version and use its values ---
-    let profileId: string | undefined;
-    let profileVersionId: string | undefined;
-    let profileVersion: ProfileVersionDocument | null = null;
-    let resolvedResources: ResourceBinding[] | undefined;
-    if (requestedProfileSpec) {
-      let requestedProfileId: string;
-      let requestedProfileVersion: number | undefined;
-      try {
-        const parsed = parseProfileSpec(requestedProfileSpec);
-        requestedProfileId = parsed.profileId;
-        requestedProfileVersion = parsed.version;
-      } catch (err) {
-        res.status(400).json({ error: (err as Error).message });
-        return;
+    // Standalone submissions and Experiment members resolve and pin exactly the same configuration.
+    try {
+      const { fields, warnings, modelCapabilities } = await resolveSubmissionConfig(ctx, projectId, req.body, worker);
+      const materialize = await prepareSubmissionHarness(ctx, projectId, req.body);
+      const harness = await materialize();
+      const submissionId = uuidv4();
+      const docs = [];
+      for (let i = 0; i < count; i++) docs.push(newPendingRequest(ctx, { ...harness, ...fields, submissionId }, new Date()));
+      const mode = harness.scenario.criteria.length ? "multi-turn" : "one-shot";
+      const common = {
+        submissionId, workerType: fields.workerType, agentVersion: fields.agentVersion,
+        ...(fields.model ? { model: fields.model } : {}), ...(fields.reasoningEffort ? { reasoningEffort: fields.reasoningEffort } : {}),
+        status: "pending", mode, scenario: harness.scenario, ...(maxIterations ? { maxIterations } : {}),
+        ...(warnings.length ? { warnings } : {}), ...(modelCapabilities ? { modelCapabilities } : {}),
+      };
+      if (count > 1) {
+        await ctx.requestCollection.insertMany(docs);
+        console.log(`Created ${count} ${mode} requests for ${fields.workerType} (priority: ${harness.priority})`);
+        res.status(201).json({ ...common, ids: docs.map(doc => doc._id), count, taskPromptId: harness.taskPromptId,
+          message: `${count} requests submitted successfully` });
+      } else {
+        await ctx.requestCollection.insertOne(docs[0]!);
+        console.log(`Created ${mode} request ${docs[0]!._id} for ${fields.workerType} (priority: ${harness.priority})`);
+        res.status(201).json({ ...common, id: docs[0]!._id, message: "Request submitted successfully" });
       }
-      const profile = await ctx.profileCollection.findOne({
-        _id: requestedProfileId,
-        deletedAt: { $exists: false },
-      });
-      if (!profile) {
-        res.status(404).json({ error: `Profile not found: ${requestedProfileId}` });
-        return;
-      }
-      profileVersion = await ctx.profileVersionCollection.findOne({
-        profileId: profile._id,
-        version: requestedProfileVersion ?? profile.latestVersion,
-      });
-      if (!profileVersion) {
-        res.status(404).json({
-          error: `Profile version not found for profile: ${requestedProfileId}`,
-          requestedVersion: requestedProfileVersion ?? profile.latestVersion,
-        });
-        return;
-      }
-      profileId = profile._id;
-      profileVersionId = profileVersion.ref ?? profileVersion._id;
-
-      // Reject requests where client-supplied fields conflict with profile values.
-      // Clients should either omit these fields or send values that match the profile.
-      const conflicts: string[] = [];
-      if (worker && worker !== profileVersion.workerType) {
-        conflicts.push(`worker: sent "${worker}", profile requires "${profileVersion.workerType}"`);
-      }
-      if (requestedModel && requestedModel !== profileVersion.model) {
-        conflicts.push(`model: sent "${requestedModel}", profile requires "${profileVersion.model}"`);
-      }
-      if (mcpServerSlugs !== undefined) {
-        const profileMcp = profileVersion.mcpServers ?? [];
-        if (JSON.stringify([...mcpServerSlugs].sort()) !== JSON.stringify([...profileMcp].sort())) {
-          conflicts.push(`mcpServers: sent ${JSON.stringify(mcpServerSlugs)}, profile requires ${JSON.stringify(profileMcp)}`);
-        }
-      }
-      if (skillSlugs !== undefined) {
-        const profileSkills = profileVersion.skillRevisions ?? [];
-        if (JSON.stringify([...skillSlugs].sort()) !== JSON.stringify([...profileSkills].sort())) {
-          conflicts.push(`skills: sent ${JSON.stringify(skillSlugs)}, profile requires ${JSON.stringify(profileSkills)}`);
-        }
-      }
-      if (extensionIds !== undefined) {
-        const profileExts = profileVersion.extensions ?? [];
-        if (JSON.stringify([...extensionIds].sort()) !== JSON.stringify([...profileExts].sort())) {
-          conflicts.push(`extensions: sent ${JSON.stringify(extensionIds)}, profile requires ${JSON.stringify(profileExts)}`);
-        }
-      }
-      const resourceResult = await resolveResourceBindings(
-        ctx,
-        projectId,
-        requestedResourceSpecs,
-        normalizeResourceBindingSpecs(profileVersion.resources),
-      );
-      if (resourceResult.errors.length > 0) {
-        res.status(400).json({ error: resourceResult.errors.join("; "), errors: resourceResult.errors });
-        return;
-      }
-      conflicts.push(...resourceResult.conflicts);
-      resolvedResources = resourceResult.bindings;
-      if (conflicts.length > 0) {
-        res.status(400).json({
-          error: `Profile "${profileId}" controls these fields. Either omit them or match the profile values.`,
-          conflicts,
-        });
-        return;
-      }
-
-      // Profile fields take precedence
-      worker = profileVersion.workerType;
-    } else {
-      const resourceResult = await resolveResourceBindings(ctx, projectId, requestedResourceSpecs, undefined);
-      if (resourceResult.errors.length > 0) {
-        res.status(400).json({ error: resourceResult.errors.join("; "), errors: resourceResult.errors });
-        return;
-      }
-      resolvedResources = resourceResult.bindings;
+    } catch (error) {
+      if (!(error instanceof SubmissionError)) throw error;
+      res.status(error.status).json(error.payload);
     }
-
-    // Effective values: profile overrides client inputs for controlled fields
-    const effectiveModel = profileVersion ? profileVersion.model : requestedModel;
-    const effectiveReasoningEffort = profileVersion?.reasoningEffort ? profileVersion.reasoningEffort : requestedReasoningEffort;
-    const effectiveMcpServers = profileVersion ? (profileVersion.mcpServers ?? undefined) : mcpServerSlugs;
-    const effectiveSkills = profileVersion ? (profileVersion.skillRevisions ?? undefined) : skillSlugs;
-    const effectiveExtensions = profileVersion ? (profileVersion.extensions ?? undefined) : extensionIds;
-
-    if (!scenarioObj || typeof scenarioObj !== "object" || !scenarioObj.task || typeof scenarioObj.task !== "string") {
-      res.status(400).json({ error: "scenario.task is required and must be a string" });
-      return;
-    }
-
-    if (!worker) {
-      res.status(400).json({ 
-        error: "Worker query parameter is required",
-        example: "/api/v1/requests?worker=worker-1"
-      });
-      return;
-    }
-
-    // Validate scenario.criteria if provided
-    if (scenarioObj.criteria !== undefined) {
-      if (!Array.isArray(scenarioObj.criteria) || !scenarioObj.criteria.every((c: unknown) => typeof c === "string")) {
-        res.status(400).json({ error: "scenario.criteria must be an array of strings" });
-        return;
-      }
-    }
-
-    // At least one criterion is required — unless maxIterations is explicitly 1
-    // (single-iteration mode allows running the agent without judge evaluation)
-    const effectiveMaxIter = maxIterations ?? MULTI_TURN_DEFAULTS.MAX_ITERATIONS;
-    if (effectiveMaxIter !== 1) {
-      if (!scenarioObj.criteria || !Array.isArray(scenarioObj.criteria) || scenarioObj.criteria.length === 0) {
-        res.status(400).json({ error: "At least one criterion is required in scenario.criteria when maxIterations > 1" });
-        return;
-      }
-    }
-
-    // Validate maxIterations if provided
-    if (maxIterations !== undefined) {
-      if (typeof maxIterations !== "number" || maxIterations < 1 || maxIterations > 50) {
-        res.status(400).json({ error: "maxIterations must be a number between 1 and 50" });
-        return;
-      }
-    }
-
-    // Validate the per-gate configuration if provided (docs/design/gates.md §4.3).
-    // Free-text gate prompts are materialized into typed prompt entities first so
-    // validation and persistence both see resolved `promptId`s.
-    const gatesProvided = Array.isArray(requestedGates) && requestedGates.length > 0;
-    let resolvedGates: GateConfig[] = gatesProvided ? (requestedGates as GateConfig[]) : [];
-    if (gatesProvided) {
-      resolvedGates = await resolveGatePromptText(ctx, resolvedGates, projectId);
-      const gateError = await validateGatesForSubmit(ctx, resolvedGates, maxIterations, projectId);
-      if (gateError) {
-        res.status(400).json({ error: gateError });
-        return;
-      }
-    }
-
-    // Validate the optional observation-criteria selection (issue #1156).
-    const observationsProvided = Array.isArray(requestedObservations) && requestedObservations.length > 0;
-    const resolvedObservations: string[] = observationsProvided ? (requestedObservations as string[]) : [];
-    if (observationsProvided) {
-      const obsError = await validateObservationsForSubmit(ctx, resolvedObservations, projectId);
-      if (obsError) {
-        res.status(400).json({ error: obsError });
-        return;
-      }
-    }
-
-    // Validate count if provided
-    if (typeof count !== "number" || count < 1 || count > 10) {
-      res.status(400).json({ error: "count must be a number between 1 and 10" });
-      return;
-    }
-
-    const workerType = worker as WorkerType;
-    const targetCheck = await validateAgentTarget(ctx.agentCollection, {
-      workerType,
-      requestedVersion: profileVersion?.agentVersion ?? requestedAgentVersion,
-      model: effectiveModel,
-      requirements: requestedAgentCapabilities({
-        reasoningEffort: effectiveReasoningEffort,
-        mcpServers: effectiveMcpServers,
-        skillRevisions: effectiveSkills,
-        extensions: effectiveExtensions,
-        resources: resolvedResources,
-      }),
-      strictCapabilities: ctx.strictAgentCapabilities,
-    });
-    if (!targetCheck.ok) {
-      const { ok: _ok, status, ...payload } = targetCheck;
-      res.status(status).json(payload);
-      return;
-    }
-    const agentDoc = targetCheck.agent;
-    const model = targetCheck.model;
-    const resolvedAgentVersion = targetCheck.agentVersion;
-
-    // Validate reasoning effort against model capabilities
-    const warnings: string[] = [];
-    let modelCapabilities: { reasoningEffort?: string[] } | undefined;
-    if (model) {
-      const compoundModelId = `${workerType}:${model}`;
-      const modelDoc = await ctx.modelCollection.findOne({ _id: compoundModelId });
-
-      // Preflight: warn (or reject) if the model has disappeared from the provider
-      if (modelDoc?.disappearedAt) {
-        const MS_PER_DAY = 86_400_000;
-        const daysSinceDisappeared = Math.floor(
-          (Date.now() - new Date(modelDoc.disappearedAt).getTime()) / MS_PER_DAY
-        );
-        if (daysSinceDisappeared >= 1) {
-          // Model has been gone for over 24 hours — hard reject
-          res.status(400).json({
-            error: `Model "${model}" is no longer available for agent "${workerType}"`,
-            errorCode: "model_unavailable_for_worker",
-            disappearedAt: modelDoc.disappearedAt,
-            lastSeenAt: modelDoc.lastSeenAt,
-            supportedModels: agentDoc?.supportedModels?.filter(m => m !== model),
-          });
-          return;
-        }
-        // Disappeared recently — warn but allow (scanner lag / transient)
-        warnings.push(
-          `Model "${model}" was last seen at ${modelDoc.lastSeenAt.toISOString()} and ` +
-          `disappeared at ${modelDoc.disappearedAt.toISOString()}. It may not be available at runtime.`
-        );
-      }
-
-      if (modelDoc?.capabilities) {
-        modelCapabilities = modelDoc.capabilities;
-        const supportedEfforts = modelDoc.capabilities.reasoningEffort;
-        if (supportedEfforts && supportedEfforts.length > 0) {
-          if (effectiveReasoningEffort) {
-            if (!supportedEfforts.includes(effectiveReasoningEffort)) {
-              res.status(400).json({
-                error: `Reasoning effort "${effectiveReasoningEffort}" is not supported by model "${model}"`,
-                supportedReasoningEfforts: supportedEfforts,
-              });
-              return;
-            }
-          } else if (supportedEfforts.length === 1) {
-            warnings.push(
-              `Model "${model}" only supports reasoning effort "${supportedEfforts[0]}". The agent extension may send an incompatible effort level.`
-            );
-          } else if (supportedEfforts.length < 4) {
-            warnings.push(
-              `Model "${model}" supports limited reasoning efforts: ${supportedEfforts.join(", ")}. The agent extension may send an incompatible effort level.`
-            );
-          }
-        }
-      }
-    }
-
-    // Warn if reasoning effort is requested but the worker doesn't support it
-    if (effectiveReasoningEffort && agentDoc && !agentDoc.capabilities?.supportsReasoningEffort) {
-      warnings.push(
-        `Worker "${workerType}" does not declare support for reasoning effort. The effort setting "${effectiveReasoningEffort}" may be ignored.`
-      );
-    }
-
-    // Validate MCP server slugs if provided
-    let validatedMcpServers: string[] | undefined;
-    if (effectiveMcpServers !== undefined) {
-      if (!Array.isArray(effectiveMcpServers) || !effectiveMcpServers.every((s: unknown) => typeof s === "string")) {
-        res.status(400).json({ error: "mcpServers must be an array of strings (MCP server slugs)" });
-        return;
-      }
-      if (effectiveMcpServers.length > 0) {
-        const existingServers = await ctx.mcpServerCollection
-          .find({
-            projectId,
-            $or: [{ slug: { $in: effectiveMcpServers } }, { _id: { $in: effectiveMcpServers } }],
-            deletedAt: { $exists: false },
-          })
-          .toArray();
-        const existingSlugs = new Set(existingServers.map((s: McpServerDocument) => s.slug ?? s._id));
-        const missingSlugs = effectiveMcpServers.filter((slug: string) => !existingSlugs.has(slug));
-        if (missingSlugs.length > 0) {
-          res.status(400).json({ error: `MCP server(s) not found: ${missingSlugs.join(", ")}` });
-          return;
-        }
-        validatedMcpServers = effectiveMcpServers;
-      }
-    }
-
-    // Validate and resolve skill slugs if provided
-    let resolvedSkillRevisions: string[] | undefined;
-    if (effectiveSkills !== undefined) {
-      if (!Array.isArray(effectiveSkills) || !effectiveSkills.every((s: unknown) => typeof s === "string")) {
-        res.status(400).json({ error: "skills must be an array of strings (skill slugs)" });
-        return;
-      }
-      if (effectiveSkills.length > 0) {
-        const result = await resolveSkillSpecs(effectiveSkills, ctx, projectId);
-        if (result.error) {
-          const status = result.error.startsWith("Failed to resolve") ? 422 : 400;
-          res.status(status).json({ error: result.error });
-          return;
-        }
-        resolvedSkillRevisions = result.refs;
-      }
-    }
-
-    // Validate extension specs if provided (supports "id" or "id@version" format)
-    let validatedExtensions: string[] | undefined;
-    if (effectiveExtensions !== undefined) {
-      if (!Array.isArray(effectiveExtensions) || !effectiveExtensions.every((s: unknown) => typeof s === "string")) {
-        res.status(400).json({ error: "extensions must be an array of strings (extension IDs or id@version specs)" });
-        return;
-      }
-      if (effectiveExtensions.length > 0) {
-        // Parse specs to extract bare IDs for DB validation
-        const parsedSpecs = effectiveExtensions.map((spec: string) => parseExtensionSpec(spec));
-        const bareIds = parsedSpecs.map((s) => s.id);
-        const missingIds = await findMissingExtensionSlugs(bareIds, ctx.extensionCollection, projectId);
-        if (missingIds.length > 0) {
-          res.status(400).json({ error: `Extension(s) not found: ${missingIds.join(", ")}` });
-          return;
-        }
-
-        // Resolve "latest stable" for extensions without a pinned version
-        const extensionClient = new ExtensionClient("");
-        const resolvedSpecs: string[] = [];
-        for (const spec of parsedSpecs) {
-          if (spec.version) {
-            // Version already pinned
-            resolvedSpecs.push(`${spec.id}@${spec.version}`);
-          } else {
-            // Resolve latest stable from marketplace
-            const versions = await extensionClient.getVersions(spec.id, false);
-            if (versions.length === 0) {
-              res.status(422).json({ error: `No stable versions found for extension "${spec.id}"` });
-              return;
-            }
-            resolvedSpecs.push(`${spec.id}@${versions[0].version}`);
-          }
-        }
-        validatedExtensions = resolvedSpecs;
-      }
-    }
-
-    // Normalize scenario: ensure criteria is always an array, preserve version
-    const scenario: RequestDocument['scenario'] = {
-      task: scenarioObj.task as string,
-      criteria: Array.isArray(scenarioObj.criteria) ? scenarioObj.criteria as string[] : [],
-      ...(scenarioObj.version === 'v1' || scenarioObj.version === 'v2' ? { version: scenarioObj.version } : {}),
-    };
-
-    const mode = scenario.criteria.length > 0 ? "multi-turn" : "one-shot";
-
-    // Ensure a TaskPrompt entity exists for this task text (idempotent)
-    const taskPrompt = await ctx.taskPromptStore.findOrCreate(projectId, scenario.task);
-    const taskPromptId = taskPrompt._id;
-
-    // Resolve AGENTS.md lineage once for this request batch (shared across count>1).
-    const agentsMdPromptId = await resolveAgentsMdPromptId();
-    const agentsMdFields = buildAgentsMdFields(agentsMdPromptId);
-
-    // Build the persisted gate configs: order canonically and point the Select
-    // gate's prompt at the resolved task prompt (docs/design/gates.md §4.3).
-    const persistedGates: GateConfig[] | undefined = gatesProvided
-      ? orderGates(resolvedGates).map((g) =>
-          g.gate === "select" ? { ...g, promptId: taskPromptId } : g,
-        )
-      : undefined;
-
-    // Persisted observation-criteria selection (issue #1156); deduped, evaluated
-    // by the pp-observations post-processor. Absent/empty = no observations evaluated.
-    const persistedObservations: string[] | undefined = observationsProvided
-      ? [...new Set(resolvedObservations)]
-      : undefined;
-    const submissionId = uuidv4();
-
-    // Handle multiple runs (count > 1)
-    if (count > 1) {
-      const newIds: string[] = [];
-      const newDocs: RequestDocument[] = [];
-
-      for (let i = 0; i < count; i++) {
-        const requestId = uuidv4();
-        const runId = uuidv4();
-        newIds.push(requestId);
-
-        const requestDoc: RequestDocument = {
-          _id: requestId,
-          projectId,
-          scenario,
-          workerType,
-          taskPromptId,
-          createdAt: new Date(),
-          priority: requestedPriority ?? 0,
-          ...(model ? { model } : {}),
-          ...(effectiveReasoningEffort ? { reasoningEffort: effectiveReasoningEffort } : {}),
-          ...(maxIterations ? { maxIterations } : {}),
-          ...(personaInstructions ? { personaInstructions } : {}),
-          ...(personaObj ? { persona: personaObj } : {}),
-          ...(validatedMcpServers ? { mcpServers: validatedMcpServers } : {}),
-          ...(resolvedSkillRevisions ? { skillRevisions: resolvedSkillRevisions } : {}),
-          ...(resolvedCodebaseRevisionId ? { codebaseRevisionId: resolvedCodebaseRevisionId } : {}),
-          ...(resolvedResources ? { resources: resolvedResources } : {}),
-          ...(validatedExtensions ? { extensions: validatedExtensions } : {}),
-          agentVersion: resolvedAgentVersion,
-          ...(profileId ? { profileId } : {}),
-          ...(profileVersionId ? { profileVersionId } : {}),
-          ...(persistedGates ? { gates: persistedGates } : {}),
-          ...(persistedObservations ? { observations: persistedObservations } : {}),
-          submissionId,
-          ...agentsMdFields,
-          // Mint a distinct run id for the first attempt. Blob artifacts
-          // are scoped under `{requestId}/runs/{runId}/...` so retries
-          // never overwrite a previous attempt's blobs.
-          run: { _id: runId, attemptNumber: 1, status: "pending", logsUrl: ctx.blobStorage.getLogsBlobUrl(`${requestId}/runs/${runId}/run.jsonl`) },
-        };
-        newDocs.push(requestDoc);
-      }
-
-      // Bulk insert all documents — scheduler will dispatch to queues
-      await ctx.requestCollection.insertMany(newDocs);
-
-      console.log(`Created ${count} ${mode} requests for ${workerType} (priority: ${requestedPriority ?? 0})`);
-
-      res.status(201).json({
-        ids: newIds,
-        count,
-        submissionId,
-        workerType,
-        taskPromptId,
-        ...(model ? { model } : {}),
-        ...(effectiveReasoningEffort ? { reasoningEffort: effectiveReasoningEffort } : {}),
-        agentVersion: resolvedAgentVersion,
-        status: "pending",
-        mode,
-        message: `${count} requests submitted successfully`,
-        scenario,
-        ...(maxIterations ? { maxIterations } : {}),
-        ...(warnings.length > 0 ? { warnings } : {}),
-        ...(modelCapabilities ? { modelCapabilities } : {}),
-      });
-      return;
-    }
-
-    // Single run (count === 1) - original behavior
-    const requestId = uuidv4();
-    const runId = uuidv4();
-
-    // Create request document
-    const requestDoc: RequestDocument = {
-      _id: requestId,
-      projectId,
-      scenario,
-      workerType,
-      taskPromptId,
-      createdAt: new Date(),
-      priority: requestedPriority ?? 0,
-      ...(model ? { model } : {}),
-      ...(effectiveReasoningEffort ? { reasoningEffort: effectiveReasoningEffort } : {}),
-      ...(maxIterations ? { maxIterations } : {}),
-      ...(personaInstructions ? { personaInstructions } : {}),
-      ...(personaObj ? { persona: personaObj } : {}),
-      ...(validatedMcpServers ? { mcpServers: validatedMcpServers } : {}),
-      ...(resolvedSkillRevisions ? { skillRevisions: resolvedSkillRevisions } : {}),
-      ...(resolvedCodebaseRevisionId ? { codebaseRevisionId: resolvedCodebaseRevisionId } : {}),
-      ...(resolvedResources ? { resources: resolvedResources } : {}),
-      ...(validatedExtensions ? { extensions: validatedExtensions } : {}),
-      ...(resolvedAgentVersion ? { agentVersion: resolvedAgentVersion } : {}),
-      ...(profileId ? { profileId } : {}),
-      ...(profileVersionId ? { profileVersionId } : {}),
-      ...(persistedGates ? { gates: persistedGates } : {}),
-      ...(persistedObservations ? { observations: persistedObservations } : {}),
-      submissionId,
-      ...agentsMdFields,
-      // Mint a distinct run id for the first attempt. Blob artifacts
-      // are scoped under `{requestId}/runs/{runId}/...` so retries
-      // never overwrite a previous attempt's blobs.
-      run: { _id: runId, attemptNumber: 1, status: "pending", logsUrl: ctx.blobStorage.getLogsBlobUrl(`${requestId}/runs/${runId}/run.jsonl`) },
-    };
-
-    // Store in MongoDB — scheduler will dispatch to queue
-    await ctx.requestCollection.insertOne(requestDoc);
-
-    console.log(`Created ${mode} request ${requestId} for ${workerType} (priority: ${requestedPriority ?? 0})`);
-
-    res.status(201).json({
-      id: requestId,
-      submissionId,
-      workerType,
-      ...(model ? { model } : {}),
-      ...(effectiveReasoningEffort ? { reasoningEffort: effectiveReasoningEffort } : {}),
-      ...(resolvedAgentVersion ? { agentVersion: resolvedAgentVersion } : {}),
-      status: requestDoc.run?.status ?? "pending",
-      mode,
-      message: "Request submitted successfully",
-      scenario,
-      ...(maxIterations ? { maxIterations } : {}),
-      ...(warnings.length > 0 ? { warnings } : {}),
-      ...(modelCapabilities ? { modelCapabilities } : {}),
-    });
   },
 });
 
@@ -1687,14 +683,10 @@ apiRoute(ctx.app, ctx.registry, {
     pushClause(buildMultiClause("priority", priorityValues, { coerceNumber: true }));
     pushClause(buildMultiClause("agentVersion", agentVersionValues));
 
-    if (submissionIdFilter) {
-      flat.submissionId = {
-        $regex: `^${submissionIdFilter.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
-      };
-    }
-    if (experimentIdFilter) {
-      // Prefix-based matching: allow filtering by partial experiment ID.
-      flat.experimentId = { $regex: `^${experimentIdFilter.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}` };
+    // Expanded missing-ID groups match null/absent just like aggregation's
+    // $ifNull. All other filter values are literal prefixes, not regexes.
+    for (const [field, prefix] of [["submissionId", submissionIdFilter], ["experimentId", experimentIdFilter]] as const) {
+      if (prefix) flat[field] = prefix === EMPTY_FILTER_VALUE ? null : { $regex: `^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}` };
     }
     if (!includeDeleted) {
       flat.deletedAt = { $exists: false };
@@ -1797,7 +789,14 @@ apiRoute(ctx.app, ctx.registry, {
           : groupByParam === "profile"
             ? "profileId"
             : groupByParam;
-      const groupByAggField = `$${groupByField}`;
+      const missingKey = groupByParam === "submissionId" ? "no-submission"
+        : groupByParam === "experimentId" ? "no-experiment"
+        : groupByParam === "profile" ? "no-profile" : undefined;
+      // Seek on the same string key that the UI sees, including the missing
+      // group. Mongo comparisons against a null cursor don't seek into strings.
+      const groupByAggField = missingKey
+        ? { $ifNull: [`$${groupByField}`, missingKey] }
+        : `$${groupByField}`;
 
       // Decode group cursor
       let afterKey: string | undefined;
@@ -1850,7 +849,7 @@ apiRoute(ctx.app, ctx.registry, {
 
       // Phase 2: Full aggregation scoped to current page's groups only
       const phase2Pipeline = [
-        { $match: { ...filter, [groupByField]: { $in: pageKeys } } },
+        { $match: { ...filter, [groupByField]: { $in: pageKeys.map((key) => key === missingKey ? null : key) } } },
         ...buildGroupingPipeline(groupByParam),
       ];
       const groups = await ctx.requestCollection.aggregate(phase2Pipeline).toArray();
@@ -2101,6 +1100,8 @@ apiRoute(ctx.app, ctx.registry, {
         projectId,
         "run.status": "done",
         deletedAt: { $exists: false },
+        ...(req.query.submissionId ? { submissionId: req.query.submissionId } : {}),
+        ...(req.query.experimentId ? { experimentId: req.query.experimentId } : {}),
       })
       .project({
         _id: 1,
@@ -2252,6 +1253,21 @@ apiRoute(ctx.app, ctx.registry, {
     const newDocs: RequestDocument[] = [];
 
     for (const original of originalRuns) {
+      // Validate the effective iteration budget and the same gates that will be
+      // copied to each new request; dropping explicit gates would change the run.
+      const effectiveMaxIterations = overrides?.maxIterations !== undefined ? overrides.maxIterations : original.maxIterations;
+      const gates = normalizeGates({
+        gates: original.gates,
+        scenarioCriteria: original.scenario.criteria,
+        maxIterations: effectiveMaxIterations ?? undefined,
+        taskPromptId: original.taskPromptId,
+      });
+      const gateError = await validateGatesForSubmit(ctx, gates, effectiveMaxIterations ?? undefined, original.projectId);
+      if (gateError) {
+        res.status(400).json({ error: gateError, originalRequestId: original._id });
+        return;
+      }
+
       for (let i = 0; i < count; i++) {
         const requestId = uuidv4();
         const runId = uuidv4();
@@ -2292,7 +1308,6 @@ apiRoute(ctx.app, ctx.registry, {
         const effectiveReasoningEffort = activeProfileVersion?.reasoningEffort
           ? activeProfileVersion.reasoningEffort
           : (overrides?.reasoningEffort !== undefined ? overrides.reasoningEffort : original.reasoningEffort);
-        const effectiveMaxIterations = overrides?.maxIterations !== undefined ? overrides.maxIterations : original.maxIterations;
         const effectiveMcpServers = activeProfileVersion
           ? (activeProfileVersion.mcpServers ?? null)
           : (overrides?.mcpServers !== undefined ? overrides.mcpServers : original.mcpServers);
@@ -2383,6 +1398,7 @@ apiRoute(ctx.app, ctx.registry, {
           ...(original.taskPromptId ? { taskPromptId: original.taskPromptId } : {}),
           ...(effectiveProfileId ? { profileId: effectiveProfileId } : {}),
           ...(effectiveProfileVersionId ? { profileVersionId: effectiveProfileVersionId } : {}),
+          ...(original.gates?.length ? { gates } : {}),
           // Preserve AGENTS.md lineage across re-submits.
           ...(original.agentsMdPromptId ? { agentsMdPromptId: original.agentsMdPromptId } : {}),
           ...(original.agentsMdParentIds && original.agentsMdParentIds.length > 0 ? { agentsMdParentIds: original.agentsMdParentIds } : {}),
@@ -2467,7 +1483,9 @@ apiRoute(ctx.app, ctx.registry, {
       throw error;
     }
 
-    // Soft-delete all matching documents
+    // Soft-delete all matching documents and their associated reports.
+    // Use one timestamp so the cascade is traceable as a single deletion event.
+    const deletedAt = new Date();
     const result = await ctx.requestCollection.updateMany(
       {
         $or: existingDocs.length > 0
@@ -2475,8 +1493,20 @@ apiRoute(ctx.app, ctx.registry, {
           : [{ _id: { $in: [] } }],
         experimentId: { $exists: false },
       },
-      { $set: { deletedAt: new Date() } }
+      { $set: { deletedAt } }
     );
+    // A concurrent membership claim can exclude a request from the deletion.
+    // Cascade only for requests actually deleted by this operation.
+    const deletedIds = result.modifiedCount === existingIds.size ? [...existingIds]
+      : (await ctx.requestCollection.find(
+        { _id: { $in: [...existingIds] }, deletedAt }, { projection: { _id: 1 } },
+      ).toArray()).map(doc => doc._id);
+    if (deletedIds.length > 0) {
+      await ctx.reportCollection.updateMany(
+        { requestId: { $in: deletedIds }, deletedAt: { $exists: false } },
+        { $set: { deletedAt, updatedAt: deletedAt } },
+      );
+    }
     if (result.matchedCount !== existingDocs.length) {
       res.status(409).json({
         error: "Request attempts or work claims changed during deletion; retry to reconcile the selection",
@@ -2534,6 +1564,10 @@ apiRoute(ctx.app, ctx.registry, {
       return;
     }
     if (document.deletedAt) {
+      await ctx.reportCollection.updateMany(
+        { requestId: id, deletedAt: { $exists: false } },
+        { $set: { deletedAt: document.deletedAt, updatedAt: document.deletedAt } },
+      );
       res.status(410).json({ error: "Request already deleted" });
       return;
     }
@@ -2552,12 +1586,13 @@ apiRoute(ctx.app, ctx.registry, {
       }
       throw error;
     }
+    const deletedAt = new Date();
     const result = await ctx.requestCollection.updateOne(
       {
         ...terminalDeletionFilter(document),
         experimentId: { $exists: false },
       },
-      { $set: { deletedAt: new Date() } }
+      { $set: { deletedAt } }
     );
 
     if (result.matchedCount === 0) {
@@ -2570,6 +1605,11 @@ apiRoute(ctx.app, ctx.registry, {
       });
       return;
     }
+
+    await ctx.reportCollection.updateMany(
+      { requestId: id, deletedAt: { $exists: false } },
+      { $set: { deletedAt, updatedAt: deletedAt } },
+    );
 
     res.json({
       id,
@@ -2803,7 +1843,9 @@ async function finalizePendingRun(
     throw new ImportError(400, `Failed to parse run.yaml: ${parseErr}`);
   }
 
-  const ImportSchema = RequestResponseSchema.extend({ run: RunStateSchema });
+  // Publication plans belong to the target project. Never trust a source
+  // environment's template selection (including a decision to publish none).
+  const ImportSchema = RequestResponseSchema.extend({ run: RunStateSchema.omit({ reportTriggerTemplateIds: true }) });
   const parsed = ImportSchema.safeParse(runDocRaw);
   if (!parsed.success) {
     const issues = parsed.error.issues.map(i => ({

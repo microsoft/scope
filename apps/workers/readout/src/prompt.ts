@@ -13,7 +13,7 @@ const TRAJECTORY_MAX_CHARS = 8_000;
 
 export const READOUT_SYSTEM_PROMPT = `You synthesize an Experiment benchmark readout from an exact immutable execution vector of Scope runs.
 
-The user message contains JSON evidence for every request/run pair in that vector: request metadata, coding outcome, profile metadata, criteria definitions, run-level and per-iteration observations, and ATIF trajectories.
+The user message contains JSON evidence for every request/run pair in that vector: task and profile metadata, the exact coding attempt and its gate results, criteria definitions, and any recorded per-iteration ATIF trajectories.
 
 Return raw JSON only with this shape:
 {
@@ -56,8 +56,7 @@ Return raw JSON only with this shape:
 Rules:
 - Use only requestId, runId, iteration, criterionId, and profileId values present in the evidence.
 - Treat failed coding outcomes as valid evidence.
-- Treat observation results with passed:false as evidence, not as missing data.
-- An empty selected-observation set is valid; summarize trajectory and outcome evidence without inventing observations.
+- Cite trajectory highlights from the supplied ATIF steps and tool results. If a trajectory is absent, use the available outcome and gate evidence without inventing steps.
 - Include every exact-vector run once in runs and every request once in a profile group.
 - Preserve disagreements and mixed results instead of averaging them away.
 - Ground every finding in at least one evidence reference.

@@ -6,17 +6,25 @@ import {
   EXPERIMENT_READOUT_SCHEMA_ID,
   EXPERIMENT_READOUT_SCHEMA_VERSION,
   experimentReadoutSchema,
+  type ConversationTurn,
   type CriteriaDocument,
-  type CriterionResult,
   type ExperimentReadout,
   type RequestDocument,
   type RunState,
 } from "shared";
 
+/** Only metadata and evidence attributable to the execution vector member. */
 export interface ExactRunEvidence {
-  request: RequestDocument;
-  run: RunState;
-  criteria: CriteriaDocument[];
+  request: Pick<RequestDocument,
+    "_id" | "scenario" | "gates" | "workerType" | "model" | "profileId" | "profileVersionId" |
+    "reasoningEffort" | "agentVersion" | "mcpServers" | "skillRevisions" | "extensions"
+  >;
+  run: Pick<RunState, "_id" | "attemptNumber" | "status" | "outcome" | "result" | "error"> & {
+    turns: Pick<ConversationTurn,
+      "iteration" | "gate" | "codingAgentResponse" | "judgeFeedback" | "passed" | "criteriaResults"
+    >[];
+  };
+  criteria: Pick<CriteriaDocument, "id" | "prompt">[];
   trajectories: Array<{ iteration: number; trajectory: unknown }>;
 }
 
@@ -65,35 +73,6 @@ export const readoutSynthesisSchema = z.object({
 
 export type ReadoutSynthesis = z.infer<typeof readoutSynthesisSchema>;
 
-function observationsForRun(evidence: ExactRunEvidence) {
-  const criteriaById = new Map(evidence.criteria.map((criterion) => [criterion.id, criterion]));
-  const mapResult = (
-    result: CriterionResult,
-    subject: "run" | "iteration",
-  ) => {
-    const criterion = criteriaById.get(result.criterionId);
-    return {
-      criterionId: result.criterionId,
-      ...(criterion?.taxonomyElementId
-        ? { taxonomyElementId: criterion.taxonomyElementId }
-        : {}),
-      subject,
-      passed: result.passed,
-      feedback: result.feedback,
-    };
-  };
-  return [
-    ...(evidence.run.observationResults ?? []).map((result) =>
-      mapResult(result, "run")
-    ),
-    ...(evidence.run.turns ?? []).flatMap((turn) =>
-      (turn.observationResults ?? []).map((result) =>
-        mapResult(result, "iteration")
-      )
-    ),
-  ];
-}
-
 export function composeExperimentReadout(
   evidence: ExperimentEvidence,
   synthesis: ReadoutSynthesis,
@@ -117,9 +96,6 @@ export function composeExperimentReadout(
     }
   }
 
-  const criterionIds = new Set(
-    evidence.runs.flatMap((entry) => entry.criteria.map((criterion) => criterion.id)),
-  );
   for (const finding of synthesis.findings) {
     for (const reference of finding.evidence) {
       const key = `${reference.requestId}:${reference.runId}`;
@@ -129,7 +105,7 @@ export function composeExperimentReadout(
       }
       if (
         reference.iteration !== undefined &&
-        !(exactRun.run.turns ?? []).some(
+        !exactRun.run.turns.some(
           (turn) => turn.iteration === reference.iteration,
         )
       ) {
@@ -137,7 +113,10 @@ export function composeExperimentReadout(
           `Readout finding ${finding.id} referenced unknown iteration ${reference.iteration} for ${key}`,
         );
       }
-      if (reference.criterionId && !criterionIds.has(reference.criterionId)) {
+      if (
+        reference.criterionId &&
+        !exactRun.criteria.some(({ id }) => id === reference.criterionId)
+      ) {
         throw new Error(
           `Readout finding ${finding.id} referenced unknown criterion ${reference.criterionId}`,
         );
@@ -157,11 +136,9 @@ export function composeExperimentReadout(
       : {}),
     status: entry.run.status,
     ...(entry.run.outcome ? { outcome: entry.run.outcome } : {}),
-    observations: observationsForRun(entry),
     trajectoryHighlights:
       highlights.get(`${entry.request._id}:${entry.run._id}`) ?? [],
   }));
-  const allObservations = runs.flatMap((run) => run.observations);
   const synthesisProfiles = new Map(
     synthesis.profiles.map((profile) => [profile.profileId ?? "", profile]),
   );
@@ -202,8 +179,6 @@ export function composeExperimentReadout(
       totalRuns: runs.length,
       succeededRuns: runs.filter((run) => run.outcome === "succeeded").length,
       failedRuns: runs.filter((run) => run.outcome === "failed").length,
-      passedObservations: allObservations.filter((result) => result.passed).length,
-      failedObservations: allObservations.filter((result) => !result.passed).length,
     },
     profiles,
     runs,
@@ -229,8 +204,6 @@ export function renderExperimentReadoutMarkdown(readout: ExperimentReadout): str
     `- Runs: ${readout.summary.totalRuns}`,
     `- Succeeded: ${readout.summary.succeededRuns}`,
     `- Failed: ${readout.summary.failedRuns}`,
-    `- Passed observations: ${readout.summary.passedObservations}`,
-    `- Failed observations: ${readout.summary.failedObservations}`,
     "",
     "## Runs",
     "",
@@ -245,15 +218,6 @@ export function renderExperimentReadoutMarkdown(readout: ExperimentReadout): str
       `- Profile: ${run.profileId ?? "none"}`,
       "",
     );
-    if (run.observations.length > 0) {
-      lines.push("| Observation | Subject | Result | Evidence |", "| --- | --- | --- | --- |");
-      for (const observation of run.observations) {
-        lines.push(
-          `| \`${observation.criterionId}\` | ${observation.subject} | ${observation.passed ? "Passed" : "Failed"} | ${observation.feedback.replaceAll("|", "\\|")} |`,
-        );
-      }
-      lines.push("");
-    }
     if (run.trajectoryHighlights.length > 0) {
       lines.push(
         "**Trajectory highlights**",

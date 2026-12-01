@@ -41,7 +41,6 @@ import type {
   PromptFeatureResponseSchema,
   InsightReferenceSchema,
   LogEventSchema,
-  ReportResponseSchema,
   InsightResponseSchema,
   AgentVersionSchema,
   AgentResponseSchema,
@@ -49,6 +48,7 @@ import type {
   McpServerResponseSchema,
   FeatureFlagResponseSchema,
   ReportTriggerSchema,
+  ReportDocument,
   ReportTemplateResponseSchema,
   ReportTemplateVersionDocument,
   RequestResponseSchema,
@@ -69,7 +69,8 @@ export type CriteriaDocument = z.infer<typeof CriteriaResponseSchema>;
 export type PromptFeatureDocument = z.infer<typeof PromptFeatureResponseSchema>;
 export type InsightReference = z.infer<typeof InsightReferenceSchema>;
 export type LogEvent = z.infer<typeof LogEventSchema>;
-export type ReportDocument = z.infer<typeof ReportResponseSchema>;
+// The stored report also carries internal queue-delivery state, unlike its public schema.
+export type { ReportDocument };
 export type InsightDocument = z.infer<typeof InsightResponseSchema>;
 export type AgentVersion = z.infer<typeof AgentVersionSchema>;
 export type CodingAgentDocument = z.infer<typeof AgentResponseSchema>;

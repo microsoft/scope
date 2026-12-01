@@ -401,6 +401,12 @@ export class RequestScheduler {
         {
           "run.status": "pending",
           deletedAt: { $exists: false },
+          // Historical correlation alone never delays a normal run. Native children
+          // become dispatchable only after publication of their exact parent revision.
+          $or: [
+            { experimentExpectedRequestCount: { $exists: false } },
+            { experimentFinalizedAt: { $type: "date" } },
+          ],
           workerType: target.workerType,
           agentVersion: target.agentVersion,
         } as never,

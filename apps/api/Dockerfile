@@ -1,6 +1,6 @@
 FROM node:22.22.0-slim AS builder
 
-# The Copilot SDK spawns its bundled CLI runtime, which uses the OS CA store.
+# The Portal API spawns its pinned headless Copilot CLI, which uses the OS CA store.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 
 ARG NPM_CONFIG_REGISTRY=https://registry.npmjs.org/

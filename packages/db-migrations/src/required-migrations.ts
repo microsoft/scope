@@ -43,6 +43,7 @@ export const REQUIRED_MIGRATIONS: readonly string[] = [
   "028-isolate-mcp-secrets-per-project.ts",
   "029-create-users-collection.ts",
   "030-create-resource-indexes.ts",
+  "031-add-reports-soft-delete-index.ts",
   "031-migrate-services-to-handler-dag.ts",
   "032-add-handler-status-index.ts",
   "033-backfill-handler-status.ts",
@@ -50,6 +51,6 @@ export const REQUIRED_MIGRATIONS: readonly string[] = [
   "035-version-report-templates.ts",
   "036-add-experiment-lifecycle-indexes.ts",
   "037-create-taxonomy-indexes.ts",
-  "021-backfill-criteria-kind.ts",
-  "022-backfill-criteria-subject.ts",
+  "038-establish-dag-report-cutover.ts",
+  "039-experiment-creation-repair.ts",
 ];

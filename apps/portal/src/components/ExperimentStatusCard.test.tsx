@@ -30,14 +30,14 @@ describe("ExperimentStatusCard", () => {
         createdAt: "2026-10-15T00:00:00.000Z",
         requests: [],
         handlerProgress: {
-          observations: { status: "done" },
+          "pp-taxonomy": { status: "done" },
           report: { status: "processing" },
         },
         blocking: [],
       },
       blocking: [
         {
-          handlerId: "observations",
+          handlerId: "pp-taxonomy",
           reason: "dependency-failed",
         },
       ],

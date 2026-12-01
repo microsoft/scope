@@ -28,7 +28,7 @@ import { validateAssessment } from "taxonomy-engine";
 import { createInputIdentity } from "taxonomy-engine";
 import { dashboardVisibleWidth } from "./evaluation-dashboard.js";
 import { elementProgressLabel } from "./evaluation-progress.js";
-import type { TaxonomeStyle } from "./style.js";
+import { terminalText, type TaxonomeStyle } from "./style.js";
 
 export const BATCH_ERROR_SCHEMA_VERSION = "scope/taxonome-run-error/v1";
 
@@ -274,7 +274,7 @@ export class RunBatchDashboard {
       for (const row of this.options.rows) {
         if (row.initialStatus !== "waiting") {
           this.stream.write(
-            `RUN ${row.initialStatus.toUpperCase()} ${row.runId ?? row.requestId ?? row.root}\n`,
+            `RUN ${row.initialStatus.toUpperCase()} ${terminalText(row.runId ?? row.requestId ?? row.root)}\n`,
           );
         }
       }
@@ -307,7 +307,7 @@ export class RunBatchDashboard {
       this.requestRedraw();
     } else {
       this.stream.write(
-        `ELEMENT START ${this.identity(sequence)} :: ${elementProgressLabel(element)}\n`,
+        `ELEMENT START ${this.identity(sequence)} :: ${terminalText(elementProgressLabel(element))}\n`,
       );
     }
   }
@@ -325,7 +325,7 @@ export class RunBatchDashboard {
       this.requestRedraw();
     } else {
       this.stream.write(
-        `ELEMENT ${outcome.toUpperCase()} ${this.identity(sequence)} :: ${elementProgressLabel(element)}\n`,
+        `ELEMENT ${outcome.toUpperCase()} ${this.identity(sequence)} :: ${terminalText(elementProgressLabel(element))}\n`,
       );
     }
   }
@@ -408,7 +408,7 @@ export class RunBatchDashboard {
 
   private identity(sequence: number): string {
     const row = this.options.rows[sequence];
-    return row.runId ?? row.requestId ?? row.root;
+    return terminalText(row.runId ?? row.requestId ?? row.root);
   }
 
   private requestRedraw(): void {
@@ -482,7 +482,7 @@ export class RunBatchDashboard {
     ].join(" ");
     const lines = [
       title,
-      this.options.style.dim(truncate(contextText, width)),
+      this.options.style.dim(truncate(terminalText(contextText), width)),
       this.options.style.label(header),
     ];
 
@@ -518,8 +518,8 @@ export class RunBatchDashboard {
       ].join(" ");
       const identity = truncate(snapshot.identity, identityWidth).padEnd(identityWidth);
       const active = snapshot.status === "waiting"
-        ? this.options.style.dim(truncate(snapshot.active, activeWidth))
-        : truncate(snapshot.active, activeWidth);
+        ? this.options.style.dim(truncate(terminalText(snapshot.active), activeWidth))
+        : truncate(terminalText(snapshot.active), activeWidth);
       lines.push(`${status} ${identity} ${counts} ${active}`);
     }
     if (hidden > 0) {

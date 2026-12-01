@@ -9,7 +9,7 @@
 #   docker compose --profile vscode-web up               # + VS Code Web worker
 #   docker compose --profile claude-code --profile copilot up  # multiple workers
 #   docker compose --profile report up                   # + Report Generator worker
-#   docker compose --profile readout up                  # + Experiment readout worker
+#   docker compose --profile post-processor --profile readout up  # ATIF + Experiment readout
 #   docker compose up mongodb redis azurite              # infra only (run app services natively)
 #
 # Host-native debugging:
@@ -37,6 +37,7 @@ x-worker-env: &worker-env
   JUDGE_SERVICE_URL: http://judge:80
   SCOPE_MT_API_URL: http://api:80
   SCHEDULER_URL: http://scheduler:8080
+  SCHEDULER_CONTROL_TOKEN: ${SCHEDULER_CONTROL_TOKEN:-}
   TOKEN_MANAGER_URL: http://token-manager:80
 
 x-worker-deps: &worker-deps
@@ -346,6 +347,8 @@ services:
         required: false
     environment:
       <<: *common-env
+      # .env.local is loaded wholesale above; the API is not a scheduler client.
+      SCHEDULER_CONTROL_TOKEN: ""
       PORT: "80"
       TOKEN_MANAGER_URL: http://token-manager:80
       AZURE_STORAGE_QUEUE_REPORT: report-queue
@@ -562,6 +565,7 @@ services:
     environment:
       <<: *common-env
       SCHEDULER_TARGET_QUEUE_DEPTH: "2"
+      SCHEDULER_CONTROL_TOKEN: ${SCHEDULER_CONTROL_TOKEN:-}
       SCHEDULER_POLL_INTERVAL_MS: "2000"
       PORT: "8080"
       API_URL: http://api:80
@@ -919,13 +923,14 @@ services:
     profiles: [readout, all]
     environment:
       <<: *common-env
-      HANDLER_YAML_PATH: apps/workers/readout/handler.yaml
+      HANDLER_YAML_PATH: /app/apps/workers/readout/handler.yaml
       SCHEDULER_URL: http://scheduler:8080
+      SCHEDULER_CONTROL_TOKEN: ${SCHEDULER_CONTROL_TOKEN:-}
     depends_on:
       scheduler:
         condition: service_started
     restart: "no"
-    entrypoint: ["npx", "tsx", "packages/shared/src/scripts/register-handler.ts"]
+    entrypoint: ["node", "/app/packages/shared/dist/scripts/register-handler.js"]
 
   register-handler-post-processor:
     build:
@@ -936,13 +941,14 @@ services:
     profiles: [post-processor]
     environment:
       <<: *common-env
-      HANDLER_YAML_PATH: apps/workers/post-processor/handler.yaml
+      HANDLER_YAML_PATH: /app/apps/workers/post-processor/handler.yaml
       SCHEDULER_URL: http://scheduler:8080
+      SCHEDULER_CONTROL_TOKEN: ${SCHEDULER_CONTROL_TOKEN:-}
     depends_on:
       scheduler:
         condition: service_started
     restart: "no"
-    entrypoint: ["npx", "tsx", "packages/shared/src/scripts/register-handler.ts"]
+    entrypoint: ["node", "/app/packages/shared/dist/scripts/register-handler.js"]
 
   # Registers Taxonome on the same worker and queue as its pp-atif prerequisite.
   register-handler-taxonomy:
@@ -981,6 +987,7 @@ services:
       # Taxonome resolves this lazily only for prompt-based elements.
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       TAXONOME_MODEL: ${TAXONOME_MODEL:-claude-haiku-4.5}
+      SCHEDULER_CONTROL_TOKEN: ${SCHEDULER_CONTROL_TOKEN:-}
     depends_on:
       mongodb:
         condition: service_healthy
@@ -993,6 +1000,7 @@ services:
         condition: service_started
       register-handler-post-processor:
         condition: service_completed_successfully
+
       register-handler-taxonomy:
         condition: service_completed_successfully
 

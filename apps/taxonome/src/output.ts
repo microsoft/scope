@@ -3,6 +3,7 @@
 
 import type { Evaluation } from "taxonomy-engine";
 import type { EvaluationOutcomeSummary } from "./evaluation-jobs.js";
+import { terminalText } from "./style.js";
 
 /** Minimal taxonomy identity shown in human output. */
 export interface TaxonomyIdentity {
@@ -172,7 +173,7 @@ export function renderRunHuman(
     }
   }
 
-  return `${lines.join("\n")}\n`;
+  return `${lines.map(terminalText).join("\n")}\n`;
 }
 
 /** Renders eval counts, configuration, inputs, and actionable failures. */
@@ -239,7 +240,7 @@ export function renderEvalHuman(options: EvaluationHumanOptions): string {
       );
     }
   }
-  return `${lines.join("\n")}\n`;
+  return `${lines.map(terminalText).join("\n")}\n`;
 }
 
 /** Renders the compact post-dashboard TTY result from element-job outcomes. */
@@ -279,5 +280,5 @@ export function renderOptimizeHuman(
     "No before/after accuracy gain is inferred by this summary.",
     "",
   ];
-  return lines.join("\n");
+  return lines.map(terminalText).join("\n");
 }

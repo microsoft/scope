@@ -104,18 +104,18 @@ export type ScopeInputValidationIssue = z.infer<
 >;
 export type ScopeDiscovery = z.infer<typeof discoverySchema>;
 
-function issueSuffix(path: readonly (string | number)[]): string {
+function issueSuffix(path: readonly PropertyKey[]): string {
   return path.map(segment =>
     typeof segment === "number"
       ? `[${segment}]`
-      : /^[A-Za-z_][A-Za-z0-9_]*$/.test(segment)
-        ? `.${segment}`
-        : `[${JSON.stringify(segment)}]`
+      : /^[A-Za-z_][A-Za-z0-9_]*$/.test(String(segment))
+        ? `.${String(segment)}`
+        : `[${JSON.stringify(String(segment))}]`
   ).join("");
 }
 
 function parseScopeNamespace<Output>(
-  schema: z.ZodType<Output, z.ZodTypeDef, unknown>,
+  schema: z.ZodType<Output>,
   value: unknown,
   normalizedRoot: string,
   provenance: AtifProvenance,

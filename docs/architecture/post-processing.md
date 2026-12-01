@@ -27,9 +27,9 @@ Queue delivery is at least once. A worker claim:
 1. matches the exact request and current run ID;
 2. requires a completed run;
 3. accepts absent or `queued` state;
-4. rejects another `processing` claim;
+4. defers a live duplicate, but allows takeover after the processing lease expires;
 5. applies the handler version/backfill rule;
-6. writes `status: processing` plus a fresh claim token.
+6. writes `status: processing` plus a fresh claim ID.
 
 Handler publication and the terminal `done`/`failed` write both match that claim
 token. Duplicate messages no-op, and work from a stale run attempt or stale
@@ -41,7 +41,7 @@ claim cannot publish into the current attempt.
 canonical trajectory to:
 
 ```text
-{requestId}/runs/{runId}/iteration-{N}/atif.trajectory.json
+{requestId}/runs/{runId}/iteration-{N}/{claimId}/atif.trajectory.json
 ```
 
 The exact turn stores its stable `atifUrl`. The handler supports both HTTP/SSE
@@ -117,7 +117,7 @@ taxonomyEvaluation?: {
 ```
 
 The URL is a stable non-SAS blob URL. Publication compares the request, run,
-`pp-taxonomy` processing state, and claim token in one MongoDB update.
+`pp-taxonomy` processing state, and claim ID in one MongoDB update.
 Historical run attempts retain their own references.
 
 ## Typed Experiment readout
@@ -132,7 +132,7 @@ artifact and records one of:
 - `missing` — exact run or result is unavailable.
 
 Generation writes structured JSON and deterministic Markdown blobs. It does
-not invoke a generic LLM synthesizer. A claim token and exact execution ID guard
+not invoke a generic LLM synthesizer. A claim ID and exact execution ID guard
 publication, so retrying or rolling an Experiment cannot attach a stale readout
 to a newer execution.
 
@@ -204,3 +204,112 @@ Focused validation covers:
 - API/OpenAPI Experiment taxonomy pinning;
 - Portal fail-closed feature visibility and Storybook interactions;
 - CLI command-tree snapshots.
+
+## Report Triggering on DAG Drain
+
+Reports are intentionally **not** modeled as a DAG handler. The report-generator
+worker is keyed by `reportId` and requires a `templateId`, whereas the DAG
+dispatches a generic `{ type, requestId, runId }` message — so a report node
+could never process a DAG message. Reports are also fundamentally different from
+post-process handlers: they are parameterized (per `templateId`), N-per-run (one
+per matching template), and trigger-gated (each template has its own
+`ReportTrigger`).
+
+Instead, the scheduler watches for a run's handler DAG to **drain** and then
+calls the existing `POST /api/v1/reports/trigger` endpoint, which evaluates every
+active template's trigger and creates the properly-templated `ReportDocument`(s).
+
+```mermaid
+flowchart LR
+    RT["run done"] --> DAG["scheduler dispatches DAG<br/>(pp-atif → …)"]
+    DAG -->|"all handlers terminal"| DR{DAG drained?}
+    DR -->|yes| TRIG["POST /api/v1/reports/trigger<br/>{ projectId, requestId, runId }"]
+    TRIG --> API["API evaluates each template trigger<br/>→ ReportDocument + report-queue {reportId}"]
+    API --> RG["report-generator (unchanged)"]
+```
+
+**Drain definition.** A handler is _terminal_ when its status is `done` or
+`failed`, **or** when its status is absent but a transitive dependency `failed`
+(so it can never run — effectively blocked). The DAG is drained when every
+registered handler is terminal. An **empty registry waits**; it never publishes
+reports or marks a pending attempt complete.
+
+**Trigger regardless of handler success.** A flaky handler must not block report
+generation (reports analyze the run/ATIF), so the scheduler triggers reports
+whenever the DAG drains — not only when every handler succeeded.
+
+**Durable, attempt-scoped delivery.** Migration 038 records the first eligible
+`run.finishedAt` (see [cutover](db-migrations.md#existing-migrations)). It does
+not backfill reports or mark history complete. The scheduler claims the observed
+terminal handler snapshot with `run.reportTriggerClaim = {claimId, leaseExpiresAt}`.
+Only a successful API acknowledgement and the same project, request, run and
+claim can set `run.reportsTriggeredAt`. A crash or lost response leaves the
+intent for the next owner after expiry. Each report scan advances by `_id` and
+wraps at a fixed upper bound; undrained runs cannot monopolize every batch.
+
+The API persists the first matching template IDs, **including an empty list**,
+on the exact project/request/run. Each match upserts one stable `reportId` for
+`[projectId, requestId, runId, templateId]`; its report row owns queue-delivery
+intent. A partial batch resumes the same plan. `enqueuedAt` is set only after
+the send is acknowledged, under its own `enqueueLease.claimId`. An ambiguous
+send can redeliver `{reportId}` after lease expiry, but cannot create another
+logical report. The report worker claims `pending` (or an expired `generating`
+row) before running the model. Its renewable `generationLease.claimId` fences
+reporter, content and error writes. Live duplicates defer; terminal duplicates
+ack without model work. Temporary snapshots are claim-specific, and automatic
+reports read evidence from their pinned run. A crash can repeat model work, not
+replace a successor's published content. This lease does not provide a
+transaction across separate insight records. Manual `{requestId}` triggers
+intentionally create fresh reports.
+
+Drain old, unfenced consumers and deploy the exact-attempt trigger API before
+starting this scheduler; an older API does not implement this idempotency contract.
+
+**Where it fires.** `maybeTriggerReports(requestId, runId)` runs at the end of
+`onRunTerminal` (handles already-drained runs), both branches of
+`onHandlerComplete` (success **and** the failure early-return, since a failure can
+drain the DAG by blocking descendants), and a `pollTriggerReports()` scan in the
+scheduler's 30s poll loop (durable backstop for dropped notifications).
+
+The scheduler reaches the API via `API_URL` (`http://api:80` in Compose).
+
+## Status Lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued
+    queued --> processing
+    processing --> done
+    processing --> failed
+```
+
+| Status | Meaning |
+| --- | --- |
+| *(absent)* | Run hasn't been dispatched for post-processing yet |
+| `queued` | Message sent to queue, awaiting pickup (best-effort marker; the worker entrypoint is authoritative) |
+| `processing` | Worker is actively processing |
+| `done` | Post-processing completed successfully |
+| `failed` | Handler failed for the stamped version. It is terminal for this generation; an auto-backfill version upgrade can retry it. |
+
+## Configuration
+
+| Environment Variable | Default | Description |
+| --- | --- | --- |
+| `AZURE_STORAGE_QUEUE_POSTPROCESSOR` | `post-processor-queue` | Queue name for ATIF post-processor messages |
+| `SCHEDULER_PP_POLL_INTERVAL_MS` | `30000` | Scheduler backfill polling interval |
+| `BATCH_SIZE` | `1` | Messages to process per poll (worker-side) |
+| `POLL_INTERVAL_MS` | `5000` | Worker queue polling interval |
+| `SCOPE_MT_API_URL` / `API_BASE_URL` | `http://localhost:3001` | API URL used by report Copilot tools |
+| `SESSION_TIMEOUT_MS` | `300000` | Timeout for report Copilot SDK sessions |
+| `SCHEDULER_URL` | _(unset)_ | Scheduler base URL — used by handlers to notify completion and by the register-handler script to reach `/handlers/register` |
+| `SCHEDULER_CONTROL_TOKEN` | _(none)_ | Shared bearer for trusted scheduler clients; required for mutations, not for health |
+| `API_URL` | `http://api:80` | API base URL the **scheduler** uses to call `POST /api/v1/reports/trigger` when a run's handler DAG drains |
+| `HANDLER_YAML_PATH` | _(unset)_ | Path to a handler's `handler.yaml`, read by the generic `register-handler` script |
+
+## Infrastructure
+
+- **Queues:** Azure Storage Queues (`post-processor-queue` for ATIF, `report-queue` for reports)
+- **Blob Storage:** `snapshots` container (shared with HAR, tool-calls, and other artifacts)
+- **Database:** MongoDB `requests` collection (`run.handlerStatus` map keyed by handler ID, with deprecated `run.postProcessorStatus` / `run.postProcessorVersion` compatibility fields during migration)
+- **KEDA:** ScaledObject scales the worker to zero when queue is empty
+- **Handler registration:** declarative `handler.yaml` per worker → generic `register-handler` script → scheduler `POST /handlers/register` (sole writer to the `services` collection). A Kubernetes Job runs the script on each deploy; Docker Compose uses per-handler init services. See [Handler Registration](#handler-registration).

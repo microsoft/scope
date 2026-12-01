@@ -33,6 +33,7 @@ import {
   taxonomyPromptEvidence,
 } from "./prompt.js";
 import { executeSdkCall } from "./sdk-call.js";
+import { sdkPhase, SdkPhaseInterrupted } from "./sdk-phase.js";
 import type { TaxonomyInput as LoadedTaxonomyInput } from "./scope-atif.js";
 
 export {
@@ -99,7 +100,7 @@ export interface CopilotTransport {
   ): Promise<CopilotCompletion>;
   /** Whether the transport can safely accept another completion. */
   isHealthy?(): boolean;
-  /** Stops the SDK process and removes its isolated temporary home. */
+  /** Requests SDK shutdown and removes its isolated temporary home. */
   close(): Promise<void>;
 }
 
@@ -148,6 +149,7 @@ export interface CopilotCredentialOptions {
 
 /** Session-level transport settings that callers may deliberately override. */
 export interface OpenCopilotTransportOptions {
+  signal?: AbortSignal;
   /**
    * Reasoning effort for standalone Taxonome callers. Pass `false` to let the
    * provider choose and avoid sending an unsupported effort.
@@ -238,7 +240,8 @@ export async function openCopilotTransport(
   resolveCredential = resolveCopilotCredential,
   options: OpenCopilotTransportOptions = {},
 ): Promise<CopilotTransport> {
-  const credential = await resolveCredential();
+  const { signal } = options;
+  const credential = await sdkPhase("credential lookup", resolveCredential, signal);
   const sessionDirectory = await mkdtemp(join(tmpdir(), "taxonome-sdk-"));
   const client = new CopilotClient({
     mode: "empty",
@@ -253,12 +256,21 @@ export async function openCopilotTransport(
   });
 
   /** Stops the runtime and removes its isolated home, reporting both failures if needed. */
-  async function cleanup() {
+  async function cleanup(force = false) {
     const errors: unknown[] = [];
-    try {
-      await client.stop();
-    } catch (error) {
-      errors.push(error);
+    if (!force) {
+      try {
+        errors.push(...await sdkPhase("stop", () => client.stop(), undefined, undefined, 5_000));
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (force || errors.length) {
+      try {
+        await sdkPhase("force stop", () => client.forceStop(), undefined, undefined, 5_000);
+      } catch (error) {
+        errors.push(error);
+      }
     }
 
     try {
@@ -273,17 +285,17 @@ export async function openCopilotTransport(
   }
 
   try {
-    await client.start();
-    if (!(await client.getAuthStatus()).isAuthenticated) {
+    await sdkPhase("startup", () => client.start(), signal, () => cleanup(true));
+    if (!(await sdkPhase("authentication", () => client.getAuthStatus(), signal)).isAuthenticated) {
       throw new Error(
         "Copilot SDK rejected the resolved GitHub credential; run `gh auth login` " +
         "or set COPILOT_GITHUB_TOKEN, GH_TOKEN, or GITHUB_TOKEN",
       );
     }
-    validateConfiguredModel(model, await client.listModels());
+    validateConfiguredModel(model, await sdkPhase("model catalog", () => client.listModels(), signal));
   } catch (error) {
     try {
-      await cleanup();
+      await cleanup(error instanceof SdkPhaseInterrupted);
     } catch (cleanupError) {
       throw new AggregateError([error, cleanupError], "Copilot SDK initialization and cleanup failed");
     }
@@ -291,6 +303,7 @@ export async function openCopilotTransport(
   }
 
   let failed = false;
+  let closing: Promise<void> | undefined;
   return {
     /**
      * Creates one isolated tool-free session and delegates guarded submission.
@@ -300,7 +313,7 @@ export async function openCopilotTransport(
      * @param signal - Optional caller cancellation signal.
      */
     async complete(system, user, signal) {
-      if (failed) {
+      if (failed || closing) {
         throw new Error(
           "Previous SDK call failed; start a new transport before another live invocation",
         );
@@ -310,7 +323,7 @@ export async function openCopilotTransport(
         options.reasoningEffort === undefined
           ? "low"
           : options.reasoningEffort;
-      const session = await client.createSession({
+      const createSession = () => client.createSession({
         // Empty mode plus explicit denials prevents ambient tools, instructions, skills, and storage.
         model,
         ...(configuredReasoningEffort === false
@@ -340,6 +353,15 @@ export async function openCopilotTransport(
       });
 
       try {
+        const session = await sdkPhase("session creation", createSession, signal, async late => {
+          // The transport was retired, but the SDK may still hand back a session.
+          // Its isolated on-disk state is removed even if the RPC connection is gone.
+          try {
+            await sdkPhase("late disconnect", () => late.disconnect(), undefined, undefined, 5_000);
+          } finally {
+            await cleanup(true);
+          }
+        });
         return await executeSdkCall(
           session,
           user,
@@ -348,11 +370,19 @@ export async function openCopilotTransport(
         );
       } catch (error) {
         failed = true;
+        if (error instanceof SdkPhaseInterrupted) {
+          closing ??= cleanup(true);
+          try {
+            await closing;
+          } catch (cleanupError) {
+            throw new AggregateError([error, cleanupError], "Copilot SDK session creation and cleanup failed");
+          }
+        }
         throw error;
       }
     },
-    isHealthy: () => !failed,
-    close: cleanup,
+    isHealthy: () => !failed && !closing,
+    close: () => closing ??= cleanup(),
   };
 }
 

@@ -35,13 +35,10 @@ describe("readout container configuration", () => {
     }
   });
 
-  it("uses the development image for both post-processor registration jobs", async () => {
+  it("uses the development image for the readout worker and its registrar", async () => {
     const compose = await read("docker-compose.dev.yml");
 
-    for (const service of [
-      "register-handler-post-processor",
-      "register-handler-taxonomy",
-    ]) {
+    for (const service of ["readout-handler", "register-handler-readout"]) {
       expect(compose).toMatch(
         new RegExp(`\\n  ${service}:\\n\\s+build:\\n\\s+target: dev`),
       );

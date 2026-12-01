@@ -2,11 +2,6 @@
 // Licensed under the MIT License.
 
 import { describe, expect, it } from "vitest";
-import type {
-  CriteriaDocument,
-  RequestDocument,
-  RunState,
-} from "shared";
 import {
   composeExperimentReadout,
   renderExperimentReadoutMarkdown,
@@ -14,51 +9,34 @@ import {
 } from "./readout-builder.js";
 
 function evidence(): ExperimentEvidence {
-  const criterion: CriteriaDocument = {
+  const criterion = {
     id: "uses-current-api",
-    projectId: "project-1",
     prompt: "Uses the current API",
-    kind: "observation",
-    subject: "run",
-    taxonomyElementId: "dimension:dependency-currency",
-    createdAt: new Date(),
   };
   const request = {
     _id: "request-1",
-    projectId: "project-1",
     workerType: "copilot",
     profileId: "profile-1",
     profileVersionId: "profile-version-1",
-    observations: [criterion.id],
-    scenario: { task: "Update the API", criteria: [] },
-    createdAt: new Date(),
-    priority: 0,
-  } satisfies RequestDocument;
+    scenario: { task: "Update the API", criteria: [criterion.id] },
+  };
   const run = {
     _id: "run-1",
     attemptNumber: 1,
     status: "done",
     outcome: "failed",
-    observationResults: [{
-      criterionId: criterion.id,
-      passed: false,
-      feedback: "The deprecated API remained.",
-      evaluated: true,
-    }],
     turns: [{
       iteration: 1,
-      judgeFeedback: "",
-      snapshotUrl: "https://example.test/snapshot",
+      judgeFeedback: "The deprecated API remained.",
       passed: false,
-      timestamp: new Date("2026-10-13T12:00:00.000Z"),
-      observationResults: [{
+      criteriaResults: [{
         criterionId: criterion.id,
-        passed: true,
-        feedback: "The first iteration used the current API.",
+        passed: false,
+        feedback: "The deprecated API remained.",
         evaluated: true,
       }],
     }],
-  } satisfies RunState;
+  } satisfies ExperimentEvidence["runs"][number]["run"];
   return {
     experimentId: "experiment-1",
     experimentExecutionId: "execution-1",
@@ -67,10 +45,10 @@ function evidence(): ExperimentEvidence {
 }
 
 describe("experiment readout composition", () => {
-  it("preserves mixed run/iteration observations, profiles, and provenance", () => {
+  it("preserves failed outcomes, profiles and exact gate evidence without a trajectory", () => {
     const readout = composeExperimentReadout(evidence(), {
       title: "Experiment readout",
-      executiveSummary: "The run failed after mixed observation evidence.",
+      executiveSummary: "The run failed the API check.",
       profiles: [{
         profileId: "profile-1",
         requestIds: ["request-1"],
@@ -79,7 +57,7 @@ describe("experiment readout composition", () => {
       runs: [{
         requestId: "request-1",
         runId: "run-1",
-        trajectoryHighlights: ["The agent changed approach between iterations."],
+        trajectoryHighlights: [],
       }],
       findings: [{
         id: "finding-1",
@@ -103,10 +81,6 @@ describe("experiment readout composition", () => {
       }],
     }, new Date("2026-10-13T12:00:00.000Z"));
 
-    expect(readout.runs[0].observations).toEqual([
-      expect.objectContaining({ subject: "run", passed: false }),
-      expect.objectContaining({ subject: "iteration", passed: true }),
-    ]);
     expect(readout.findings[0].evidence[0]).toMatchObject({
       experimentExecutionId: "execution-1",
       requestId: "request-1",
@@ -118,10 +92,8 @@ describe("experiment readout composition", () => {
       summary: "One profiled run.",
     }]);
     expect(readout.summary.failedRuns).toBe(1);
-    expect(readout.summary.passedObservations).toBe(1);
-    expect(readout.summary.failedObservations).toBe(1);
     expect(renderExperimentReadoutMarkdown(readout)).toContain(
-      "Schema: `scope.experiment-readout@1.0`",
+      "`request-1/run-1` iteration 1: The deprecated API remained.",
     );
   });
 
@@ -170,6 +142,29 @@ describe("experiment readout composition", () => {
       }],
       actions: [],
     })).toThrow("unknown iteration 2");
+  });
+
+  it("rejects criteria belonging only to another vector member", () => {
+    const vector = evidence();
+    const member = vector.runs[0];
+    vector.runs.push({
+      ...member,
+      request: { ...member.request, _id: "other-request", scenario: { task: "Another task", criteria: [] } },
+      run: { ...member.run, _id: "other-run", turns: [] },
+      criteria: [],
+    });
+
+    expect(() => composeExperimentReadout(vector, {
+      title: "Mixed provenance",
+      executiveSummary: "Mismatched criterion.",
+      profiles: [], runs: [], actions: [],
+      findings: [{
+        id: "finding-1", title: "Gate", description: "Wrong member", severity: "low",
+        evidence: [{
+          requestId: "other-request", runId: "other-run", criterionId: "uses-current-api", excerpt: "Deprecated API",
+        }],
+      }],
+    })).toThrow("unknown criterion uses-current-api");
   });
 
   it("canonically retains every exact-vector profile when synthesis omits it", () => {

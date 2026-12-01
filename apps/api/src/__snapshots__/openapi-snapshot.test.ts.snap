@@ -203,7 +203,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
       },
       "BulkReportStatusInput": {
         "properties": {
-          "reportIds": {
+          "requestIds": {
             "items": {
               "type": "string",
             },
@@ -211,7 +211,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
         },
         "required": [
-          "reportIds",
+          "requestIds",
         ],
         "type": "object",
       },
@@ -539,12 +539,6 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "judgeFeedback": {
             "type": "string",
           },
-          "observationResults": {
-            "items": {
-              "$ref": "#/components/schemas/CriterionResult",
-            },
-            "type": "array",
-          },
           "passed": {
             "type": "boolean",
           },
@@ -713,30 +707,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "pattern": "^[a-z][a-z0-9_]*$",
             "type": "string",
           },
-          "kind": {
-            "default": "gate",
-            "enum": [
-              "gate",
-              "observation",
-            ],
-            "type": "string",
-          },
           "prompt": {
-            "type": "string",
-          },
-          "subject": {
-            "enum": [
-              "run",
-              "iteration",
-            ],
-            "type": "string",
-          },
-          "taxonomyElementId": {
-            "enum": [
-              "dimension:idiomatic-use",
-              "dimension:dependency-currency",
-              "dimension:configuration-correctness",
-            ],
             "type": "string",
           },
         },
@@ -795,9 +766,9 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "requests": {
             "default": [],
             "items": {
+              "additionalProperties": false,
               "properties": {
                 "agentVersion": {
-                  "minLength": 1,
                   "type": "string",
                 },
                 "agentsMd": {
@@ -809,8 +780,17 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                   },
                   "type": "array",
                 },
+                "codebase": {
+                  "type": "string",
+                },
                 "codebaseRevisionId": {
                   "type": "string",
+                },
+                "count": {
+                  "default": 1,
+                  "maximum": 10,
+                  "minimum": 1,
+                  "type": "integer",
                 },
                 "extensions": {
                   "items": {
@@ -838,12 +818,6 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                 "model": {
                   "type": "string",
                 },
-                "observations": {
-                  "items": {
-                    "type": "string",
-                  },
-                  "type": "array",
-                },
                 "persona": {
                   "$ref": "#/components/schemas/Persona",
                 },
@@ -854,7 +828,16 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                   "type": "integer",
                 },
                 "profileId": {
+                  "minLength": 1,
                   "type": "string",
+                },
+                "profileVariations": {
+                  "items": {
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "maxItems": 24,
+                  "type": "array",
                 },
                 "reasoningEffort": {
                   "type": "string",
@@ -881,6 +864,12 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                   },
                   "type": "array",
                 },
+                "skills": {
+                  "items": {
+                    "type": "string",
+                  },
+                  "type": "array",
+                },
                 "workerType": {
                   "minLength": 1,
                   "type": "string",
@@ -888,7 +877,6 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
               },
               "required": [
                 "scenario",
-                "workerType",
               ],
               "type": "object",
             },
@@ -1176,12 +1164,6 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
           "model": {
             "type": "string",
-          },
-          "observations": {
-            "items": {
-              "type": "string",
-            },
-            "type": "array",
           },
           "persona": {
             "$ref": "#/components/schemas/Persona",
@@ -1514,29 +1496,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "id": {
             "type": "string",
           },
-          "kind": {
-            "enum": [
-              "gate",
-              "observation",
-            ],
-            "type": "string",
-          },
           "prompt": {
-            "type": "string",
-          },
-          "subject": {
-            "enum": [
-              "run",
-              "iteration",
-            ],
-            "type": "string",
-          },
-          "taxonomyElementId": {
-            "enum": [
-              "dimension:idiomatic-use",
-              "dimension:dependency-currency",
-              "dimension:configuration-correctness",
-            ],
             "type": "string",
           },
         },
@@ -1584,32 +1544,10 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "id": {
             "type": "string",
           },
-          "kind": {
-            "enum": [
-              "gate",
-              "observation",
-            ],
-            "type": "string",
-          },
           "projectId": {
             "type": "string",
           },
           "prompt": {
-            "type": "string",
-          },
-          "subject": {
-            "enum": [
-              "run",
-              "iteration",
-            ],
-            "type": "string",
-          },
-          "taxonomyElementId": {
-            "enum": [
-              "dimension:idiomatic-use",
-              "dimension:dependency-currency",
-              "dimension:configuration-correctness",
-            ],
             "type": "string",
           },
           "updatedAt": {
@@ -1936,6 +1874,10 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "minimum": 0,
             "type": "integer",
           },
+          "requestOffset": {
+            "minimum": 0,
+            "type": "integer",
+          },
           "requests": {
             "items": {
               "properties": {
@@ -2090,6 +2032,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
               ],
               "type": "object",
             },
+            "maxItems": 100,
             "type": "array",
           },
           "startedAt": {
@@ -2130,11 +2073,10 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
         },
         "required": [
+          "requestCount",
           "experimentExecutionId",
           "attemptNumber",
           "readiness",
-          "requestCount",
-          "requests",
           "blockers",
           "progress",
           "reportTemplates",
@@ -2596,6 +2538,10 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                 "minimum": 0,
                 "type": "integer",
               },
+              "requestOffset": {
+                "minimum": 0,
+                "type": "integer",
+              },
               "requests": {
                 "items": {
                   "properties": {
@@ -2750,6 +2696,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                   ],
                   "type": "object",
                 },
+                "maxItems": 100,
                 "type": "array",
               },
               "startedAt": {
@@ -2771,11 +2718,10 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
               },
             },
             "required": [
+              "requestCount",
               "experimentExecutionId",
               "attemptNumber",
               "readiness",
-              "requestCount",
-              "requests",
               "blockers",
               "progress",
               "reportTemplates",
@@ -4868,12 +4814,6 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "model": {
             "type": "string",
           },
-          "observations": {
-            "items": {
-              "type": "string",
-            },
-            "type": "array",
-          },
           "persona": {
             "$ref": "#/components/schemas/Persona",
           },
@@ -5481,12 +5421,6 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "mcpRegistered": {
             "type": "boolean",
           },
-          "observationResults": {
-            "items": {
-              "$ref": "#/components/schemas/CriterionResult",
-            },
-            "type": "array",
-          },
           "os": {
             "properties": {
               "arch": {
@@ -5544,6 +5478,39 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "items": {
               "minLength": 1,
               "type": "string",
+            },
+            "type": "array",
+          },
+          "reportTriggerTemplateIds": {
+            "items": {
+              "type": "string",
+            },
+            "type": "array",
+          },
+          "reportTriggerTemplatePins": {
+            "items": {
+              "properties": {
+                "contentFingerprint": {
+                  "type": "string",
+                },
+                "currentVersion": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer",
+                },
+                "currentVersionId": {
+                  "type": "string",
+                },
+                "id": {
+                  "type": "string",
+                },
+              },
+              "required": [
+                "id",
+                "currentVersionId",
+                "currentVersion",
+                "contentFingerprint",
+              ],
+              "type": "object",
             },
             "type": "array",
           },
@@ -7234,18 +7201,44 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
         "type": "object",
       },
       "TriggerReportsInput": {
-        "properties": {
-          "requestId": {
-            "type": "string",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "requestId": {
+                "minLength": 1,
+                "type": "string",
+              },
+            },
+            "required": [
+              "requestId",
+            ],
+            "type": "object",
           },
-          "runId": {
-            "type": "string",
+          {
+            "additionalProperties": false,
+            "properties": {
+              "projectId": {
+                "minLength": 1,
+                "type": "string",
+              },
+              "requestId": {
+                "minLength": 1,
+                "type": "string",
+              },
+              "runId": {
+                "minLength": 1,
+                "type": "string",
+              },
+            },
+            "required": [
+              "requestId",
+              "runId",
+              "projectId",
+            ],
+            "type": "object",
           },
-        },
-        "required": [
-          "requestId",
         ],
-        "type": "object",
       },
       "UpdateAgentInput": {
         "properties": {
@@ -7312,29 +7305,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             },
             "type": "array",
           },
-          "kind": {
-            "enum": [
-              "gate",
-              "observation",
-            ],
-            "type": "string",
-          },
           "prompt": {
-            "type": "string",
-          },
-          "subject": {
-            "enum": [
-              "run",
-              "iteration",
-            ],
-            "type": "string",
-          },
-          "taxonomyElementId": {
-            "enum": [
-              "dimension:idiomatic-use",
-              "dimension:dependency-currency",
-              "dimension:configuration-correctness",
-            ],
             "type": "string",
           },
         },
@@ -8552,20 +8523,6 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             },
           },
           {
-            "description": "Filter by criterion kind",
-            "in": "query",
-            "name": "kind",
-            "required": false,
-            "schema": {
-              "description": "Filter by criterion kind",
-              "enum": [
-                "gate",
-                "observation",
-              ],
-              "type": "string",
-            },
-          },
-          {
             "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
             "in": "query",
             "name": "projectId",
@@ -8647,13 +8604,12 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
       "post": {
         "parameters": [
           {
-            "description": "Optional project scope. When provided, a slug/id is resolved within that project (slugs may repeat across projects); when omitted, resolution falls back to a legacy global lookup for backward compatibility.",
+            "description": "Scope for dependency suggestions. Without a project, only the prompt is authored.",
             "in": "query",
             "name": "projectId",
             "required": false,
             "schema": {
-              "description": "Optional project scope. When provided, a slug/id is resolved within that project (slugs may repeat across projects); when omitted, resolution falls back to a legacy global lookup for backward compatibility.",
-              "example": "00000000-0000-0000-0000-000000000000",
+              "description": "Scope for dependency suggestions. Without a project, only the prompt is authored.",
               "minLength": 1,
               "type": "string",
             },
@@ -8672,6 +8628,13 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                   },
                   "gates": {
                     "items": {
+                      "enum": [
+                        "select",
+                        "build",
+                        "test",
+                        "run",
+                        "deploy",
+                      ],
                       "type": "string",
                     },
                     "type": "array",
@@ -8686,7 +8649,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
         },
         "responses": {
-          "201": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -8882,7 +8845,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
         },
         "responses": {
-          "201": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -8908,7 +8871,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "description": "Success",
           },
           "400": {
-            "description": "Seed batch would introduce a dependency cycle",
+            "description": "Invalid criteria, dependency cycle, or incompatible gates in seed batch",
           },
         },
         "summary": "Seed criteria in bulk",
@@ -9276,6 +9239,34 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
               "type": "string",
             },
           },
+          {
+            "in": "query",
+            "name": "requestOffset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 2147483647,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null",
+              ],
+            },
+          },
+          {
+            "in": "query",
+            "name": "requestLimit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 100,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null",
+              ],
+            },
+          },
         ],
         "responses": {
           "200": {
@@ -9419,6 +9410,34 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                 "false",
               ],
               "type": "string",
+            },
+          },
+          {
+            "in": "query",
+            "name": "requestOffset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 2147483647,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null",
+              ],
+            },
+          },
+          {
+            "in": "query",
+            "name": "requestLimit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 100,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null",
+              ],
             },
           },
         ],
@@ -13354,7 +13373,33 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                   "properties": {
                     "reports": {
                       "items": {
-                        "$ref": "#/components/schemas/ReportResponse",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                          },
+                          "requestId": {
+                            "type": "string",
+                          },
+                          "status": {
+                            "enum": [
+                              "pending",
+                              "generating",
+                              "completed",
+                              "failed",
+                            ],
+                            "type": "string",
+                          },
+                          "templateId": {
+                            "type": "string",
+                          },
+                        },
+                        "required": [
+                          "id",
+                          "requestId",
+                          "templateId",
+                          "status",
+                        ],
+                        "type": "object",
                       },
                       "type": "array",
                     },
@@ -13376,10 +13421,13 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "description": "Invalid input",
           },
           "404": {
-            "description": "Run not found",
+            "description": "Request or completed attempt not found in project",
           },
           "409": {
             "description": "Exact run ID changed, request was deleted, or Experiment lifecycle conflicts with publication",
+          },
+          "503": {
+            "description": "Report delivery in progress; retry the same attempt",
           },
         },
         "summary": "Trigger reports",
@@ -13993,6 +14041,15 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "schema": {
               "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
               "example": "00000000-0000-0000-0000-000000000000",
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "query",
+            "name": "worker",
+            "required": false,
+            "schema": {
               "minLength": 1,
               "type": "string",
             },

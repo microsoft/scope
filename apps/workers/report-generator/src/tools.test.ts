@@ -54,6 +54,15 @@ describe("createReportTools - insight tools", () => {
     expect(names).toContain("get_atif_trajectory");
   });
 
+  it("uses the report's pinned attempt rather than a replacement run's evidence", async () => {
+    const pinned = createReportTools(API_BASE, REQUEST_ID, SNAPSHOTS_DIR, REPORT_ID, "old");
+    fetchMock.mockResolvedValueOnce(mockResponse({ _id: REQUEST_ID, run: { _id: "new", turns: [] } }))
+      .mockResolvedValueOnce(mockResponse({ _id: "old", turns: [{ iteration: 4 }] }));
+    const result = await findTool(pinned, "list_turns").handler({});
+    expect(result.turns).toMatchObject([{ iteration: 4 }]);
+    expect(fetchMock).toHaveBeenLastCalledWith(`${API_BASE}/api/v1/requests/${REQUEST_ID}/runs/old`);
+  });
+
   describe("search_insights", () => {
     it("searches insights and returns mapped results", async () => {
       const mockInsights = [

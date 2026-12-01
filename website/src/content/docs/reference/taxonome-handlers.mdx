@@ -90,13 +90,13 @@ An unknown handler fails during taxonomy loading, including when you select only
 
 ## Canonical source panels
 
-<CanonicalSource id="source-registry" file="packages/ax-taxonomy/src/index.ts" start={35} end={71} />
+<CanonicalSource id="source-registry" file="packages/ax-taxonomy/src/index.ts" from="registerAgentBehaviorHandlers" through="loadAgentBehaviorTaxonomy" />
 <CanonicalSource id="source-discovered" file="packages/ax-taxonomy/src/handlers/discovered/handler.ts" />
 <CanonicalSource id="source-malformed" file="packages/ax-taxonomy/src/handlers/malformed-invocation/handler.ts" />
 <CanonicalSource id="source-timeout" file="packages/ax-taxonomy/src/handlers/timeout/handler.ts" />
-<CanonicalSource id="source-timeout-tests" file="packages/ax-taxonomy/src/handlers/timeout/handler.test.ts" start={65} end={112} />
-<CanonicalSource id="source-handler-contract" file="packages/taxonomy-engine/src/handlers.ts" start={29} end={82} />
-<CanonicalSource id="source-plugin-resolution" file="packages/taxonomy-engine/src/plugins.ts" start={64} end={129} />
+<CanonicalSource id="source-timeout-tests" file="packages/ax-taxonomy/src/handlers/timeout/handler.test.ts" />
+<CanonicalSource id="source-handler-contract" file="packages/taxonomy-engine/src/handlers.ts" from="HandlerConfigSchema" through="TaxonomePlugin" />
+<CanonicalSource id="source-plugin-resolution" file="packages/taxonomy-engine/src/plugins.ts" from="resolvePluginEntry" through="loadPlugins" />
 
 Display the three handler implementations above together with the registration map in `packages/ax-taxonomy/src/index.ts`. The generic plugin contract lives in `packages/taxonomy-engine/src/handlers.ts`; explicit loading lives in `packages/taxonomy-engine/src/plugins.ts`.
 

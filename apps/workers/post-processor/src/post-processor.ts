@@ -3,8 +3,8 @@
 
 import type { DequeuedMessageItem } from "@azure/storage-queue";
 import { randomUUID } from "node:crypto";
-import { BaseQueueProcessor, BlobStorage, type BaseQueueProcessorConfig, type LogEvent, type VisibilityHeartbeat } from "shared";
-import type { RequestDocument, HandlerRunStatus } from "shared";
+import { BaseQueueProcessor, BlobStorage, dependencyClaimFilter, handlerEligibility, isDependencyClaims, PROCESSING_LEASE_MS, schedulerControlHeaders, startClaimRenewal, type BaseQueueProcessorConfig, type LogEvent, type VisibilityHeartbeat } from "shared";
+import type { RequestDocument } from "shared";
 import { trackMetric, trackEvent } from "telemetry";
 import type { PostProcessHandler, PostProcessorMessage, HandlerContext } from "./types.js";
 
@@ -18,6 +18,7 @@ export interface PostProcessorConfig extends BaseQueueProcessorConfig {
  * complete and need post-processing (or re-processing after version bump).
  */
 export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
+  protected override readonly deferOnProcessingError = true;
   private handlers = new Map<string, PostProcessHandler>();
   private blobStorage: BlobStorage;
   private apiBaseUrl?: string;
@@ -38,50 +39,11 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
   }
 
   private isPostProcessorMessage(payload: unknown): payload is PostProcessorMessage {
-    return typeof payload === "object" &&
-      payload !== null &&
-      typeof (payload as Record<string, unknown>).type === "string" &&
-      typeof (payload as Record<string, unknown>).requestId === "string" &&
-      typeof (payload as Record<string, unknown>).runId === "string";
-  }
-
-  private buildHandlerClaimFilter(
-    requestId: string,
-    runId: string,
-    handlerId: string,
-    handler: PostProcessHandler,
-  ): Record<string, unknown> {
-    // "queued" is deliberately NOT excluded: the scheduler writes a best-effort
-    // "queued" marker immediately after enqueueing (enqueue-before-claim), so by
-    // the time this message is dequeued the status is almost always "queued".
-    // The worker is exactly what transitions queued -> processing, so it must be
-    // able to claim a "queued" attempt. Excluding it would let the worker discard
-    // its own message and strand the run at "queued" (the scheduler poll also
-    // excludes "queued", so nothing would ever retry it). We only exclude
-    // "processing" (another worker is mid-flight) and — for non-backfill handlers
-    // — "done" (already complete). For autoBackfill, "done" is gated by the
-    // version check below instead, so a version bump can re-process it.
-    const statusExclusions = handler.autoBackfill
-      ? ["processing"]
-      : ["processing", "done"];
-
-    const filter: Record<string, unknown> = {
-      _id: requestId,
-      "run._id": runId,
-      "run.status": "done",
-      [`run.handlerStatus.${handlerId}.status`]: { $nin: statusExclusions },
-    };
-
-    if (handler.autoBackfill) {
-      filter.$or = [
-        { [`run.handlerStatus.${handlerId}.version`]: { $exists: false } },
-        { [`run.handlerStatus.${handlerId}.version`]: { $lt: handler.version } },
-      ];
-    } else {
-      filter[`run.handlerStatus.${handlerId}.version`] = { $exists: false };
-    }
-
-    return filter;
+    if (!payload || typeof payload !== "object") return false;
+    const msg = payload as Record<string, unknown>;
+    return typeof msg.type === "string" && typeof msg.requestId === "string" && typeof msg.runId === "string"
+      && (msg.handlerVersion === undefined || (typeof msg.handlerVersion === "number" && Number.isSafeInteger(msg.handlerVersion) && msg.handlerVersion > 0))
+      && (msg.dependencyClaims === undefined || (typeof msg.dispatchId === "string" && isDependencyClaims(msg.dependencyClaims)));
   }
 
   protected async handleRequest(
@@ -103,7 +65,7 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
     }
 
     if (!this.isPostProcessorMessage(payload)) {
-      await log("warn", "Message missing 'type' field, discarding");
+      await log("warn", "Invalid post-processing delivery, discarding");
       await this.safeDeleteMessage(message.messageId, heartbeat.stop());
       return;
     }
@@ -126,15 +88,22 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
       return;
     }
 
+    // During a rolling upgrade the old image must leave the delivery for a
+    // worker capable of stamping the version the scheduler actually requested.
+    if (msg.handlerVersion !== undefined && msg.handlerVersion > handler.version) {
+      await this.safeDeferMessage(message.messageId, heartbeat.stop(), 30);
+      return;
+    }
+
     const handlerId = `pp-${msg.type}`;
-    const claimToken = randomUUID();
+    const claimId = randomUUID();
+    const path = `run.handlerStatus.${handlerId}`;
+    const attempt = { _id: doc._id, "run._id": msg.runId };
+    const dependencies = dependencyClaimFilter(msg.dependencyClaims);
     const ownerFilter = {
-      _id: doc._id,
-      "run._id": msg.runId,
-      [`run.handlerStatus.${handlerId}.status`]: "processing",
-      [`run.handlerStatus.${handlerId}.claimToken`]: claimToken,
+      ...attempt, ...dependencies,
+      [`${path}.status`]: "processing", [`${path}.claimId`]: claimId,
     };
-    const currentStatus = doc.run?.handlerStatus?.[handlerId] as HandlerRunStatus | undefined;
 
     // This is the authoritative claim. A queued message alone does not mean the
     // handler still needs work: the scheduler may have enqueued optimistically,
@@ -142,35 +111,49 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
     // have completed it. Only the worker can safely decide that by atomically
     // transitioning the specific run attempt into "processing".
     const claim = await this.collection.findOneAndUpdate(
-      this.buildHandlerClaimFilter(doc._id, msg.runId, handlerId, handler) as any,
+      { ...attempt, ...dependencies, "run.status": "done", deletedAt: { $exists: false },
+        ...handlerEligibility(handlerId, handler, "claim") },
       {
         $set: {
           "run.postProcessorStatus": "processing",
           [`run.handlerStatus.${handlerId}.status`]: "processing",
-          [`run.handlerStatus.${handlerId}.claimToken`]: claimToken,
+          [`${path}.claimId`]: claimId,
+          [`${path}.targetVersion`]: handler.version,
+          [`${path}.leaseExpiresAt`]: new Date(Date.now() + PROCESSING_LEASE_MS),
           [`run.handlerStatus.${handlerId}.updatedAt`]: new Date(),
         },
         $unset: {
           [`run.handlerStatus.${handlerId}.error`]: "",
         },
-      } as any,
+      },
       { returnDocument: "after" },
     );
 
     if (!claim) {
-      // No claim means the message is stale, duplicate, or already satisfied.
-      // Ack and drop it — at-least-once delivery is expected here.
-      await log("info", "Post-processing message no longer needed, discarding", {
-        handlerId,
-        runId: msg.runId,
-        currentStatus: currentStatus?.status,
-        currentVersion: currentStatus?.version,
-        targetVersion: handler.version,
-      });
+      if (msg.dependencyClaims && !await this.collection.findOne({ ...attempt, ...dependencies }, { projection: { _id: 1 } })) {
+        // A parent advanced between send and pickup. Never withdraw a newer
+        // delivery's marker. Its own notification (or polling) will wake work.
+        await this.collection.updateOne({ ...attempt, [`${path}.status`]: "queued", [`${path}.dispatchId`]: msg.dispatchId },
+          { $unset: { [path]: "" } });
+        await this.safeDeleteMessage(message.messageId, heartbeat.stop());
+        return;
+      }
+      // Re-read after the CAS miss: the dequeue snapshot can predate a peer's
+      // claim. Its duplicate may be the last durable delivery if that peer dies.
+      if (await this.collection.findOne({
+        _id: doc._id, "run._id": msg.runId, [`${path}.status`]: { $in: ["queued", "processing"] },
+      }, { projection: { _id: 1 } })) {
+        await this.safeDeferMessage(message.messageId, heartbeat.stop(), PROCESSING_LEASE_MS / 1000);
+        return;
+      }
       await this.safeDeleteMessage(message.messageId, heartbeat.stop());
       return;
     }
 
+    // An in-flight renewal is also fenced: a delayed tick cannot extend a
+    // successor's lease or resurrect a completed generation.
+    const stopRenewing = startClaimRenewal(`${handlerId}/${claimId}`, expiresAt =>
+      this.collection.updateOne(ownerFilter, { $max: { [`${path}.leaseExpiresAt`]: expiresAt } }));
     try {
       await log("info", `Running handler: ${msg.type}`);
       trackEvent({
@@ -180,10 +163,10 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
 
       const ctx: HandlerContext = {
         blobStorage: this.blobStorage,
-        collection: this.collection,
         db: this.db,
-        claimId: claimToken,
+        collection: this.collection,
         ownerFilter,
+        claimId,
         log,
       };
 
@@ -200,7 +183,8 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
             [`run.handlerStatus.${handlerId}.version`]: handler.version,
             [`run.handlerStatus.${handlerId}.updatedAt`]: new Date(),
           },
-        } as any,
+          $unset: { [`${path}.leaseExpiresAt`]: "" },
+        },
       );
 
       if ((successResult.matchedCount ?? 0) === 0) {
@@ -224,7 +208,7 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
       });
 
       // Notify the scheduler that this handler is done (best-effort)
-      await this.notifyHandlerComplete(doc._id, doc.run?._id ?? "", handlerId, "done");
+      await this.notifyHandlerComplete(doc._id, msg.runId, handlerId, "done", claimId);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       await log("error", `Handler '${msg.type}' failed: ${errMsg}`);
@@ -236,18 +220,23 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
           $set: {
             "run.postProcessorStatus": "failed",
             [`run.handlerStatus.${handlerId}.status`]: "failed",
+            [`run.handlerStatus.${handlerId}.version`]: handler.version,
             [`run.handlerStatus.${handlerId}.updatedAt`]: new Date(),
             [`run.handlerStatus.${handlerId}.error`]: errMsg,
           },
-        } as any,
+          $unset: { [`${path}.leaseExpiresAt`]: "" },
+        },
       );
 
       if ((failureResult.matchedCount ?? 0) > 0) {
         // Notify scheduler of failure (best-effort — don't dispatch downstream)
-        await this.notifyHandlerComplete(doc._id, doc.run?._id ?? "", handlerId, "failed");
+        await this.notifyHandlerComplete(doc._id, msg.runId, handlerId, "failed", claimId);
       }
 
-      throw err;
+      // Failure is terminal for this version. A storage exception before it
+      // became durable instead escapes to the base class's recovery deferral.
+    } finally {
+      stopRenewing();
     }
 
     // Delete queue message on success
@@ -264,6 +253,7 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
     runId: string,
     handlerId: string,
     status: "done" | "failed",
+    claimId: string,
   ): Promise<void> {
     const schedulerUrl = process.env.SCHEDULER_URL;
     if (!schedulerUrl) return;
@@ -271,8 +261,10 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
     try {
       const response = await fetch(`${schedulerUrl}/notify/handler-complete`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ requestId, runId, handlerId, status }),
+        headers: schedulerControlHeaders(),
+        redirect: "error",
+        signal: AbortSignal.timeout(10_000),
+        body: JSON.stringify({ requestId, runId, handlerId, status, claimId }),
       });
       if (response.ok) {
         console.log(`[post-processor] Notified scheduler: ${handlerId} ${status} for ${requestId}`);

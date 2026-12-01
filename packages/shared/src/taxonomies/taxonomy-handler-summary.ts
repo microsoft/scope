@@ -19,7 +19,7 @@ export interface TaxonomyHandlerSummary {
 
 /** Derives the minimal UI summary from persisted exact-run fields only. */
 export function taxonomyHandlerSummary(
-  run: RunState | undefined,
+  run: Pick<RunState, "handlerStatus" | "taxonomyEvaluation"> | undefined,
   taxonomyExpected = false,
 ): TaxonomyHandlerSummary | undefined {
   const handler = run?.handlerStatus?.["pp-taxonomy"];

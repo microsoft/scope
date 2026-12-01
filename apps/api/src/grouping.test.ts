@@ -24,7 +24,10 @@ describe("buildGroupingPipeline", () => {
     expect(pipeline).toHaveLength(4);
     expect(
       (pipeline[0].$addFields as Record<string, unknown>)._groupKey,
-    ).toBeDefined();
+    ).toEqual({ $ifNull: ["$submissionId", { $literal: "no-submission" }] });
+    expect(pipeline[2].$project.label.$switch.branches).toContainEqual({
+      case: { $eq: ["$_id", "no-submission"] }, then: "No submission ID",
+    });
   });
 
   it("$sort stage orders by key ascending", () => {

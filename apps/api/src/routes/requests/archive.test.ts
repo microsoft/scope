@@ -769,6 +769,7 @@ describe("run import/export — round-trip (export → import)", () => {
       run: {
         _id: runId,
         attemptNumber: 2, // ← not 1; previous code hard-coded 1
+        reportTriggerTemplateIds: ["template-in-source-project"],
         status: "done",
         outcome: "succeeded",
         result: "everything worked",
@@ -872,6 +873,8 @@ describe("run import/export — round-trip (export → import)", () => {
     // The fields below MUST diverge between source and target — list
     // each one with its justification. Any other divergence is a bug.
     const FIELDS_THAT_MAY_DIVERGE = new Set<string>([
+      // The target API must evaluate its own templates; source publication plans are not portable.
+      "run.reportTriggerTemplateIds",
       // Per-environment blob URLs. Source URLs point at the source
       // storage account; the importer rewrites them to point at the
       // target's storage account but at the same canonical paths.
@@ -902,6 +905,7 @@ describe("run import/export — round-trip (export → import)", () => {
       return obj;
     }
     const target = targetReqs.docs.get(requestId);
+    expect(target.run.reportTriggerTemplateIds).toBeUndefined();
     expect(stripDivergent(target)).toEqual(stripDivergent(fixture));
 
     // ── Assertion 2: per-attempt run._id is preserved ────────────────

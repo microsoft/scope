@@ -453,6 +453,7 @@ describe("multi-run batch support", () => {
     const target = stream(false);
     const plannedRows = rows(3);
     plannedRows[0].initialStatus = "resumed" as never;
+    plannedRows[0].runId = "resumed\tfixture";
     plannedRows[1].initialStatus = "failed" as never;
     const dashboard = new RunBatchDashboard({
       taxonomy: { id: "taxonomy-a", version: "1" },
@@ -494,7 +495,7 @@ describe("multi-run batch support", () => {
       cancelled: 0,
       total: 3,
     });
-    expect(target.text()).toContain("RUN RESUMED run-0");
+    expect(target.text()).toContain("RUN RESUMED resumed\\u0009fixture\n");
     expect(target.text()).toContain("RUN FAILED run-1");
     expect(target.text()).toContain("ELEMENT ERROR run-2 :: Prompt");
     expect(target.text()).toContain("RUN COMPLETED run-2");

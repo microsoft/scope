@@ -207,6 +207,41 @@ describe("API Endpoints", () => {
     });
   });
 
+  describe("POST /api/v1/criteria/generate-prompt", () => {
+    it("loads candidates from the selected project and excludes the criterion being edited", async () => {
+      const { isLlmAvailable, generateCriteriaPrompt } = await import("./llm.js");
+      vi.mocked(isLlmAvailable).mockReturnValueOnce(true);
+      const candidate = { id: "builds", prompt: "Build succeeds", gates: ["build"] };
+      const project = vi.fn().mockReturnValue({ toArray: async () => [candidate] });
+      vi.mocked(mocks.criteriaCollection.find).mockReturnValueOnce({ project } as never);
+      vi.mocked(generateCriteriaPrompt).mockResolvedValueOnce({
+        prompt: "p", suggestedId: "new_id", suggestedParents: ["builds"], suggestedChildren: [],
+      });
+
+      const response = await request(testServer()).post("/api/v1/criteria/generate-prompt")
+        .query({ projectId: TEST_PROJECT_ID })
+        .send({ behavior: "Build without warnings", currentId: "edited", gates: ["build"] })
+        .expect(200);
+      expect(mocks.criteriaCollection.find).toHaveBeenCalledWith({
+        projectId: TEST_PROJECT_ID, deletedAt: { $exists: false }, id: { $ne: "edited" },
+      });
+      expect(project).toHaveBeenCalledWith(expect.objectContaining({ gates: 1 }));
+      expect(generateCriteriaPrompt).toHaveBeenCalledWith("Build without warnings", [candidate], ["build"]);
+      expect(response.body.suggestedParents).toEqual(["builds"]);
+    });
+
+    it("authors for legacy callers without querying an unscoped catalog", async () => {
+      const { isLlmAvailable, generateCriteriaPrompt } = await import("./llm.js");
+      vi.mocked(isLlmAvailable).mockReturnValueOnce(true);
+      vi.mocked(generateCriteriaPrompt).mockResolvedValueOnce({
+        prompt: "p", suggestedId: "x", suggestedParents: [], suggestedChildren: [],
+      });
+      await request(testServer()).post("/api/v1/criteria/generate-prompt").send({ behavior: "p" }).expect(200);
+      expect(mocks.criteriaCollection.find).not.toHaveBeenCalled();
+      expect(generateCriteriaPrompt).toHaveBeenCalledWith("p", [], undefined);
+    });
+  });
+
   describe("POST /api/v1/criteria", () => {
     it("returns 201 when creating a new criterion", async () => {
       // findOne returns null (no duplicate)
@@ -268,66 +303,6 @@ describe("API Endpoints", () => {
       const res = await request(testServer())
         .post(`/api/v1/criteria?projectId=${TEST_PROJECT_ID}`)
         .send({ id: "child", prompt: "C", dependsOn: ["parent"], gates: ["select", "build"] });
-
-      expect(res.status).toBe(400);
-    });
-
-    it("creates an observation criterion with a taxonomy element", async () => {
-      (mocks.criteriaCollection.findOne as any).mockResolvedValue(null);
-
-      const res = await request(app)
-        .post(`/api/v1/criteria?projectId=${TEST_PROJECT_ID}`)
-        .send({
-          id: "obs_crit",
-          prompt: "Did the agent use current deps?",
-          dependsOn: [],
-          kind: "observation",
-          taxonomyElementId: "dimension:dependency-currency",
-        });
-
-      expect(res.status).toBe(201);
-      expect(res.body).toHaveProperty("kind", "observation");
-      expect(res.body).toHaveProperty("taxonomyElementId", "dimension:dependency-currency");
-    });
-
-    it("rejects an unknown taxonomyElementId", async () => {
-      (mocks.criteriaCollection.findOne as any).mockResolvedValue(null);
-
-      const res = await request(app)
-        .post(`/api/v1/criteria?projectId=${TEST_PROJECT_ID}`)
-        .send({ id: "bad_tax", prompt: "x", dependsOn: [], kind: "observation", taxonomyElementId: "dimension:nope" });
-
-      expect(res.status).toBe(400);
-    });
-
-    it("defaults an observation's subject to 'run'", async () => {
-      (mocks.criteriaCollection.findOne as any).mockResolvedValue(null);
-
-      const res = await request(app)
-        .post(`/api/v1/criteria?projectId=${TEST_PROJECT_ID}`)
-        .send({ id: "obs_subj", prompt: "Did the agent add then remove a dep?", dependsOn: [], kind: "observation" });
-
-      expect(res.status).toBe(201);
-      expect(res.body).toHaveProperty("subject", "run");
-    });
-
-    it("creates an observation with an explicit subject:'iteration' override", async () => {
-      (mocks.criteriaCollection.findOne as any).mockResolvedValue(null);
-
-      const res = await request(app)
-        .post(`/api/v1/criteria?projectId=${TEST_PROJECT_ID}`)
-        .send({ id: "obs_iter", prompt: "x", dependsOn: [], kind: "observation", subject: "iteration" });
-
-      expect(res.status).toBe(201);
-      expect(res.body).toHaveProperty("subject", "iteration");
-    });
-
-    it("rejects subject:'run' on a gate criterion", async () => {
-      (mocks.criteriaCollection.findOne as any).mockResolvedValue(null);
-
-      const res = await request(app)
-        .post(`/api/v1/criteria?projectId=${TEST_PROJECT_ID}`)
-        .send({ id: "gate_run", prompt: "x", dependsOn: [], kind: "gate", subject: "run" });
 
       expect(res.status).toBe(400);
     });
@@ -813,6 +788,15 @@ describe("API Endpoints", () => {
       expect(res.body.data[0]).toHaveProperty("key", "submission-1");
     });
 
+    it("expands the missing submission group without dropping the experiment filter", async () => {
+      await request(testServer()).get(
+        `/api/v1/requests?projectId=${TEST_PROJECT_ID}&submissionId=__empty__&experimentId=exp.1`,
+      ).expect(200);
+      expect(mocks.collection.find).toHaveBeenCalledWith(expect.objectContaining({
+        projectId: TEST_PROJECT_ID, submissionId: null, experimentId: { $regex: "^exp\\.1" },
+      }));
+    });
+
     it("calls aggregate pipeline when groupBy is provided", async () => {
       (mocks.collection.aggregate as any)
         .mockReturnValueOnce({ toArray: vi.fn().mockResolvedValue([]) }); // keys (empty)
@@ -1153,6 +1137,10 @@ describe("API Endpoints", () => {
       const res = await request(testServer()).delete("/api/v1/requests/r1");
       expect(res.status).toBe(200);
       expect(res.body).toHaveProperty("deleted", true);
+      expect(mocks.reportCollection.updateMany).toHaveBeenCalledWith(
+        { requestId: "r1", deletedAt: { $exists: false } },
+        { $set: { deletedAt: expect.any(Date), updatedAt: expect.any(Date) } },
+      );
     });
 
     it("returns 404 when request not found", async () => {
@@ -1163,12 +1151,17 @@ describe("API Endpoints", () => {
       expect(res.status).toBe(404);
     });
 
-    it("returns 410 when request already deleted", async () => {
+    it("returns 410 when request already deleted and finishes the report cascade", async () => {
+      const deletedAt = new Date("2026-10-01T00:00:00Z");
       (mocks.collection.updateOne as any).mockResolvedValue({ matchedCount: 0, modifiedCount: 0 });
-      (mocks.collection.findOne as any).mockResolvedValue({ _id: "r1", deletedAt: new Date() });
+      (mocks.collection.findOne as any).mockResolvedValue({ _id: "r1", deletedAt });
 
       const res = await request(testServer()).delete("/api/v1/requests/r1");
       expect(res.status).toBe(410);
+      expect(mocks.reportCollection.updateMany).toHaveBeenCalledWith(
+        { requestId: "r1", deletedAt: { $exists: false } },
+        { $set: { deletedAt, updatedAt: deletedAt } },
+      );
     });
 
     it("publishes one membership revision before deleting a member", async () => {
@@ -1307,6 +1300,64 @@ describe("API Endpoints", () => {
     const terminalRun = {
       _id: "run-1", attemptNumber: 1, status: "done", reportsTriggerCompletedAt: new Date(),
     };
+    const finished = (id: string) => ({
+      _id: id, projectId: TEST_PROJECT_ID,
+      run: { _id: `run-${id}`, status: "done", attemptNumber: 1, reportsTriggerCompletedAt: new Date() },
+    });
+    it("cascades only to reports for requests that were actually deleted", async () => {
+      (mocks.collection.find as any).mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([finished("r1"), finished("r3")]),
+      });
+      (mocks.collection.updateMany as any).mockResolvedValue({
+        matchedCount: 2,
+        modifiedCount: 2,
+      });
+
+      const res = await request(testServer())
+        .delete("/api/v1/requests/bulk")
+        .send({ ids: ["r1", "missing", "r3"] });
+
+      expect(res.status).toBe(200);
+      expect(mocks.reportCollection.updateMany).toHaveBeenCalledWith(
+        { requestId: { $in: ["r1", "r3"] }, deletedAt: { $exists: false } },
+        { $set: { deletedAt: expect.any(Date), updatedAt: expect.any(Date) } },
+      );
+      expect(res.body.notFound).toEqual(["missing"]);
+    });
+
+    it("does not cascade reports when no active requests matched", async () => {
+      (mocks.collection.find as any).mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([]),
+      });
+      (mocks.collection.updateMany as any).mockResolvedValue({
+        matchedCount: 0,
+        modifiedCount: 0,
+      });
+
+      const res = await request(testServer())
+        .delete("/api/v1/requests/bulk")
+        .send({ ids: ["missing"] });
+
+      expect(res.status).toBe(200);
+      expect(mocks.reportCollection.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("keeps reports for a request claimed by an Experiment during bulk deletion", async () => {
+      vi.mocked(mocks.collection.find)
+        .mockReturnValueOnce({ toArray: async () => [finished("r1"), finished("r2")] })
+        .mockReturnValueOnce({ toArray: async () => [{ _id: "r1" }] });
+      vi.mocked(mocks.collection.updateMany).mockResolvedValue({ matchedCount: 1, modifiedCount: 1 });
+      const res = await request(testServer()).delete("/api/v1/requests/bulk").send({ ids: ["r1", "r2"] });
+      expect(res.status).toBe(409);
+      expect(res.body.deleted).toBe(1);
+      expect(mocks.collection.find).toHaveBeenLastCalledWith(
+        { _id: { $in: ["r1", "r2"] }, deletedAt: expect.any(Date) }, { projection: { _id: 1 } },
+      );
+      expect(mocks.reportCollection.updateMany).toHaveBeenCalledWith(
+        { requestId: { $in: ["r1"] }, deletedAt: { $exists: false } }, expect.anything(),
+      );
+    });
+
     it("publishes one revision for several members before deleting them", async () => {
       const documents = [
         {
@@ -1438,6 +1489,25 @@ describe("API Endpoints", () => {
       const res = await request(testServer()).get(`/api/v1/reports?projectId=${TEST_PROJECT_ID}`);
       expect(res.status).toBe(200);
       expect(Array.isArray(res.body)).toBe(true);
+      expect(mocks.reportCollection.find).toHaveBeenCalledWith({
+        deletedAt: { $exists: false },
+        projectId: TEST_PROJECT_ID,
+      });
+    });
+
+    it("filters soft-deleted reports when listing by requestId", async () => {
+      (mocks.reportCollection.find as any).mockReturnValue({
+        sort: vi.fn().mockReturnValue({
+          toArray: vi.fn().mockResolvedValue([]),
+        }),
+      });
+
+      const res = await request(testServer()).get("/api/v1/reports?requestId=r1");
+      expect(res.status).toBe(200);
+      expect(mocks.reportCollection.find).toHaveBeenCalledWith({
+        deletedAt: { $exists: false },
+        requestId: "r1",
+      });
     });
   });
 
@@ -1469,6 +1539,10 @@ describe("API Endpoints", () => {
       expect(vi.mocked(mocks.collection.updateOne).mock.invocationCallOrder[0]).toBeLessThan(
         vi.mocked(mocks.reportCollection.insertOne).mock.invocationCallOrder[0]!,
       );
+      expect(mocks.collection.findOne).toHaveBeenCalledWith({
+        _id: "r1",
+        deletedAt: { $exists: false },
+      });
     });
 
     it("returns 400 when requestId missing", async () => {
@@ -1487,6 +1561,155 @@ describe("API Endpoints", () => {
         .send({ requestId: "no-such-run" });
 
       expect(res.status).toBe(404);
+      expect(mocks.collection.findOne).toHaveBeenCalledWith({
+        _id: "no-such-run",
+        deletedAt: { $exists: false },
+      });
+    });
+  });
+
+  describe("report soft-delete visibility", () => {
+    it("excludes deleted reports from bulk status", async () => {
+      (mocks.reportCollection.find as any).mockReturnValue({
+        sort: vi.fn().mockReturnValue({
+          toArray: vi.fn().mockResolvedValue([]),
+        }),
+      });
+
+      const res = await request(testServer())
+        .post("/api/v1/reports/bulk-status")
+        .send({ requestIds: ["r1", "r2"] });
+
+      expect(res.status).toBe(200);
+      expect(mocks.reportCollection.find).toHaveBeenCalledWith({
+        requestId: { $in: ["r1", "r2"] },
+        deletedAt: { $exists: false },
+      });
+    });
+
+    it("excludes deleted reports from bulk summary", async () => {
+      (mocks.reportCollection.aggregate as any).mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([]),
+      });
+
+      const res = await request(testServer())
+        .post("/api/v1/reports/bulk-summary")
+        .send({ requestIds: ["r1", "r2"] });
+
+      expect(res.status).toBe(200);
+      const [pipeline] = (mocks.reportCollection.aggregate as any).mock.calls[0];
+      expect(pipeline[0]).toEqual({
+        $match: {
+          requestId: { $in: ["r1", "r2"] },
+          deletedAt: { $exists: false },
+        },
+      });
+    });
+
+    it("hides deleted reports from point reads", async () => {
+      (mocks.reportCollection.findOne as any).mockResolvedValue(null);
+
+      const res = await request(testServer()).get("/api/v1/reports/rp1");
+
+      expect(res.status).toBe(404);
+      expect(mocks.reportCollection.findOne).toHaveBeenCalledWith({
+        _id: "rp1",
+        deletedAt: { $exists: false },
+      });
+    });
+
+    it("hides deleted reports from log reads", async () => {
+      (mocks.reportCollection.findOne as any).mockResolvedValue(null);
+
+      const res = await request(testServer()).get("/api/v1/reports/rp1/logs");
+
+      expect(res.status).toBe(404);
+      expect(mocks.reportCollection.findOne).toHaveBeenCalledWith({
+        _id: "rp1",
+        deletedAt: { $exists: false },
+      });
+    });
+
+    it("hides deleted reports from report insight reads", async () => {
+      (mocks.reportCollection.findOne as any).mockResolvedValue(null);
+
+      const res = await request(testServer()).get("/api/v1/reports/rp1/insights");
+
+      expect(res.status).toBe(404);
+      expect(mocks.reportCollection.findOne).toHaveBeenCalledWith({
+        _id: "rp1",
+        deletedAt: { $exists: false },
+      });
+    });
+
+    it("hides deleted reports from insight report references", async () => {
+      (mocks.insightsCollection.findOne as any).mockResolvedValue({
+        _id: "i1",
+        content: "insight",
+        createdAt: new Date(),
+      });
+      (mocks.reportCollection.find as any).mockReturnValue({
+        sort: vi.fn().mockReturnValue({
+          toArray: vi.fn().mockResolvedValue([]),
+        }),
+      });
+
+      const res = await request(testServer()).get("/api/v1/insights/i1/reports");
+
+      expect(res.status).toBe(200);
+      expect(mocks.reportCollection.find).toHaveBeenCalledWith({
+        "insightReferences.insightId": "i1",
+        deletedAt: { $exists: false },
+      });
+    });
+
+    it("filters deleted runs from bulk report creation", async () => {
+      (mocks.collection.find as any).mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([]),
+      });
+
+      const res = await request(testServer())
+        .post("/api/v1/reports/bulk-create")
+        .send({ requestIds: ["r1"] });
+
+      expect(res.status).toBe(201);
+      expect(mocks.collection.find).toHaveBeenCalledWith({
+        _id: { $in: ["r1"] },
+        deletedAt: { $exists: false },
+      });
+    });
+
+    it("filters deleted runs from report triggering", async () => {
+      (mocks.collection.findOne as any).mockResolvedValue(null);
+
+      const res = await request(testServer())
+        .post("/api/v1/reports/trigger")
+        .send({ requestId: "r1" });
+
+      expect(res.status).toBe(404);
+      expect(mocks.collection.findOne).toHaveBeenCalledWith({
+        _id: "r1",
+        deletedAt: { $exists: false },
+      });
+    });
+
+    it("filters deleted runs from bulk report triggering", async () => {
+      (mocks.collection.find as any).mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([]),
+      });
+      (mocks.reportTemplateCollection.find as any).mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([]),
+      });
+
+      const res = await request(testServer())
+        .post("/api/v1/reports/bulk-trigger")
+        .send({ requestIds: ["r1"] });
+
+      expect(res.status).toBe(201);
+      expect(mocks.collection.find).toHaveBeenCalledWith({
+        _id: { $in: ["r1"] },
+        deletedAt: { $exists: false },
+      });
     });
 
     it("does not publish a report when deletion wins the exact-attempt claim", async () => {
@@ -1501,10 +1724,10 @@ describe("API Endpoints", () => {
     });
 
     it("rejects a stale automatic report trigger for another attempt", async () => {
-      vi.mocked(mocks.collection.findOne).mockResolvedValue({
+      vi.mocked(mocks.collection.findOne).mockResolvedValueOnce(null).mockResolvedValueOnce({
         _id: "r1", projectId: TEST_PROJECT_ID, run: { _id: "run-2", status: "done", attemptNumber: 2 },
       });
-      const res = await request(testServer()).post("/api/v1/reports/trigger").send({ requestId: "r1", runId: "run-1" });
+      const res = await request(testServer()).post("/api/v1/reports/trigger").send({ requestId: "r1", runId: "run-1", projectId: TEST_PROJECT_ID });
       expect(res.status).toBe(409);
       expect(mocks.reportCollection.insertOne).not.toHaveBeenCalled();
       expect(mocks.collection.updateOne).not.toHaveBeenCalled();
@@ -1981,7 +2204,17 @@ describe("API Endpoints", () => {
   // Submit with profile — server-side field resolution
   // ===================================================================
 
+  /** Seed the implicit Select gate used by submit fixtures that exercise
+   * unrelated fields such as profile overrides, reasoning effort and lineage. */
+  function mockSubmittedCriterion(id: string) {
+    vi.mocked(mocks.criteriaCollection.find).mockReturnValue(
+      createMockCollection([{ projectId: TEST_PROJECT_ID, id }]).find(),
+    );
+  }
+
   describe("POST /api/v1/requests?worker=... (profile)", () => {
+    beforeEach(() => mockSubmittedCriterion("works"));
+
     const resourceRevision = {
       _id: "rev-github-simulator-1",
       resourceId: "res-github-simulator",
@@ -2252,6 +2485,8 @@ describe("API Endpoints", () => {
   });
 
   describe("POST /api/v1/requests?worker=... (reasoning effort)", () => {
+    beforeEach(() => mockSubmittedCriterion("works"));
+
     it("rejects when effort is incompatible with model capabilities", async () => {
       (mocks.agentCollection.findOne as any).mockResolvedValue({
         _id: "coder-acp-copilot",
@@ -2407,6 +2642,8 @@ describe("API Endpoints", () => {
   // ===================================================================
 
   describe("POST /api/v1/requests?worker=... (AGENTS.md)", () => {
+    beforeEach(() => mockSubmittedCriterion("works"));
+
     const setupCopilotAgent = () => {
       (mocks.agentCollection.findOne as any).mockResolvedValue({
         _id: "coder-acp-copilot",
@@ -2849,9 +3086,12 @@ describe("API Endpoints", () => {
   // ===================================================================
 
   describe("POST /api/v1/requests/bulk-resubmit (reasoning effort)", () => {
+    beforeEach(() => mockSubmittedCriterion("has_react"));
+
     it("applies reasoning effort override in bulk resubmit", async () => {
       const originalRun = {
         _id: "run-original",
+        projectId: TEST_PROJECT_ID,
         scenario: { task: "Build a form", criteria: ["has_react"] },
         workerType: "coder-acp-copilot",
         status: "completed",
@@ -2890,6 +3130,7 @@ describe("API Endpoints", () => {
     it("clears reasoning effort when override is null", async () => {
       const originalRun = {
         _id: "run-original",
+        projectId: TEST_PROJECT_ID,
         scenario: { task: "Build a form", criteria: ["has_react"] },
         workerType: "coder-acp-copilot",
         status: "completed",
@@ -2931,9 +3172,12 @@ describe("API Endpoints", () => {
   // ===================================================================
 
   describe("POST /api/v1/requests/bulk-resubmit", () => {
+    beforeEach(() => mockSubmittedCriterion("has_react"));
+
     it("preserves agentVersion and taskPromptId from original run", async () => {
       const originalRun = {
         _id: "run-original",
+        projectId: TEST_PROJECT_ID,
         scenario: { task: "Build a form", criteria: ["has_react"] },
         workerType: "coder-acp-copilot",
         status: "completed",
@@ -2989,6 +3233,7 @@ describe("API Endpoints", () => {
     it("applies profile override: uses profile fields for worker, model, mcpServers, skillRevisions, extensions", async () => {
       const originalRun = {
         _id: "run-original",
+        projectId: TEST_PROJECT_ID,
         scenario: { task: "Build a form", criteria: ["has_react"] },
         workerType: "coder-acp-copilot",
         status: "completed",
@@ -3071,6 +3316,7 @@ describe("API Endpoints", () => {
     it("detaches profile when profileId override is null", async () => {
       const originalRun = {
         _id: "run-original",
+        projectId: TEST_PROJECT_ID,
         scenario: { task: "Build a form", criteria: ["has_react"] },
         workerType: "coder-acp-copilot",
         status: "completed",

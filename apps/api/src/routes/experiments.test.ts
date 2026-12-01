@@ -27,6 +27,7 @@ function harness(overrides: Partial<RouteContext> = {}) {
   registerExperimentsRoutes({
     app,
     registry,
+    db: { collection: () => ({ insertOne: vi.fn(), deleteOne: vi.fn() }) },
     ...overrides,
   } as unknown as RouteContext);
   return { app, registry };
@@ -258,7 +259,7 @@ describe("Experiment API contract", () => {
       "lifecycle.phase": {
         $nin: ["deleting", "deleted", "restoring"],
       },
-    });
+    }, expect.objectContaining({ projection: expect.any(Object) }));
   });
 
   it("enforces explicit empty and compose modes", async () => {
@@ -271,6 +272,7 @@ describe("Experiment API contract", () => {
         metadata: { name: "Invalid empty experiment" },
         requests: [{ scenario: { task: "task" }, workerType: "worker" }],
       });
+
     const composeWithoutMembers = await request(app)
       .post("/api/v1/experiments?projectId=project-1")
       .send({
@@ -281,6 +283,86 @@ describe("Experiment API contract", () => {
 
     expect(emptyWithMembers.status).toBe(400);
     expect(composeWithoutMembers.status).toBe(400);
+  });
+
+  it("rejects a Judge Observations field rather than silently dropping it from a composition", async () => {
+    const { app } = harness();
+    const response = await request(app).post("/api/v1/experiments?projectId=p").send({
+      mode: "compose", metadata: { name: "Run-only input" },
+      requests: [{ workerType: "worker", scenario: { task: "task", criteria: [] }, observations: ["example"] }],
+    }).expect(400);
+    expect(response.body.details).toContainEqual({
+      path: "requests.0", message: expect.stringContaining("observations"),
+    });
+  });
+
+  it("hydrates only a requested inline slice and never loads members for experiment lists", async () => {
+    // Simulate Mongo's slice: the first member is absent, the second is a live exact pair.
+    const execution = {
+      experimentExecutionId: "attempt", attemptNumber: 1, handlerSummary: {}, blocking: [],
+      requests: { storage: "inline", entryCount: 12, entries: [
+        { requestId: "absent", runId: "absent-run" }, { requestId: "live", runId: "live-run" },
+      ] },
+    };
+    const experiment = {
+      projectId: "p", experimentId: "e", metadata: { name: "test" }, execution,
+      revision: { experimentRevisionId: "rev", revisionNumber: 1, memberCount: 12 },
+    };
+    const findOne = vi.fn().mockResolvedValue(experiment);
+    const find = vi.fn().mockReturnValue({
+      sort: vi.fn().mockReturnThis(), limit: vi.fn().mockReturnThis(), toArray: async () => [experiment],
+    });
+    const findRequests = vi.fn().mockReturnValue({
+      toArray: async () => [{ _id: "live", run: { _id: "live-run", status: "done" } }],
+    });
+    const { app } = harness({
+      experimentCollection: { findOne, find }, requestCollection: { aggregate: findRequests },
+    } as unknown as Partial<RouteContext>);
+    const url = "/api/v1/experiments";
+    const list = await request(app).get(url).query({ projectId: "p" }).expect(200);
+    expect(list.body.data[0].currentExecution.requestCount).toBe(12);
+    expect(list.body.data[0].currentExecution).not.toHaveProperty("requests");
+    const listProjection = find.mock.calls[0][1].projection;
+    expect(listProjection).toHaveProperty(["execution.requests.entryCount"], 1);
+    expect(listProjection).not.toHaveProperty(["execution.requests.entries"]);
+    expect(findRequests).not.toHaveBeenCalled();
+
+    await request(app).get(`${url}/e`).query({ projectId: "p", requestLimit: 101 }).expect(400);
+    const detail = await request(app).get(`${url}/e`).query({
+      projectId: "p", requestOffset: 10, requestLimit: 2,
+    }).expect(200);
+    expect(findOne.mock.calls[0][1].projection["execution.requests.entries"]).toEqual({ $slice: [10, 2] });
+    expect(findRequests).toHaveBeenCalledTimes(1);
+    expect(detail.body.currentExecution).toMatchObject({
+      requestCount: 12, requestOffset: 10, requests: [
+        { requestId: "absent", runId: "absent-run", status: "missing" },
+        { requestId: "live", runId: "live-run", status: "done" },
+      ],
+    });
+  });
+
+  it("pages history by unique descending attempt even if the current read races archival", async () => {
+    const attempts = [3, 2, 1].map((attemptNumber) => ({
+      experimentExecutionId: `execution-${attemptNumber}`, attemptNumber, requests: { entryCount: 0 },
+      handlerSummary: {}, blocking: [],
+    }));
+    const sort = vi.fn().mockReturnThis();
+    const find = vi.fn(({ attemptNumber }: { attemptNumber: { $lt: number } }) => ({
+      sort, limit: vi.fn().mockReturnThis(),
+      toArray: async () => attempts.filter((row) => row.attemptNumber < attemptNumber.$lt),
+    }));
+    const { app } = harness({
+      experimentCollection: { findOne: async () => ({ projectId: "p", execution: attempts[0] }) },
+      experimentExecutionsCollection: { find },
+    } as unknown as Partial<RouteContext>);
+    const url = "/api/v1/experiments/e/executions?projectId=p&limit=2";
+    const first = await request(app).get(url).expect(200);
+    const second = await request(app).get(`${url}&after=${first.body.nextCursor}`).expect(200);
+    expect(first.body.data.map((row: { attemptNumber: number }) => row.attemptNumber)).toEqual([3, 2]);
+    expect(second.body).toMatchObject({ data: [{ attemptNumber: 1 }] });
+    expect(second.body.nextCursor).toBeUndefined();
+    expect(sort.mock.calls).toEqual([[{ attemptNumber: -1 }], [{ attemptNumber: -1 }]]);
+    await request(app).get(`${url}&after=invalid`).expect(400);
   });
 
   it("rejects removed Experiment metadata fields", async () => {
@@ -359,8 +441,11 @@ describe("Experiment API contract", () => {
       experimentCollection,
       experimentExecutionsCollection: {},
       experimentChunksCollection: {},
-      requestCollection: { insertMany, updateMany, find },
+      requestCollection: { insertMany, updateMany, aggregate: find },
       runsCollection: { find: vi.fn() },
+      criteriaCollection: {
+        find: () => ({ toArray: async () => [{ id: "works", projectId: "project-1", kind: "gate" }] }),
+      },
       agentCollection: {
         findOne: vi.fn().mockResolvedValue({
           _id: "coder",
@@ -459,12 +544,8 @@ describe("Experiment API contract", () => {
       }],
       createdAt: new Date(),
     });
-    const requests = Array.from({ length: 6 }, (_, index) => ({
-      scenario: { task: "Build it", criteria: ["works"] },
-      workerType: "coder-acp-copilot",
-      model: "client-value-must-not-control-profile-composition",
-      profileId: index < 3 ? "profile-a@1" : "profile-b@2",
-    }));
+    const requests = [{ scenario: { task: "Build it", criteria: ["works"] },
+      profileId: "profile-a@1", profileVariations: ["profile-b@2"], count: 3 }];
     const { app } = harness({
       experimentCollection,
       experimentExecutionsCollection: {},
@@ -473,11 +554,16 @@ describe("Experiment API contract", () => {
         insertMany,
         updateMany: vi.fn().mockResolvedValue({
           acknowledged: true,
-          matchedCount: requests.length,
-          modifiedCount: requests.length,
+          matchedCount: 6,
+          modifiedCount: 6,
         }),
-        find,
+        aggregate: find,
       },
+      criteriaCollection: { find: () => ({ toArray: async () => [{ id: "works" }] }) },
+      mcpServerCollection: { find: () => ({ toArray: async () => [{ slug: "ms-learn" }] }) },
+      skillCollection: { find: () => ({ toArray: async () => [{ slug: "owner/skill" }] }) },
+      skillRevisionStore: { getByRef: async () => ({ ref: "owner/skill@commit" }) },
+      modelCollection: { findOne: async () => null },
       runsCollection: { find: vi.fn() },
       profileCollection: {
         findOne: vi.fn(async (filter: { _id: string }) => ({
@@ -550,7 +636,7 @@ describe("Experiment API contract", () => {
       "gpt-5.6-sol-fast",
       "gpt-5.6-sol-fast",
     ]);
-    expect(insertedDocuments.map((document) => document.profileId)).toEqual([
+    expect(insertedDocuments.map((document) => document.profileVersionId)).toEqual([
       "profile-a@1",
       "profile-a@1",
       "profile-a@1",
@@ -700,17 +786,12 @@ describe("Experiment API contract", () => {
       updatedAt: now,
       finalizedAt: now,
     } as ExperimentDocument;
-    const get = vi
-      .spyOn(ExperimentStore.prototype, "get")
-      .mockResolvedValue(experiment);
-    const readExecutionRequests = vi
-      .spyOn(ExperimentStore.prototype, "readExecutionRequests")
-      .mockResolvedValue(states);
+    const findRoot = vi.fn().mockResolvedValue(experiment);
     const requestToArray = vi.fn().mockResolvedValue([
       {
         _id: "request-active",
         projectId: "project-1",
-        scenario: { task: "Active task", criteria: [] },
+        task: "Active task", criteria: [],
         taskPromptId: "prompt-active",
         workerType: "coder-acp-copilot",
         model: "model-a",
@@ -748,7 +829,7 @@ describe("Experiment API contract", () => {
       {
         _id: "request-deleted",
         projectId: "project-1",
-        scenario: { task: "Deleted task", criteria: [] },
+        task: "Deleted task", criteria: [],
         workerType: "coder-acp-copilot",
         model: "model-b",
         deletedAt: now,
@@ -764,7 +845,8 @@ describe("Experiment API contract", () => {
     const runsToArray = vi.fn().mockResolvedValue([]);
     const runsFind = vi.fn(() => ({ toArray: runsToArray }));
     const { app } = harness({
-      requestCollection: { find: requestFind },
+      experimentCollection: { findOne: findRoot },
+      requestCollection: { aggregate: requestFind },
       runsCollection: { find: runsFind },
     } as unknown as Partial<RouteContext>);
 
@@ -820,16 +902,8 @@ describe("Experiment API contract", () => {
       ],
     });
     expect(requestFind).toHaveBeenCalledTimes(1);
-    expect(runsFind).toHaveBeenCalledTimes(1);
-    expect(readExecutionRequests).toHaveBeenCalledWith({
-      projectId: "project-1",
-      experimentId: "experiment-1",
-      experimentExecutionId: "execution-1",
-      includeDeleted: false,
-    });
-
-    get.mockRestore();
-    readExecutionRequests.mockRestore();
+    expect(runsFind).not.toHaveBeenCalled();
+    expect(findRoot).toHaveBeenCalledOnce();
   });
 
   it("hydrates a historical execution from the exact archived run", async () => {
@@ -844,7 +918,7 @@ describe("Experiment API contract", () => {
       version: 2,
       requests: {
         storage: "inline" as const,
-        entryCount: 1,
+        entryCount: states.length,
         payloadFingerprint: "payload",
         payloadVersion: 1,
         entries: states,
@@ -856,13 +930,8 @@ describe("Experiment API contract", () => {
       updatedAt: now,
       archivedAt: now,
     };
-    const getExecution = vi
-      .spyOn(ExperimentStore.prototype, "getExecution")
-      .mockResolvedValue(execution);
-    const readExecutionRequests = vi
-      .spyOn(ExperimentStore.prototype, "readExecutionRequests")
-      .mockResolvedValue(states);
     const findOne = vi.fn().mockResolvedValue({
+      execution: { experimentExecutionId: "current" },
       _id: "experiment-1",
       experimentId: "experiment-1",
       projectId: "project-1",
@@ -872,7 +941,7 @@ describe("Experiment API contract", () => {
         {
           _id: "request-1",
           projectId: "project-1",
-          scenario: { task: "Historical task", criteria: [] },
+          task: "Historical task", criteria: [],
           workerType: "coder-acp-copilot",
           model: "model-a",
           run: {
@@ -884,7 +953,7 @@ describe("Experiment API contract", () => {
         {
           _id: "request-2",
           projectId: "project-1",
-          scenario: { task: "Historical unselected task", criteria: [] },
+          task: "Historical unselected task", criteria: [],
           workerType: "coder-acp-copilot",
           model: "model-a",
           run: {
@@ -929,7 +998,8 @@ describe("Experiment API contract", () => {
     }));
     const { app } = harness({
       experimentCollection: { findOne },
-      requestCollection: { find: requestFind },
+      experimentExecutionsCollection: { findOne: async () => execution },
+      requestCollection: { aggregate: requestFind },
       runsCollection: { find: runsFind },
     } as unknown as Partial<RouteContext>);
 
@@ -975,8 +1045,7 @@ describe("Experiment API contract", () => {
     expect(requestFind).toHaveBeenCalledTimes(1);
     expect(runsFind).toHaveBeenCalledTimes(1);
 
-    getExecution.mockRestore();
-    readExecutionRequests.mockRestore();
+    expect(findOne).toHaveBeenCalledOnce();
   });
 
   it("lists reports for one exact current or archived execution", async () => {

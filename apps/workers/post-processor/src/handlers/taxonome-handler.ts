@@ -31,7 +31,7 @@ import type {
   PostProcessHandler,
   PostProcessorMessage,
 } from "../types.js";
-import { POST_PROCESSOR_VERSION } from "../version.js";
+import { readHandlerDocument } from "shared";
 import { resolveTaxonomeModel } from "../taxonomy-config.js";
 
 const gzipAsync = promisify(gzip);
@@ -127,13 +127,18 @@ function mergeAtif(values: unknown[]): unknown {
 /** Evaluates one exact run with one exact pinned taxonomy revision. */
 export class TaxonomeHandler implements PostProcessHandler {
   readonly type = "taxonomy";
-  readonly version = POST_PROCESSOR_VERSION;
-  readonly autoBackfill = true;
+  readonly version: number;
+  readonly autoBackfill: boolean;
 
   constructor(
     private readonly executorFactory: PromptExecutorFactory =
       defaultPromptExecutorFactory,
-  ) {}
+  ) {
+    const metadata = readHandlerDocument(new URL("../../handler.taxonome.yaml", import.meta.url));
+    if (metadata.selector !== this.type) throw new Error(`Taxonome handler cannot execute selector '${metadata.selector}'`);
+    this.version = metadata.version;
+    this.autoBackfill = metadata.autoBackfill;
+  }
 
   async process(
     message: PostProcessorMessage,

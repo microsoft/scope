@@ -1,12 +1,18 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { REPORT_SYSTEM_PROMPT } from "../../../packages/shared/src/index.js";
 import { READOUT_SYSTEM_PROMPT } from "../../../apps/workers/readout/src/prompt.js";
 import {
   EXPERIMENT_REPORT_SYSTEM_PROMPT,
 } from "../../../apps/workers/readout/src/experiment-report-generator.js";
+import {
+  composeExperimentReadout,
+  readoutSynthesisSchema,
+  type ExperimentEvidence,
+} from "../../../apps/workers/readout/src/readout-builder.js";
 import {
   buildCriteriaAuthoringRequest,
   buildCriteriaDependencySuggestionRequest,
@@ -149,7 +155,6 @@ describe("API prompt production contracts", () => {
     expect(result.output).toEqual({
       prompt: "Use captured build output.",
       suggestedId: "builds_cleanly",
-      suggestedSubject: "run",
     });
   });
 
@@ -181,7 +186,7 @@ describe("API prompt production contracts", () => {
     const result = await adapter.run(
       input,
       "default",
-      fakeContext(() => '{"suggestions":["has_tests","not_supplied"]}'),
+      fakeContext(() => '{"suggestions":["has_tests","builds","not_supplied"]}'),
     );
     const pool = selectCriteriaDependencyPool(
       direction,
@@ -447,32 +452,45 @@ describe("session prompt adapters", () => {
     );
   });
 
-  it("composes the exact experiment-readout prompt without tools", async () => {
-    const evidence = {
-      experimentId: "experiment-1",
-      experimentExecutionId: "execution-1",
-      runs: [],
-    };
+  it("composes the tool-free experiment readout with its exact ATIF tool result", async () => {
+    const row: { input: { evidence: ExperimentEvidence }; expected: { referenceReport: string } } = JSON.parse(
+      await readFile(new URL("../datasets/v1/readouts.jsonl", import.meta.url), "utf8"),
+    );
+    const { evidence } = row.input;
     const result = await getPromptTarget(
       "run-report",
       "experiment-readout",
     ).run(
       { evidence },
       "experiment-readout",
-      fakeContext(() => "{}"),
+      fakeContext(() => row.expected.referenceReport),
     );
 
-    expect(result.request.messages).toEqual([
-      { role: "system", content: READOUT_SYSTEM_PROMPT },
-      {
-        role: "user",
-        content: [
-          "Generate the Experiment readout synthesis for this exact immutable execution evidence vector.",
-          JSON.stringify(evidence),
-        ].join("\n\n"),
-      },
-    ]);
+    expect(result.request.messages).toHaveLength(2);
+    expect(result.request.messages[0]).toEqual({ role: "system", content: READOUT_SYSTEM_PROMPT });
+    const user = result.request.messages[1];
+    expect(user.role).toBe("user");
+    const [instruction, payload] = user.content.split("\n\n");
+    expect(instruction).toBe("Generate the Experiment readout synthesis for this exact immutable execution evidence vector.");
+    const visible: unknown = JSON.parse(payload);
+    expect(visible).toEqual({
+      ...evidence, runs: evidence.runs.map(run => ({
+        ...run, trajectories: run.trajectories.map(({ iteration, trajectory }) => ({
+          iteration, excerpt: JSON.stringify(trajectory),
+        })),
+      })),
+    });
     expect(result.request.tools).toEqual([]);
+    // The reference report must validate and cite the ATIF result delivered
+    // to the model, not an external evaluator or a different attempt.
+    const synthesis = readoutSynthesisSchema.parse(JSON.parse(result.rawResponse));
+    const report = composeExperimentReadout(evidence, synthesis);
+    const citation = report.findings[0].evidence[0];
+    expect(citation).toMatchObject({ runId: "run-1", iteration: 1, excerpt: "Deprecated call in client.ts" });
+    expect(evidence.runs[0].trajectories[0]).toMatchObject({
+      iteration: citation.iteration,
+      trajectory: { steps: [{ observation: { results: [{ content: citation.excerpt }] } }] },
+    });
   });
 
   it.each([

@@ -54,7 +54,7 @@ describe("Experiment create API adapter", () => {
     setSelectedProjectIdHolder(undefined);
   });
 
-  it("maps worker to workerType and expands count without a legacy query", async () => {
+  it("maps worker to workerType and preserves the count and taxonomy pin for the API", async () => {
     await api.createExperiment({
       metadata: { name: "Manual" },
       taxonomyRevisionId: "taxonomy-revision",
@@ -78,11 +78,7 @@ describe("Experiment create API adapter", () => {
           scenario: { task: "Build it", criteria: [] },
           workerType: "coder-acp-copilot",
           model: "gpt-6.1-sol",
-        },
-        {
-          scenario: { task: "Build it", criteria: [] },
-          workerType: "coder-acp-copilot",
-          model: "gpt-6.1-sol",
+          count: 2,
         },
       ],
       reportTemplateIds: [],
@@ -90,7 +86,7 @@ describe("Experiment create API adapter", () => {
     });
   });
 
-  it("expands profile variations with each resolved worker/model target", async () => {
+  it("preserves each profile version and leaves resolution and expansion to the API", async () => {
     await api.createExperiment({
       metadata: { name: "Profiles" },
       request: {
@@ -98,47 +94,17 @@ describe("Experiment create API adapter", () => {
         profileId: "base@2",
         profileVariations: ["variation@3"],
         count: 2,
-        experimentProfileTargets: [
-          {
-            profileId: "base@2",
-            worker: "coder-acp-copilot",
-            model: "gpt-6.1-sol",
-            agentVersion: "copilot-dev",
-          },
-          {
-            profileId: "variation@3",
-            worker: "coder-acp-claude-code",
-            model: "claude-sonnet-5.5",
-          },
-        ],
       },
     });
 
     expect(postedBody().requests).toEqual([
-      expect.objectContaining({
+      {
+        scenario: { task: "Compare", criteria: [] },
         profileId: "base@2",
-        workerType: "coder-acp-copilot",
-        model: "gpt-6.1-sol",
-        agentVersion: "copilot-dev",
-      }),
-      expect.objectContaining({
-        profileId: "base@2",
-        workerType: "coder-acp-copilot",
-        model: "gpt-6.1-sol",
-        agentVersion: "copilot-dev",
-      }),
-      expect.objectContaining({
-        profileId: "variation@3",
-        workerType: "coder-acp-claude-code",
-        model: "claude-sonnet-5.5",
-      }),
-      expect.objectContaining({
-        profileId: "variation@3",
-        workerType: "coder-acp-claude-code",
-        model: "claude-sonnet-5.5",
-      }),
+        profileVariations: ["variation@3"],
+        count: 2,
+      },
     ]);
-    expect(JSON.stringify(postedBody())).not.toContain("profileVariations");
     expect(JSON.stringify(postedBody())).not.toContain('"worker":');
   });
 

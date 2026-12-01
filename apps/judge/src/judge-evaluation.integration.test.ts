@@ -26,7 +26,6 @@ import { join } from "path";
 import { resetCriteriaProvider } from "shared/criteria-provider-factory";
 import type { ToolCall } from "shared";
 import { evaluateWorkspace } from "./judge-agent.js";
-import { fromToolCalls } from "./agent-trajectory.js";
 
 const hasToken = !!process.env.GITHUB_TOKEN;
 
@@ -66,13 +65,8 @@ describe("judge end-to-end evaluation (integration)", () => {
       ].join("\n")
     );
 
-    // Gate-regression criterion (issue #1156 / P10): its verdict is derivable
-    // ONLY from the agent's captured tool output, NOT from the workspace files,
-    // so the judge must navigate the trajectory (list_agent_tool_calls /
-    // get_agent_tool_calls over a `fromToolCalls`-derived trajectory — the gate
-    // path) to decide. Guards that normalizing the HAR ToolCall[] and exposing it
-    // through the new tools yields the same boolean verdict the legacy
-    // read_tool_outputs/get_tool_output pair would.
+    // The workspace contains no build log: the judge can only decide this
+    // criterion from the HAR tool output captured by a gate evaluation.
     writeFileSync(
       join(criteriaDir, "build_succeeded.yaml"),
       [
@@ -143,29 +137,24 @@ describe("judge end-to-end evaluation (integration)", () => {
   );
 
   it.skipIf(!hasToken)(
-    "gate regression: a clear-PASS build gate built from a tool-call trajectory passes",
+    "passes a build gate when captured tool output shows a successful build",
     { timeout: 300_000 },
     async () => {
-      // The gate path: normalize the HAR ToolCall[] via fromToolCalls and let the
-      // judge navigate it with the unified trajectory tools. The build output says
-      // success, so the gate must pass. Verdict comes from the trajectory, not the
-      // workspace (which has no build log).
-      const passTrajectory = fromToolCalls([
+      const toolCalls: ToolCall[] = [
         {
           id: "tc-build-pass",
           name: "bash",
           arguments: { command: "npm run build" },
           response:
             "> demo@1.0.0 build\n> tsc\n\nBuild succeeded. 0 errors, 0 warnings.\nExit code: 0",
-          timestamp: "",
-        } as ToolCall,
-      ]);
+        },
+      ];
 
       const result = await evaluateWorkspace({
         workspacePath: workspaceDir,
         criteria: ["build_succeeded"],
         conversationHistory: [],
-        trajectory: passTrajectory,
+        iterationToolCalls: [{ iteration: 1, toolCalls }],
       });
 
       const gate = result.criteriaResults.find((r) => r.criterionId === "build_succeeded");
@@ -179,28 +168,24 @@ describe("judge end-to-end evaluation (integration)", () => {
   );
 
   it.skipIf(!hasToken)(
-    "gate regression: a clear-FAIL build gate built from a tool-call trajectory fails",
+    "fails a build gate when captured tool output reports a compiler error",
     { timeout: 300_000 },
     async () => {
-      // Same gate, opposite evidence: the build output reports a compiler error and
-      // a non-zero exit, so the gate must fail. Proves the trajectory drives the
-      // boolean verdict in both directions (no false positives).
-      const failTrajectory = fromToolCalls([
+      const toolCalls: ToolCall[] = [
         {
           id: "tc-build-fail",
           name: "bash",
           arguments: { command: "npm run build" },
           response:
             "> demo@1.0.0 build\n> tsc\n\nsrc/index.ts(3,7): error TS2304: Cannot find name 'foo'.\n\nBuild failed. 1 error.\nExit code: 1",
-          timestamp: "",
-        } as ToolCall,
-      ]);
+        },
+      ];
 
       const result = await evaluateWorkspace({
         workspacePath: workspaceDir,
         criteria: ["build_succeeded"],
         conversationHistory: [],
-        trajectory: failTrajectory,
+        iterationToolCalls: [{ iteration: 1, toolCalls }],
       });
 
       const gate = result.criteriaResults.find((r) => r.criterionId === "build_succeeded");

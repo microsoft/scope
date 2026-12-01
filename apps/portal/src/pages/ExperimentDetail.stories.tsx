@@ -13,6 +13,7 @@ const currentExecution = {
   attemptNumber: 2,
   version: 1,
   readiness: "done",
+  requestCount: 1,
   requests: [
     {
       requestId: "request-current",
@@ -81,6 +82,7 @@ const historicalExecution = {
   attemptNumber: 1,
   version: 1,
   readiness: "failed",
+  requestCount: 1,
   requests: [
     {
       requestId: "request-history",
@@ -225,14 +227,18 @@ const meta = {
     msw: {
       handlers: [
         http.get("/api/v1/experiments/experiment-demo", () =>
-          HttpResponse.json(experiment),
+          HttpResponse.json({ ...experiment, execution: { ...currentExecution, requests: [] } }),
         ),
         http.get(
           "/api/v1/experiments/experiment-demo/executions",
           () =>
             HttpResponse.json({
-              data: [currentExecution, historicalExecution],
+              data: [currentExecution, historicalExecution].map(({ requests: _requests, ...summary }) => summary),
             }),
+        ),
+        http.get(
+          "/api/v1/experiments/experiment-demo/executions/execution-current",
+          () => HttpResponse.json(currentExecution),
         ),
         http.get(
           "/api/v1/experiments/experiment-demo/executions/execution-history",
