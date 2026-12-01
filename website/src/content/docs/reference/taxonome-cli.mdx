@@ -95,10 +95,10 @@ The artifact format is `scope/taxonome-ax/v2`. Replay checks the taxonomy digest
 
 ### Prompt execution and optimization source
 
-<CanonicalSource id="source-prompt-contract" file="packages/taxonomy-engine/src/prompt.ts" start={23} end={50} />
-<CanonicalSource id="source-runtime-correction" file="packages/taxonomy-engine/src/copilot.ts" start={493} end={566} />
-<CanonicalSource id="source-raw-metric" file="packages/taxonomy-engine/src/optimization-v2.ts" start={103} end={164} />
-<CanonicalSource id="source-ax-optimization" file="packages/taxonomy-engine/src/optimization-v2.ts" start={239} end={380} />
+<CanonicalSource id="source-prompt-contract" file="packages/taxonomy-engine/src/prompt.ts" from="YAML_OBSERVATION_CONTRACT" through="TaxonomyPromptProgramOptions" />
+<CanonicalSource id="source-runtime-correction" file="packages/taxonomy-engine/src/copilot.ts" from="taxonomyPromptExecutor" />
+<CanonicalSource id="source-raw-metric" file="packages/taxonomy-engine/src/optimization-v2.ts" from="OptimizationCandidateScore" through="scoreOptimizationCandidate" />
+<CanonicalSource id="source-ax-optimization" file="packages/taxonomy-engine/src/optimization-v2.ts" from="optimizePromptElementV2" />
 
 The Ax prompt program and the executor's scoped assertion validate parsed
 assessments with at most one correction retry. Invalid output requires a
