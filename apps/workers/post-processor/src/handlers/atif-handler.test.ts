@@ -33,6 +33,7 @@ describe("AtifHandler", () => {
     handler = new AtifHandler();
     ctx = {
       claimId: "owner",
+      criteriaCollection: {} as HandlerContext["criteriaCollection"],
       ownerFilter: { _id: "req-1", "run._id": "run-1", "run.handlerStatus.pp-atif.claimId": "owner", "run.handlerStatus.pp-atif.status": "processing" },
       blobStorage: {
         downloadBlobToBuffer: vi.fn().mockResolvedValue(Buffer.from("{}")),

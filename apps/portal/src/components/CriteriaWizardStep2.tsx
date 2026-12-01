@@ -8,22 +8,30 @@ import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { PORTAL_AI_REGISTRATION_GUIDANCE } from "@/lib/portal-ai-copy";
 import { CriteriaPicker } from "@/components/CriteriaPicker";
+import { ObservationSubjectField } from "@/components/ObservationSubjectField";
 import { HelpTooltip } from "@/components/HelpTooltip";
-import { gatesSatisfyInvariant, GATE_METADATA, orderGateIds } from "@/lib/gates";
+import { GATE_METADATA, orderGateIds } from "@/lib/gates";
 import { Loader2, Check, RefreshCw } from "lucide-react";
 import type { CriteriaWizardState } from "@/hooks/useCriteriaWizard";
 
 interface CriteriaWizardStep2Props {
   wizard: CriteriaWizardState;
+  observationMode?: boolean;
 }
 
-export function CriteriaWizardStep2({ wizard }: CriteriaWizardStep2Props) {
+export function CriteriaWizardStep2({
+  wizard,
+  observationMode = false,
+}: CriteriaWizardStep2Props) {
   const {
     behavior,
     id,
     dependsOn,
     setDependsOn,
     gates,
+    kind = "gate",
+    subject,
+    setSubject,
     prompt,
     setPrompt,
     aiGenerated,
@@ -32,8 +40,8 @@ export function CriteriaWizardStep2({ wizard }: CriteriaWizardStep2Props) {
     suggestedChildren,
     acceptedChildren,
     setAcceptedChildren,
-    hasCompatibleParentCandidates,
-    hasCompatibleChildCandidates,
+    compatibleParents,
+    compatibleChildren,
     handleRegenerate,
     generateMutation,
     createMutation,
@@ -45,41 +53,52 @@ export function CriteriaWizardStep2({ wizard }: CriteriaWizardStep2Props) {
       <div className="space-y-3">
         <div>
           <p className="text-sm font-semibold">
-            Criteria for: {behavior}
+            {observationMode ? "Observation" : "Criteria"} for: {behavior}
           </p>
           <p className="text-xs text-muted-foreground uppercase tracking-wide mt-1">
-            Behavior to track
+            {observationMode ? "Behavior observed" : "Behavior to track"}
           </p>
         </div>
         <div>
           <p className="text-xs text-muted-foreground uppercase tracking-wide mb-1">
-            Criteria ID
+            {observationMode ? "Observation ID" : "Criteria ID"}
           </p>
           <Badge variant="secondary" className="font-mono">
             {id}
           </Badge>
         </div>
-        <div>
-          <p className="text-xs text-muted-foreground uppercase tracking-wide mb-1">
-            Gate compatibility
-          </p>
-          <div className="flex flex-wrap gap-1.5">
-            {!gates || gates.length === 0 ? (
-              <Badge variant="outline">All gates</Badge>
-            ) : (
-              orderGateIds(gates).map((g) => (
-                <Badge key={g} variant="outline">
-                  {GATE_METADATA[g].label}
-                </Badge>
-              ))
-            )}
+        {!observationMode && (
+          <div>
+            <p className="text-xs text-muted-foreground uppercase tracking-wide mb-1">
+              Kind
+            </p>
+            <Badge variant={kind === "observation" ? "outline" : "secondary"}>
+              {kind === "observation" ? "Observation" : "Gate"}
+            </Badge>
           </div>
-        </div>
+        )}
+        {kind === "gate" ? (
+          <div>
+            <p className="text-xs text-muted-foreground uppercase tracking-wide mb-1">
+              Gate compatibility
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {!gates || gates.length === 0 ? (
+                <Badge variant="outline">All gates</Badge>
+              ) : (
+                orderGateIds(gates).map((g) => (
+                  <Badge key={g} variant="outline">{GATE_METADATA[g].label}</Badge>
+                ))
+              )}
+            </div>
+          </div>
+        ) : (
+          <ObservationSubjectField value={subject} onChange={setSubject} />
+        )}
       </div>
 
       <Separator />
 
-      {/* Parents */}
       <div className="space-y-2">
         <Label className="text-xs text-muted-foreground uppercase tracking-wide font-semibold">
           Parents
@@ -88,21 +107,23 @@ export function CriteriaWizardStep2({ wizard }: CriteriaWizardStep2Props) {
           selected={dependsOn}
           onChange={setDependsOn}
           aiSuggested={suggestedParents}
-          filter={(c) => gatesSatisfyInvariant(c.gates, gates) && !acceptedChildren.includes(c.id)}
+          entityLabel={observationMode ? "observations" : undefined}
+          filter={(c) => !!compatibleParents?.has(c.id) && !acceptedChildren.includes(c.id)}
         />
-        {!hasCompatibleParentCandidates && (
+        {!observationMode && compatibleParents?.size === 0 && (
           <div className="flex items-center gap-1 text-xs font-medium text-amber-600" role="note">
-            <span>No gate-compatible criteria available as parents.</span>
+            <span>No {kind === "observation" ? "observation" : "gate-compatible"} criteria available as parents.</span>
             <HelpTooltip
               size="xs"
               ariaLabel="Why no parents are available"
-              text="A parent must be compatible with all of this criterion's gates — none of the existing criteria qualify. Change the gates, or create the parent criterion first."
+              text={kind === "observation" ? "Observations can depend only on other observations. Create the parent observation first." : "A parent must be compatible with all of this criterion's gates — none of the existing criteria qualify. Change the gates, or create the parent criterion first."}
             />
           </div>
         )}
         <p className="text-xs text-muted-foreground">
-          Criteria that must pass before this one is evaluated. Only criteria compatible with
-          every selected gate are shown. List only direct parents —
+          {observationMode
+            ? "Observations that must be evaluated before this one. Only observations are shown."
+            : `Criteria that must pass before this one is evaluated. ${kind === "gate" ? "Only criteria compatible with every selected gate are shown." : "Only observation criteria are shown."}`} List only direct parents —
           the judge automatically evaluates all transitive ancestors in topological order,
           so you don't need to repeat a parent's own dependencies here.
         </p>
@@ -110,7 +131,6 @@ export function CriteriaWizardStep2({ wizard }: CriteriaWizardStep2Props) {
 
       <Separator />
 
-      {/* Children */}
       <div className="space-y-2">
         <Label className="text-xs text-muted-foreground uppercase tracking-wide font-semibold">
           Children
@@ -119,34 +139,42 @@ export function CriteriaWizardStep2({ wizard }: CriteriaWizardStep2Props) {
           selected={acceptedChildren}
           onChange={setAcceptedChildren}
           aiSuggested={suggestedChildren}
-          filter={(c) => gatesSatisfyInvariant(gates, c.gates) && !dependsOn.includes(c.id)}
+          entityLabel={observationMode ? "observations" : undefined}
+          filter={(c) => !!compatibleChildren?.has(c.id) && !dependsOn.includes(c.id)}
         />
-        {!hasCompatibleChildCandidates && (
+        {!observationMode && compatibleChildren?.size === 0 && (
           <div className="flex items-center gap-1 text-xs font-medium text-amber-600" role="note">
-            <span>No gate-compatible criteria available as children.</span>
+            <span>No {kind === "observation" ? "observation" : "gate-compatible"} criteria available as children.</span>
             <HelpTooltip
               size="xs"
               ariaLabel="Why no children are available"
-              text="A child must be compatible with a subset of this criterion's gates — none of the existing criteria qualify. Change the gates, or create the child criterion first."
+              text={kind === "observation" ? "Only another observation can depend on this observation." : "A child must be compatible with a subset of this criterion's gates — none of the existing criteria qualify. Change the gates, or create the child criterion first."}
             />
           </div>
         )}
         <p className="text-xs text-muted-foreground">
-          These criteria will be updated to depend on <span className="font-mono">{id || "this criterion"}</span> after creation.
-          Only criteria compatible with a subset of the selected gates are shown.
+          {observationMode ? "These observations" : "These criteria"} will be updated to depend on{" "}
+          <span className="font-mono">
+            {id || (observationMode ? "this observation" : "this criterion")}
+          </span>{" "}
+          after creation.
+          {observationMode
+            ? " Only observations are shown."
+            : kind === "gate"
+              ? " Only criteria compatible with a subset of the selected gates are shown."
+              : " Only observation criteria are shown."}
         </p>
       </div>
 
       <Separator />
 
-      {/* Criteria Prompt */}
       <div className="space-y-2">
         <Label className="text-xs text-muted-foreground uppercase tracking-wide font-semibold">
           {generateMutation.isPending
-            ? "Generating criteria prompt…"
+            ? `Generating ${observationMode ? "observation" : "criteria"} prompt…`
             : aiGenerated
-              ? "Criteria Prompt (AI Generated)"
-              : "Criteria Prompt"}
+              ? `${observationMode ? "Observation" : "Criteria"} Prompt (AI Generated)`
+              : `${observationMode ? "Observation" : "Criteria"} Prompt`}
         </Label>
 
         {generateMutation.isPending ? (
@@ -162,7 +190,11 @@ export function CriteriaWizardStep2({ wizard }: CriteriaWizardStep2Props) {
               if (aiGenerated) setAiGenerated(false);
             }}
             rows={6}
-            placeholder="Write your evaluation prompt here. Describe what the judge should check for in the codebase…"
+            placeholder={
+              observationMode
+                ? "Write the observation prompt here. Describe what evidence the judge should record…"
+                : "Write your evaluation prompt here. Describe what the judge should check for in the codebase…"
+            }
             className="font-mono text-sm"
           />
         )}

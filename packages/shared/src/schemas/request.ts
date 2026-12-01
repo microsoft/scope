@@ -86,6 +86,7 @@ export const ConversationTurnSchema = z
     passed: z.boolean(),
     timestamp: z.coerce.date(),
     criteriaResults: z.array(CriterionResultSchema).optional(),
+    observationResults: z.array(CriterionResultSchema).optional(),
     harUrl: z.string().optional(),
     videoUrls: z.array(z.string()).optional(),
     tokenUsage: TokenUsageSchema.optional(),
@@ -151,6 +152,7 @@ export const CreateRequestInputSchema = z
     // [i, j] = merge of two parents.
     agentsMdParentIds: z.array(z.string()).optional(),
     gates: z.array(GateConfigSchema).optional(),
+    observations: z.array(z.string()).optional(),
   })
   .openapi("CreateRequestInput");
 
@@ -182,6 +184,7 @@ export const RequestResponseSchema = z
     priority: z.number().int().default(0),
     gates: z.array(GateConfigSchema).optional(),
     gateSummaries: z.array(GateRunSummarySchema).optional(),
+    observations: z.array(z.string()).optional(),
     // Per-attempt state lives in the run sub-document.
     run: z
       .lazy(() => RunStateSchema)
@@ -248,6 +251,17 @@ export const RunStateSchema = z
     pausedAt: z.coerce.date().optional(),
     resumedAt: z.coerce.date().optional(),
     reportTriggerTemplateIds: z.array(z.string()).optional(),
+    observationResults: z.array(CriterionResultSchema).optional(),
+    handlerStatus: z.record(z.string(), z.object({
+      status: z.enum(["queued", "processing", "done", "failed"]),
+      claimId: z.string().optional(),
+      targetVersion: z.number().optional(),
+      dispatchId: z.string().optional(),
+      leaseExpiresAt: z.coerce.date().optional(),
+      version: z.number().optional(),
+      updatedAt: z.coerce.date().optional(),
+      error: z.string().optional(),
+    })).optional(),
   })
   .openapi("RunState");
 

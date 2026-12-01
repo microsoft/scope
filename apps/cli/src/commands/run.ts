@@ -91,12 +91,13 @@ run
   .option("--profile-variations-file <path>", "Path to JSON file containing profile variation entries")
   .option("--agents-md <text|@file>", "AGENTS.md content delivered to the workspace (prefix with @ to read from a file)")
   .option("--gates <jsonOrFile>", "GateConfig[] JSON or path/@path to a JSON file for gated runs")
+  .option("--observations <ids...>", "Observation criteria ids to record post-run (non-gating)")
   .option("-u, --url <url>", "API base URL", getDefaultApiUrl())
   .option("--project <id>", "Project ID for scoped operations (overrides SCOPE_PROJECT and the saved selection)")
   .option("--count <number>", "Submit this run N times (1-10). With --profile-variations-file, N runs per profile — repetition is how you separate a real difference between profiles from model variance", (v: string) => Number.parseInt(v, 10))
   .option("--no-stream", "Don't stream logs, just submit")
   .action(async (options, command) => {
-    const { scenario, persona, traits, worker, url, stream, count, maxIterations, model, reasoningEffort, mcpServers: mcpServerSlugs, skills: skillSlugs, codebase: codebaseRef, resources: resourceSpecs, resourceParam: resourceParamOverrides, extensions: extensionIds, agentVersion, profile, baseProfile, profileVariationsFile, gates: gatesOption, agentsMd: agentsMdInput } = options;
+    const { scenario, persona, traits, worker, url, stream, count, maxIterations, model, reasoningEffort, mcpServers: mcpServerSlugs, skills: skillSlugs, codebase: codebaseRef, resources: resourceSpecs, resourceParam: resourceParamOverrides, extensions: extensionIds, agentVersion, profile, baseProfile, profileVariationsFile, gates: gatesOption, agentsMd: agentsMdInput, observations: observationIds } = options;
     // `--profile` is the documented flag; `--base-profile` is kept as a hidden
     // back-compat alias. Both resolve to the same request `profileId`.
     const profileId = profile ?? baseProfile;
@@ -191,6 +192,9 @@ run
       }
       if (gatesOption) {
         body.gates = parseGatesOption(gatesOption, maxIterations);
+      }
+      if (observationIds && observationIds.length > 0) {
+        body.observations = observationIds;
       }
 
       if (profileVariationsFile) {
@@ -290,6 +294,7 @@ run
       if (result.reasoningEffort) console.log(`${label('Reasoning Effort:')} ${value(result.reasoningEffort)}`);
       console.log(`${label('Mode:')} ${value(result.mode || 'one-shot')}`);
       if (Array.isArray(body.gates)) console.log(`${label('Gates:')} ${value(String(body.gates.length))}`);
+      if (Array.isArray(body.observations)) console.log(`${label('Observations:')} ${value(String(body.observations.length))}`);
       console.log(`${label('Status:')} ${value(result.status)}`);
 
       // Display warnings (e.g. model effort compatibility)
@@ -1091,6 +1096,31 @@ run
   });
 
 // ─── Run-retry-attempts (issue #658) ──────────────────────────────────────
+
+run
+  .command("retry-observations")
+  .description("Retry failed observation evaluation without starting a new coding attempt")
+  .requiredOption("-i, --id <id>", "Request ID")
+  .requiredOption("--run-id <runId>", "Exact current run attempt ID")
+  .requiredOption("--claim-id <claimId>", "Failed observation claim ID from run get")
+  .option("-u, --url <url>", "API base URL", getDefaultApiUrl())
+  .action(async ({ id, runId, claimId, url }) => {
+    try {
+      const response = await apiFetch(url, `/requests/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/observations/retry`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ claimId }),
+      });
+      if (!response.ok) {
+        const body: ApiErrorBody = await response.json();
+        throw new Error(formatApiErrorBody(body));
+      }
+      console.log(successText("Observation retry requested; the coding attempt is unchanged."));
+    } catch (error) {
+      console.error(errorText("Error:"), error instanceof Error ? error.message : error);
+      process.exit(1);
+    }
+  });
 
 run
   .command("retry")

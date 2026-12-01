@@ -122,6 +122,9 @@ function validateFamilyContract(row: DatasetCase, prefix: string, errors: string
       assert(arrayField(input, "gates"), `${prefix}: input.gates must be an array`, errors);
       if (row.family === "criteria-authoring") {
         assert(stringField(expected, "referencePrompt"), `${prefix}: expected.referencePrompt is required`, errors);
+        if (row.provenance.kind === "synthetic-reviewed") {
+          assert(["run", "iteration"].includes(String(expected.suggestedSubject)), `${prefix}: subject controls require expected.suggestedSubject`, errors);
+        }
       } else {
         assert(
           arrayField(input, "candidates") && (input.candidates as unknown[]).length > 0,
@@ -154,7 +157,14 @@ function validateFamilyContract(row: DatasetCase, prefix: string, errors: string
       assert(arrayField(input, "criteria") && (input.criteria as unknown[]).length > 0, `${prefix}: input.criteria must be non-empty`, errors);
       assert(arrayField(input, "conversationHistory"), `${prefix}: input.conversationHistory must be an array`, errors);
       assert(arrayField(input, "iterationToolCalls"), `${prefix}: input.iterationToolCalls must be an array`, errors);
-      assert(stringField(input, "currentAgentResponse"), `${prefix}: input.currentAgentResponse is required`, errors);
+      if (isRecord(input.observation)) {
+        const { scope, captures } = input.observation;
+        assert(Array.isArray(captures) && captures.length > 0 &&
+          (scope === "run" || (typeof scope === "number" && Number.isSafeInteger(scope) && scope >= 1 && captures.length === 1)),
+          `${prefix}: observation requires a run's captures or one iteration's capture`, errors);
+      } else {
+        assert(stringField(input, "currentAgentResponse"), `${prefix}: input.currentAgentResponse is required`, errors);
+      }
       assert(arrayField(expected, "results"), `${prefix}: expected.results must be an array`, errors);
       if (arrayField(input, "criteria") && arrayField(expected, "results")) {
         const criterionIds = new Set(
@@ -345,13 +355,17 @@ export async function validateDataset(
   assert(
     syntheticCases.every((row) =>
       row.family === "judge-instructions"
+      || (row.family === "criteria-authoring" && row.tags.some((tag) => ["subject-run", "subject-iteration", "subject-default"].includes(tag)))
       || (row.family === "run-report" && (row.variant === "default" || row.variant === "override-control"))
       || (row.family === "developer-feedback" && row.variant === "persona")),
-    "synthetic cases are only permitted for unavailable judge evidence, feedback persona, and report override controls",
+    "unexpected synthetic case outside the approved subject, judge, feedback, and report controls",
     errors,
   );
   const hasTag = (family: QualityFamily, tag: string): boolean =>
     cases.some((row) => row.family === family && row.tags.includes(tag));
+  for (const tag of ["subject-run", "subject-iteration", "subject-default"]) {
+    assert(hasTag("criteria-authoring", tag), `criteria-authoring: missing ${tag} control`, errors);
+  }
   for (const family of ["parent-dependency-suggestion", "child-dependency-suggestion"] as const) {
     assert(hasTag(family, "positive"), `${family}: missing positive dependency case`, errors);
     assert(hasTag(family, "negative"), `${family}: missing negative dependency case`, errors);
@@ -363,6 +377,9 @@ export async function validateDataset(
   assert(hasTag("judge-instructions", "failed"), "judge-instructions: missing failing evidence case", errors);
   assert(hasTag("judge-instructions", "tool-evidence"), "judge-instructions: missing tool-history evidence case", errors);
   assert(hasTag("judge-instructions", "filesystem-evidence"), "judge-instructions: missing filesystem evidence case", errors);
+  for (const tag of ["observation-run", "observation-iteration"]) {
+    assert(hasTag("judge-instructions", tag), `judge-instructions: missing ${tag} evidence case`, errors);
+  }
   assert(hasTag("developer-feedback", "multi-turn"), "developer-feedback: missing multi-turn case", errors);
   const reportTemplateTags = new Set(
     cases

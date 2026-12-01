@@ -21,6 +21,10 @@ import {
   createJudgeCriteriaGraph,
   IndependentStrategy,
 } from "../../../../apps/judge/src/judge-strategies.js";
+import {
+  type ObservationEvidence,
+  parseObservationCapture,
+} from "../../../../apps/judge/src/observation-evidence.js";
 import type {
   AdapterContext,
   AdapterExecution,
@@ -42,6 +46,7 @@ interface JudgeInput {
   workspaceFiles: Record<string, string>;
   personaInstructions?: string;
   currentAgentResponse?: string;
+  observation?: ObservationEvidence;
   workspacePath: string;
 }
 
@@ -64,29 +69,10 @@ abstract class CapturingJudgeSession {
   async capture(
     adapterId: string,
     model: string,
-    workspacePath: string,
+    tools: unknown[],
     systemPrompt: string,
     userPrompt: string,
-    iterationToolCalls?: IterationToolCalls[],
-    currentAgentResponse?: string,
-    createFileTools?: (workspacePath: string) => unknown[],
-    createToolOutputTools?: (
-      iterationToolCalls: IterationToolCalls[],
-    ) => unknown[],
-    createAgentResponseTools?: (response: string) => unknown[],
   ): Promise<string> {
-    const hasToolCalls = (iterationToolCalls ?? []).some(
-      (group) => group.toolCalls.length > 0,
-    );
-    const tools = [
-      ...(createFileTools?.(workspacePath) ?? []),
-      ...(hasToolCalls
-        ? createToolOutputTools?.(iterationToolCalls ?? []) ?? []
-        : []),
-      ...(currentAgentResponse
-        ? createAgentResponseTools?.(currentAgentResponse) ?? []
-        : []),
-    ];
     const request: ComposedPromptRequest = {
       messages: [
         { role: "system", content: systemPrompt },
@@ -110,6 +96,7 @@ abstract class CapturingJudgeSession {
         productionSources: [
           "apps/judge/src/judge-strategies.ts",
           "apps/judge/src/tool-call-history.ts",
+          "apps/judge/src/observation-evidence.ts",
         ],
         fidelity: "exact",
       },
@@ -135,24 +122,17 @@ class CapturingBundledStrategy extends BundledStrategy {
     );
   }
 
-  protected override runCopilotSession(
-    workspacePath: string,
+  protected override doRunCopilotSession(
+    tools: unknown[],
     systemPrompt: string,
     userPrompt: string,
-    iterationToolCalls?: IterationToolCalls[],
-    currentAgentResponse?: string,
   ): Promise<string> {
     return this.captureState.capture(
       "judge-instructions/bundled",
       this.model,
-      workspacePath,
+      tools,
       systemPrompt,
       userPrompt,
-      iterationToolCalls,
-      currentAgentResponse,
-      (path) => this.createFileTools(path),
-      (calls) => this.createToolOutputTools(calls),
-      (response) => this.createAgentResponseTool(response),
     );
   }
 }
@@ -168,30 +148,34 @@ class CapturingIndependentStrategy extends IndependentStrategy {
     );
   }
 
-  protected override runCopilotSession(
-    workspacePath: string,
+  protected override doRunCopilotSession(
+    tools: unknown[],
     systemPrompt: string,
     userPrompt: string,
-    iterationToolCalls?: IterationToolCalls[],
-    currentAgentResponse?: string,
   ): Promise<string> {
     return this.captureState.capture(
       "judge-instructions/independent",
       this.model,
-      workspacePath,
+      tools,
       systemPrompt,
       userPrompt,
-      iterationToolCalls,
-      currentAgentResponse,
-      (path) => this.createFileTools(path),
-      (calls) => this.createToolOutputTools(calls),
-      (response) => this.createAgentResponseTool(response),
     );
   }
 }
 
 function parseJudgeInput(input: unknown): JudgeInput {
   const value = record(input);
+  let observation: ObservationEvidence | undefined;
+  if (value.observation !== undefined) {
+    const raw = record(value.observation, "input.observation");
+    const scope = raw.scope;
+    if (scope !== "run" && !(typeof scope === "number" && Number.isSafeInteger(scope) && scope >= 1)) {
+      throw new Error("input.observation.scope must be run or a positive iteration");
+    }
+    const captures = objectArray(raw.captures, "input.observation.captures", false).map(parseObservationCapture);
+    if (!captures.length || (scope !== "run" && captures.length !== 1)) throw new Error("Invalid observation capture count");
+    observation = { scope, captures };
+  }
   const criteria = objectArray(value.criteria, "input.criteria", false).map(
     (criterion, index): CriteriaConfig => ({
       id: requiredString(criterion.id, `input.criteria[${index}].id`),
@@ -296,6 +280,7 @@ function parseJudgeInput(input: unknown): JudgeInput {
 
   return {
     criteria,
+    observation,
     conversationHistory,
     iterationToolCalls,
     workspaceFiles,
@@ -347,10 +332,12 @@ export async function composeJudgeRequest(
       workspacePath: materializedWorkspace,
       criteria: parsed.criteria,
       criteriaGraph: createJudgeCriteriaGraph(parsed.criteria),
-      conversationHistory: parsed.conversationHistory,
-      iterationToolCalls: parsed.iterationToolCalls,
-      personaInstructions: parsed.personaInstructions,
-      currentAgentResponse: parsed.currentAgentResponse,
+      conversationHistory: parsed.observation ? [] : parsed.conversationHistory,
+      ...(parsed.observation ? { observation: parsed.observation } : {
+        iterationToolCalls: parsed.iterationToolCalls,
+        personaInstructions: parsed.personaInstructions,
+        currentAgentResponse: parsed.currentAgentResponse,
+      }),
     });
   } finally {
     cleanupMaterializedWorkspace(materializedWorkspace);

@@ -22,6 +22,8 @@ export interface DisplayField<T = any> {
   width?: number;
   /** Optional custom formatter — receives the full item, returns plain display string (used by tsv/json) */
   formatter?: (item: T) => string;
+  /** Preserve nested values (e.g. scoped verdicts) in JSON and YAML output. */
+  structuredValue?: (item: T) => unknown;
   /** Optional styled formatter — used only for table output to add colors/styling. Falls back to formatter if not provided. */
   tableFormatter?: (item: T) => string;
 }

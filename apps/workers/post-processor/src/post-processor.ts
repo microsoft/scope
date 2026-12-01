@@ -4,7 +4,7 @@
 import type { DequeuedMessageItem } from "@azure/storage-queue";
 import { randomUUID } from "node:crypto";
 import { BaseQueueProcessor, BlobStorage, dependencyClaimFilter, handlerEligibility, isDependencyClaims, PROCESSING_LEASE_MS, schedulerControlHeaders, startClaimRenewal, type BaseQueueProcessorConfig, type LogEvent, type VisibilityHeartbeat } from "shared";
-import type { RequestDocument } from "shared";
+import type { CriteriaDocument, RequestDocument } from "shared";
 import { trackMetric, trackEvent } from "telemetry";
 import type { PostProcessHandler, PostProcessorMessage, HandlerContext } from "./types.js";
 
@@ -95,6 +95,14 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
       return;
     }
 
+    // Legacy root deliveries need no parent fence. A dependent handler must
+    // never acquire a claim using a message that omits one of its generations.
+    if (handler.dependsOn?.some(id => !Object.hasOwn(msg.dependencyClaims ?? {}, id))) {
+      await log("warn", `Discarding '${msg.type}' delivery with missing parent generation`);
+      await this.safeDeleteMessage(message.messageId, heartbeat.stop());
+      return;
+    }
+
     const handlerId = `pp-${msg.type}`;
     const claimId = randomUUID();
     const path = `run.handlerStatus.${handlerId}`;
@@ -164,6 +172,7 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
       const ctx: HandlerContext = {
         blobStorage: this.blobStorage,
         collection: this.collection,
+        criteriaCollection: this.db.collection<CriteriaDocument>("criteria"),
         ownerFilter,
         claimId,
         log,

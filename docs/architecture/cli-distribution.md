@@ -237,6 +237,19 @@ issued. Point reads and by-`_id` mutations (e.g. `run get -i <id>`) are globally
 unique and need no project. See
 [`SCOPE_PROJECT`](../../ENV_VARIABLES.md#scope_project) for the env-var reference.
 
+## Observation workflow
+
+```bash
+scope criteria create --project "$PROJECT" --id used_tests --kind observation --subject iteration --prompt 'Did the agent run tests?'
+scope criteria list --project "$PROJECT" --kind observation
+scope run submit --project "$PROJECT" --worker "$WORKER" --message 'Build a calculator' --max-iterations 1 --observations used_tests
+scope run get --id "$REQUEST" --output json
+```
+
+An observation is not a gate. `run get` separates whole-run verdicts from
+per-iteration verdicts. Its retry command targets the failed observation claim
+and does not run the coding task again.
+
 ## Local development vs bundled
 
 | Aspect | Dev (`pnpm cli`) | Bundled (`scope`) |

@@ -3,11 +3,13 @@
 
 import { z } from "zod";
 import { extendZodWithOpenApi } from "@asteasolutions/zod-to-openapi";
-import { GATES } from "../types/types.js";
+import { GATES, CRITERION_KINDS, CRITERION_SUBJECTS } from "../types/types.js";
 
 extendZodWithOpenApi(z);
 
 export const GateIdSchema = z.enum(GATES);
+export const CriterionKindSchema = z.enum(CRITERION_KINDS);
+export const CriterionSubjectSchema = z.enum(CRITERION_SUBJECTS);
 
 export const CreateCriteriaInputSchema = z
   .object({
@@ -15,6 +17,8 @@ export const CreateCriteriaInputSchema = z
     prompt: z.string(),
     dependsOn: z.array(z.string()).optional(),
     gates: z.array(GateIdSchema).optional(),
+    kind: CriterionKindSchema.default("gate"),
+    subject: CriterionSubjectSchema.optional(),
   })
   .openapi("CreateCriteriaInput");
 
@@ -23,8 +27,12 @@ export const UpdateCriteriaInputSchema = z
     prompt: z.string().optional(),
     dependsOn: z.array(z.string()).optional(),
     gates: z.array(GateIdSchema).optional(),
+    kind: CriterionKindSchema.optional(),
+    subject: CriterionSubjectSchema.optional(),
   })
   .openapi("UpdateCriteriaInput");
+
+export type UpdateCriteriaInput = z.infer<typeof UpdateCriteriaInputSchema>;
 
 export const CriteriaResponseSchema = z
   .object({
@@ -32,6 +40,8 @@ export const CriteriaResponseSchema = z
     prompt: z.string(),
     dependsOn: z.array(z.string()).optional(),
     gates: z.array(GateIdSchema).optional(),
+    kind: CriterionKindSchema.optional(),
+    subject: CriterionSubjectSchema.optional(),
     createdAt: z.coerce.date(),
     updatedAt: z.coerce.date().optional(),
     deletedAt: z.coerce.date().optional(),
@@ -45,6 +55,8 @@ export const CriteriaGraphNodeSchema = z
     prompt: z.string(),
     dependsOn: z.array(z.string()).optional(),
     gates: z.array(GateIdSchema).optional(),
+    kind: CriterionKindSchema.optional(),
+    subject: CriterionSubjectSchema.optional(),
   })
   .openapi("CriteriaGraphNode");
 

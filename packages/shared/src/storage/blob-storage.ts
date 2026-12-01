@@ -507,4 +507,23 @@ export class BlobStorage {
     const blockBlobClient = this.containerClient.getBlockBlobClient(blobName);
     return blockBlobClient.downloadToBuffer();
   }
+
+  /** Read an ATIF JSON URL through the configured snapshots container, never
+   * directly from the supplied host. Azure/Azurite may have different host
+   * names at upload and download time. Azure's SDK owns transport retries. */
+  async downloadJson(blobUrl: string): Promise<unknown> {
+    const url = new URL(blobUrl);
+    const prefix = `/${SNAPSHOTS_CONTAINER}/`;
+    const index = url.pathname.indexOf(prefix);
+    if (!["https:", "http:"].includes(url.protocol) || index < 0 || !url.pathname.slice(index + prefix.length)) {
+      throw new Error("Expected an Azure/Azurite snapshots blob URL");
+    }
+    const name = decodeURIComponent(url.pathname.slice(index + prefix.length));
+    const buffer = await this.downloadBlobToBuffer(name);
+    try {
+      return JSON.parse(buffer.toString("utf8")) as unknown;
+    } catch {
+      throw new Error("Blob is not valid JSON");
+    }
+  }
 }

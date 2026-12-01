@@ -31,6 +31,18 @@ The [interactive example](/#see-it-work) illustrates both levels: the
 ordered gates and an expandable criteria graph. Its results, token
 counts, and durations are fictional examples, not benchmark measurements.
 
+## Observations: evidence without a gate
+
+Choose **Observation** instead of **Gate** to record a finding after coding has
+finished. For example, “the agent installed a dependency and later removed it”
+needs the **Whole run** subject; “the agent ran tests in this iteration” uses
+**Per iteration**. Both use the selected project's catalog. Observation
+dependencies must be other observations, not gate criteria.
+
+Select observations separately on **New Run**. **Run Detail → Observations**
+shows each verdict and its evidence. A negative finding never changes the
+coding outcome.
+
 ## The criteria graph
 
 Every criterion lives in a **directed acyclic graph (DAG)**.

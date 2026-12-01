@@ -332,7 +332,7 @@ export function ReportTemplateDetail() {
                 </SelectContent>
               </Select>
               {editTriggerType === "criteria" && (
-                <CriteriaPicker selected={editTriggerCriteriaIds} onChange={setEditTriggerCriteriaIds} />
+                <CriteriaPicker kind="gate" selected={editTriggerCriteriaIds} onChange={setEditTriggerCriteriaIds} />
               )}
               {editTriggerType === "taskPrompt" && (
                 <TaskPromptIdPicker selected={editTriggerTaskPromptIds} onChange={setEditTriggerTaskPromptIds} />

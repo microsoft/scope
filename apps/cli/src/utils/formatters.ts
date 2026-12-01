@@ -132,16 +132,14 @@ export function formatAsJSON<T extends ListItem>(
   items: T[],
   fields: DisplayField<T>[],
 ): string {
-  const rows = items.map((item) => {
-    const obj: Record<string, string> = {};
-    for (const field of fields) {
-      obj[field.key] = field.formatter
-        ? field.formatter(item)
-        : getValueOrNA(item[field.key]);
-    }
-    return obj;
-  });
-  return JSON.stringify(rows, null, 2);
+  return JSON.stringify(structuredRows(items, fields), null, 2);
+}
+
+function structuredRows<T extends ListItem>(items: T[], fields: DisplayField<T>[]) {
+  return items.map(item => Object.fromEntries(fields.map(field => [
+    field.key, field.structuredValue ? field.structuredValue(item) :
+      field.formatter ? field.formatter(item) : getValueOrNA(item[field.key]),
+  ])));
 }
 
 // ── Format: YAML ─────────────────────────────────────────────────────────────
@@ -154,16 +152,7 @@ export function formatAsYAML<T extends ListItem>(
   items: T[],
   fields: DisplayField<T>[],
 ): string {
-  const rows = items.map((item) => {
-    const obj: Record<string, string> = {};
-    for (const field of fields) {
-      obj[field.key] = field.formatter
-        ? field.formatter(item)
-        : getValueOrNA(item[field.key]);
-    }
-    return obj;
-  });
-  return yamlStringify(rows).trimEnd();
+  return yamlStringify(structuredRows(items, fields)).trimEnd();
 }
 
 // ── Dispatcher ───────────────────────────────────────────────────────────────

@@ -255,6 +255,10 @@ describe("SubmitRun profile variation payload", () => {
   });
 
   it("does not copy baseline profile-managed configuration into the shared request", async () => {
+    vi.mocked(api.listCriteria).mockResolvedValue([
+      { id: "requirements_met", kind: "gate", prompt: "Check requirements.", createdAt },
+      { id: "read_docs", kind: "observation", prompt: "Record use of documentation.", createdAt },
+    ]);
     const user = userEvent.setup();
     render(
       <QueryClientProvider client={queryClient}>
@@ -273,6 +277,12 @@ describe("SubmitRun profile variation payload", () => {
 
     // Supply only run-wide inputs, then submit the comparative request.
     fireEvent.change(screen.getByLabelText("Task *"), { target: { value: "Build a demo" } });
+    // Both kinds exist in this project. The run-wide selection stays separate
+    // from requirements even when the API will fan out the request by profile.
+    const observations = await screen.findByLabelText(/Observations.*record-only criteria/i);
+    await user.click(observations);
+    expect(screen.queryByRole("button", { name: /requirements_met/ })).toBeNull();
+    await user.click(await screen.findByRole("button", { name: /read_docs/ }));
     fireEvent.change(screen.getByLabelText("Max iterations"), { target: { value: "1" } });
     await user.click(screen.getByRole("button", { name: /Submit 10 Runs/ }));
 
@@ -284,6 +294,8 @@ describe("SubmitRun profile variation payload", () => {
     expect(payload).toEqual(expect.objectContaining({
       profileId: "baseline@1",
       profileVariations: ["comparison@1"],
+      observations: ["read_docs"],
+      scenario: { task: "Build a demo", criteria: [] },
     }));
     expect(payload).not.toHaveProperty("worker");
     expect(payload).not.toHaveProperty("model");

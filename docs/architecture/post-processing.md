@@ -1,6 +1,6 @@
 # Post-Processing Pipeline
 
-The post-processing pipeline generates derived artifacts from completed benchmark runs. It is designed as an extensible handler-based system — currently it produces ATIF (AI Tool Interaction Format) trajectory files, but the architecture supports adding future post-processing steps without modifying the core framework.
+The post-processing pipeline generates ATIF (AI Tool Interaction Format) trajectories and evaluates optional observations after a coding attempt completes.
 
 ## Architecture Overview
 
@@ -58,6 +58,43 @@ trusted clients; missing credentials do not open the control plane.
 
 The `iteration` query parameter is mandatory for the ATIF endpoints. ATIF files are also included in archive exports as `iteration-{N}.atif.trajectory.json`.
 
+## Observations
+
+`pp-observations` depends on `pp-atif`. The worker reads the selection from
+`request.observations`, resolves those active criteria and their ancestors in
+`request.projectId`, and evaluates them with Judge. With no selection it does
+not call Judge. A verdict describes the evidence, not whether the coder passed.
+
+| Criterion subject | Evidence from this attempt | Verdict location |
+| --- | --- | --- |
+| `run` (observation default) | Final snapshot and all turn ATIF pointers, in iteration order | `run.observationResults[]` |
+| `iteration` | That turn's snapshot, ATIF pointer and history entry only | `run.turns[].observationResults[]` |
+
+Dependency evaluation follows the criterion DAG before dividing work by subject.
+A run parent is evaluated once; an iteration parent of a run child contributes
+all turns. Mixed per-turn parent verdicts leave the child **not evaluated** rather
+than guessing an aggregation. For example, `{criterionId: "used_tool",
+evaluated: true, passed: false, feedback: "No matching call"}` is a valid result:
+the handler completes and the coding outcome is unchanged. Missing required
+evidence or a Judge service error instead fails `run.handlerStatus["pp-observations"]`.
+Reads, result publications and completion all use the current attempt, worker
+claim and pinned ATIF parent generation. Only a matched terminal write notifies.
+
+Run Detail and `scope run get` expose the handler status, error and verdicts.
+To retry a failed observation evaluation (not the coding run), use **Retry
+observations** or `scope run retry-observations --id <request> --run-id <attempt>
+--claim-id <failed-claim>`. The API clears only that failed generation; the
+scheduler's next eligible poll redispatches it. A failed ATIF parent blocks
+observations and must be recovered first.
+
+Deploy `handler.observations.yaml` from the worker image using the same
+authenticated registration job as `handler.yaml`, after the ATIF registration.
+Both handlers share `post-processor-queue`. On a rolling deployment, replace
+ATIF-only consumers **before registering** the new selector: old workers
+discard unknown selectors. Set `JUDGE_SERVICE_URL` on the worker;
+no separate queue, service credentials for inference, or direct service-registry
+writes are required by the observation handler.
+
 ## Handler Interface
 
 The post-processor uses a registry pattern for extensibility:
@@ -81,6 +118,7 @@ interface PostProcessorMessage {
 interface HandlerContext {
   blobStorage: BlobStorage;
   collection: Collection<RequestDocument>;
+  criteriaCollection: Collection<CriteriaDocument>;
   claimId: string;
   ownerFilter: Filter<RequestDocument>;
   log: (level: string, msg: string) => Promise<void>;
@@ -121,6 +159,10 @@ The `AtifHandler` has two complementary test suites:
 
 - `atif-handler.test.ts` — unit tests for the handler's orchestration logic (iteration selection, blob download/upload, `atifUrl` update, and the skip/error branches). It mocks `atifact`'s `parseHar`, so it does not exercise the real HAR conversion.
 - `atif-handler.websocket.test.ts` — runs the **real** `parseHar` against a committed fixture (`__fixtures__/websocket-capture.har.json`) to pin the WebSocket-in-HAR trajectory extraction added in atifact 0.10.0. The fixture mirrors the `_webSocketMessages` envelope the AI gateway produces, so a future `atifact` upgrade that regresses WebSocket parsing fails this test.
+
+`pnpm exec vitest run --config vitest.integration.config.ts apps/api/src/observations.integration.test.ts`
+exercises authoring, selection, submission, record-only judgment and lease takeover
+against disposable MongoDB with an injected Judge. No running stack or live model is needed.
 
 ## Version Management
 
@@ -268,6 +310,7 @@ stateDiagram-v2
 | `SESSION_TIMEOUT_MS` | `300000` | Timeout for report Copilot SDK sessions |
 | `SCHEDULER_URL` | _(unset)_ | Scheduler base URL — used by handlers to notify completion and by the register-handler script to reach `/handlers/register` |
 | `SCHEDULER_CONTROL_TOKEN` | _(none)_ | Shared bearer for trusted scheduler clients; required for mutations, not for health |
+| `JUDGE_SERVICE_URL` | _(unset)_ | Required to evaluate selected observations (`http://judge:80` in Compose). Judge must use `CRITERIA_API_URL` to resolve the active project catalog. |
 | `API_URL` | `http://api:80` | API base URL the **scheduler** uses to call `POST /api/v1/reports/trigger` when a run's handler DAG drains |
 | `HANDLER_YAML_PATH` | _(unset)_ | Path to a handler's `handler.yaml`, read by the generic `register-handler` script |
 

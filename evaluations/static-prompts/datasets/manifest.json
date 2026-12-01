@@ -27,14 +27,14 @@
     "seed": "scope-static-prompts-v1",
     "algorithm": "sha256-stratified-round-robin-v1",
     "counts": {
-      "criteria-authoring": 20,
+      "criteria-authoring": 23,
       "parent-dependency-suggestion": 15,
       "child-dependency-suggestion": 15,
       "task-prompt-generation": 20,
       "task-prompt-variation": 20,
       "prompt-feature-authoring": 17,
       "prompt-feature-extraction": 30,
-      "judge-instructions": 30,
+      "judge-instructions": 32,
       "developer-feedback": 25,
       "run-report": 30
     }
@@ -42,8 +42,8 @@
   "files": [
     {
       "path": "v1/criteria-authoring.jsonl",
-      "sha256": "0aa535c259d7d6fa36433ac88017919432f92f2c50dd6278f5740330105055c5",
-      "rows": 20,
+      "sha256": "5cb059c92728b6785e7d78b0bdee8872d0961680d66b5d4e487aac2a39582ad0",
+      "rows": 23,
       "families": [
         "criteria-authoring"
       ]
@@ -67,8 +67,8 @@
     },
     {
       "path": "v1/judge.jsonl",
-      "sha256": "2393d6cadc37d344f98d129964ed5302a8a90022c60b6125807f13e2e1317c93",
-      "rows": 30,
+      "sha256": "e4a829a443d8c6c970b4f7c959d376ce6904881df7b55f175a7d5c8be4de92b8",
+      "rows": 32,
       "families": [
         "judge-instructions"
       ]

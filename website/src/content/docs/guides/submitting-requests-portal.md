@@ -48,8 +48,16 @@ same record. See [Managing task prompts](/guides/managing-task-prompts/).
 Pick a criteria set from the picker. Criteria sets are reusable and
 referenced by ID — you can use the same set across many task prompts.
 
-If you need a new set, create it on the **Criteria** page first. See
-[Defining evaluation criteria](/guides/defining-criteria/).
+Use the separate **Observations** picker for evidence you want to collect
+without making it a success condition. Select **New Observation** to author
+one inline and keep it selected. Pick **Whole run** for a behavior spanning
+turns, or **Per iteration** to evaluate each turn independently.
+See [Defining evaluation criteria](/guides/defining-criteria/).
+
+After the run, open **Run Detail → Observations**. A **False** verdict means
+the behavior was not detected; it does not mean the coding attempt failed.
+If observation evaluation itself failed, **Retry observations** retries the
+failed evaluation on the current attempt without rerunning the coding task.
 
 ## 3. Choose how to run it
 

@@ -69,6 +69,20 @@ export const NON_GATE_PROMPT_TYPES = ["agents.md"] as const;
 /** Every prompt-type discriminator: the gates plus non-gate kinds. */
 export const PROMPT_TYPES = [...GATES, ...NON_GATE_PROMPT_TYPES] as const;
 
+/** Gate criteria steer the agent; observations only record findings after the run. */
+export const CRITERION_KINDS = ["gate", "observation"] as const;
+export type CriterionKind = (typeof CRITERION_KINDS)[number];
+export function isCriterionKind(value: unknown): value is CriterionKind {
+  return value === "gate" || value === "observation";
+}
+
+/** Whether evidence is evaluated over a whole run or for each iteration separately. */
+export const CRITERION_SUBJECTS = ["run", "iteration"] as const;
+export type CriterionSubject = (typeof CRITERION_SUBJECTS)[number];
+export function isCriterionSubject(value: unknown): value is CriterionSubject {
+  return value === "run" || value === "iteration";
+}
+
 /**
  * A prompt's type discriminator. Either a gate id — the prompt that drives that
  * gate, where `select` is the request's task prompt — or a non-gate kind such
@@ -146,6 +160,8 @@ export interface ConversationTurn {
   passed: boolean;
   timestamp: Date;
   criteriaResults?: CriterionResult[];  // Per-criterion breakdown from DAG evaluation
+  /** Record-only findings from observations evaluated against this iteration alone. */
+  observationResults?: CriterionResult[];
   harUrl?: string;         // Blob storage URL to the HAR file for this turn
   videoUrls?: string[];    // Blob storage URLs to session recording videos for this turn
   tokenUsage?: TokenUsage;  // LLM token usage for this iteration
@@ -333,6 +349,8 @@ export interface RequestDocument {
    * docs/design/gates.md §4.3). Gates run in `GATE_ORDER`.
    */
   gates?: GateConfig[];
+  /** Project-scoped observation IDs selected at submission; omitted or empty means none. */
+  observations?: string[];
   /**
    * Per-gate execution summary, populated as the run progresses. Derived
    * from `run.turns` but stored explicitly for cheap querying.
@@ -470,6 +488,8 @@ export interface RunState {
   rawChatFormat?: string;
   /** Per-handler post-processing status. Keys are handler IDs (e.g. "pp-atif"). */
   handlerStatus?: Record<string, HandlerRunStatus>;
+  /** Record-only observation findings evaluated once against the whole run. */
+  observationResults?: CriterionResult[];
   /** Durable DAG-drain intent. Delivery can be retried after the current lease expires. */
   reportTriggerClaim?: { claimId: string; leaseExpiresAt: Date };
   /** Set only after the API confirms publication for all matching templates. */
@@ -685,6 +705,10 @@ export interface CriteriaConfig {
    *  (applies only to NEW criteria; legacy rows are backfilled to ["select"]
    *  by migration 018). See docs/design/gates.md §4.2. */
   gates?: GateId[];
+  /** Legacy criteria without a kind are gates. */
+  kind?: CriterionKind;
+  /** Gates always use iteration; observations default to run unless explicitly per-iteration. */
+  subject?: CriterionSubject;
 }
 
 // Per-criterion result from judge evaluation

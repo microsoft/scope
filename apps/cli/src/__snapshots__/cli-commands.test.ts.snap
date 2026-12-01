@@ -133,8 +133,10 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
           "--depends-on",
           "--gates",
           "--id",
+          "--kind",
           "--project",
           "--prompt",
+          "--subject",
           "--url",
         ],
       },
@@ -171,11 +173,13 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
       "import": {
         "options": [
           "--dry-run",
+          "--project",
           "--url",
         ],
       },
       "list": {
         "options": [
+          "--kind",
           "--output",
           "--project",
           "--query",
@@ -187,8 +191,10 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
           "--depends-on",
           "--gates",
           "--id",
+          "--kind",
           "--project",
           "--prompt",
+          "--subject",
           "--url",
         ],
       },
@@ -813,6 +819,14 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
           "--url",
         ],
       },
+      "retry-observations": {
+        "options": [
+          "--claim-id",
+          "--id",
+          "--run-id",
+          "--url",
+        ],
+      },
       "status": {
         "options": [
           "--id",
@@ -835,6 +849,7 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
           "--message",
           "--model",
           "--no-stream",
+          "--observations",
           "--persona",
           "--profile",
           "--profile-variations-file",

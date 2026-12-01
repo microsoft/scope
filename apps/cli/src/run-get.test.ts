@@ -205,6 +205,24 @@ describe('run get', () => {
   });
 
   describe('JSON output', () => {
+    it('returns record-only negative verdicts under their own evidence scopes', async () => {
+      const negative = { criterionId: 'used_tool', evaluated: true, passed: false, feedback: 'No matching tool call' };
+      const run = { ...fullRun, observations: ['used_tool'], run: { ...fullRun.run,
+        observationResults: [negative], handlerStatus: { 'pp-observations': { status: 'done' } },
+      } };
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(run)));
+      const { lines, restore } = captureConsole();
+      try {
+        const { runGetAction } = await import('./run-get-action.js');
+        await runGetAction({ id: run.id, url: 'http://localhost:3100', output: 'json' });
+        expect(JSON.parse(lines.join('\n'))).toMatchObject([{ passed: 'yes', observations: {
+          wholeRun: [negative], turns: [{ iteration: 1, results: [] }, { iteration: 2, results: [] }],
+        } }]);
+      } finally {
+        restore();
+      }
+    });
+
     it('outputs the full run as formatted JSON', async () => {
       const mockFetch = vi.fn().mockResolvedValue({
         ok: true,

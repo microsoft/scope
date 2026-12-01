@@ -112,6 +112,7 @@ walkthrough, failures, cache isolation, and implemented/deferred boundary.
 2. **Execute** — KEDA scales the target worker pod from 0→N. The worker dequeues the message, spins up the coding agent, and executes the task. The worker stamps `workerVersion` (exact build identity) on the run.
 3. **Stream** — Workers publish real-time log events to Redis Pub/Sub. The API relays these as SSE streams to the CLI/Portal.
 4. **Judge** — After the agent completes, the worker invokes the Judge to evaluate output against criteria. Results (pass/fail per criterion, scores) are persisted to CosmosDB.
+   Separately, a completed attempt can have [post-run observations](post-processing.md#observations). These consume its ATIF evidence and cannot change the coding outcome.
 5. **Snapshot** — Each iteration's workspace is snapshotted to Blob Storage for later inspection.
 
 > A run may execute as a sequence of **gates** (`Select → Build → Test → Run →

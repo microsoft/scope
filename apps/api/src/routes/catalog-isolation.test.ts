@@ -10,6 +10,8 @@ import type { RouteContext } from "../route-context.js";
 import { registerSkillsRoutes } from "./skills.js";
 import { registerExtensionsRoutes } from "./extensions.js";
 import { registerPromptFeaturesRoutes } from "./prompt-features.js";
+import { registerCriteriaRoutes } from "./criteria.js";
+import { useTestServer } from "../test-server.js";
 
 extendZodWithOpenApi(z);
 
@@ -30,6 +32,14 @@ function matches(doc: any, filter: any): boolean {
       if ((cond as any).$exists === false && has) return false;
       continue;
     }
+    if (cond && typeof cond === "object" && "$in" in cond && Array.isArray(cond.$in)) {
+      if (!cond.$in.includes(doc[key])) return false;
+      continue;
+    }
+    if (key === "dependsOn" && Array.isArray(doc.dependsOn)) {
+      if (!doc.dependsOn.includes(cond)) return false;
+      continue;
+    }
     if (doc[key] !== cond) return false;
   }
   return true;
@@ -44,8 +54,12 @@ function fakeCollection() {
       docs.push({ ...doc });
       return { insertedId: doc._id };
     }),
-    updateOne: vi.fn(async (filter: any, update: any) => {
-      const doc = docs.find((d) => matches(d, filter));
+    updateOne: vi.fn(async (filter: any, update: any, options?: { upsert?: boolean }) => {
+      let doc = docs.find((d) => matches(d, filter));
+      if (!doc && options?.upsert) {
+        doc = { ...filter, ...update.$setOnInsert };
+        docs.push(doc);
+      }
       if (doc) {
         if (update.$set) Object.assign(doc, update.$set);
         if (update.$unset) for (const k of Object.keys(update.$unset)) delete doc[k];
@@ -87,6 +101,57 @@ function buildCtx(
   );
   return { app, ctx };
 }
+
+describe("criteria catalog — scoped mutations", () => {
+  const criteriaCollection = fakeCollection();
+  const { app } = buildCtx(registerCriteriaRoutes, { criteriaCollection });
+  const server = useTestServer(app);
+  const base = "/api/v1/criteria";
+
+  it("round-trips observations, preserves existing content, and defaults legacy gates", async () => {
+    // Same id in the source and destination projects must not interfere.
+    const seed = (project: string, criteria: unknown[]) =>
+      request(server()).post(`${base}/seed?projectId=${project}`).send({ criteria });
+    const obs = {
+      id: "dependency_current", prompt: "Is the dependency current?", kind: "observation",
+      subject: "iteration", dependsOn: ["baseline"],
+    };
+    await seed("source", [{ id: obs.id, prompt: "Original gate" }]).expect(200);
+    // Forward references within the batch and references to future partial imports are legal.
+    await seed("destination", [obs, { id: "baseline", prompt: "Baseline?", kind: "observation", dependsOn: ["future"] }])
+      .expect(200, { seeded: 2, errors: [] });
+    await seed("destination", [{ id: obs.id, prompt: "Do not replace" }]).expect(200);
+
+    const read = (project: string, id: string) => request(server()).get(`${base}/${id}?projectId=${project}`);
+    expect((await read("destination", obs.id).expect(200)).body).toMatchObject(obs);
+    expect((await read("destination", "baseline").expect(200)).body).toMatchObject({ kind: "observation", subject: "run" });
+    const graph = await request(server()).get(`${base}/graph?projectId=destination`).expect(200);
+    expect(graph.body.nodes).toContainEqual(obs);
+    expect((await read("source", obs.id).expect(200)).body).toMatchObject({ prompt: "Original gate", kind: "gate", subject: "iteration" });
+
+    // Revive the actual tombstone, not the would-be gate in the second seed payload.
+    await request(server()).delete(`${base}/${obs.id}?projectId=destination`).expect(200);
+    await seed("destination", [{ id: obs.id, prompt: "Still not a replacement" }]).expect(200);
+    expect((await read("destination", obs.id).expect(200)).body).toMatchObject(obs);
+
+    // A later import that resolves the previously absent parent must validate its reverse edge.
+    await seed("destination", [{ id: "future", prompt: "A gate" }]).expect(400);
+    // Completing a forward reference through create instead of seed is subject to the same guard.
+    await request(server()).post(`${base}?projectId=destination`).send({ id: "future", prompt: "A gate" }).expect(400);
+    await read("destination", "future").expect(404);
+  });
+
+  it.each([
+    { kind: "gate", subject: "run" },
+    { kind: "observation", dependsOn: ["new_gate"] },
+  ])("rejects invalid metadata or edges before inserting any row: %j", async fields => {
+    const project = "invalid";
+    await request(server()).post(`${base}/seed?projectId=${project}`).send({
+      criteria: [{ id: "new_gate", prompt: "Gate" }, { id: "invalid", prompt: "Invalid?", ...fields }],
+    }).expect(400);
+    expect((await request(server()).get(`${base}?projectId=${project}`).expect(200)).body).toEqual([]);
+  });
+});
 
 // ─── skills ──────────────────────────────────────────────────────────────────
 

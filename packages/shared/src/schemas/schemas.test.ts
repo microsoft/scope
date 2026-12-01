@@ -502,6 +502,33 @@ describe("criteria schemas", () => {
     it("rejects missing prompt", () => {
       expect(() => CreateCriteriaInputSchema.parse({ id: "abc" })).toThrow();
     });
+
+    it("defaults kind to 'gate' when absent", () => {
+      const result = CreateCriteriaInputSchema.parse({ id: "abc", prompt: "p" });
+      expect(result.kind).toBe("gate");
+    });
+
+    it("accepts an observation with an explicit subject", () => {
+      const result = CreateCriteriaInputSchema.parse({
+        id: "obs",
+        prompt: "p",
+        kind: "observation",
+        subject: "iteration",
+      });
+      expect(result.kind).toBe("observation");
+      expect(result.subject).toBe("iteration");
+    });
+
+    it("rejects an unknown subject", () => {
+      expect(() =>
+        CreateCriteriaInputSchema.parse({
+          id: "obs",
+          prompt: "p",
+          kind: "observation",
+          subject: "task",
+        }),
+      ).toThrow();
+    });
   });
 
   describe("CriteriaResponseSchema", () => {
@@ -533,6 +560,7 @@ describe("criteria schemas", () => {
     it("accepts empty object (all optional)", () => {
       expect(UpdateCriteriaInputSchema.parse({})).toBeDefined();
     });
+
   });
 
   describe("CriteriaGraphSchema", () => {

@@ -10,6 +10,14 @@ import { withRetry } from "../utils/retry.js";
 export interface JudgeEvaluateRequest {
   snapshotUrl: string;
   criteria: string[];
+  /** Internal post-processing call; observations never produce coding-agent feedback. */
+  purpose?: "observation";
+  /** Direct prerequisites the worker has already judged in their declared scopes. */
+  passedObservationParents?: string[];
+  /** Exact ATIF blob for a single-iteration observation. */
+  atifUrl?: string;
+  /** Whole-run observation's available ATIF blobs, in iteration order. */
+  atifUrls?: string[];
   conversationHistory: ConversationTurn[];
   personaInstructions?: string;
   requestId?: string;  // Enables the judge to publish real-time progress via Redis
@@ -227,6 +235,13 @@ export class JudgeClient {
       throw new Error(
         `Invalid judge response: expected {passed: boolean, feedback: string}, got ${JSON.stringify(result)}`
       );
+    }
+
+    // Older judges can accept unknown request fields and evaluate a leaf as a
+    // gate. Even matching criterion IDs must not publish that result as a
+    // scoped observation. Record-only judges never return developer feedback.
+    if (request.purpose === "observation" && result.feedback !== "") {
+      throw new JudgeInfrastructureError("Expected a record-only observation response without developer feedback; update the Judge before the observations worker");
     }
 
     return {

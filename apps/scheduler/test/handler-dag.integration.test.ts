@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { MongoClient, type Collection, type Db } from "mongodb";
+import { MongoClient, type Db } from "mongodb";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,33 +11,12 @@ import { readHandlerDocument, type ReportDocument, type RequestDocument } from "
 import { EstablishDagReportCutover } from "../../../packages/db-migrations/src/migrations/038-establish-dag-report-cutover.js";
 import { MigrateServicesToHandlerDag } from "../../../packages/db-migrations/src/migrations/031-migrate-services-to-handler-dag.js";
 import { AtifHandler } from "../../workers/post-processor/src/handlers/atif-handler.js";
-import { PostProcessor } from "../../workers/post-processor/src/post-processor.js";
+import { TestWorker } from "./test-post-processor.js";
 import type { HandlerContext } from "../../workers/post-processor/src/types.js";
 import { HandlerDispatcher } from "../src/handler-dispatcher.js";
 import { triggerReports } from "../../api/src/routes/report-trigger.js";
 import { ReportQueueProcessor } from "../../workers/report-generator/src/report-queue-processor.js";
 import { startMongo, type StartedMongo } from "../src/testing/integration-infra.js";
-
-/** Drive the real dequeue path with injected queue receipts; no remote queue, blob or model. */
-class TestWorker extends PostProcessor {
-  readonly ack = vi.fn();
-  readonly defer = vi.fn();
-  constructor(requests: Collection<RequestDocument>) {
-    super({ mongoUri: "mongodb://localhost", mongoDatabase: "unused", mongoCollection: "requests",
-      storageAccountName: "devstoreaccount1", storageConnectionString: "UseDevelopmentStorage=true",
-      queueName: "post-processor-queue", batchSize: 1, pollIntervalMs: 1000, redisHost: "localhost",
-      redisPort: 6379, redisPassword: "" });
-    this.collection = requests;
-  }
-  protected override safeDeleteMessage = async () => { this.ack(); };
-  protected override safeDeferMessage = async () => { this.defer(); };
-  async deliver(payload: Record<string, unknown>) {
-    const doc = await this.collection.findOne({ _id: String(payload.requestId) });
-    if (!doc) throw new Error("Missing test request");
-    await this.handleRequest(doc, { messageId: "delivery" } as DequeuedMessageItem,
-      { popReceipt: "receipt", stop: () => "receipt" }, async () => {}, payload);
-  }
-}
 
 function latch() {
   let release!: () => void;
@@ -129,7 +108,7 @@ describe("handler DAG delivery with a disposable store", () => {
     await dispatcher.onRunTerminal("new", "run-new");
     const [delivery] = messages;
     expect(delivery).toMatchObject({ type: "atif", handlerVersion: 2 });
-    const worker = new TestWorker(requests);
+    const worker = new TestWorker(db);
     worker.registerHandler(oldImage);
     await worker.deliver(delivery);
     expect(worker.defer).toHaveBeenCalledOnce();
@@ -155,7 +134,7 @@ describe("handler DAG delivery with a disposable store", () => {
       await requests.updateOne({ _id: "new", "run.handlerStatus.pp-atif.claimId": owner.claimId },
         { $set: { "run.handlerStatus.pp-atif.leaseExpiresAt": new Date(0), "run.handlerStatus.pp-atif.version": 2 } });
 
-      const successor = new TestWorker(requests);
+      const successor = new TestWorker(db);
       successor.registerHandler(new AtifHandler());
       await dispatcher.onRunTerminal("new", "run-new");
       await successor.deliver(messages[1]);
