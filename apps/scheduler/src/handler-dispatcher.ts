@@ -99,25 +99,20 @@ export class HandlerDispatcher implements NotifyHandler {
     runId: string,
     handlerId: string,
     status: "done" | "failed",
+    claimId: string,
   ): Promise<void> {
     console.log(
       `[HandlerDispatcher] Notify: handler-complete ${handlerId} for ${requestId} (status=${status})`,
     );
 
-    // Only apply terminal status from an active in-flight execution.
-    // This avoids stale/duplicate notifies regressing a newly re-dispatched
-    // handler back to "done" or "failed".
-    const updateResult = await this.collection.updateOne(
-      { _id: requestId, [`run.handlerStatus.${handlerId}.status`]: "processing" } as any,
-      {
-        $set: {
-          [`run.handlerStatus.${handlerId}.status`]: status,
-          [`run.handlerStatus.${handlerId}.updatedAt`]: new Date(),
-        },
-      } as any,
-    );
-
-    if (updateResult.matchedCount === 0) {
+    // The worker is the sole terminal writer. A notification can only wake
+    // evaluation for the exact persisted terminal generation, never change it.
+    const completed = await this.collection.findOne({
+      _id: requestId, "run._id": runId, "run.status": "done",
+      [`run.handlerStatus.${handlerId}.status`]: status,
+      [`run.handlerStatus.${handlerId}.claimId`]: claimId,
+    }, { projection: { _id: 1 } });
+    if (!completed) {
       console.log(
         `[HandlerDispatcher] Ignored stale/duplicate completion for ${handlerId} on ${requestId}`,
       );

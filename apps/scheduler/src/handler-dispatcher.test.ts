@@ -272,35 +272,31 @@ describe("HandlerDispatcher — onHandlerComplete", () => {
     collection = createMockCollection();
   });
 
-  it("only accepts completion when current handler status is processing", async () => {
+  it("reads the worker's terminal claim without changing state", async () => {
+    collection.findOne.mockResolvedValue({ _id: "req-1" });
     const d = makeDispatcher(collection) as any;
     const maybeTriggerReportsSpy = vi
       .spyOn(d, "maybeTriggerReports")
       .mockResolvedValue(undefined);
 
-    await d.onHandlerComplete("req-1", "run-1", "pp-atif", "failed");
-
-    expect(collection.updateOne).toHaveBeenCalledWith(
-      { _id: "req-1", "run.handlerStatus.pp-atif.status": "processing" },
-      {
-        $set: {
-          "run.handlerStatus.pp-atif.status": "failed",
-          "run.handlerStatus.pp-atif.updatedAt": expect.any(Date),
-        },
-      },
-    );
+    await d.onHandlerComplete("req-1", "run-1", "pp-atif", "failed", "owner");
+    expect(collection.findOne).toHaveBeenCalledWith({
+      _id: "req-1", "run._id": "run-1", "run.status": "done",
+      "run.handlerStatus.pp-atif.status": "failed", "run.handlerStatus.pp-atif.claimId": "owner",
+    }, { projection: { _id: 1 } });
+    expect(collection.updateOne).not.toHaveBeenCalled();
     expect(maybeTriggerReportsSpy).toHaveBeenCalledWith("req-1", "run-1");
   });
 
-  it("ignores stale or duplicate completion notifications", async () => {
-    collection.updateOne.mockResolvedValue({ matchedCount: 0 });
+  it("ignores a completion when the matching persisted claim is absent", async () => {
+    collection.findOne.mockResolvedValue(null);
     const d = makeDispatcher(collection) as any;
     const maybeTriggerReportsSpy = vi
       .spyOn(d, "maybeTriggerReports")
       .mockResolvedValue(undefined);
     const loadHandlersSpy = vi.spyOn(d, "loadHandlers");
 
-    await d.onHandlerComplete("req-1", "run-1", "pp-atif", "done");
+    await d.onHandlerComplete("req-1", "run-1", "pp-atif", "done", "stale");
 
     expect(maybeTriggerReportsSpy).not.toHaveBeenCalled();
     expect(loadHandlersSpy).not.toHaveBeenCalled();

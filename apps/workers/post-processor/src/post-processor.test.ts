@@ -186,7 +186,8 @@ describe("PostProcessor", () => {
         $unset: { "run.handlerStatus.pp-atif.leaseExpiresAt": "" },
       },
     );
-    expect(notifyHandlerComplete).toHaveBeenCalledWith("req-1", "run-1", "pp-atif", "done");
+    expect(notifyHandlerComplete).toHaveBeenCalledWith("req-1", "run-1", "pp-atif", "done",
+      collection.updateOne.mock.calls[0][0]["run.handlerStatus.pp-atif.claimId"]);
     expect(safeDeleteMessage).toHaveBeenCalledWith("message-1", "pop-1");
   });
 
@@ -244,7 +245,8 @@ describe("PostProcessor", () => {
         $unset: { "run.handlerStatus.pp-atif.leaseExpiresAt": "" },
       },
     );
-    expect(notifyHandlerComplete).toHaveBeenCalledWith("req-1", "run-1", "pp-atif", "done");
+    expect(notifyHandlerComplete).toHaveBeenCalledWith("req-1", "run-1", "pp-atif", "done",
+      collection.updateOne.mock.calls[0][0]["run.handlerStatus.pp-atif.claimId"]);
     expect(safeDeleteMessage).toHaveBeenCalledWith("message-1", "pop-1");
   });
 

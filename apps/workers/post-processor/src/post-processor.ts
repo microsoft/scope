@@ -228,7 +228,7 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
       });
 
       // Notify the scheduler that this handler is done (best-effort)
-      await this.notifyHandlerComplete(doc._id, doc.run?._id ?? "", handlerId, "done");
+      await this.notifyHandlerComplete(doc._id, msg.runId, handlerId, "done", claimId);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       await log("error", `Handler '${msg.type}' failed: ${errMsg}`);
@@ -249,7 +249,7 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
 
       if ((failureResult.matchedCount ?? 0) > 0) {
         // Notify scheduler of failure (best-effort — don't dispatch downstream)
-        await this.notifyHandlerComplete(doc._id, doc.run?._id ?? "", handlerId, "failed");
+        await this.notifyHandlerComplete(doc._id, msg.runId, handlerId, "failed", claimId);
       }
 
       throw err;
@@ -271,6 +271,7 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
     runId: string,
     handlerId: string,
     status: "done" | "failed",
+    claimId: string,
   ): Promise<void> {
     const schedulerUrl = process.env.SCHEDULER_URL;
     if (!schedulerUrl) return;
@@ -279,7 +280,7 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
       const response = await fetch(`${schedulerUrl}/notify/handler-complete`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ requestId, runId, handlerId, status }),
+        body: JSON.stringify({ requestId, runId, handlerId, status, claimId }),
       });
       if (response.ok) {
         console.log(`[post-processor] Notified scheduler: ${handlerId} ${status} for ${requestId}`);
