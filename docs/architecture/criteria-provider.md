@@ -185,6 +185,12 @@ bypassed or drift between callers:
   criteria are rejected if `subject:"run"` is supplied — `"iteration"` is their only legal
   value. The field is threaded through `create`/`update`/`find` and both provider backends
   so the `pp-taxonomy` worker and the CLI/Portal can read it.
+- **Clearing classification** — on `PUT /api/v1/criteria/:id`, an omitted
+  `taxonomyElementId` preserves the old value; a valid id replaces it; explicit
+  `null` removes the stored field. Create and read shapes do not accept null.
+  Portal **Unclassified** and `scope criteria update --clear-taxonomy` use this
+  contract. To convert a classified whole-run observation to a gate, send
+  `{ "kind": "gate", "subject": "iteration", "taxonomyElementId": null }`.
 - **Referential integrity on delete** — deleting a criterion that still has
   dependents is rejected.
 

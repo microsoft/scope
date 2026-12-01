@@ -46,3 +46,21 @@ describe("criteria portability", () => {
     expect(JSON.parse(requests[1].body)).toEqual({ criteria: [observation] });
   });
 });
+
+describe("criteria update", () => {
+  it("clears the classification only when --clear-taxonomy is requested", async () => {
+    const patches: unknown[] = [];
+    vi.stubGlobal("fetch", async (req: Request) => {
+      patches.push(await req.json());
+      return Response.json({ id: "graded" });
+    });
+
+    // Ordinary edits must leave classification alone. A gate conversion can explicitly remove it.
+    const update = ["update", "--project", "test", "--id", "graded"];
+    await criteria(...update, "--prompt", "Reworded");
+    await criteria(...update, "--kind", "gate", "--subject", "iteration", "--clear-taxonomy");
+    expect(patches).toEqual([
+      { prompt: "Reworded" }, { kind: "gate", subject: "iteration", taxonomyElementId: null },
+    ]);
+  });
+});

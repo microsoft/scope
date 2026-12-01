@@ -30,10 +30,14 @@ export const UpdateCriteriaInputSchema = z
     dependsOn: z.array(z.string()).optional(),
     gates: z.array(GateIdSchema).optional(),
     kind: CriterionKindSchema.optional(),
-    taxonomyElementId: TaxonomyElementIdSchema.optional(),
+    taxonomyElementId: TaxonomyElementIdSchema.nullable().optional()
+      .describe("Omit to preserve the classification; null clears it."),
     subject: CriterionSubjectSchema.optional(),
   })
   .openapi("UpdateCriteriaInput");
+
+/** Mutation-only contract: response and create shapes never contain a null taxonomy. */
+export type UpdateCriteriaInput = z.infer<typeof UpdateCriteriaInputSchema>;
 
 export const CriteriaResponseSchema = z
   .object({

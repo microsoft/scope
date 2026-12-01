@@ -5,6 +5,7 @@ import { Collection } from 'mongodb';
 import { CriteriaConfig, CriteriaDocument, CriterionKind, CriterionSubject, GateId, TaxonomyElementId } from '../types/types.js';
 import { DependencyGraph } from '../graph/dependency-graph.js';
 import { gatesSatisfyInvariant } from '../gates/gates.js';
+import type { UpdateCriteriaInput } from '../schemas/criteria.js';
 import {
   CriteriaDuplicateError,
   CriteriaHasDependentsError,
@@ -13,7 +14,7 @@ import {
 } from './criteria-errors.js';
 
 /** Apply kind-dependent defaults and reject observation-only fields on gates. */
-function criterionMetadata(config: CriteriaConfig) {
+function criterionMetadata(config: Pick<CriteriaConfig, 'kind' | 'subject' | 'taxonomyElementId'>) {
   const kind = config.kind ?? 'gate';
   const subject = config.subject ?? (kind === 'observation' ? 'run' : 'iteration');
   if (kind !== 'observation' && config.taxonomyElementId !== undefined) {
@@ -210,7 +211,7 @@ export class CriteriaStore {
   /** Update a criterion's prompt, dependencies and/or gate compatibility */
   async update(
     id: string,
-    patch: { prompt?: string; dependsOn?: string[]; gates?: GateId[]; kind?: CriterionKind; taxonomyElementId?: TaxonomyElementId; subject?: CriterionSubject }
+    patch: UpdateCriteriaInput,
   ): Promise<CriteriaDocument> {
     const existing = await this.get(id);
     if (!existing) {
@@ -245,36 +246,29 @@ export class CriteriaStore {
       await this.validateSameKindDependencies(id, resultingDependsOn, effectiveKind);
     }
 
-    // taxonomyElementId only applies to observation criteria.
-    const effectiveTaxonomy =
-      patch.taxonomyElementId !== undefined ? patch.taxonomyElementId : existing.taxonomyElementId;
-    if (effectiveTaxonomy !== undefined && effectiveKind !== 'observation') {
-      throw new CriteriaValidationError(
-        `taxonomyElementId can only be set on observation criteria (got kind '${effectiveKind}')`
-      );
-    }
-
-    // subject "run" is only valid for observation criteria. Resolve the effective
-    // subject (kind-dependent default when neither patch nor existing set it).
-    const effectiveSubject: CriterionSubject =
-      patch.subject ?? existing.subject ?? (effectiveKind === 'observation' ? 'run' : 'iteration');
-    if (effectiveSubject !== 'iteration' && effectiveKind !== 'observation') {
-      throw new CriteriaValidationError(
-        `subject '${effectiveSubject}' is not allowed for ${effectiveKind} criteria; gate criteria are always evaluated per iteration`
-      );
-    }
+    // Validate the post-update state: an omitted classification remains, while
+    // an explicit null removes it (including on conversion to a gate).
+    criterionMetadata({
+      kind: effectiveKind,
+      subject: patch.subject ?? existing.subject,
+      taxonomyElementId: patch.taxonomyElementId === undefined
+        ? existing.taxonomyElementId : patch.taxonomyElementId ?? undefined,
+    });
 
     const update: Record<string, unknown> = { updatedAt: new Date() };
     if (patch.prompt !== undefined) update.prompt = patch.prompt.trim();
     if (patch.dependsOn !== undefined) update.dependsOn = patch.dependsOn;
     if (patch.gates !== undefined) update.gates = patch.gates;
     if (patch.kind !== undefined) update.kind = patch.kind;
-    if (patch.taxonomyElementId !== undefined) update.taxonomyElementId = patch.taxonomyElementId;
+    if (patch.taxonomyElementId != null) update.taxonomyElementId = patch.taxonomyElementId;
     if (patch.subject !== undefined) update.subject = patch.subject;
 
     await this.collection.updateOne(
       this.scoped({ id, deletedAt: { $exists: false } }),
-      { $set: update }
+      {
+        $set: update,
+        ...(patch.taxonomyElementId === null && { $unset: { taxonomyElementId: '' } }),
+      },
     );
 
     return (await this.get(id))!;

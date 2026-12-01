@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { Command } from "commander";
+import { Command, Option } from "commander";
 import { readFileSync, writeFileSync, readdirSync, existsSync, statSync } from "fs";
 import { join, resolve, basename, extname } from "path";
 import { parseAllDocuments, stringify as yamlStringify } from "yaml";
@@ -211,6 +211,7 @@ criteria
   .option("--gates <gates...>", "New compatible gates (space/comma separated), or all/* for unrestricted")
   .option("--kind <kind>", "Criterion kind: gate or observation")
   .option("--taxonomy <id>", "Taxonomy element id (observation only)")
+  .addOption(new Option("--clear-taxonomy", "Remove the existing taxonomy classification").conflicts("taxonomy"))
   .option("--subject <subject>", "Evaluation subject (observation only): run or iteration")
   .option("-u, --url <url>", "API base URL", getDefaultApiUrl())
 )
@@ -224,10 +225,11 @@ criteria
       if (gates !== undefined) body.gates = gates;
       if (options.kind) body.kind = options.kind;
       if (options.taxonomy) body.taxonomyElementId = options.taxonomy;
+      if (options.clearTaxonomy) body.taxonomyElementId = null;
       if (options.subject) body.subject = options.subject;
 
       if (Object.keys(body).length === 0) {
-        console.error(errorText("Error: provide --prompt, --depends-on, --gates, --kind, --taxonomy, and/or --subject"));
+        console.error(errorText("Error: provide --prompt, --depends-on, --gates, --kind, --taxonomy, --clear-taxonomy, and/or --subject"));
         process.exit(1);
       }
 

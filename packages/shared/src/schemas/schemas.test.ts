@@ -560,6 +560,13 @@ describe("criteria schemas", () => {
     it("accepts empty object (all optional)", () => {
       expect(UpdateCriteriaInputSchema.parse({})).toBeDefined();
     });
+
+    it("reserves explicit null classification for updates, not creation or responses", () => {
+      const body = { id: "observation", prompt: "Check usage", kind: "observation", taxonomyElementId: null };
+      expect(UpdateCriteriaInputSchema.parse({ taxonomyElementId: null })).toEqual({ taxonomyElementId: null });
+      expect(CreateCriteriaInputSchema.safeParse(body).success).toBe(false);
+      expect(CriteriaResponseSchema.safeParse({ ...body, projectId: "test", createdAt: NOW }).success).toBe(false);
+    });
   });
 
   describe("CriteriaGraphSchema", () => {

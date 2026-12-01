@@ -98,7 +98,7 @@ function buildCtx(
   return { app, ctx };
 }
 
-describe("criteria seed — scoped import", () => {
+describe("criteria catalog — scoped mutations", () => {
   const criteriaCollection = fakeCollection();
   const { app } = buildCtx(registerCriteriaRoutes, { criteriaCollection });
   const server = useTestServer(app);
@@ -131,6 +131,30 @@ describe("criteria seed — scoped import", () => {
     // A later import that resolves the previously absent parent must validate its reverse edge.
     await seed("destination", [{ id: "future", prompt: "A gate" }]).expect(400);
     await read("destination", "future").expect(404);
+  });
+
+  it("preserves omitted taxonomy, accepts reclassification and explicitly unsets it through PUT", async () => {
+    const scope = "?projectId=taxonomy-edits";
+    const url = `${base}/graded${scope}`;
+    const classification = "dimension:idiomatic-use";
+    await request(server()).post(`${base}${scope}`).send({
+      id: "graded", prompt: "Idiomatic?", kind: "observation", taxonomyElementId: classification,
+    }).expect(201);
+    const update = (patch: Record<string, unknown>) => request(server()).put(url).send(patch);
+
+    // Clearing must not be conflated with an unrelated edit or persisted as a JSON null.
+    expect((await update({ prompt: "Reworded" }).expect(200)).body.taxonomyElementId).toBe(classification);
+    await update({ taxonomyElementId: null }).expect(200);
+    expect((await request(server()).get(url).expect(200)).body).not.toHaveProperty("taxonomyElementId");
+    const reclassified = await update({ taxonomyElementId: "dimension:dependency-currency" }).expect(200);
+    expect(reclassified.body.taxonomyElementId).toBe("dimension:dependency-currency");
+
+    // A gate cannot silently retain a classification; the same mutation can remove it.
+    await update({ kind: "gate", subject: "iteration" }).expect(400);
+    await update({ kind: "gate", subject: "iteration", taxonomyElementId: null }).expect(200);
+    const converted = await request(server()).get(url).expect(200);
+    expect(converted.body).toMatchObject({ kind: "gate", subject: "iteration" });
+    expect(converted.body).not.toHaveProperty("taxonomyElementId");
   });
 
   it.each([

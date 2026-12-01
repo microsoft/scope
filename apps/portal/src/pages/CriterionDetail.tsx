@@ -4,7 +4,7 @@
 import { useState } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { api } from "@/lib/api";
+import { api, type UpdateCriterionInput } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -71,7 +71,7 @@ export function CriterionDetail() {
   });
 
   const updateMutation = useMutation({
-    mutationFn: (body: { prompt?: string; dependsOn?: string[]; gates?: GateId[]; kind?: CriterionKind; taxonomyElementId?: TaxonomyElementId; subject?: CriterionSubject }) =>
+    mutationFn: (body: UpdateCriterionInput) =>
       api.updateCriterion(id!, body),
     onSuccess: async () => {
       // Update accepted children to depend on this criterion
@@ -146,6 +146,7 @@ export function CriterionDetail() {
 
   const handleSave = () => {
     if (editKind === "gate" && (!editGates || editGates.length === 0)) return;
+    const classification = editKind === "observation" ? editTaxonomyElementId : undefined;
     updateMutation.mutate({
       prompt: prompt.trim(),
       // Always send the array (even empty) so removing the last dependency
@@ -154,7 +155,7 @@ export function CriterionDetail() {
       dependsOn: editDependsOn,
       ...(editKind === "gate" ? { gates: editGates } : {}),
       kind: editKind,
-      taxonomyElementId: editKind === "observation" ? editTaxonomyElementId : undefined,
+      ...(classification !== criterion?.taxonomyElementId && { taxonomyElementId: classification ?? null }),
       // Subject only applies to observations; gates are always per-iteration.
       subject: editKind === "observation" ? editSubject : "iteration",
     });

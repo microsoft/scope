@@ -3,6 +3,7 @@
 
 import { useState } from "react";
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { expect, screen, userEvent } from "storybook/test";
 import { ObservationTaxonomySelect } from "./ObservationTaxonomySelect";
 import type { TaxonomyElementId } from "@/types";
 
@@ -27,5 +28,14 @@ export const Default: Story = {
         <ObservationTaxonomySelect value={value} onChange={setValue} />
       </div>
     );
+  },
+};
+
+export const ClearClassification: Story = {
+  ...Default,
+  play: async ({ canvas }) => {
+    await userEvent.click(canvas.getByRole("combobox"));
+    await userEvent.click(await screen.findByRole("option", { name: "Unclassified" }));
+    await expect(canvas.getByRole("combobox")).toHaveTextContent("Unclassified");
   },
 };
