@@ -96,6 +96,15 @@ When you run a command:
 3. `status` — prints a table showing applied (`up`) and pending migrations
 4. `new` — scaffolds a new migration file in the migrations directory
 
+The runner identifies an applied migration by **class name**, while the API
+readiness check compares the stored **filename** against `REQUIRED_MIGRATIONS`.
+Keep both identities for applied migrations. In particular,
+`021-backfill-criteria-kind.ts` (`BackfillCriteriaKind`) and
+`022-backfill-criteria-subject.ts` (`BackfillCriteriaSubject`) are already
+recorded in retained databases. They keep their names despite sharing numeric
+prefixes with index migrations; renumbering them would strand readiness
+without making the runner apply them again. Use an unused number for new work.
+
 ## Existing Migrations
 
 | Migration | Description |
