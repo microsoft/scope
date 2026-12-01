@@ -11,6 +11,12 @@ Portal: https://{{ .Values.portal.ingress.host }}
 {{- else }}
 Portal: kubectl -n {{ .Values.global.namespace }} port-forward svc/{{ include "scope.componentName" (dict "component" "portal" "context" .) }} 5100:{{ .Values.portal.port }}
 {{- end }}
+{{- if .Values.jobs.dbMigrate.enabled }}
+
+Database migrations run in Job "{{ include "scope.dbMigrateJobName" . }}". API pods
+stay NotReady until it applies every required migration:
+  kubectl -n {{ .Values.global.namespace }} logs job/{{ include "scope.dbMigrateJobName" . }}
+{{- end }}
 
 Before this chart can fully start:
   1. Populate any bring-your-own secrets in Key Vault "{{ .Values.azure.keyVaultName }}"

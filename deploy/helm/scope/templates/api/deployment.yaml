@@ -9,6 +9,12 @@ metadata:
     app.kubernetes.io/component: api
 spec:
   replicas: {{ .Values.api.replicas }}
+  # Keep every previous API pod serving until its replacement passes /ready,
+  # i.e. until this release's required migrations are applied.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
   selector:
     matchLabels:
       {{- include "scope.selectorLabels" (dict "component" "api" "context" .) | nindent 6 }}
@@ -42,10 +48,18 @@ spec:
             - name: kv-secrets
               mountPath: /mnt/secrets
               readOnly: true
+          # /ready returns 503 until every REQUIRED_MIGRATIONS entry is applied
+          # (apps/api/src/routes/system.ts), so new pods get no traffic until
+          # the db-migrate Job finishes and stay unready if it fails. It reads
+          # Mongo/Cosmos, hence the longer timeout. Liveness stays on /health,
+          # which never touches the database, so pending migrations or a
+          # database outage remove pods from the Service without restarting
+          # them.
           readinessProbe:
-            httpGet: { path: /health, port: http }
+            httpGet: { path: /ready, port: http }
             initialDelaySeconds: 5
             periodSeconds: 10
+            timeoutSeconds: 5
           livenessProbe:
             httpGet: { path: /health, port: http }
             initialDelaySeconds: 15
