@@ -1,9 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import type { Run, RunState, CriteriaDocument, CriteriaGraphData, GeneratePromptResponse, AnalysisResponse, PromptFeatureDocument, Report, BulkReportStatus, BulkReportSummary, ReportTemplate, ReportTemplateVersion, ReportTrigger, ReportTemplateSystemPrompt, KeyDocument, KeyValidationResult, CreateKeyRequest, UpdateKeyRequest, CodingAgent, AgentVersion, McpServerDocument, CreateMcpServerRequest, UpdateMcpServerRequest, BulkResubmitOverrides, Insight, InsightWithReference, TaskPrompt, TaskPromptFeatureExtractionResult, Model, FeatureFlag, SkillDocument, SkillSearchResult, SkillDiscoveryResult, SkillRevisionDocument, CodebaseDocument, CodebaseRevisionDocument, CodebaseSourceType, ResourceDocument, ResourceRevisionDocument, ResourceBindingSpec, CreateResourceBody, CreateResourceRevisionBody, ExtensionDocument, ExtensionSearchResult, ExtensionVersionInfo, MdpResponse, AccountDocument, CreateAccountRequest, UpdateAccountRequest, ProfileWithVersion, ProfileVersionDocument, ProfileDocument, RunGroup, RunFacetsResponse, CursorPaginatedResponse, IterationOp, GateConfig, GateId, PromptType, RunSortField, RunSortDir, CriterionKind, TaxonomyElementId, CriterionSubject } from "@/types";
+import type { Run, RunState, CriteriaDocument, CriteriaGraphData, GeneratePromptResponse, AnalysisResponse, PromptFeatureDocument, Report, BulkReportStatus, BulkReportSummary, ReportTemplate, ReportTemplateVersion, ReportTrigger, ReportTemplateSystemPrompt, KeyDocument, KeyValidationResult, CreateKeyRequest, UpdateKeyRequest, CodingAgent, AgentVersion, McpServerDocument, CreateMcpServerRequest, UpdateMcpServerRequest, BulkResubmitOverrides, Insight, InsightWithReference, TaskPrompt, TaskPromptFeatureExtractionResult, Model, FeatureFlag, SkillDocument, SkillSearchResult, SkillDiscoveryResult, SkillRevisionDocument, CodebaseDocument, CodebaseRevisionDocument, CodebaseSourceType, ResourceDocument, ResourceRevisionDocument, ResourceBindingSpec, CreateResourceBody, CreateResourceRevisionBody, ExtensionDocument, ExtensionSearchResult, ExtensionVersionInfo, MdpResponse, AccountDocument, CreateAccountRequest, UpdateAccountRequest, ProfileWithVersion, ProfileVersionDocument, ProfileDocument, RunGroup, RunFacetsResponse, CursorPaginatedResponse, IterationOp, GateConfig, GateId, PromptType, RunSortField, RunSortDir } from "@/types";
 
-import type { Project, CreateProjectRequest, UpdateProjectRequest } from "@/types";
+import type { Project, CreateProjectRequest, UpdateProjectRequest, GroupByKey } from "@/types";
 import { qs } from "./url";
 import { recordServerDate } from "./serverClock";
 import { apiClient } from "./api-client";
@@ -99,6 +99,7 @@ export interface RunFilterParams {
   profileId?: string | string[];
   taskPromptId?: string;
   criteria?: string;
+  submissionId?: string;
   experimentId?: string;
   search?: string;
   createdAfter?: string;
@@ -122,6 +123,7 @@ function runFilterQs(f: RunFilterParams): Record<string, string | string[] | und
     profileId: f.profileId,
     taskPromptId: f.taskPromptId,
     criteria: f.criteria,
+    submissionId: f.submissionId,
     experimentId: f.experimentId,
     search: f.search,
     createdAfter: f.createdAfter,
@@ -174,7 +176,6 @@ async function requestCurrentUser(
 
 export interface RunCreateInput {
   scenario: { task: string; criteria: string[]; version?: "v1" | "v2" };
-  observations?: string[];
   worker?: string;
   model?: string;
   reasoningEffort?: string;
@@ -222,8 +223,8 @@ export const api = {
     })}`, undefined, { scoped: true });
   },
 
-  /** List runs grouped by task/profile/experimentId, with cursor pagination and server-side filtering */
-  listRunGroups: (opts: RunFilterParams & { groupBy: "task" | "experimentId" | "profile"; sortBy?: RunSortField; sortDir?: RunSortDir; limit?: number; after?: string; before?: string; last?: boolean }): Promise<CursorPaginatedResponse<RunGroup>> => {
+  /** List runs grouped by task, profile or either correlation ID. */
+  listRunGroups: (opts: RunFilterParams & { groupBy: Exclude<GroupByKey, "none">; sortBy?: RunSortField; sortDir?: RunSortDir; limit?: number; after?: string; before?: string; last?: boolean }): Promise<CursorPaginatedResponse<RunGroup>> => {
     return request(`/requests${qs({
       groupBy: opts.groupBy,
       ...runFilterQs(opts),
@@ -281,21 +282,15 @@ export const api = {
     ),
   ): Promise<ExperimentView> => {
     const composedRequest = "request" in body ? body.request : undefined;
-    const worker = composedRequest?.worker;
-    const requestBody = composedRequest
-      ? { ...composedRequest, worker: undefined }
-      : undefined;
-    const path = worker
-      ? `/experiments?worker=${encodeURIComponent(worker)}`
-      : "/experiments";
+    const { worker, ...configuration } = composedRequest ?? {};
     const value = await request<unknown>(
-      path,
+      "/experiments",
       {
         method: "POST",
         body: JSON.stringify({
           mode: "empty" in body ? "empty" : "compose",
           metadata: body.metadata,
-          requests: requestBody ? [requestBody] : [],
+          requests: composedRequest ? [{ ...configuration, workerType: worker }] : [],
           reportTemplateIds: body.reportTemplateIds ?? [],
         }),
       },
@@ -402,9 +397,9 @@ export const api = {
     return parseExperimentPage(value);
   },
 
-  getExperiment: async (id: string): Promise<ExperimentView> => {
+  getExperiment: async (id: string, opts?: { requestLimit?: number }): Promise<ExperimentView> => {
     const value = await request<unknown>(
-      `/experiments/${encodeURIComponent(id)}`,
+      `/experiments/${encodeURIComponent(id)}${qs({ requestLimit: opts?.requestLimit?.toString() })}`,
       undefined,
       { scoped: true },
     );
@@ -429,9 +424,12 @@ export const api = {
   getExperimentExecution: async (
     id: string,
     experimentExecutionId: string,
+    page?: { requestOffset: number; requestLimit: number },
   ): Promise<ExperimentExecutionView> => {
     const value = await request<unknown>(
-      `/experiments/${encodeURIComponent(id)}/executions/${encodeURIComponent(experimentExecutionId)}`,
+      `/experiments/${encodeURIComponent(id)}/executions/${encodeURIComponent(experimentExecutionId)}${qs({
+        requestOffset: page?.requestOffset.toString(), requestLimit: page?.requestLimit.toString(),
+      })}`,
       undefined,
       { scoped: true },
     );
@@ -726,15 +724,15 @@ export const api = {
   },
 
   /** Create a new criterion */
-  createCriterion: (body: { id: string; prompt: string; dependsOn?: string[]; gates?: GateId[]; kind?: CriterionKind; taxonomyElementId?: TaxonomyElementId; subject?: CriterionSubject }): Promise<CriteriaDocument> => {
+  createCriterion: (body: { id: string; prompt: string; dependsOn?: string[]; gates?: GateId[] }): Promise<CriteriaDocument> => {
     return request("/criteria", {
       method: "POST",
       body: JSON.stringify(body),
     }, { scoped: true });
   },
 
-  /** Update an existing criterion (soft-scoped: prefers the active project's copy, else legacy global) */
-  updateCriterion: (id: string, body: { prompt?: string; dependsOn?: string[]; gates?: GateId[]; kind?: CriterionKind; taxonomyElementId?: TaxonomyElementId; subject?: CriterionSubject }): Promise<CriteriaDocument> => {
+  /** Update an existing criterion within the selected project. */
+  updateCriterion: (id: string, body: { prompt?: string; dependsOn?: string[]; gates?: GateId[] }): Promise<CriteriaDocument> => {
     return request(`/criteria/${id}`, {
       method: "PUT",
       body: JSON.stringify(body),
@@ -759,7 +757,7 @@ export const api = {
    * children stay within the active project (never leak criteria from other
    * projects). Matches the project scoping of the manual `listCriteria` picker.
    */
-  generateCriteriaPrompt: (behavior: string, currentId?: string, gates?: string[]): Promise<GeneratePromptResponse> => {
+  generateCriteriaPrompt: (behavior: string, currentId?: string, gates?: GateId[]): Promise<GeneratePromptResponse> => {
     return request("/criteria/generate-prompt", {
       method: "POST",
       body: JSON.stringify({ behavior, ...(currentId && { currentId }), ...(gates && gates.length > 0 && { gates }) }),

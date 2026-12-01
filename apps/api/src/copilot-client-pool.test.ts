@@ -61,9 +61,9 @@ vi.mock("node:os", () => ({
   tmpdir: () => "/scope-tests",
 }));
 
-vi.mock("shared", () => ({
+vi.mock("shared", async () => ({
   TokenManagerClient: class {},
-  withRetry: <T>(operation: () => Promise<T>) => operation(),
+  withRetry: (await import("shared/retry")).withRetry,
 }));
 
 import {
@@ -88,15 +88,16 @@ function makeSession(overrides: Partial<MockSession> = {}): MockSession {
   };
 }
 
-function makePool(): PortalCopilotClientPool {
-  const tokenClient = {
-    acquireToken: vi.fn(async () => "copilot-token"),
-  };
-  const pool = new PortalCopilotClientPool(
-    tokenClient as unknown as ConstructorParameters<typeof PortalCopilotClientPool>[0],
-  );
+function makePool(acquireToken = vi.fn(async () => "copilot-token")): PortalCopilotClientPool {
+  const pool = new PortalCopilotClientPool({ acquireToken });
   pools.push(pool);
   return pool;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
 }
 
 async function complete(pool: PortalCopilotClientPool, suffix = ""): Promise<string> {
@@ -113,6 +114,7 @@ beforeEach(() => {
   mocks.clients.length = 0;
   mocks.models = [
     { id: "test-default-model", name: "Test Default", capabilities: {} },
+    { id: "test-model", name: "Test Override", capabilities: {} },
   ];
   pools.length = 0;
   sessionNumber = 0;
@@ -131,12 +133,183 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await Promise.allSettled(pools.map((pool) => pool.shutdown()));
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 
 describe("PortalCopilotClientPool", () => {
+  it("rejects an unsupported override before inference and reuses the cached catalog", async () => {
+    mocks.models.push({ id: "gpt-5.4-mini", name: "Preferred default", capabilities: {} });
+    const pool = makePool();
+    const request = { systemPrompt: "system", userPrompt: "prompt" };
+
+    // Transport-like text in a model name is still a configuration error.
+    await expect(pool.complete({ ...request, model: "connection ETIMEDOUT" })).rejects.toThrow(
+      'Unsupported Copilot model "connection ETIMEDOUT"',
+    );
+    expect(mocks.sessionFactory).not.toHaveBeenCalled();
+    await pool.complete(request);
+    expect(mocks.clients).toHaveLength(1);
+    expect(mocks.clients[0].listModels).toHaveBeenCalledOnce();
+    expect(mocks.sessionFactory).toHaveBeenCalledWith(expect.objectContaining({ model: "gpt-5.4-mini" }));
+  });
+
+  it.each(["Unauthorized", "Forbidden", "invalid token", "not entitled"])(
+    "retires a client on '%s' without credential fallback, then acquires a fresh token",
+    async (message) => {
+      const acquire = vi.fn().mockResolvedValueOnce("revoked").mockResolvedValueOnce("rotated");
+      const session = makeSession({
+        sendAndWait: vi.fn().mockRejectedValue(new Error(message)),
+      });
+      mocks.sessionFactory.mockResolvedValueOnce(session);
+      const pool = makePool(acquire);
+
+      await expect(complete(pool)).rejects.toThrow(`Copilot SDK request failed: ${message}`);
+      expect(mocks.clients[0].forceStop).toHaveBeenCalledOnce();
+      expect(mocks.clients[0].ping).not.toHaveBeenCalledWith("scope-portal-ai-health");
+      await expect(complete(pool)).resolves.toBe("response-session-2");
+      expect(mocks.clientOptions.map((options) => options.gitHubToken)).toEqual(["revoked", "rotated"]);
+    },
+  );
+
+  it("does not turn a retry's startup failure into permission to switch providers", async () => {
+    vi.useFakeTimers();
+    const acquire = vi.fn().mockResolvedValueOnce("first").mockRejectedValueOnce(new Error("no key"));
+    const session = makeSession({
+      sendAndWait: vi.fn().mockRejectedValue(new Error("connection lost: ECONNRESET")),
+    });
+    mocks.sessionFactory.mockResolvedValueOnce(session);
+    const failed = expect(complete(makePool(acquire))).rejects.toThrow(
+      "Copilot SDK request failed: No Copilot SDK credential",
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    await failed;
+    expect(acquire).toHaveBeenCalledTimes(2);
+    expect(session.sendAndWait).toHaveBeenCalledOnce();
+  });
+
+  it("fails a hung create on time and never sends on a late-created session", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("PORTAL_COPILOT_REQUEST_TIMEOUT_MS", "40");
+    const creation = deferred<MockSession>();
+    const teardown = deferred<void>();
+    mocks.sessionFactory.mockReturnValueOnce(creation.promise);
+    const pool = makePool();
+
+    // Keep teardown outstanding past the deadline to distinguish rejection
+    // of the caller from retirement of its lease.
+    const failed = expect(complete(pool)).rejects.toThrow("response deadline exceeded (40ms)");
+    await vi.advanceTimersByTimeAsync(0);
+    mocks.clients[0].forceStop.mockReturnValueOnce(teardown.promise);
+    await vi.advanceTimersByTimeAsync(40);
+    await failed;
+    expect(pool.stats().used).toBe(1);
+
+    const next = complete(pool);
+    const late = makeSession();
+    creation.resolve(late);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(late.sendAndWait).not.toHaveBeenCalled();
+    expect(mocks.clients).toHaveLength(1);
+
+    teardown.resolve();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(next).resolves.toBe("response-session-2");
+    expect(mocks.clients).toHaveLength(2);
+    expect(mocks.clients[0].ping).not.toHaveBeenCalledWith("scope-portal-ai-health");
+  });
+
+  it("uses one response budget across creation and the entire send, even before acknowledgement", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("PORTAL_COPILOT_REQUEST_TIMEOUT_MS", "40");
+    const creation = deferred<MockSession>();
+    const ack = deferred<{ data: { content: string } }>();
+    const session = makeSession({ sendAndWait: vi.fn(() => ack.promise) });
+    mocks.sessionFactory.mockReturnValueOnce(creation.promise);
+    const pool = makePool();
+
+    const failed = expect(complete(pool)).rejects.toThrow("response deadline exceeded");
+    await vi.advanceTimersByTimeAsync(30);
+    creation.resolve(session);
+    await vi.advanceTimersByTimeAsync(9);
+    expect(session.sendAndWait).toHaveBeenCalledOnce();
+    expect(mocks.clients[0].forceStop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await failed;
+
+    // A reply from the expired operation cannot release the old lease twice
+    // or make it available for a new prompt.
+    ack.resolve({ data: { content: "too late" } });
+    const next = complete(pool);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(next).resolves.toBe("response-session-2");
+    expect(mocks.clients[0].forceStop).toHaveBeenCalledOnce();
+    expect(mocks.clients[0].createSession).toHaveBeenCalledOnce();
+    expect(mocks.clients[1].createSession).toHaveBeenCalledOnce();
+  });
+
+  it("does not spend the response budget while waiting for a lease", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("PORTAL_COPILOT_REQUEST_TIMEOUT_MS", "40");
+    const firstLease = deferred<MockSession>();
+    const secondLease = deferred<MockSession>();
+    mocks.sessionFactory.mockReturnValueOnce(firstLease.promise).mockReturnValueOnce(secondLease.promise);
+    const pool = makePool();
+
+    const first = complete(pool);
+    const second = complete(pool);
+    await vi.advanceTimersByTimeAsync(35);
+    expect(pool.stats().pendingAcquires).toBe(1);
+    firstLease.resolve(makeSession());
+    await first;
+
+    // At 70 ms wall time the second request has used only 35 ms of its lease.
+    await vi.advanceTimersByTimeAsync(35);
+    secondLease.resolve(makeSession());
+    await expect(second).resolves.toBe("response-session-2");
+    expect(mocks.clients[0].forceStop).not.toHaveBeenCalled();
+  });
+
+  it("fails a queued request at its first acquisition deadline", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("PORTAL_COPILOT_ACQUIRE_TIMEOUT_MS", "40");
+    const hold = deferred<MockSession>();
+    mocks.sessionFactory.mockReturnValueOnce(hold.promise);
+    const pool = makePool();
+
+    // Keep the sole lease occupied; a retry would still be waiting at 40 ms.
+    const first = complete(pool);
+    await vi.advanceTimersByTimeAsync(0);
+    const second = expect(complete(pool)).rejects.toThrow("timed out");
+    await vi.advanceTimersByTimeAsync(40);
+    await second;
+    expect(pool.stats().pendingAcquires).toBe(0);
+    hold.resolve(makeSession());
+    await first;
+  });
+
+  it("does not retry the SDK's session.idle deadline", async () => {
+    const session = makeSession({
+      sendAndWait: vi.fn().mockRejectedValue(new Error("Timeout after 300000ms waiting for session.idle")),
+    });
+    mocks.sessionFactory.mockResolvedValueOnce(session);
+    const pool = makePool();
+    await expect(complete(pool)).rejects.toThrow("waiting for session.idle");
+    expect(mocks.sessionFactory).toHaveBeenCalledOnce();
+  });
+
+  it("still retries transport timeouts, but at most twice", async () => {
+    vi.useFakeTimers();
+    mocks.sessionFactory.mockRejectedValue(new Error("connect ETIMEDOUT"));
+    const pool = makePool();
+    const failed = expect(complete(pool)).rejects.toThrow("ETIMEDOUT");
+    await vi.advanceTimersByTimeAsync(20_000);
+    await failed;
+    expect(mocks.sessionFactory).toHaveBeenCalledTimes(3);
+  });
+
   it("starts an empty, sanitized runtime and creates a tool-free denied-permission session", async () => {
     const pool = makePool();
 
@@ -144,6 +317,7 @@ describe("PortalCopilotClientPool", () => {
 
     expect(mocks.clientOptions).toHaveLength(1);
     expect(mocks.clientOptions[0]).toMatchObject({
+      connection: { kind: "stdio", path: expect.stringMatching(/[/\\]@github[/\\]copilot[/\\]index\.js$/) },
       gitHubToken: "copilot-token",
       useLoggedInUser: false,
       mode: "empty",
@@ -239,7 +413,8 @@ describe("PortalCopilotClientPool", () => {
 
     await pool.shutdown();
 
-    expect(mocks.clients[0].stop).toHaveBeenCalledOnce();
+    expect(mocks.clients[0].forceStop).toHaveBeenCalledOnce();
+    expect(mocks.clients[0].stop).not.toHaveBeenCalled();
     expect(mocks.rm).toHaveBeenCalledWith(
       "/scope-tests/runtime",
       { recursive: true, force: true },
@@ -254,9 +429,25 @@ describe("PortalCopilotClientPool", () => {
       sessionsCreated: 1,
       sessionsDeleted: 1,
     });
+
     await expect(complete(pool)).rejects.toThrow(
       "Copilot SDK pool is shutting down",
     );
+  });
+
+  it("force-retires an idle runtime once, then creates a replacement on demand", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("PORTAL_COPILOT_IDLE_TIMEOUT_MS", "500");
+    const pool = makePool();
+    await complete(pool);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(pool.stats().resources).toBe(0);
+    expect(mocks.clients[0].forceStop).toHaveBeenCalledOnce();
+    expect(mocks.clients[0].stop).not.toHaveBeenCalled();
+
+    await complete(pool);
+    expect(mocks.clients).toHaveLength(2);
+    expect(mocks.clients[1].createSession).toHaveBeenCalledOnce();
   });
 
   it("treats an account with no Copilot models as an unavailable credential", async () => {
@@ -271,5 +462,23 @@ describe("PortalCopilotClientPool", () => {
       "/scope-tests/runtime",
       { recursive: true, force: true },
     );
+  });
+
+  it("reports failed exit confirmation and never spends the quarantined process slot", async () => {
+    const pool = makePool();
+    await complete(pool);
+    const client = mocks.clients[0];
+    client.forceStop.mockRejectedValueOnce(new Error("ETIMEDOUT waiting for exit"));
+    mocks.sessionFactory.mockRejectedValueOnce(new Error("Unauthorized"));
+
+    await expect(complete(pool)).rejects.toThrow("Copilot runtime quarantined: ETIMEDOUT waiting for exit");
+    expect(mocks.rm).not.toHaveBeenCalled();
+    expect(pool.stats().resources).toBe(1);
+    await expect(complete(pool)).rejects.toThrow("capacity quarantined");
+    await expect(pool.shutdown()).rejects.toThrow("Copilot runtime quarantined");
+    expect(mocks.clients).toHaveLength(1);
+    expect(client.createSession).toHaveBeenCalledTimes(2);
+    expect(client.forceStop).toHaveBeenCalledOnce();
+    expect(client.stop).not.toHaveBeenCalled();
   });
 });

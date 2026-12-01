@@ -359,11 +359,10 @@ function assessmentIssues(
         ? 2
         : undefined;
     if (branch !== undefined) {
-      return union.unionErrors[branch]?.issues ?? error.issues;
+      return union.errors[branch] ?? error.issues;
     }
   }
-  return union.unionErrors
-    .flatMap(item => item.issues)
+  return union.errors.flat()
     .sort((left, right) => right.path.length - left.path.length);
 }
 
@@ -423,7 +422,7 @@ export function validateAssessment(
         diagnostic({
           code: "schema_mismatch",
           output_path: `$${issue.path.map(segment =>
-            typeof segment === "number" ? `[${segment}]` : `.${segment}`
+            typeof segment === "number" ? `[${segment}]` : `.${String(segment)}`
           ).join("")}`,
           message: issue.message,
         })

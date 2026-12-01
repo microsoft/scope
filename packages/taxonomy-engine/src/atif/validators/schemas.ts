@@ -26,14 +26,14 @@ export const contentPartV18Schema = z.discriminatedUnion("type", [
 const legacySubagentRef = z.object({
   session_id: z.string().min(1),
   trajectory_path: z.string().min(1).nullable().optional(),
-  extra: z.record(z.unknown()).nullable().optional(),
+  extra: z.record(z.string(), z.unknown()).nullable().optional(),
 }).strict();
 
 const modernSubagentRef = z.object({
   trajectory_id: z.string().min(1).nullable().optional(),
   session_id: z.string().min(1).nullable().optional(),
   trajectory_path: z.string().min(1).nullable().optional(),
-  extra: z.record(z.unknown()).nullable().optional(),
+  extra: z.record(z.string(), z.unknown()).nullable().optional(),
 }).strict().superRefine((reference, context) => {
   if (!reference.trajectory_id && !reference.trajectory_path) {
     context.addIssue({
@@ -45,7 +45,7 @@ const modernSubagentRef = z.object({
 
 const toolCallV16 = toolCallBaseSchema.strict();
 const toolCallV17V18 = toolCallBaseSchema.extend({
-  extra: z.record(z.unknown()).nullable().optional(),
+  extra: z.record(z.string(), z.unknown()).nullable().optional(),
 }).strict();
 
 const stepV16 = stepSchema({

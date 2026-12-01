@@ -15,7 +15,7 @@ function request(index: number, error = ""): ExperimentRequestState {
     runId: `run-${index}`,
     dependencies: [
       {
-        handlerId: "observations",
+        handlerId: "pp-taxonomy",
         state: "ready",
         ...(error ? { error } : {}),
       },

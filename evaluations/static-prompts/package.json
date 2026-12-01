@@ -11,9 +11,9 @@
     "test:python": "pnpm check:uv && uv run pytest",
     "check:uv": "tsx scripts/check-uv.ts",
     "setup:python": "pnpm check:uv && uv sync --frozen",
-    "generate": "tsx adapter/runner.ts",
+    "generate": "node --conditions=source --import tsx adapter/runner.ts",
     "harvest": "tsx scripts/harvest.ts",
-    "validate-data": "tsx scripts/validate-dataset.ts && tsx scripts/validate-coverage.ts",
+    "validate-data": "tsx scripts/validate-dataset.ts && node --conditions=source --import tsx scripts/validate-coverage.ts",
     "evaluate": "pnpm check:uv && uv run python -m static_prompt_evals.cli",
     "evaluate:quality": "pnpm check:uv && uv run python -m static_prompt_evals.cli --mode quality",
     "report": "pnpm check:uv && uv run python -m static_prompt_evals.report"

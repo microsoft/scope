@@ -189,11 +189,12 @@ function renderDetail(
     items: [currentExecution, historicalExecution],
   });
   vi.mocked(api.getExperimentExecution).mockImplementation(
-    async (_experimentId, executionId) => {
+    async (_experimentId, executionId, page) => {
       if (executionId === historicalExecution.experimentExecutionId) {
         return historicalExecution;
       }
-      return currentExecution;
+      const offset = page?.requestOffset ?? 0;
+      return { ...currentExecution, requests: currentRequests.slice(offset, offset + (page?.requestLimit ?? 10)) };
     },
   );
 
@@ -268,6 +269,9 @@ describe("ExperimentDetail", () => {
     fireEvent.click(screen.getByRole("button", { name: "Next page" }));
     expect((await screen.findAllByText("Current task 11")).length).toBeGreaterThan(0);
     expect(screen.queryAllByText("Current task 1")).toHaveLength(0);
+    expect(api.getExperimentExecution).toHaveBeenCalledWith("experiment-1", "execution-current", {
+      requestOffset: 10, requestLimit: 10,
+    });
 
     fireEvent.click(
       screen.getByRole("button", { name: "Customize Columns" }),
@@ -523,7 +527,7 @@ describe("ExperimentDetail", () => {
         ...currentExecution,
         readiness: "blocked",
         handlerProgress: {
-          "pp-observations": { status: "done" },
+          "pp-atif": { status: "done" },
           "pp-readout": {
             status: "failed",
             error: "A dependency must be retried.",
@@ -539,7 +543,7 @@ describe("ExperimentDetail", () => {
         await screen.findByRole("tab", { name: "Processing" })
       ).getAttribute("data-state"),
     ).toBe("active");
-    expect(screen.getByText("pp-observations")).toBeTruthy();
+    expect(screen.getByText("pp-atif")).toBeTruthy();
     expect(screen.getByText("pp-readout")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Retry processing" }));
     await waitFor(() => {

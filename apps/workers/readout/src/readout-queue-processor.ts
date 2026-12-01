@@ -631,7 +631,11 @@ export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument
     );
     const requestById = new Map(requests.map((request) => [request._id, request]));
     const history = this.db.collection<RunHistoryDocument>("runs");
-    const exactRuns: Array<{ request: RequestDocument; run: RunState }> = [];
+    const exactRuns: Array<{
+      request: RequestDocument;
+      run: RunState;
+      criterionIds: Set<string>;
+    }> = [];
     for (const ref of refs) {
       const request = requestById.get(ref.requestId);
       if (!request) {
@@ -651,21 +655,18 @@ export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument
           `Exact-vector run ${ref.requestId}/${ref.runId} was not found`,
         );
       }
-      exactRuns.push({ request, run });
+      // Include results from the exact attempt even if its gate isn't in the scenario's Select gate.
+      const criterionIds = new Set([
+        ...request.scenario.criteria,
+        ...(request.gates ?? []).flatMap((gate) => gate.criteria),
+        ...(run.turns ?? []).flatMap((turn) =>
+          (turn.criteriaResults ?? []).map((result) => result.criterionId)
+        ),
+      ]);
+      exactRuns.push({ request, run, criterionIds });
     }
 
-    const criterionIds = [
-      ...new Set(
-        exactRuns.flatMap(({ request, run }) => [
-          ...request.scenario.criteria,
-          ...(request.observations ?? []),
-          ...(run.observationResults ?? []).map((result) => result.criterionId),
-          ...(run.turns ?? []).flatMap((turn) =>
-            (turn.observationResults ?? []).map((result) => result.criterionId)
-          ),
-        ]),
-      ),
-    ];
+    const criterionIds = [...new Set(exactRuns.flatMap((entry) => [...entry.criterionIds]))];
     const criteria = criterionIds.length === 0
       ? []
       : await withRetry(() =>
@@ -679,34 +680,44 @@ export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument
     );
 
     const runs: ExactRunEvidence[] = [];
-    for (const { request, run } of exactRuns) {
-      const runCriterionIds = new Set([
-        ...request.scenario.criteria,
-        ...(request.observations ?? []),
-        ...(run.observationResults ?? []).map((result) => result.criterionId),
-        ...(run.turns ?? []).flatMap((turn) =>
-          (turn.observationResults ?? []).map((result) => result.criterionId)
-        ),
-      ]);
-      const trajectories = await Promise.all(
-        (run.turns ?? []).flatMap((turn) =>
-          turn.atifUrl
-            ? [
-                withRetry(() => this.blobStorage.downloadJson(turn.atifUrl!))
-                  .then((trajectory) => ({
-                    iteration: turn.iteration,
-                    trajectory,
-                  })),
-              ]
-            : []
-        ),
-      );
+    for (const { request, run, criterionIds: runCriterionIds } of exactRuns) {
+      const turns = run.turns ?? [];
+      const trajectories = await Promise.all(turns.flatMap(({ atifUrl, iteration }) => {
+        if (!atifUrl) return [];
+        return withRetry(() => this.blobStorage.downloadJson(atifUrl))
+          .then((trajectory) => ({ iteration, trajectory }));
+      }));
+      // The request may already embed a newer attempt. Only the vector's run
+      // and its own turn evidence belong in the prompt.
       runs.push({
-        request,
-        run,
+        request: {
+          _id: request._id,
+          scenario: request.scenario,
+          gates: request.gates,
+          workerType: request.workerType,
+          model: request.model,
+          profileId: request.profileId,
+          profileVersionId: request.profileVersionId,
+        },
+        run: {
+          _id: run._id,
+          attemptNumber: run.attemptNumber,
+          status: run.status,
+          outcome: run.outcome,
+          result: run.result,
+          error: run.error,
+          turns: turns.map((turn) => ({
+            iteration: turn.iteration,
+            gate: turn.gate,
+            codingAgentResponse: turn.codingAgentResponse,
+            judgeFeedback: turn.judgeFeedback,
+            passed: turn.passed,
+            criteriaResults: turn.criteriaResults,
+          })),
+        },
         criteria: [...runCriterionIds].flatMap((id) => {
           const criterion = criteriaById.get(id);
-          return criterion ? [criterion] : [];
+          return criterion ? [{ id, prompt: criterion.prompt }] : [];
         }),
         trajectories,
       });

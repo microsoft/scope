@@ -453,8 +453,8 @@ unblock a PR.
 
 Thank the contributor and link any follow-up work. Once merged, the author appears in the
 "Thank you" section of the [Contribute page](https://microsoft.github.io/scope/community/contribute/#thank-you)
-and on the landing page after the merge-triggered contribution-data workflow completes. The PR
-owner checks the post-merge result and coordinates a fix or revert if needed.
+and on the landing page after GitHub refreshes the repository contributor statistics. The PR owner
+checks the post-merge result and coordinates a fix or revert if needed.
 
 If a contribution is not a fit, explain why and close it promptly. When a PR is waiting on the
 contributor after a clear request for information or changes, send a reminder after **two weeks
@@ -515,6 +515,18 @@ by hand. Use each file's recorded compiler version to avoid unrelated runtime up
 The daily schedules are explicit cron expressions preserving their existing UTC execution times.
 Review changes to `.github/aw/actions-lock.json` and generated workflow permissions, triggers,
 action pins, and handler configuration before merging.
+
+To test the worker-version-upgrade gate locally, put [`act`](https://github.com/nektos/act)
+on your `PATH` (tested with v0.2.82) and run from the repository root:
+
+```bash
+SCOPE_TEST_WORKFLOW_ACT=1 pnpm exec vitest run scripts/worker-version-upgrade.test.ts
+```
+
+The opt-in test feeds synthetic issue and dispatch events into a temporary workflow
+that copies the generated job conditions. It stubs membership and asserts which
+jobs ran or skipped. It uses no Docker containers or GitHub/Copilot credentials,
+and does not test the hosted membership lookup, agent, or write operations.
 
 `.github/dependabot.yml` specifies namespaced labels for the root pnpm workspace, the separate
 website package, and the Rust gateway. Each entry has `open-pull-requests-limit: 0` to keep

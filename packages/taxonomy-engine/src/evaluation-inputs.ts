@@ -41,7 +41,8 @@ const evaluationInputSchema = z.object({
 export const groundTruthExpectationSchema = assessmentSchema;
 
 const groundTruthFileSchema = z.record(
-  z.record(groundTruthExpectationSchema),
+  z.string(),
+  z.record(z.string(), groundTruthExpectationSchema),
 );
 
 /** One reviewed evaluation input with normalized ATIF and source location. */

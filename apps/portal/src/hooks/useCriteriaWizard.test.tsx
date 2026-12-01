@@ -8,6 +8,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useCriteriaWizard } from "./useCriteriaWizard";
 import { api } from "@/lib/api";
+import { getSelectedProjectId, setSelectedProjectIdHolder } from "@/lib/project-scope";
 import { toast } from "sonner";
 
 vi.mock("@/lib/api", () => ({
@@ -185,6 +186,89 @@ describe("useCriteriaWizard preserves the id across generation", () => {
 });
 
 describe("useCriteriaWizard gate-compatibility pruning", () => {
+  it("checks suggested edges in each direction and prunes badges when gates change", async () => {
+    listCriteria.mockResolvedValue([
+      { id: "wide", prompt: "Parent", gates: ["select", "build", "test"], createdAt: "" },
+      { id: "narrow", prompt: "Child", gates: ["select"], createdAt: "" },
+    ]);
+    generateCriteriaPrompt.mockResolvedValueOnce({
+      prompt: "p", suggestedId: "new_gate",
+      suggestedParents: ["narrow", "wide"], suggestedChildren: ["wide", "narrow"],
+    });
+    const { result } = renderHook(() => useCriteriaWizard({
+      initialGates: ["select", "build"], initialDependsOn: ["unknown"], onSuccess: () => {},
+    }), { wrapper });
+    await waitFor(() => expect(result.current.dependsOn).toEqual([]));
+
+    // The server returned both candidates in both directions. Only one fits each edge.
+    act(() => result.current.handleBehaviorChange("Build succeeds"));
+    act(() => result.current.handleContinue());
+    await waitFor(() => expect(result.current.aiGenerated).toBe(true));
+    expect(result.current.dependsOn).toEqual(["wide"]);
+    expect(result.current.acceptedChildren).toEqual(["narrow"]);
+    expect(result.current.suggestedParents).toEqual(["wide"]);
+    expect(result.current.suggestedChildren).toEqual(["narrow"]);
+
+    // Changing to a disjoint gate invalidates both selections and their AI badges.
+    act(() => result.current.setGates(["run"]));
+    expect(result.current.dependsOn).toEqual([]);
+    expect(result.current.acceptedChildren).toEqual([]);
+    expect(result.current.suggestedParents).toEqual([]);
+    expect(result.current.suggestedChildren).toEqual([]);
+  });
+
+  it("does not apply an older generation after switching gates and regenerating", async () => {
+    listCriteria.mockResolvedValue([
+      { id: "select_only", prompt: "Select", gates: ["select"], createdAt: "" },
+      { id: "build_only", prompt: "Build", gates: ["build"], createdAt: "" },
+    ]);
+    let finishGate!: (response: Awaited<ReturnType<typeof api.generateCriteriaPrompt>>) => void;
+    generateCriteriaPrompt.mockReturnValueOnce(new Promise((resolve) => { finishGate = resolve; }));
+    generateCriteriaPrompt.mockResolvedValueOnce({
+      prompt: "Build prompt", suggestedId: "new_gate", suggestedParents: [], suggestedChildren: ["build_only"],
+    });
+
+    const { result } = renderHook(() => useCriteriaWizard({ onSuccess: () => {} }), { wrapper });
+    await waitFor(() => expect(result.current.criteriaLoading).toBe(false));
+    act(() => result.current.handleContinue());
+    await waitFor(() => expect(generateCriteriaPrompt).toHaveBeenCalledTimes(1));
+    act(() => result.current.setGates(["build"]));
+    act(() => result.current.handleRegenerate());
+    await waitFor(() => expect(result.current.acceptedChildren).toEqual(["build_only"]));
+
+    // The superseded response must not erase the new prompt/child or attach its gate.
+    await act(async () => finishGate({
+      prompt: "Stale select prompt", suggestedId: "select_only", suggestedParents: ["select_only"], suggestedChildren: [],
+    }));
+    expect(result.current.prompt).toBe("Build prompt");
+    expect(result.current.dependsOn).toEqual([]);
+    expect(result.current.acceptedChildren).toEqual(["build_only"]);
+  });
+
+  it("ignores an in-flight response from a different project even if the same slug exists", async () => {
+    const previousProject = getSelectedProjectId();
+    try {
+      setSelectedProjectIdHolder("source");
+      listCriteria.mockResolvedValue([{ id: "shared", prompt: "Same slug", createdAt: "" }]);
+      let finish!: (response: Awaited<ReturnType<typeof api.generateCriteriaPrompt>>) => void;
+      generateCriteriaPrompt.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+      const { result } = renderHook(() => useCriteriaWizard({ onSuccess: () => {} }), { wrapper });
+      await waitFor(() => expect(result.current.criteriaLoading).toBe(false));
+      act(() => result.current.handleContinue());
+      await waitFor(() => expect(generateCriteriaPrompt).toHaveBeenCalledTimes(1));
+
+      // Slug equality cannot establish that the older project owns the current edge.
+      setSelectedProjectIdHolder("destination");
+      await act(async () => finish({
+        prompt: "Source project", suggestedId: "x", suggestedParents: ["shared"], suggestedChildren: [],
+      }));
+      expect(result.current.aiGenerated).toBe(false);
+      expect(result.current.dependsOn).toEqual([]);
+    } finally {
+      setSelectedProjectIdHolder(previousProject);
+    }
+  });
+
   it("prunes a pre-selected parent incompatible with the chosen gates", async () => {
     // Parent applies only to 'select'; the new criterion applies to 'build', so the
     // parent does not cover every gate of its dependent → must be dropped.
@@ -254,8 +338,8 @@ describe("useCriteriaWizard candidate availability flags", () => {
     );
     await waitFor(() => expect(listCriteria).toHaveBeenCalled());
     await waitFor(() => {
-      expect(result.current.hasCompatibleParentCandidates).toBe(false);
-      expect(result.current.hasCompatibleChildCandidates).toBe(false);
+      expect(result.current.compatibleParents?.size).toBe(0);
+      expect(result.current.compatibleChildren?.size).toBe(0);
     });
   });
 
@@ -269,8 +353,8 @@ describe("useCriteriaWizard candidate availability flags", () => {
     );
     await waitFor(() => expect(listCriteria).toHaveBeenCalled());
     await waitFor(() => {
-      expect(result.current.hasCompatibleParentCandidates).toBe(true);
-      expect(result.current.hasCompatibleChildCandidates).toBe(true);
+      expect(result.current.compatibleParents?.has("a_select")).toBe(true);
+      expect(result.current.compatibleChildren?.has("a_select")).toBe(true);
     });
   });
 });
@@ -289,7 +373,6 @@ describe("useCriteriaWizard surfaces child-link failures", () => {
       createdAt: "",
       dependents: [],
     });
-
     updateCriterion.mockRejectedValue(new Error("would create a cycle"));
 
     const onSuccess = vi.fn();
@@ -347,90 +430,5 @@ describe("useCriteriaWizard surfaces child-link failures", () => {
     await waitFor(() => expect(onSuccess).toHaveBeenCalledWith("new_crit"));
     expect(updateCriterion).toHaveBeenCalledWith("child_ok", { dependsOn: ["new_crit"] });
     expect(toastWarning).not.toHaveBeenCalled();
-  });
-});
-
-describe("useCriteriaWizard Observation creation", () => {
-  afterEach(() => {
-    generateCriteriaPrompt.mockResolvedValue({
-      prompt: "generated",
-      suggestedId: "",
-      suggestedParents: [],
-      suggestedChildren: [],
-    });
-  });
-
-  it.each(["run", "iteration"] as const)("preserves the %s subject without gate fields", async (subject) => {
-    createCriterion.mockResolvedValue({ id: "has_tests", prompt: "p", createdAt: "" });
-    const { result } = renderHook(
-      () => useCriteriaWizard({
-        initialKind: "observation",
-        entityLabel: "Observation",
-        onSuccess: vi.fn(),
-      }),
-      { wrapper },
-    );
-    act(() => {
-      result.current.handleBehaviorChange("Has tests");
-      result.current.setPrompt("p");
-      result.current.setSubject(subject);
-    });
-    act(() => result.current.handleCreate());
-
-    await waitFor(() => expect(createCriterion.mock.calls[0]?.[0]).toEqual({
-      id: "has_tests",
-      prompt: "p",
-      dependsOn: undefined,
-      kind: "observation",
-      subject,
-    }));
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Observation "has_tests" created'));
-    act(() => result.current.reset());
-    expect(result.current.kind).toBe("observation");
-    expect(result.current.subject).toBe("run");
-    expect(result.current.step).toBe(1);
-  });
-
-  it("retains the existing AI subject suggestion and manual override", async () => {
-    generateCriteriaPrompt.mockResolvedValue({
-      prompt: "generated",
-      suggestedId: "",
-      suggestedParents: [],
-      suggestedChildren: [],
-      suggestedSubject: "iteration",
-    });
-    const { result } = renderHook(
-      () => useCriteriaWizard({ initialKind: "observation", onSuccess: vi.fn() }),
-      { wrapper },
-    );
-    act(() => result.current.handleBehaviorChange("Has tests"));
-    act(() => result.current.handleContinue());
-    await waitFor(() => expect(result.current.subject).toBe("iteration"));
-    expect(generateCriteriaPrompt).toHaveBeenCalledWith("Has tests", undefined, undefined);
-    act(() => result.current.setSubject("run"));
-    expect(result.current.subject).toBe("run");
-  });
-
-  it("uses Observation copy when reporting child-link failures", async () => {
-    createCriterion.mockResolvedValue({ id: "new_observation", prompt: "p", createdAt: "" });
-    getCriterion.mockResolvedValue({
-      id: "child_observation", kind: "observation", prompt: "c", createdAt: "", dependents: [],
-    });
-    updateCriterion.mockRejectedValue(new Error("would create a cycle"));
-    const onSuccess = vi.fn();
-    const { result } = renderHook(
-      () => useCriteriaWizard({ initialKind: "observation", entityLabel: "Observation", onSuccess }),
-      { wrapper },
-    );
-    act(() => result.current.setAcceptedChildren(["child_observation"]));
-    await act(async () => {
-      await result.current.createMutation.mutateAsync({
-        id: "new_observation", prompt: "p", kind: "observation", subject: "run",
-      });
-    });
-    expect(toastWarning).toHaveBeenCalledWith(
-      'Created "new_observation", but couldn\'t link 1 child observation (child_observation). Add the dependency manually.',
-    );
-    expect(onSuccess).toHaveBeenCalledWith("new_observation");
   });
 });

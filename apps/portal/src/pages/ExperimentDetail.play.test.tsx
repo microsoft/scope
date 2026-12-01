@@ -125,8 +125,8 @@ beforeAll(() => {
   vi.mocked(api.listExperimentExecutions).mockResolvedValue({
     items: [currentExecution, historicalExecution],
   });
-  vi.mocked(api.getExperimentExecution).mockResolvedValue(
-    historicalExecution,
+  vi.mocked(api.getExperimentExecution).mockImplementation(
+    async (_id, executionId) => executionId === currentExecution.experimentExecutionId ? currentExecution : historicalExecution,
   );
   vi.mocked(api.listExperimentReports).mockImplementation(
     async (_experimentId, executionId) =>

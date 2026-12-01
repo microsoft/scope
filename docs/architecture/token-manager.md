@@ -276,6 +276,10 @@ Each successful acquisition logs the selected source. GitHub Models remains
 available for compatibility, but new deployments should use Foundry or Copilot
 SDK credentials.
 
+An authorization or entitlement failure on a borrowed Copilot client evicts
+that client and fails the request. The next request can acquire a fresh token;
+the failed prompt is not sent to another provider.
+
 For production deployments, prefer Foundry or another direct chat-completions
 endpoint over Copilot SDK. The SDK launches Copilot CLI child processes and
 requires Scope to operate a bounded client pool, whereas a direct endpoint
@@ -286,11 +290,28 @@ inference controls.
 
 Portal AI bounds Copilot SDK concurrency with a fixed-size client pool (default
 maximum: two clients; minimum: zero). Pool acquisition, runtime startup,
-response generation, idle reaping, and shutdown all have explicit timeouts so
-requests and child processes do not wait indefinitely. A request borrows one
+response generation, idle reaping, and pool drain have separate timeouts.
+A request borrows one
 client, creates a **one-shot** session, sends one prompt, then disconnects and
-deletes the session in `finally` before returning the client to the pool.
-Session cleanup therefore runs after success, provider errors, and timeouts.
+deletes the session before returning a healthy client to the pool. One response
+deadline spans session creation through the final reply; expiration rejects
+the caller and retires the client instead of waiting for session cleanup RPCs.
+
+The API pins SDK 1.0.24 and starts the headless entry of CLI 1.0.63 directly
+over stdio. Healthy clients stay pooled. Idle reaping, eviction and drain all
+join one force-stop per client; the SDK waits for the owned child to exit.
+Only then does Scope remove its directory and release its process slot. A
+timed-out waiter does not cancel cleanup. If exit cannot be confirmed, the
+client remains tracked but cannot serve requests or free capacity for another
+CLI; shutdown reports the error.
+
+To check the production image's actual SDK, CLI, native addon and shutdown
+without credentials or inference, run from the repository root:
+
+```bash
+docker build -f apps/api/Dockerfile -t scope-api-runtime-smoke .
+docker run --rm -i --network none scope-api-runtime-smoke node --input-type=module < apps/api/test/smoke-copilot-runtime.mjs
+```
 
 The pool exists because the SDK runtime is not in-process: every pooled client
 owns a Copilot CLI child process. This tradeoff streamlines desktop setup, but
@@ -315,14 +336,23 @@ resolution is: explicit request override → `PORTAL_COPILOT_MODEL` → `LLM_MOD
 → automatic selection from the authenticated account's available models. Each
 pooled client discovers its models at startup and prefers `gpt-5.4-mini`,
 `gpt-5.4`, `gpt-5.1`, then `gpt-5-mini`; if none is present it uses the first
-listed model. It fails client startup if Copilot returns no models. Copilot
-therefore does not inherit the REST-only `gpt-4.1` default when no override is
-configured.
+listed model. An override missing from the client's cached catalog fails the
+request without substitution. An empty catalog fails credential discovery.
+Copilot does not inherit the REST-only `gpt-4.1` default.
 
 The Copilot SDK session API does not expose the REST chat-completions
 `temperature` or maximum-token controls, so those remain specific to the
 Foundry and legacy GitHub Models REST paths. Those REST providers continue to
 default to `gpt-4.1`.
+
+To run the **live** Portal AI smoke, point `TOKEN_MANAGER_URL` at a Token Manager
+with a Copilot SDK credential and no Foundry credential. Unset the Foundry and
+GitHub environment credentials so they cannot override it. The smoke checks
+seven one-shot sessions and pool cleanup; ordinary integration runs exclude it.
+
+```bash
+RUN_PORTAL_AI_COPILOT_INTEGRATION=1 pnpm exec vitest run --config vitest.integration.config.ts apps/api/src/portal-ai-copilot.integration.test.ts
+```
 
 When no provider is configured, route handlers return HTTP 503 with actionable
 registration guidance.
