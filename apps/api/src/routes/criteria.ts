@@ -6,6 +6,7 @@ import {
   CreateCriteriaInputSchema,
   CriteriaGraphSchema,
   CriteriaResponseSchema,
+  CriterionSubjectSchema,
   UpdateCriteriaInputSchema,
   CriteriaStore,
   CriteriaStoreError,
@@ -60,6 +61,7 @@ apiRoute(ctx.app, ctx.registry, {
   method: "post",
   path: "/api/v1/criteria/generate-prompt",
   tags: ["Criteria"],
+  successStatus: 200,
   summary: "Generate criterion prompt from behavior",
   query: OptionalProjectIdQuerySchema,
   body: z.object({
@@ -69,6 +71,7 @@ apiRoute(ctx.app, ctx.registry, {
   }),
   response: z.object({
     prompt: z.string(),
+    suggestedSubject: CriterionSubjectSchema,
     suggestedId: z.string(),
     suggestedParents: z.array(z.string()),
     suggestedChildren: z.array(z.string()),

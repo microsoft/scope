@@ -179,6 +179,20 @@ def check_snake_case_identifier(
     ]
 
 
+def check_suggested_subject(
+    row: NormalizedRow, config: Mapping[str, Any]
+) -> list[MetricObservation]:
+    """Require the production enum on every row and exact classification on reviewed cases."""
+    del config
+    actual = _selected(row, ("output.suggestedSubject",))
+    expected = _selected(row, ("expected.suggestedSubject",))
+    passed = actual in ("run", "iteration") and (expected is None or actual == expected)
+    return [_observation(
+        row, "suggested_subject", passed, score=float(passed),
+        reason="" if passed else f"suggestedSubject={actual!r}; expected {expected or 'run or iteration'}",
+    )]
+
+
 def check_references_candidates(
     row: NormalizedRow, config: Mapping[str, Any]
 ) -> list[MetricObservation]:
@@ -475,6 +489,7 @@ _CHECKS: dict[str, Check] = {
     "output_schema": check_output_schema,
     "non_empty": check_non_empty,
     "snake_case_identifier": check_snake_case_identifier,
+    "suggested_subject": check_suggested_subject,
     "references_candidates": check_references_candidates,
     "no_existing_duplicate": check_no_existing_duplicate,
     "forbidden_terms": check_forbidden_terms,

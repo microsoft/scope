@@ -22,7 +22,7 @@ family in `standaloneFamilies`:
 
 | Family | Variants and important coverage |
 |--------|---------------------------------|
-| Criteria authoring | Evidence-source selection, gate-aware wording, identifier contract |
+| Criteria authoring | Evidence-source selection, gate-aware wording, identifier and `suggestedSubject` contracts |
 | Parent-criterion suggestion | Prerequisite direction, candidate-only references |
 | Child-criterion suggestion | Dependent direction, candidate-only references |
 | Task-prompt generation | Description-driven and no-description generation |
@@ -185,6 +185,12 @@ For `task-prompt-variation`, the adapter contract is
 `input.existingPrompt`, `input.existingPrompts`, and `input.description` (the
 optional variation direction); the reviewed expectation is
 `expected.referenceTaskPrompt`. Do not introduce a parallel `guidance` field.
+
+Criterion authoring uses the production parser: only an explicit `iteration`
+is per-turn; missing or invalid model subjects default to `run`. The offline
+`suggested_subject` check requires a valid normalized subject on every row and
+an exact match on three curated controls: cross-iteration transition (`run`),
+single-turn behavior (`iteration`), and unspecified granularity (`run`).
 
 Generated output JSONL contains the original case ID, family, variant, sample
 index, normalized production output, raw model response, invocation metadata,

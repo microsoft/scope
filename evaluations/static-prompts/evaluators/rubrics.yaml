@@ -140,6 +140,7 @@ families:
       - check: generation_success
       - check: output_schema
         requiredAny: [output.prompt, output.criterion, output.criteria]
+      - check: suggested_subject
       - check: non_empty
         metric: non_empty_prompt
         paths: [output.prompt, output.criterion.prompt, response]
@@ -161,6 +162,7 @@ families:
       output_schema: {minPassRate: 0.8}
       non_empty_prompt: {minPassRate: 0.8}
       valid_identifier: {minPassRate: 0.8}
+      suggested_subject: {minPassRate: 1.0}
       candidate_references: {minPassRate: 0.8}
       relevance: {minPassRate: 0.67, minMeanScore: 3.0}
       coherence: {minPassRate: 0.67, minMeanScore: 3.0}
