@@ -75,6 +75,10 @@ serving.
 - Pin `global.imageTag` to a commit SHA so upgrades roll the app and its
   migrations together. With the mutable `latest` default, upgrades roll
   neither.
+- After Phase 3 has enabled workers, add `--reset-then-reuse-values` when
+  you rerun this command. Without it, the upgrade disables both workers
+  and deletes their Deployments; see
+  [Phase 3](#phase-3-bring-workers-online).
 
 **3. Add any bring-your-own secrets** (GitHub token, Anthropic API key)
 Bicep doesn't provision — see
