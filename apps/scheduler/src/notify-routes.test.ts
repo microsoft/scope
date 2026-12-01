@@ -4,7 +4,7 @@
 import type { AddressInfo } from "node:net";
 import type { IncomingMessage } from "node:http";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createHttpServer,
   readJsonBody,
@@ -12,6 +12,8 @@ import {
   type HttpServerOptions,
   type NotifyHandler,
 } from "./notify-routes.js";
+
+const mutationHeaders = { "Content-Type": "application/json", Authorization: "Bearer test-control" };
 
 async function startServer(
   handler: NotifyHandler,
@@ -50,7 +52,12 @@ async function stopServer(server: ReturnType<typeof createHttpServer>): Promise<
 describe("createHttpServer", () => {
   const servers: Array<ReturnType<typeof createHttpServer>> = [];
 
+  beforeEach(() => {
+    vi.stubEnv("SCHEDULER_CONTROL_TOKEN", "test-control");
+  });
+
   afterEach(async () => {
+    vi.unstubAllEnvs();
     while (servers.length > 0) {
       const server = servers.pop();
       if (server) {
@@ -74,6 +81,48 @@ describe("createHttpServer", () => {
     expect(await response.json()).toEqual({ status: "ok", service: "scheduler" });
   });
 
+  it("rejects unsupported target forms and still serves a normal health check", () => {
+    const handler = { onRunTerminal: vi.fn(), onHandlerComplete: vi.fn(), registerHandler: vi.fn() };
+    const server = createHttpServer(handler);
+
+    // Exercise the listener in memory, without opening a socket or sending malformed traffic.
+    function statusFor(method: string, url: string): number {
+      const response = { writeHead: vi.fn(), end: vi.fn() };
+      server.emit("request", { method, url }, response);
+      return response.writeHead.mock.calls[0][0] as number;
+    }
+
+    expect(statusFor("OPTIONS", "*")).toBe(400);
+    expect(statusFor("GET", "http://scheduler.test/health")).toBe(400);
+    expect(statusFor("GET", "/health?probe=ready")).toBe(200);
+  });
+
+  it.each([
+    ["unconfigured scheduler", undefined, mutationHeaders.Authorization, 503],
+    ["blank scheduler credential", " ", mutationHeaders.Authorization, 503],
+    ["missing bearer", "test-control", undefined, 401],
+    ["incorrect bearer", "test-control", "Bearer other-secret", 401],
+  ] as const)("rejects every mutation before reading its body: %s", async (_, token, auth, status) => {
+    vi.stubEnv("SCHEDULER_CONTROL_TOKEN", token);
+    const handler = { onRunTerminal: vi.fn(), onHandlerComplete: vi.fn(), registerHandler: vi.fn() };
+    const { server, baseUrl } = await startServer(handler);
+    servers.push(server);
+
+    // An empty body normally gets 400; credentials must be checked first.
+    for (const path of ["/notify/run-terminal", "/notify/handler-complete", "/handlers/register"]) {
+      const response = await fetch(`${baseUrl}${path}`, {
+        method: "POST",
+        headers: auth ? { Authorization: auth } : {},
+      });
+      expect(response.status).toBe(status);
+    }
+
+    expect(handler.registerHandler).not.toHaveBeenCalled();
+    expect(handler.onRunTerminal).not.toHaveBeenCalled();
+    expect(handler.onHandlerComplete).not.toHaveBeenCalled();
+    expect((await fetch(`${baseUrl}/health`)).status).toBe(200);
+  });
+
   it("calls onRunTerminal for valid run-terminal notifications", async () => {
     const handler: NotifyHandler = {
       onRunTerminal: vi.fn().mockResolvedValue(undefined),
@@ -85,7 +134,7 @@ describe("createHttpServer", () => {
 
     const response = await fetch(`${baseUrl}/notify/run-terminal`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: mutationHeaders,
       body: JSON.stringify({ requestId: "req-1", runId: "run-1" }),
     });
 
@@ -106,22 +155,26 @@ describe("createHttpServer", () => {
 
     const response = await fetch(`${baseUrl}/notify/handler-complete`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: mutationHeaders,
       body: JSON.stringify({
         requestId: "req-1",
         runId: "run-1",
         handlerId: "atif",
         status: "done",
+        claimId: "claim-1",
       }),
     });
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true });
-    expect(handler.onHandlerComplete).toHaveBeenCalledWith("req-1", "run-1", "atif", "done");
+    expect(handler.onHandlerComplete).toHaveBeenCalledWith("req-1", "run-1", "atif", "done", "claim-1");
     expect(handler.onRunTerminal).not.toHaveBeenCalled();
   });
 
-  it("returns 400 when required fields are missing", async () => {
+  it.each([
+    { handlerId: "pp-atif" }, // missing claim
+    { handlerId: "example.part", claimId: "claim-1" }, // not a single path segment
+  ])("returns 400 for incomplete or invalid completion identity: %o", async (identity) => {
     const handler: NotifyHandler = {
       onRunTerminal: vi.fn().mockResolvedValue(undefined),
       onHandlerComplete: vi.fn().mockResolvedValue(undefined),
@@ -132,13 +185,13 @@ describe("createHttpServer", () => {
 
     const response = await fetch(`${baseUrl}/notify/handler-complete`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ requestId: "req-1", runId: "run-1", status: "done" }),
+      headers: mutationHeaders,
+      body: JSON.stringify({ requestId: "req-1", runId: "run-1", status: "done", ...identity }),
     });
 
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({
-      error: "requestId, runId, handlerId, and status (done|failed) are required",
+      error: "requestId, runId, safe handlerId, status (done|failed), and claimId are required",
     });
     expect(handler.onRunTerminal).not.toHaveBeenCalled();
     expect(handler.onHandlerComplete).not.toHaveBeenCalled();
@@ -155,7 +208,7 @@ describe("createHttpServer", () => {
 
     const response = await fetch(`${baseUrl}/notify/unknown`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: mutationHeaders,
       body: JSON.stringify({}),
     });
 
@@ -184,7 +237,7 @@ describe("createHttpServer", () => {
 
     const response = await fetch(`${baseUrl}/handlers/register`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: mutationHeaders,
       body: JSON.stringify(doc),
     });
 
@@ -193,7 +246,12 @@ describe("createHttpServer", () => {
     expect(handler.registerHandler).toHaveBeenCalledWith(doc);
   });
 
-  it("returns 400 for invalid handler registrations", async () => {
+  it.each([
+    { queue: "example--queue" },
+    { dependsOn: ["previous.part"] },
+    { _id: "pp-other" },
+    { version: 0 },
+  ])("does not register invalid handler metadata: %o", async (override) => {
     const handler: NotifyHandler = {
       onRunTerminal: vi.fn().mockResolvedValue(undefined),
       onHandlerComplete: vi.fn().mockResolvedValue(undefined),
@@ -204,9 +262,11 @@ describe("createHttpServer", () => {
 
     const response = await fetch(`${baseUrl}/handlers/register`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      // Missing queue/selector, wrong type, dependsOn not array
-      body: JSON.stringify({ _id: "bad", type: "wrong", version: "x" }),
+      headers: mutationHeaders,
+      body: JSON.stringify({
+        _id: "pp-test", type: "post-process-handler", version: 1, queue: "test-queue",
+        selector: "test", autoBackfill: true, dependsOn: [], ...override,
+      }),
     });
 
     expect(response.status).toBe(400);
@@ -225,7 +285,7 @@ describe("createHttpServer", () => {
 
     const response = await fetch(`${baseUrl}/notify/run-terminal`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: mutationHeaders,
       body: JSON.stringify({ requestId: "r".repeat(100), runId: "run-1" }),
     });
 

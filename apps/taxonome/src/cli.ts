@@ -41,6 +41,7 @@ import type { OptimizationArtifactV2 } from "taxonomy-engine/optimization-v2";
 import {
   configureTaxonomeHelp,
   createTaxonomeStyle,
+  terminalText,
   type TaxonomeStyle,
 } from "./style.js";
 import {
@@ -163,12 +164,12 @@ interface LoadedExecution {
 
 /** Creates one lazy executor while preserving cancellation through the wrapper. */
 export function createLazyPromptExecutor(
-  start: () => Promise<PromptExecutor>,
+  start: (signal?: AbortSignal) => Promise<PromptExecutor>,
 ): PromptExecutor {
   let starting: Promise<PromptExecutor> | undefined;
   return {
     async evaluate(element, input, signal) {
-      starting ??= start();
+      starting ??= start(signal);
       return (await starting).evaluate(element, input, signal);
     },
   };
@@ -303,13 +304,13 @@ async function createRuntime(
   let startFailed = false;
 
   /** Creates one SDK transport after artifacts have been validated eagerly. */
-  async function start(): Promise<PromptExecutor> {
+  async function start(signal?: AbortSignal): Promise<PromptExecutor> {
     const {
       copilotAI,
       openCopilotTransport,
       taxonomyPromptExecutor,
     } = await import("taxonomy-engine/copilot");
-    transport = await openCopilotTransport(options.model);
+    transport = await openCopilotTransport(options.model, undefined, signal);
     executor = taxonomyPromptExecutor(
       copilotAI(transport, options.model),
       artifacts.values,
@@ -317,9 +318,9 @@ async function createRuntime(
     return executor;
   }
 
-  const lazyExecutor = createLazyPromptExecutor(async () => {
+  const lazyExecutor = createLazyPromptExecutor(async signal => {
     try {
-      return await start();
+      return await start(signal);
     } catch (error) {
       startFailed = true;
       throw error;
@@ -968,20 +969,20 @@ async function runMultiArchive(
       .sort(([left], [right]) => left - right)) {
       const source = sources[sequence];
       process.stderr.write(
-        `${
+        `${terminalText(
           source.origin
             ? source.label ?? source.root
             : source.runId ?? source.requestId ?? source.root
-        }:\n`,
+        )}:\n`,
       );
       for (const failure of failures) {
-        process.stderr.write(`  - ${failure}\n`);
+        process.stderr.write(`  - ${terminalText(failure)}\n`);
       }
     }
   }
   for (const failure of cleanupFailures) {
     process.stderr.write(
-      `Runtime cleanup failed: ${redactRunBatchError(failure)}\n`,
+      `Runtime cleanup failed: ${terminalText(redactRunBatchError(failure))}\n`,
     );
   }
   emitCommandOutput(
@@ -1451,7 +1452,7 @@ export function createCli(style: TaxonomeStyle = createTaxonomeStyle()): Command
         if (outcome.job.element_id !== previousElement) {
           previousElement = outcome.job.element_id;
           process.stderr.write(
-            `${taxonomy.elementById.get(previousElement)?.label ?? previousElement} (${previousElement}):\n`,
+            terminalText(`${taxonomy.elementById.get(previousElement)?.label ?? previousElement} (${previousElement}):`) + "\n",
           );
         }
         const messages = outcome.status === "fulfilled"
@@ -1466,17 +1467,17 @@ export function createCli(style: TaxonomeStyle = createTaxonomeStyle()): Command
                 : String(outcome.error),
           ];
         process.stderr.write(
-          `  ${outcome.job.input.source_file} :: ${outcome.job.input.id} :: sample=${outcome.job.sample + 1}\n`,
+          terminalText(`  ${outcome.job.input.source_file} :: ${outcome.job.input.id} :: sample=${outcome.job.sample + 1}`) + "\n",
         );
         for (const message of messages) {
-          process.stderr.write(`    - ${message}\n`);
+          process.stderr.write(`    - ${terminalText(message)}\n`);
         }
       }
       for (const error of cleanupErrors) {
         process.stderr.write(
-          `Runtime cleanup:\n    - ${
+          `Runtime cleanup:\n    - ${terminalText(
             error instanceof Error ? error.message : String(error)
-          }\n`,
+          )}\n`,
         );
       }
     }

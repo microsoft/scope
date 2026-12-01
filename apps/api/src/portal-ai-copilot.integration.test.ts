@@ -14,11 +14,6 @@ import {
   shutdownPortalCopilotClientPool,
 } from "./copilot-client-pool.js";
 
-const integrationEnabled =
-  process.env.RUN_PORTAL_AI_COPILOT_INTEGRATION === "1" &&
-  !!process.env.TOKEN_MANAGER_URL;
-const describeIntegration = integrationEnabled ? describe : describe.skip;
-
 function cursor<T>(rows: T[]) {
   return {
     project() {
@@ -85,7 +80,7 @@ function createPortalAiApp() {
   return app;
 }
 
-describeIntegration("Portal AI Copilot end-to-end smoke", () => {
+describe("Portal AI Copilot end-to-end smoke", () => {
   const app = createPortalAiApp();
 
   afterAll(async () => {
@@ -93,6 +88,8 @@ describeIntegration("Portal AI Copilot end-to-end smoke", () => {
   });
 
   it("forces Token Manager to Copilot SDK and exercises every Portal AI route", async () => {
+    expect(process.env.RUN_PORTAL_AI_COPILOT_INTEGRATION).toBe("1");
+    expect(process.env.TOKEN_MANAGER_URL, "The Portal AI smoke requires TOKEN_MANAGER_URL").toBeTruthy();
     expect(process.env.GITHUB_TOKEN).toBeFalsy();
     expect(process.env.GITHUB_MODELS_API_KEY).toBeFalsy();
     expect(process.env.AZURE_AI_INFERENCE_ENDPOINT).toBeFalsy();
@@ -168,9 +165,12 @@ describeIntegration("Portal AI Copilot end-to-end smoke", () => {
 
     const after = pool.stats();
     expect(after.sessionsCreated - before.sessionsCreated).toBe(7);
-    expect(after.sessionsDeleted).toBe(after.sessionsCreated);
+    expect(after.sessionsDeleted - before.sessionsDeleted).toBe(7);
     expect(after.used).toBe(0);
     expect(after.pendingAcquires).toBe(0);
     expect(after.pendingCreates).toBe(0);
+
+    await shutdownPortalCopilotClientPool();
+    expect(pool.stats()).toMatchObject({ resources: 0, used: 0, free: 0 });
   });
 });

@@ -373,6 +373,14 @@ export interface QueueMessagePayload {
 /** Status of a single post-process handler for a specific run. */
 export interface HandlerRunStatus {
   status: "queued" | "processing" | "done" | "failed";
+  /** Unique per acquisition, retained on completion to fence delayed notifications. */
+  claimId?: string;
+  /** Target requested by the queued or processing generation, not a completion stamp. */
+  targetVersion?: number;
+  /** Queue marker ID, used to withdraw only a delivery whose parent generations became stale. */
+  dispatchId?: string;
+  /** Renewable, handler-scoped ownership deadline; only meaningful while processing. */
+  leaseExpiresAt?: Date;
   version?: number;
   updatedAt?: Date;
   error?: string;
@@ -462,11 +470,12 @@ export interface RunState {
   rawChatFormat?: string;
   /** Per-handler post-processing status. Keys are handler IDs (e.g. "pp-atif"). */
   handlerStatus?: Record<string, HandlerRunStatus>;
-  /** Set once the scheduler has triggered report generation for this run after
-   *  the handler DAG drained (every handler reached a terminal state). Acts as
-   *  an exactly-once guard so the scheduler POSTs /api/v1/reports/trigger at
-   *  most once per run, even under notify/poll races. */
+  /** Durable DAG-drain intent. Delivery can be retried after the current lease expires. */
+  reportTriggerClaim?: { claimId: string; leaseExpiresAt: Date };
+  /** Set only after the API confirms publication for all matching templates. */
   reportsTriggeredAt?: Date;
+  /** First automatic trigger's project-scoped template slugs; [] is a decided empty match. */
+  reportTriggerTemplateIds?: string[];
   /** @deprecated Use handlerStatus["pp-atif"].version instead. Kept for migration compatibility. */
   postProcessorVersion?: number;
   /** @deprecated Use handlerStatus["pp-atif"].status instead. Kept for migration compatibility. */
@@ -732,15 +741,24 @@ export interface Reporter {
 export interface ReportDocument {
   _id: string;           // UUID
   requestId: string;     // FK → RequestDocument._id
+  /** Exact attempt that triggered an automatic report; absent on manual reports. */
+  runId?: string;
   projectId: string;     // FK → ProjectDocument._id (denormalized from request)
   templateId?: string;   // FK → ReportTemplateDocument.id (slug of template that generated this report)
   reporter?: Reporter;   // Set by the worker when it picks up the job
   content?: string;      // Generated markdown report
   status: ReportStatus;
+  /** API delivery claim; an expired claim is recoverable on the next trigger POST. */
+  enqueueLease?: { claimId: string; expiresAt: Date };
+  /** Renewable execution claim. Only this owner may publish the report result. */
+  generationLease?: { claimId: string; expiresAt: Date };
+  /** Written only after the queue acknowledges the send for this logical report. */
+  enqueuedAt?: Date;
   error?: string;
   insightReferences?: InsightReference[];  // Insights discovered/referenced by this report
   createdAt: Date;
   updatedAt?: Date;
+  deletedAt?: Date;      // Soft-delete timestamp, cascaded from the parent request
 }
 
 /** Queue message payload for report generation */

@@ -247,6 +247,7 @@ export const RunStateSchema = z
     rawChatFormat: z.string().optional(),
     pausedAt: z.coerce.date().optional(),
     resumedAt: z.coerce.date().optional(),
+    reportTriggerTemplateIds: z.array(z.string()).optional(),
   })
   .openapi("RunState");
 

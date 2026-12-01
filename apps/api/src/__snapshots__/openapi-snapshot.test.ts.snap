@@ -203,7 +203,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
       },
       "BulkReportStatusInput": {
         "properties": {
-          "reportIds": {
+          "requestIds": {
             "items": {
               "type": "string",
             },
@@ -211,7 +211,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
         },
         "required": [
-          "reportIds",
+          "requestIds",
         ],
         "type": "object",
       },
@@ -2344,6 +2344,13 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
               "null",
             ],
           },
+          "deletedAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null",
+            ],
+          },
           "error": {
             "type": "string",
           },
@@ -2360,6 +2367,9 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "$ref": "#/components/schemas/Reporter",
           },
           "requestId": {
+            "type": "string",
+          },
+          "runId": {
             "type": "string",
           },
           "status": {
@@ -3228,6 +3238,12 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "rawChatUrl": {
             "type": "string",
           },
+          "reportTriggerTemplateIds": {
+            "items": {
+              "type": "string",
+            },
+            "type": "array",
+          },
           "resources": {
             "items": {
               "$ref": "#/components/schemas/ResourceRunOutcome",
@@ -3659,15 +3675,44 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
         "type": "object",
       },
       "TriggerReportsInput": {
-        "properties": {
-          "requestId": {
-            "type": "string",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "requestId": {
+                "minLength": 1,
+                "type": "string",
+              },
+            },
+            "required": [
+              "requestId",
+            ],
+            "type": "object",
           },
-        },
-        "required": [
-          "requestId",
+          {
+            "additionalProperties": false,
+            "properties": {
+              "projectId": {
+                "minLength": 1,
+                "type": "string",
+              },
+              "requestId": {
+                "minLength": 1,
+                "type": "string",
+              },
+              "runId": {
+                "minLength": 1,
+                "type": "string",
+              },
+            },
+            "required": [
+              "requestId",
+              "runId",
+              "projectId",
+            ],
+            "type": "object",
+          },
         ],
-        "type": "object",
       },
       "UpdateAgentInput": {
         "properties": {
@@ -8448,7 +8493,33 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                   "properties": {
                     "reports": {
                       "items": {
-                        "$ref": "#/components/schemas/ReportResponse",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                          },
+                          "requestId": {
+                            "type": "string",
+                          },
+                          "status": {
+                            "enum": [
+                              "pending",
+                              "generating",
+                              "completed",
+                              "failed",
+                            ],
+                            "type": "string",
+                          },
+                          "templateId": {
+                            "type": "string",
+                          },
+                        },
+                        "required": [
+                          "id",
+                          "requestId",
+                          "templateId",
+                          "status",
+                        ],
+                        "type": "object",
                       },
                       "type": "array",
                     },
@@ -8470,7 +8541,10 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "description": "Invalid input",
           },
           "404": {
-            "description": "Run not found",
+            "description": "Request or completed attempt not found in project",
+          },
+          "503": {
+            "description": "Report delivery in progress; retry the same attempt",
           },
         },
         "summary": "Trigger reports",

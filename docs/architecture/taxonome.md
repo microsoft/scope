@@ -93,6 +93,14 @@ The `taxonomy-engine` package root does not import Ax or the SDK. Prompt
 execution is explicitly provided by `taxonomy-engine/copilot`, so a
 deterministic-only process does not initialize the SDK and needs no token.
 
+Credential lookup, SDK startup, authentication and session creation each have
+a 30-second deadline; run/eval cancellation also interrupts these waits.
+An interrupted client is retired rather than retried, and late sessions are
+disconnected without submitting a prompt. Cleanup bounds SDK stop requests
+and removes the isolated home. The pinned SDK's `forceStop()` requests a
+kill but exposes no child-exit handle: returning from it is not proof of OS
+process exit.
+
 ### ATIF copy ownership and allocation benchmark
 
 The canonical document remains a plain, fully materialized object. Ingestion

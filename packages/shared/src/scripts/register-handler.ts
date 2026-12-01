@@ -18,60 +18,17 @@
  *   HANDLER_YAML_PATH  Path to the handler.yaml file (required)
  *   SCHEDULER_URL      Base URL of the scheduler HTTP server, e.g.
  *                      http://scheduler:8080 (required)
+ *   SCHEDULER_CONTROL_TOKEN  Shared credential for scheduler mutations (required)
  */
-import { readFile } from "node:fs/promises";
-import { parse as parseYaml } from "yaml";
+import { readHandlerDocument } from "../handler-document.js";
+import { schedulerControlHeaders } from "../scheduler-control.js";
+export { parseHandlerDocument } from "../handler-document.js";
 import type { HandlerServiceDocument } from "../types/types.js";
 
 const HEALTH_RETRIES = 30;
 const HEALTH_DELAY_MS = 3_000;
 const POST_RETRIES = 10;
 const POST_DELAY_MS = 3_000;
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-/** Validate the parsed YAML conforms to the HandlerServiceDocument shape. */
-export function parseHandlerDocument(raw: unknown): HandlerServiceDocument {
-  if (typeof raw !== "object" || raw === null) {
-    throw new Error("handler.yaml must contain a mapping");
-  }
-  const doc = raw as Record<string, unknown>;
-
-  if (!isNonEmptyString(doc._id)) {
-    throw new Error("handler.yaml: '_id' is required");
-  }
-  if (doc.type !== "post-process-handler") {
-    throw new Error("handler.yaml: 'type' must be 'post-process-handler'");
-  }
-  if (typeof doc.version !== "number" || !Number.isFinite(doc.version)) {
-    throw new Error("handler.yaml: 'version' must be a number");
-  }
-  if (!isNonEmptyString(doc.queue)) {
-    throw new Error("handler.yaml: 'queue' is required");
-  }
-  if (!isNonEmptyString(doc.selector)) {
-    throw new Error("handler.yaml: 'selector' is required");
-  }
-  if (typeof doc.autoBackfill !== "boolean") {
-    throw new Error("handler.yaml: 'autoBackfill' must be a boolean");
-  }
-  const dependsOn = doc.dependsOn ?? [];
-  if (!Array.isArray(dependsOn) || !dependsOn.every((d) => isNonEmptyString(d))) {
-    throw new Error("handler.yaml: 'dependsOn' must be an array of strings");
-  }
-
-  return {
-    _id: doc._id,
-    type: "post-process-handler",
-    version: doc.version,
-    queue: doc.queue,
-    selector: doc.selector,
-    autoBackfill: doc.autoBackfill,
-    dependsOn: dependsOn as string[],
-  };
-}
 
 async function delay(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
@@ -80,7 +37,7 @@ async function delay(ms: number): Promise<void> {
 async function waitForScheduler(schedulerUrl: string): Promise<void> {
   for (let attempt = 1; attempt <= HEALTH_RETRIES; attempt++) {
     try {
-      const res = await fetch(`${schedulerUrl}/health`);
+      const res = await fetch(`${schedulerUrl}/health`, { signal: AbortSignal.timeout(5_000) });
       if (res.ok) {
         return;
       }
@@ -98,22 +55,30 @@ async function waitForScheduler(schedulerUrl: string): Promise<void> {
 async function postRegistration(
   schedulerUrl: string,
   doc: HandlerServiceDocument,
+  headers: ReturnType<typeof schedulerControlHeaders>,
 ): Promise<void> {
   for (let attempt = 1; attempt <= POST_RETRIES; attempt++) {
     try {
       const res = await fetch(`${schedulerUrl}/handlers/register`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
+        redirect: "error",
+        signal: AbortSignal.timeout(5_000),
         body: JSON.stringify(doc),
       });
       if (res.ok) {
         return;
       }
-      const body = await res.text();
+      // Discard the response without logging potentially sensitive or arbitrary text.
+      await res.body?.cancel();
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+        throw new RegistrationRejectedError(`Registration rejected: HTTP ${res.status}`);
+      }
       console.log(
-        `[register-handler] Register failed (attempt ${attempt}/${POST_RETRIES}): HTTP ${res.status} ${body}`,
+        `[register-handler] Register failed (attempt ${attempt}/${POST_RETRIES}): HTTP ${res.status}`,
       );
     } catch (err) {
+      if (err instanceof RegistrationRejectedError) throw err;
       console.log(
         `[register-handler] Register error (attempt ${attempt}/${POST_RETRIES}): ${
           err instanceof Error ? err.message : String(err)
@@ -125,19 +90,22 @@ async function postRegistration(
   throw new Error(`Failed to register handler ${doc._id} after ${POST_RETRIES} attempts`);
 }
 
+/** Caller errors must fail the registration job rather than retrying the same document. */
+class RegistrationRejectedError extends Error {}
+
 export async function registerHandlerFromYaml(
   yamlPath: string,
   schedulerUrl: string,
 ): Promise<HandlerServiceDocument> {
-  const content = await readFile(yamlPath, "utf-8");
-  const doc = parseHandlerDocument(parseYaml(content));
+  const headers = schedulerControlHeaders();
+  const doc = readHandlerDocument(yamlPath);
 
   console.log(
     `[register-handler] Registering ${doc._id} (version=${doc.version}, queue=${doc.queue}) at ${schedulerUrl}`,
   );
 
   await waitForScheduler(schedulerUrl);
-  await postRegistration(schedulerUrl, doc);
+  await postRegistration(schedulerUrl, doc, headers);
 
   console.log(`[register-handler] Registered ${doc._id} successfully`);
   return doc;

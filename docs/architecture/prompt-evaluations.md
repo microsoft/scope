@@ -38,7 +38,9 @@ The three Taxonome targets are registered in `adapter/standalone.ts`, which
 calls production `scope/taxonomy/v1` YAML through the same typed loader, Ax
 program, trust wrapper, and validator used by the CLI. Each has a separate
 opaque-ID ATIF/ground-truth packet and fixed deterministic metric. They intentionally
-do not use the Azure quality runner or add another model transport. Run them
+do not load into the Azure quality runner or add another model transport.
+Coverage validation alone imports both registries, resolving workspace
+packages from source without requiring a build. Run the standalone targets
 through the unified package command and stable element selectors documented in
 [taxonome.md](taxonome.md); the
 offline composition check is
