@@ -567,6 +567,11 @@ For workspace tools, `/` names the snapshot root: `/src/app.py` and
 also accept absolute paths under the judge's configured trajectory spill
 directory; directory listings and searches remain workspace-only.
 
+**Separate judge hardening follow-up:** workspace containment currently checks
+lexical paths. Enforce containment on resolved filesystem targets, including
+directory symlinks, before treating snapshot inspection as a security boundary.
+This predates observation evaluation and is not changed by its spill handling.
+
 The judge's opening framing is also gate-agnostic — it presents the judge as
 "evaluating the tool calls, logs and generated code produced by a coding agent"
 (against one specific criterion, in the independent strategy). The prompt no
