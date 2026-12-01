@@ -4,7 +4,7 @@
 import { readFileSync, readdirSync, existsSync } from 'fs';
 import { join } from 'path';
 import { parse as parseYaml } from 'yaml';
-import { CriteriaConfig } from '../types/types.js';
+import { isCriterionKind, isCriterionSubject, type CriteriaConfig } from '../types/types.js';
 import { CriteriaProvider } from './criteria-provider.js';
 
 /**
@@ -66,6 +66,22 @@ export class FileSystemCriteriaProvider implements CriteriaProvider {
             throw new Error(`'gates' must be an array in ${file}`);
           }
           criteria.gates = gates.map((g: any) => String(g).trim()) as CriteriaConfig["gates"];
+        }
+
+        const kind = data.kind;
+        if (kind !== undefined) {
+          if (!isCriterionKind(kind)) {
+            throw new Error(`'kind' must be 'gate' or 'observation' in ${file}`);
+          }
+          criteria.kind = kind;
+        }
+
+        const subject = data.subject;
+        if (subject !== undefined) {
+          if (!isCriterionSubject(subject)) {
+            throw new Error(`'subject' must be 'run' or 'iteration' in ${file}`);
+          }
+          criteria.subject = subject;
         }
 
         if (this.registry.has(criteria.id)) {

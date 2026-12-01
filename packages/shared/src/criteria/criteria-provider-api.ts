@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { CriteriaConfig } from '../types/types.js';
+import { isCriterionKind, isCriterionSubject, type CriteriaConfig } from '../types/types.js';
 import { CriteriaProvider } from './criteria-provider.js';
 
 interface CacheEntry {
@@ -212,10 +212,15 @@ export class RestApiCriteriaProvider implements CriteriaProvider {
 function mapToCriteriaConfig(data: Record<string, unknown>): CriteriaConfig {
   const dependsOn = (data.dependsOn as string[] | undefined) ?? [];
   const gates = data.gates as CriteriaConfig["gates"] | undefined;
+  const { kind, subject } = data;
+  if (kind != null && !isCriterionKind(kind)) throw new Error(`Unknown criterion kind: ${String(kind)}`);
+  if (subject != null && !isCriterionSubject(subject)) throw new Error(`Unknown criterion subject: ${String(subject)}`);
   return {
     id: String(data.id),
     prompt: String(data.prompt),
     dependsOn: dependsOn.length > 0 ? dependsOn : undefined,
     ...(gates && gates.length > 0 ? { gates } : {}),
+    ...(kind ? { kind } : {}),
+    ...(subject ? { subject } : {}),
   };
 }

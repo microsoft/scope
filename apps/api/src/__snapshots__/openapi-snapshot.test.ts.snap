@@ -539,6 +539,12 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "judgeFeedback": {
             "type": "string",
           },
+          "observationResults": {
+            "items": {
+              "$ref": "#/components/schemas/CriterionResult",
+            },
+            "type": "array",
+          },
           "passed": {
             "type": "boolean",
           },
@@ -682,7 +688,22 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "pattern": "^[a-z][a-z0-9_]*$",
             "type": "string",
           },
+          "kind": {
+            "default": "gate",
+            "enum": [
+              "gate",
+              "observation",
+            ],
+            "type": "string",
+          },
           "prompt": {
+            "type": "string",
+          },
+          "subject": {
+            "enum": [
+              "run",
+              "iteration",
+            ],
             "type": "string",
           },
         },
@@ -938,6 +959,12 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "model": {
             "type": "string",
           },
+          "observations": {
+            "items": {
+              "type": "string",
+            },
+            "type": "array",
+          },
           "persona": {
             "$ref": "#/components/schemas/Persona",
           },
@@ -1156,7 +1183,21 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "id": {
             "type": "string",
           },
+          "kind": {
+            "enum": [
+              "gate",
+              "observation",
+            ],
+            "type": "string",
+          },
           "prompt": {
+            "type": "string",
+          },
+          "subject": {
+            "enum": [
+              "run",
+              "iteration",
+            ],
             "type": "string",
           },
         },
@@ -1204,10 +1245,24 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "id": {
             "type": "string",
           },
+          "kind": {
+            "enum": [
+              "gate",
+              "observation",
+            ],
+            "type": "string",
+          },
           "projectId": {
             "type": "string",
           },
           "prompt": {
+            "type": "string",
+          },
+          "subject": {
+            "enum": [
+              "run",
+              "iteration",
+            ],
             "type": "string",
           },
           "updatedAt": {
@@ -2695,6 +2750,12 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "model": {
             "type": "string",
           },
+          "observations": {
+            "items": {
+              "type": "string",
+            },
+            "type": "array",
+          },
           "persona": {
             "$ref": "#/components/schemas/Persona",
           },
@@ -3172,6 +3233,55 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
               "null",
             ],
           },
+          "handlerStatus": {
+            "additionalProperties": {
+              "properties": {
+                "claimId": {
+                  "type": "string",
+                },
+                "dispatchId": {
+                  "type": "string",
+                },
+                "error": {
+                  "type": "string",
+                },
+                "leaseExpiresAt": {
+                  "format": "date-time",
+                  "type": [
+                    "string",
+                    "null",
+                  ],
+                },
+                "status": {
+                  "enum": [
+                    "queued",
+                    "processing",
+                    "done",
+                    "failed",
+                  ],
+                  "type": "string",
+                },
+                "targetVersion": {
+                  "type": "number",
+                },
+                "updatedAt": {
+                  "format": "date-time",
+                  "type": [
+                    "string",
+                    "null",
+                  ],
+                },
+                "version": {
+                  "type": "number",
+                },
+              },
+              "required": [
+                "status",
+              ],
+              "type": "object",
+            },
+            "type": "object",
+          },
           "harUrl": {
             "type": "string",
           },
@@ -3187,6 +3297,12 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
           "mcpRegistered": {
             "type": "boolean",
+          },
+          "observationResults": {
+            "items": {
+              "$ref": "#/components/schemas/CriterionResult",
+            },
+            "type": "array",
           },
           "os": {
             "properties": {
@@ -3772,7 +3888,21 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             },
             "type": "array",
           },
+          "kind": {
+            "enum": [
+              "gate",
+              "observation",
+            ],
+            "type": "string",
+          },
           "prompt": {
+            "type": "string",
+          },
+          "subject": {
+            "enum": [
+              "run",
+              "iteration",
+            ],
             "type": "string",
           },
         },
@@ -4964,6 +5094,20 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             },
           },
           {
+            "description": "Filter by criterion kind",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "description": "Filter by criterion kind",
+              "enum": [
+                "gate",
+                "observation",
+              ],
+              "type": "string",
+            },
+          },
+          {
             "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
             "in": "query",
             "name": "projectId",
@@ -5045,13 +5189,12 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
       "post": {
         "parameters": [
           {
-            "description": "Optional project scope. When provided, a slug/id is resolved within that project (slugs may repeat across projects); when omitted, resolution falls back to a legacy global lookup for backward compatibility.",
+            "description": "Scope for dependency suggestions. Without a project, only the prompt is authored.",
             "in": "query",
             "name": "projectId",
             "required": false,
             "schema": {
-              "description": "Optional project scope. When provided, a slug/id is resolved within that project (slugs may repeat across projects); when omitted, resolution falls back to a legacy global lookup for backward compatibility.",
-              "example": "00000000-0000-0000-0000-000000000000",
+              "description": "Scope for dependency suggestions. Without a project, only the prompt is authored.",
               "minLength": 1,
               "type": "string",
             },
@@ -5070,9 +5213,24 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                   },
                   "gates": {
                     "items": {
+                      "enum": [
+                        "select",
+                        "build",
+                        "test",
+                        "run",
+                        "deploy",
+                      ],
                       "type": "string",
                     },
                     "type": "array",
+                  },
+                  "kind": {
+                    "default": "gate",
+                    "enum": [
+                      "gate",
+                      "observation",
+                    ],
+                    "type": "string",
                   },
                 },
                 "required": [
@@ -5084,7 +5242,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
         },
         "responses": {
-          "201": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5107,9 +5265,17 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                       },
                       "type": "array",
                     },
+                    "suggestedSubject": {
+                      "enum": [
+                        "run",
+                        "iteration",
+                      ],
+                      "type": "string",
+                    },
                   },
                   "required": [
                     "prompt",
+                    "suggestedSubject",
                     "suggestedId",
                     "suggestedParents",
                     "suggestedChildren",
@@ -5280,7 +5446,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
         },
         "responses": {
-          "201": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5306,7 +5472,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "description": "Success",
           },
           "400": {
-            "description": "Seed batch would introduce a dependency cycle",
+            "description": "Invalid criterion metadata or incompatible dependencies in seed batch",
           },
         },
         "summary": "Seed criteria in bulk",
@@ -10329,6 +10495,80 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
         },
         "summary": "Stream logs for a specific attempt (SSE)",
+        "tags": [
+          "Requests",
+        ],
+      },
+    },
+    "/api/v1/requests/{id}/runs/{runId}/observations/retry": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "claimId": {
+                    "description": "Claim ID of the failed observations handler generation",
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "claimId",
+                ],
+                "type": "object",
+              },
+            },
+          },
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "retried": {
+                      "enum": [
+                        true,
+                      ],
+                      "type": "boolean",
+                    },
+                  },
+                  "required": [
+                    "retried",
+                  ],
+                  "type": "object",
+                },
+              },
+            },
+            "description": "Success",
+          },
+          "404": {
+            "description": "Active request not found",
+          },
+          "409": {
+            "description": "The specified attempt or claim is no longer retryable, or ATIF is not done",
+          },
+        },
+        "summary": "Retry failed observations for the current attempt without rerunning the coding agent",
         "tags": [
           "Requests",
         ],

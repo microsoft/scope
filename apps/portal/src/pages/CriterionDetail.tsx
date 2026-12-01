@@ -1,16 +1,17 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { api } from "@/lib/api";
+import { api, type UpdateCriterionInput } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -19,7 +20,11 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { ArrowLeft, Save, Trash2, Loader2, Sparkles, Check, X, Plus, Download } from "lucide-react";
 import { CriteriaPicker } from "@/components/CriteriaPicker";
+import { CriteriaKindBadge, CriteriaSubjectBadge } from "@/components/CriteriaBadge";
 import { GateCompatibilityPicker } from "@/components/GateCompatibilityPicker";
+import { ObservationSubjectField } from "@/components/ObservationSubjectField";
+import { getSelectedProjectId } from "@/lib/project-scope";
+import { eligibleDependencies } from "@/lib/criterion-dependencies";
 import { formatDate } from "@/lib/utils";
 import {
   formatGateList,
@@ -30,6 +35,7 @@ import { useCommandEnter } from "@/hooks/useCommandEnter";
 import { KbdBadge } from "@/components/KbdBadge";
 import { criteriaToExportYaml, downloadAsFile } from "@/lib/criteria-export";
 import { toast } from "sonner";
+import type { CriterionKind, CriterionSubject } from "@/types";
 
 export function CriterionDetail() {
   const { id } = useParams<{ id: string }>();
@@ -49,6 +55,8 @@ export function CriterionDetail() {
   const [prompt, setPrompt] = useState("");
   const [editDependsOn, setEditDependsOn] = useState<string[]>([]);
   const [editGates, setEditGates] = useState<GateId[] | undefined>(undefined);
+  const [editKind, setEditKind] = useState<CriterionKind>("gate");
+  const [editSubject, setEditSubject] = useState<CriterionSubject>("run");
 
   // AI Suggest state
   const [aiSuggestOpen, setAiSuggestOpen] = useState(false);
@@ -62,15 +70,28 @@ export function CriterionDetail() {
     queryKey: ["criteria"],
     queryFn: () => api.listCriteria(),
   });
+  const candidates = useMemo(() => eligibleDependencies(allCriteria, id ?? "", editKind, editGates),
+    [allCriteria, id, editKind, editGates]);
+
+  // An old generation must not repopulate the editor after a kind, gate, or project change.
+  const generation = useRef(0);
+  useLayoutEffect(() => { generation.current++; }, [editKind, editGates, editing, id]);
+  const isCurrent = (input: { generation: number; projectId?: string }) =>
+    generation.current === input.generation && getSelectedProjectId() === input.projectId;
 
   const updateMutation = useMutation({
-    mutationFn: (body: { prompt?: string; dependsOn?: string[]; gates?: GateId[] }) =>
+    mutationFn: (body: UpdateCriterionInput) =>
       api.updateCriterion(id!, body),
     onSuccess: async () => {
       // Update accepted children to depend on this criterion
-      for (const childId of acceptedChildren) {
+      for (const childId of acceptedChildren.filter((cid) => candidates.children.has(cid) && !editDependsOn.includes(cid))) {
         try {
           const child = await api.getCriterion(childId);
+          if ((child.kind ?? "gate") !== editKind ||
+              (editKind === "gate" && !gatesSatisfyInvariant(editGates, child.gates))) {
+            toast.warning(`Could not link '${childId}': its compatibility changed.`);
+            continue;
+          }
           const existingDeps = child.dependsOn ?? [];
           if (!existingDeps.includes(id!)) {
             await api.updateCriterion(childId, {
@@ -78,7 +99,7 @@ export function CriterionDetail() {
             });
           }
         } catch {
-          // Non-blocking: child update failures are silently ignored
+          toast.warning(`Saved the criterion, but could not link '${childId}'.`);
         }
       }
       setEditing(false);
@@ -93,18 +114,21 @@ export function CriterionDetail() {
   });
 
   const aiSuggestMutation = useMutation({
-    mutationFn: (behavior: string) => api.generateCriteriaPrompt(behavior, id),
-    onSuccess: (data) => {
+    mutationFn: (input: { behavior: string; generation: number; projectId?: string }) =>
+      api.generateCriteriaPrompt(input.behavior, id, editKind === "gate" ? editGates : undefined, editKind),
+    onSuccess: (data, input) => {
+      if (!isCurrent(input)) return;
+      const parents = data.suggestedParents.filter((pid) => candidates.parents.has(pid));
+      const children = data.suggestedChildren.filter((cid) =>
+        candidates.children.has(cid) && !parents.includes(cid) && !editDependsOn.includes(cid));
       setSuggestedPrompt(data.prompt);
-      setSuggestedParents(data.suggestedParents);
-      setSuggestedChildren(data.suggestedChildren);
-      // Auto-accept: merge parents into deps, accept all children
-      setEditDependsOn((prev) => [
-        ...new Set([...prev, ...data.suggestedParents]),
-      ]);
-      setAcceptedChildren(data.suggestedChildren);
+      setSuggestedParents(parents);
+      setSuggestedChildren(children);
+      setEditDependsOn((prev) => [...new Set([...prev, ...parents])]);
+      setAcceptedChildren(children);
     },
-    onError: () => {
+    onError: (_error, input) => {
+      if (!isCurrent(input)) return;
       setSuggestedPrompt(null);
       setSuggestedParents([]);
       setSuggestedChildren([]);
@@ -125,6 +149,8 @@ export function CriterionDetail() {
     setPrompt(criterion.prompt);
     setEditDependsOn(criterion.dependsOn ?? []);
     setEditGates(criterion.gates && criterion.gates.length > 0 ? criterion.gates : ["select"]);
+    setEditKind(criterion.kind ?? "gate");
+    setEditSubject(criterion.subject ?? ((criterion.kind ?? "gate") === "observation" ? "run" : "iteration"));
     setAiSuggestOpen(false);
     setBehaviorInput("");
     setSuggestedPrompt(null);
@@ -135,20 +161,27 @@ export function CriterionDetail() {
   };
 
   const handleSave = () => {
-    if (!editGates || editGates.length === 0) return;
+    if (editKind === "gate" && (!editGates || editGates.length === 0)) return;
     updateMutation.mutate({
       prompt: prompt.trim(),
       // Always send the array (even empty) so removing the last dependency
       // persists. The backend treats `undefined` as "no change", so collapsing
       // [] to undefined here silently dropped deletions.
       dependsOn: editDependsOn,
-      gates: editGates,
+      ...(editKind === "gate" ? { gates: editGates } : {}),
+      kind: editKind,
+      // Subject only applies to observations; gates are always per-iteration.
+      subject: editKind === "observation" ? editSubject : "iteration",
     });
   };
 
   const handleAiSuggest = () => {
     if (!behaviorInput.trim()) return;
-    aiSuggestMutation.mutate(behaviorInput.trim());
+    aiSuggestMutation.mutate({
+      behavior: behaviorInput.trim(),
+      generation: ++generation.current,
+      projectId: getSelectedProjectId(),
+    });
   };
 
   const handleAcceptPrompt = () => {
@@ -164,13 +197,19 @@ export function CriterionDetail() {
     ? [
         ...editDependsOn.flatMap((depId) => {
           const parent = allCriteria.find((c) => c.id === depId);
-          return parent && !gatesSatisfyInvariant(parent.gates, editGates)
+          if (parent && (parent.kind ?? "gate") !== editKind) {
+            return [`Parent '${depId}' must be a ${editKind} criterion.`];
+          }
+          return editKind === "gate" && parent && !gatesSatisfyInvariant(parent.gates, editGates)
             ? [`Parent '${depId}' must include ${formatGateList(editGates)}.`]
             : [];
         }),
         ...(criterion?.dependents.flatMap((childId) => {
           const child = allCriteria.find((c) => c.id === childId);
-          return child && !gatesSatisfyInvariant(editGates, child.gates)
+          if (child && (child.kind ?? "gate") !== editKind) {
+            return [`Dependent '${childId}' must be a ${editKind} criterion. Remove its dependency before changing kinds.`];
+          }
+          return editKind === "gate" && child && !gatesSatisfyInvariant(editGates, child.gates)
             ? [`Dependent '${childId}' requires ${formatGateList(child.gates)} compatibility.`]
             : [];
         }) ?? []),
@@ -451,7 +490,55 @@ export function CriterionDetail() {
         </CardContent>
       </Card>
 
+      {/* Kind */}
+      <Card>
+        <CardHeader>
+          <CardTitle>Kind</CardTitle>
+          <CardDescription>
+            Gate criteria steer the agent (pass/fail feedback shapes its next iteration); observations only record evidence and are never shown to the agent.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {editing ? (
+            <>
+              <div className="space-y-2">
+                <Label htmlFor="criterion-kind">Criteria kind</Label>
+                <Select value={editKind} onValueChange={(value) => {
+                  setEditKind(value as CriterionKind);
+                  setEditSubject(value === "observation" ? "run" : "iteration");
+                  // Existing edges and suggestions are incompatible with the new kind.
+                  setEditDependsOn([]);
+                  setSuggestedPrompt(null);
+                  setSuggestedParents([]);
+                  setSuggestedChildren([]);
+                  setAcceptedChildren([]);
+                }}>
+                  <SelectTrigger id="criterion-kind">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="gate">Gate — steers the agent (pass/fail feedback shapes its next iteration)</SelectItem>
+                    <SelectItem value="observation">Observation — records evidence; never shown to the agent</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {editKind === "observation" && (
+                <ObservationSubjectField value={editSubject} onChange={setEditSubject} />
+              )}
+            </>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <CriteriaKindBadge kind={criterion.kind} />
+              {(criterion.kind ?? "gate") === "observation" && (
+                <CriteriaSubjectBadge subject={criterion.subject} />
+              )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
       {/* Gate compatibility */}
+      {(editing ? editKind === "gate" : (criterion.kind ?? "gate") === "gate") && (
       <Card>
         <CardHeader>
           <CardTitle>Gate compatibility</CardTitle>
@@ -463,22 +550,13 @@ export function CriterionDetail() {
           {editing ? (
             <>
               <GateCompatibilityPicker value={editGates} onChange={setEditGates} />
-              {invariantErrors.length > 0 && (
-                <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
-                  <p className="font-medium">Compatibility invariant issues</p>
-                  <ul className="mt-1 list-disc pl-5">
-                    {invariantErrors.map((message) => (
-                      <li key={message}>{message}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
             </>
           ) : (
             <Badge variant="secondary">{formatGateList(criterion.gates)}</Badge>
           )}
         </CardContent>
       </Card>
+      )}
 
       {/* Dependencies */}
       <Card>
@@ -495,6 +573,8 @@ export function CriterionDetail() {
             <CriteriaPicker
               selected={editDependsOn}
               onChange={setEditDependsOn}
+              kind={editKind}
+              filter={(c) => candidates.parents.has(c.id) && !acceptedChildren.includes(c.id)}
             />
           ) : (criterion.dependsOn ?? []).length > 0 ? (
             <div className="flex flex-wrap gap-2">
@@ -537,6 +617,11 @@ export function CriterionDetail() {
       {editing && (
         <>
           <Separator />
+          {invariantErrors.length > 0 && (
+            <ul className="list-disc rounded-md border border-destructive/40 bg-destructive/10 py-2 pl-7 text-sm text-destructive">
+              {invariantErrors.map((message) => <li key={message}>{message}</li>)}
+            </ul>
+          )}
           <div className="flex items-center justify-between">
             {updateMutation.isError && (
               <p className="text-sm text-destructive">

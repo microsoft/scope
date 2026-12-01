@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import type { GateId } from "../../../../packages/shared/src/index.js";
+import { CriterionKindSchema, type CriterionKind, type GateId } from "../../../../packages/shared/src/index.js";
 import {
   buildCriteriaAuthoringRequest,
   buildCriteriaDependencySuggestionRequest,
@@ -29,6 +29,7 @@ interface CriteriaInput {
   behavior: string;
   existingCriteria: ExistingCriterion[];
   gates?: GateId[];
+  kind: CriterionKind;
   model?: string;
 }
 
@@ -60,10 +61,12 @@ function parseCriteriaInput(input: unknown): CriteriaInput {
       criterion.gates,
       `input.existingCriteria[${index}].gates`,
     ) as GateId[],
+    kind: CriterionKindSchema.optional().parse(criterion.kind),
   }));
   return {
     behavior: requiredString(value.behavior, "input.behavior"),
     existingCriteria,
+    kind: CriterionKindSchema.default("gate").parse(value.kind),
     ...(gates.length ? { gates } : {}),
     ...(optionalString(value.model, "input.model")
       ? { model: optionalString(value.model, "input.model") }
@@ -71,17 +74,17 @@ function parseCriteriaInput(input: unknown): CriteriaInput {
   };
 }
 
-export const criteriaAuthoringAdapter: PromptTargetAdapter = {
+export const criteriaAuthoringAdapter: PromptTargetAdapter<ReturnType<typeof parseCriteriaAuthoringResponse>> = {
   family: "criteria-authoring",
   variants: ["default"],
   async run(input, _variant, context) {
     const parsed = parseCriteriaInput(input);
     const request = normalizeProductionChatRequest(
       "criteria-authoring/default",
-      ["apps/api/src/llm.ts#buildCriteriaAuthoringRequest"],
+      ["apps/api/src/llm.ts#buildCriteriaAuthoringRequest", "apps/api/src/llm.ts#parseCriteriaAuthoringResponse"],
       buildCriteriaAuthoringRequest(
         parsed.behavior,
-        parsed.gates,
+        parsed.kind === "gate" ? parsed.gates : undefined,
         parsed.model ?? context.model,
       ),
     );
@@ -110,6 +113,7 @@ function dependencyAdapter(
         direction,
         parsed.existingCriteria,
         parsed.gates,
+        parsed.kind,
       );
       if (pool.length === 0) {
         const request = normalizeProductionChatRequest(

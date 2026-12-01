@@ -466,6 +466,13 @@ a fallback or default.
 
 ## Judge Strategy Configuration
 
+### JUDGE_SERVICE_URL
+
+For **post-run observations**, `JUDGE_SERVICE_URL` on the post-processor points
+to the Judge service (Compose: `http://judge:80`). Unset is fine for ATIF
+generation alone. Configure `CRITERIA_API_URL` on Judge: filesystem criteria
+are not project-scoped. The post-processor does not need its own model credentials.
+
 ### JUDGE_MODEL
 **Default:** `gpt-5.4-mini`
 **Type:** string

@@ -17,6 +17,7 @@ import {
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { StatusBadge, OutcomeBadge } from "@/components/StatusBadge";
 import { EnrichmentBadge } from "@/components/EnrichmentBadge";
+import { ObservationResultsPanel } from "@/components/ObservationResultsPanel";
 import { ReportStatusBadge } from "@/components/ReportStatusBadge";
 import { LogViewer } from "@/components/LogViewer";
 import { TurnTimeline } from "@/components/TurnTimeline";
@@ -44,9 +45,15 @@ import {
 } from "@/lib/gates";
 import { useState, useMemo, useEffect, type ReactNode } from "react";
 import { toast } from "sonner";
-import type { RunState, LogEvent, ResourceBinding, ResourceRunOutcome } from "@/types";
+import {
+  type RunState,
+  type LogEvent,
+  type ResourceBinding,
+  type ResourceRunOutcome,
+} from "@/types";
 import { useShiftModifier } from "@/hooks/useShiftModifier";
 import { getRetryButtonState } from "@/components/RetryButton";
+import { deriveEnrichmentStatus } from "@/lib/enrichment";
 import { getRunSkillReferences } from "@/lib/skill-spec";
 
 /** A compact labeled stat: a micro uppercase label above its value. */
@@ -269,10 +276,10 @@ export function RunDetail() {
     refetchInterval: (query) => {
       const data = query.state.data;
       const status = data?.run?.status;
-      const ppStatus = data?.run?.postProcessorStatus;
       // Keep polling while run is in progress OR post-processing is pending/in-progress
       if (status !== "done") return 5_000;
-      if (ppStatus && ppStatus !== "done" && ppStatus !== "failed") return 5_000;
+      const enrichment = deriveEnrichmentStatus(data?.run, (data?.observations?.length ?? 0) > 0);
+      if (enrichment && enrichment !== "done" && enrichment !== "failed") return 5_000;
       return false;
     },
   });
@@ -345,6 +352,25 @@ export function RunDetail() {
     queryKey: ["task-prompt", taskPromptId],
     queryFn: () => api.getTaskPrompt(taskPromptId!),
     enabled: !!taskPromptId,
+  });
+
+  const observationCount = (activeRun?.observationResults?.length ?? 0)
+    + (activeRun?.turns?.reduce((total, turn) => total + (turn.observationResults?.length ?? 0), 0) ?? 0);
+  const hasConfiguredObservations = (run?.observations?.length ?? 0) > 0;
+  const showObservations = hasConfiguredObservations || observationCount > 0;
+  // Aggregate enrichment status across the whole post-processing DAG so the
+  // "Enriched" badge waits for pp-observations instead of flipping after pp-atif.
+  const enrichmentStatus = useMemo(
+    () => deriveEnrichmentStatus(activeRun, hasConfiguredObservations),
+    [activeRun, hasConfiguredObservations],
+  );
+  const retryObservations = useMutation({
+    mutationFn: ({ runId, claimId }: { runId: string; claimId: string }) =>
+      api.retryObservations(id!, runId, claimId),
+    onSuccess: () => { toast.success("Observation retry requested"); },
+    onError: (error) => { toast.error(error.message || "Could not retry observations"); },
+    // Refresh even on conflict: the claim or the current attempt may have changed.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["run", id] }),
   });
 
   // Fetch the AGENTS.md body (if this run supplied one) for Markdown rendering.
@@ -640,7 +666,7 @@ export function RunDetail() {
               />
               {activeRun?.status === "done" && <OutcomeBadge outcome={activeRun?.outcome} />}
               {activeRun?.status === "done" && (
-                <EnrichmentBadge status={activeRun.postProcessorStatus} version={activeRun.postProcessorVersion} />
+                <EnrichmentBadge status={enrichmentStatus} version={activeRun.postProcessorVersion} />
               )}
             </div>
 
@@ -959,6 +985,11 @@ export function RunDetail() {
           {hasHarData && <TabsTrigger value="network">Network</TabsTrigger>}
           {hasHarData && <TabsTrigger value="tool-calls">Tool Calls</TabsTrigger>}
           {hasVideoData && <TabsTrigger value="video"><Video className="h-3.5 w-3.5 mr-1" />Videos ({videoCount})</TabsTrigger>}
+          {showObservations && (
+            <TabsTrigger value="observations">
+              Observations {observationCount > 0 ? `(${observationCount})` : ""}
+            </TabsTrigger>
+          )}
           <TabsTrigger value="logs">Logs</TabsTrigger>
           <TabsTrigger value="reports">
             Reports {reports && reports.length > 0 ? `(${reports.length})` : ""}
@@ -1051,6 +1082,18 @@ export function RunDetail() {
                 )}
               </div>
             )}
+          </TabsContent>
+        )}
+
+        {showObservations && activeRun && (
+          <TabsContent value="observations" className="mt-4">
+            <ObservationResultsPanel
+              attempt={activeRun}
+              selected={run.observations ?? []}
+              onRetry={isViewingHistorical ? undefined : (claimId) =>
+                retryObservations.mutate({ runId: activeRun._id, claimId })}
+              retryPending={retryObservations.isPending}
+            />
           </TabsContent>
         )}
 
@@ -1289,6 +1332,25 @@ export function RunDetail() {
                     </div>
                   </div>
                 )}
+                {(run.observations?.length ?? 0) > 0 && (
+                  <div>
+                    <h4 className="text-sm font-medium mb-1">Observations ({run.observations!.length})</h4>
+                    <div className="flex flex-wrap gap-1.5">
+                      {run.observations!.map((criterionId) => (
+                        <CriteriaBadge
+                          key={criterionId}
+                          criterionId={criterionId}
+                          kind="observation"
+                          link={false}
+                          className="border-sky-500/40 bg-sky-500/10"
+                          showStateLabel={false}
+                          result={undefined}
+                          evaluated={false}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
               </CardContent>
             </Card>
 
@@ -1427,7 +1489,7 @@ export function RunDetail() {
                 <CardContent className="space-y-2 text-sm">
                   <div>
                     <span className="text-muted-foreground">Status:</span>{" "}
-                    <EnrichmentBadge status={activeRun.postProcessorStatus} version={activeRun.postProcessorVersion} />
+                    <EnrichmentBadge status={enrichmentStatus} version={activeRun.postProcessorVersion} />
                   </div>
                   {activeRun.postProcessorVersion !== undefined && (
                     <div>

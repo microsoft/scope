@@ -291,7 +291,7 @@ export function CreateReportTemplate() {
               </SelectContent>
             </Select>
             {triggerType === "criteria" && (
-              <CriteriaPicker selected={triggerCriteriaIds} onChange={setTriggerCriteriaIds} />
+              <CriteriaPicker kind="gate" selected={triggerCriteriaIds} onChange={setTriggerCriteriaIds} />
             )}
             {triggerType === "taskPrompt" && (
               <TaskPromptIdPicker selected={triggerTaskPromptIds} onChange={setTriggerTaskPromptIds} />

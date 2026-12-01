@@ -6,7 +6,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { composeStories } from "@storybook/react-vite";
 import { CriteriaWizardStep2 } from "./CriteriaWizardStep2";
+import * as stories from "./CriteriaWizardStep2.stories";
 import type { CriteriaWizardState } from "@/hooks/useCriteriaWizard";
 import type { CriteriaDocument } from "@/types";
 import { PORTAL_AI_REGISTRATION_GUIDANCE } from "@/lib/portal-ai-copy";
@@ -16,6 +18,8 @@ const CRITERIA: CriteriaDocument[] = [
   { id: "crit_a", prompt: "criterion a" } as CriteriaDocument,
   { id: "crit_b", prompt: "criterion b" } as CriteriaDocument,
   { id: "crit_c", prompt: "criterion c" } as CriteriaDocument,
+  { id: "observation_a", prompt: "record a", kind: "observation", createdAt: "" },
+  { id: "observation_b", prompt: "record b", kind: "observation", createdAt: "" },
 ];
 
 vi.mock("@/lib/api", () => ({
@@ -39,12 +43,14 @@ function Harness({
   parentCandidates = true,
   childCandidates = true,
   generationError,
+  observationMode = false,
 }: {
   initialParents?: string[];
   initialChildren?: string[];
   parentCandidates?: boolean;
   childCandidates?: boolean;
   generationError?: unknown;
+  observationMode?: boolean;
 }) {
   const [dependsOn, setDependsOn] = useState<string[]>(initialParents);
   const [acceptedChildren, setAcceptedChildren] = useState<string[]>(initialChildren);
@@ -57,6 +63,9 @@ function Harness({
     // undefined gates = universal, so the gate-compat filter admits every
     // candidate and cross-exclusion is the only thing removing ids.
     gates: undefined,
+    kind: observationMode ? "observation" : "gate",
+    subject: "run",
+    setSubject: () => {},
     prompt: "p",
     setPrompt: () => {},
     aiGenerated: false,
@@ -65,8 +74,8 @@ function Harness({
     suggestedChildren: [],
     acceptedChildren,
     setAcceptedChildren,
-    hasCompatibleParentCandidates: parentCandidates,
-    hasCompatibleChildCandidates: childCandidates,
+    compatibleParents: new Set(parentCandidates ? CRITERIA.filter(c => (c.kind === "observation") === observationMode).map(c => c.id) : []),
+    compatibleChildren: new Set(childCandidates ? CRITERIA.filter(c => (c.kind === "observation") === observationMode).map(c => c.id) : []),
     handleRegenerate: () => {},
     generateMutation: generationError
       ? { isPending: false, isError: true, error: generationError }
@@ -74,7 +83,7 @@ function Harness({
     createMutation: noopMutation,
   } as unknown as CriteriaWizardState;
 
-  return <CriteriaWizardStep2 wizard={wizard} />;
+  return <CriteriaWizardStep2 wizard={wizard} observationMode={observationMode} />;
 }
 
 function renderStep2(props: Parameters<typeof Harness>[0]) {
@@ -127,6 +136,15 @@ describe("CriteriaWizardStep2 — parent/child cross-exclusion", () => {
 });
 
 describe("CriteriaWizardStep2 — honest empty-pool notes", () => {
+  it("explains an observation-only picker in a project containing only gates", async () => {
+    const { NoObservationCandidates } = composeStories(stories);
+    render(<NoObservationCandidates />);
+    expect(await screen.findByText("No observation criteria available as parents.")).toBeTruthy();
+    expect(screen.getByText("No observation criteria available as children.")).toBeTruthy();
+    fireEvent.focus(pickerInputs()[0]);
+    expect(openDropdownText()).not.toContain("has_tests");
+  });
+
   it("explains why no parents are available when no candidate is gate-compatible", async () => {
     renderStep2({ parentCandidates: false, childCandidates: true });
     await screen.findAllByPlaceholderText("Type to search criteria…");
@@ -184,5 +202,22 @@ describe("CriteriaWizardStep2 — generation errors", () => {
         `AI generation failed — ${PORTAL_AI_REGISTRATION_GUIDANCE}`,
       ),
     ).toBeTruthy();
+  });
+});
+
+describe("CriteriaWizardStep2 — Observation mode", () => {
+  it("restricts dependency choices to observations and preserves cross-exclusion", async () => {
+    renderStep2({
+      observationMode: true,
+      initialParents: ["observation_a"],
+    });
+    const inputs = await screen.findAllByPlaceholderText("Search observations…");
+    fireEvent.focus(inputs[1]);
+    expect(openDropdownText()).toContain("observation_b");
+    expect(openDropdownText()).not.toContain("observation_a");
+    expect(openDropdownText()).not.toContain("crit_a");
+    expect(screen.queryByText(/No gate-compatible criteria/)).toBeNull();
+    expect(screen.getByText("Observation Prompt")).toBeTruthy();
+    expect(screen.queryByText("Kind", { exact: true })).toBeNull();
   });
 });

@@ -38,6 +38,8 @@ export async function batchUpdate(
   filter: Record<string, unknown>,
   update: Record<string, unknown>,
   label: string,
+  /** Recheck the selection when a concurrent writer may already have set this field. */
+  recheckFilter = false,
 ): Promise<number> {
   let total = 0;
   const ids: ObjectId[] = [];
@@ -68,7 +70,7 @@ export async function batchUpdate(
 
     while (retries < maxRetries) {
       try {
-        const result = await col.updateMany({ _id: { $in: batch } }, update);
+        const result = await col.updateMany({ ...(recheckFilter && filter), _id: { $in: batch } }, update);
         total += result.modifiedCount;
         break;
       } catch (err: any) {

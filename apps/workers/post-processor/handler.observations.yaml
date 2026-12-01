@@ -1,0 +1,7 @@
+_id: pp-observations
+type: post-process-handler
+version: 1
+queue: post-processor-queue
+selector: observations
+autoBackfill: true
+dependsOn: [pp-atif]

@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import type { Collection, Filter } from "mongodb";
-import type { BlobStorage, DependencyClaims, LogEvent, RequestDocument } from "shared";
+import type { BlobStorage, CriteriaDocument, DependencyClaims, LogEvent, RequestDocument } from "shared";
 
 /** Queue message dispatched by the PostProcessorDispatcher in the scheduler. */
 export interface PostProcessorMessage {
@@ -21,6 +21,8 @@ export interface PostProcessorMessage {
 export interface HandlerContext {
   blobStorage: BlobStorage;
   collection: Collection<RequestDocument>;
+  /** Active project-scoped definitions used to plan observation dependencies. */
+  criteriaCollection: Collection<CriteriaDocument>;
   /** Namespace for immutable artifacts. A takeover must never overwrite another owner's output. */
   claimId: string;
   /** Include in every authoritative result write, not just a pre-write ownership check. */
@@ -33,5 +35,7 @@ export interface PostProcessHandler {
   readonly type: string;
   readonly version: number;
   readonly autoBackfill: boolean;
+  /** Required parent generations from this handler's packaged DAG contract. */
+  readonly dependsOn?: readonly string[];
   process(message: PostProcessorMessage, ctx: HandlerContext): Promise<void>;
 }

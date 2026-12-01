@@ -48,6 +48,7 @@ function makeProcessor() {
   const blobStorage = {};
 
   (processor as any).collection = collection;
+  (processor as any).db = { collection: vi.fn().mockReturnValue({}) };
   (processor as any).blobStorage = blobStorage;
 
   const safeDeleteMessage = vi

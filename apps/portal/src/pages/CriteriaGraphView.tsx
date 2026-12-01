@@ -195,7 +195,7 @@ export function CriteriaGraphView() {
   const gateCounts = useMemo(() => {
     const counts = new Map<GateId, number>();
     for (const gate of GATE_ORDER) {
-      counts.set(gate, (graph?.nodes ?? []).filter((n) => isCriterionCompatibleWithGate(n.gates, gate)).length);
+      counts.set(gate, (graph?.nodes ?? []).filter((n) => n.kind !== "observation" && isCriterionCompatibleWithGate(n.gates, gate)).length);
     }
     return counts;
   }, [graph]);
@@ -205,7 +205,7 @@ export function CriteriaGraphView() {
   const filteredGraph = useMemo<CriteriaGraphData | null>(() => {
     if (!graph) return null;
     if (selectedGates.length === 0) return graph;
-    const nodes = graph.nodes.filter((n) => selectedGates.some((g) => isCriterionCompatibleWithGate(n.gates, g)));
+    const nodes = graph.nodes.filter((n) => n.kind !== "observation" && selectedGates.some((g) => isCriterionCompatibleWithGate(n.gates, g)));
     const kept = new Set(nodes.map((n) => n.id));
     const edges = graph.edges.filter((e) => kept.has(e.source) && kept.has(e.target));
     return { nodes, edges };

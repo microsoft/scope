@@ -6,7 +6,8 @@ import dotenv from "dotenv";
 import { evaluateWorkspace } from "./judge-agent.js";
 import { verifyCopilotProtocol } from "./protocol-check.js";
 import { resolveCurrentIteration, mapIterationToolCallUrls } from "./tool-call-history.js";
-import { BlobStorage, RedisLogPublisher } from "shared";
+import { loadObservationEvidence, observationSources, ObservationRequestError } from "./observation-evidence.js";
+import { BlobStorage, RedisLogPublisher, type JudgeEvaluateRequest } from "shared";
 import { initTelemetry, trackMetric, trackEvent } from "telemetry";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
@@ -57,7 +58,8 @@ app.post(
     const startTime = Date.now();
 
     try {
-      const { snapshotUrl, criteria, conversationHistory, personaInstructions, requestId, gate, toolCallsUrl, iteration, projectId, currentAgentResponse } = req.body;
+      const request: JudgeEvaluateRequest = req.body;
+      const { snapshotUrl, criteria, conversationHistory, personaInstructions, requestId, gate, toolCallsUrl, iteration, projectId, currentAgentResponse } = request;
 
       // Validate required fields
       if (!snapshotUrl || typeof snapshotUrl !== "string") {
@@ -87,6 +89,10 @@ app.post(
         return;
       }
 
+      const sources = observationSources(request);
+      const evaluationTags: Record<string, string> = sources === undefined
+        ? { gate: gate || "select" }
+        : { purpose: "observation", subject: iteration === undefined ? "run" : "iteration" };
       console.log(
         `[judge] Evaluating snapshot: ${snapshotUrl} (${criteria.length} criteria, ${conversationHistory?.length || 0} prior turns)`
       );
@@ -96,7 +102,7 @@ app.post(
         properties: {
           requestId: requestId || "unknown",
           criteriaCount: String(criteria.length),
-          gate: gate || "select",
+          ...evaluationTags,
         },
       });
 
@@ -116,26 +122,20 @@ app.post(
 
         console.log(`[judge] Snapshot extracted to ${workDir}`);
 
-        // Assemble the coding agent's captured tool calls across the WHOLE run,
-        // not just the current iteration. Each prior turn in conversationHistory
-        // carries its own toolCallsUrl; the current iteration's log arrives as the
-        // top-level toolCallsUrl. We fetch them all in parallel and label each by
-        // its iteration number so a one-time action performed in an earlier
-        // iteration (bootstrap, scaffold, install, one-off command) stays visible
-        // to the judge in every later iteration. Missing/legacy logs (404 → [])
-        // are skipped, never fatal — the judge can still evaluate the workspace.
-        const currentIteration = resolveCurrentIteration(iteration, conversationHistory);
+        // Never reconstruct a post-processing evidence scope from gate logs or
+        // history: those can describe different iterations and prior verdicts.
+        const observation = sources === undefined ? undefined :
+          await loadObservationEvidence(sources, iteration, (url) => blobStorage.downloadJson(url));
+        const gateToolUrls = observation ? [] : mapIterationToolCallUrls(
+          conversationHistory, toolCallsUrl, resolveCurrentIteration(iteration, conversationHistory),
+        );
 
         // Fetch every iteration's tool-calls log in parallel, in ascending
         // iteration order. Missing/legacy logs (404 → []) are skipped, never
         // fatal — the judge can still evaluate the workspace.
         const iterationToolCalls: import("shared").IterationToolCalls[] = (
           await Promise.all(
-            mapIterationToolCallUrls(
-              conversationHistory,
-              toolCallsUrl,
-              currentIteration,
-            ).map(async ({ iteration: iterNum, url }) => {
+            gateToolUrls.map(async ({ iteration: iterNum, url }) => {
               try {
                 const toolCalls = await blobStorage.getToolCalls(url);
                 return { iteration: iterNum, toolCalls };
@@ -149,13 +149,15 @@ app.post(
           )
         ).filter((g) => g.toolCalls.length > 0);
 
-        const totalToolCalls = iterationToolCalls.reduce((n, g) => n + g.toolCalls.length, 0);
-        console.log(
-          `[judge] Loaded ${totalToolCalls} tool call(s) across ${iterationToolCalls.length} iteration(s) for gate '${gate ?? "select"}'`,
-        );
+        if (observation) {
+          console.log(`[judge] Loaded ${observation.captures.length} observation ATIF capture(s), scope=${observation.scope}`);
+        } else {
+          const totalToolCalls = iterationToolCalls.reduce((n, g) => n + g.toolCalls.length, 0);
+          console.log(`[judge] Loaded ${totalToolCalls} tool call(s) across ${iterationToolCalls.length} iteration(s) for gate '${gate ?? "select"}'`);
+        }
 
         // Build onProgress callback that publishes criterion results via Redis
-        const onProgress = (requestId && logPublisher)
+        const onProgress = (!observation && requestId && logPublisher)
           ? (result: import("shared").CriterionResult) => {
               const statusIcon = !result.evaluated ? "⏭️" : result.passed ? "✅" : "❌";
               logPublisher!.publish(requestId, "info", `${statusIcon} Criterion: ${result.criterionId}`, {
@@ -172,6 +174,8 @@ app.post(
         const result = await evaluateWorkspace({
           workspacePath: workDir,
           criteria,
+          observation,
+          passedObservationParents: request.passedObservationParents,
           conversationHistory: conversationHistory || [],
           personaInstructions,
           onProgress,
@@ -189,7 +193,7 @@ app.post(
         trackMetric({
           name: "judge.evaluation_duration_ms",
           value: elapsed,
-          properties: { requestId: requestId || "unknown", gate: gate || "select" },
+          properties: { requestId: requestId || "unknown", ...evaluationTags },
         });
 
         trackMetric({
@@ -204,6 +208,7 @@ app.post(
             requestId: requestId || "unknown",
             passed: String(result.passed),
             criteriaCount: String(criteria.length),
+            ...evaluationTags,
           },
         });
 
@@ -222,7 +227,7 @@ app.post(
 // Error handler
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
   console.error("[judge] Error:", err);
-  res.status(500).json({ error: err.message || "Internal server error" });
+  res.status(err instanceof ObservationRequestError ? 400 : 500).json({ error: err.message || "Internal server error" });
 });
 
 async function main(): Promise<void> {

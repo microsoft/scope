@@ -766,10 +766,13 @@ describe("run import/export — round-trip (export → import)", () => {
       maxIterations: 1,
       priority: 0,
       submissionId: "sub-rich-1",
+      observations: ["whole", "turn"],
       run: {
         _id: runId,
         attemptNumber: 2, // ← not 1; previous code hard-coded 1
         reportTriggerTemplateIds: ["template-in-source-project"],
+        handlerStatus: { "pp-observations": { status: "done", claimId: "source-claim" } },
+        observationResults: [{ criterionId: "whole", passed: true, feedback: "saw it", evaluated: true }],
         status: "done",
         outcome: "succeeded",
         result: "everything worked",
@@ -796,6 +799,7 @@ describe("run import/export — round-trip (export → import)", () => {
             chatResultUrl: blobUrl("snapshots", `${requestId}/iteration-1/chat-result.json`),
             toolCallsUrl: blobUrl("snapshots", `${requestId}/iteration-1/tool-calls.jsonl`),
             judgeFeedback: "ok",
+            observationResults: [{ criterionId: "turn", passed: false, feedback: "not seen", evaluated: true }],
             passed: true,
             startedAt: new Date("2026-05-11T23:04:37.226Z"),
             durationMs: 10204,
@@ -875,6 +879,7 @@ describe("run import/export — round-trip (export → import)", () => {
     const FIELDS_THAT_MAY_DIVERGE = new Set<string>([
       // The target API must evaluate its own templates; source publication plans are not portable.
       "run.reportTriggerTemplateIds",
+      "run.handlerStatus",
       // Per-environment blob URLs. Source URLs point at the source
       // storage account; the importer rewrites them to point at the
       // target's storage account but at the same canonical paths.
@@ -906,6 +911,7 @@ describe("run import/export — round-trip (export → import)", () => {
     }
     const target = targetReqs.docs.get(requestId);
     expect(target.run.reportTriggerTemplateIds).toBeUndefined();
+    expect(target.run.handlerStatus).toBeUndefined();
     expect(stripDivergent(target)).toEqual(stripDivergent(fixture));
 
     // ── Assertion 2: per-attempt run._id is preserved ────────────────

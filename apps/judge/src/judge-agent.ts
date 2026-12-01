@@ -10,9 +10,10 @@ import {
   GateId,
   IterationToolCalls,
 } from "shared";
-import { getCriteriaProvider } from "shared/criteria-provider-factory";
+import { createCriteriaProvider, getCriteriaProvider } from "shared/criteria-provider-factory";
 import { createJudgeStrategy } from "./judge-strategies.js";
 import { FeedbackGenerator } from "./feedback-generator.js";
+import { type ObservationEvidence, ObservationRequestError } from "./observation-evidence.js";
 
 export interface EvaluationInput {
   workspacePath: string;
@@ -31,12 +32,49 @@ export interface EvaluationInput {
   projectId?: string;
   /** The coding agent's response (prose) for the iteration being judged, exposed to the judge via read_agent_response. */
   currentAgentResponse?: string;
+  /** Presence selects record-only evaluation of the supplied evidence scope. */
+  observation?: ObservationEvidence;
+  /** Worker-confirmed prerequisites across their own evidence scopes. */
+  passedObservationParents?: string[];
 }
 
 export interface EvaluationResult {
   passed: boolean;
   feedback: string;
   criteriaResults: CriterionResult[];  // Per-criterion breakdown
+}
+
+/** Gate evaluation owns its full DAG. Observation scheduling belongs to the
+ * worker: resolve the exact active batch, verifying prerequisites without
+ * evaluating ancestors on the wrong evidence or mutating cached definitions. */
+async function loadCriteria(input: EvaluationInput): Promise<CriteriaConfig[]> {
+  if (!input.observation) {
+    const criteria = await getCriteriaProvider(input.projectId).resolveWithAncestors(input.criteria);
+    if (criteria.some((c) => c.kind === "observation")) {
+      throw new ObservationRequestError("Observation criteria cannot be evaluated as gate criteria");
+    }
+    return criteria;
+  }
+  if (!input.projectId) throw new ObservationRequestError("Observations require a projectId");
+  if (!process.env.CRITERIA_API_URL) {
+    throw new Error("Observations require CRITERIA_API_URL; filesystem criteria are not project-scoped");
+  }
+  const subject = input.observation.scope === "run" ? "run" : "iteration";
+  const passed = new Set(input.passedObservationParents);
+  // Compare the worker's plan with the current catalog, not a gate provider's
+  // minute-old cache: the observation or one of its edges may have changed.
+  const provider = createCriteriaProvider(input.projectId);
+  const catalog = new Map((await provider.getAll()).map((c) => [c.id, c]));
+  return input.criteria.map((id) => {
+    const criterion = catalog.get(id);
+    if (criterion?.kind !== "observation" || (criterion.subject ?? "run") !== subject) {
+      throw new ObservationRequestError(`Expected '${id}' to be an active ${subject} observation`);
+    }
+    if (passed.has(id) || criterion.dependsOn?.some((parent) => !passed.has(parent) || catalog.get(parent)?.kind !== "observation")) {
+      throw new ObservationRequestError(`Observation '${id}' has an invalid or unsatisfied prerequisite`);
+    }
+    return { ...criterion, dependsOn: [] };
+  });
 }
 
 /**
@@ -65,13 +103,13 @@ export async function evaluateWorkspace(
   // 3. Resolve criteria IDs from provider (with ancestor dependencies)
   let normalizedCriteria: CriteriaConfig[];
   try {
-    const provider = getCriteriaProvider(input.projectId);
-    normalizedCriteria = await provider.resolveWithAncestors(input.criteria);
+    normalizedCriteria = await loadCriteria(input);
     console.log(
-      `[judge-agent] Loaded ${normalizedCriteria.length} criteria (including ancestors) from provider`
+      `[judge-agent] Loaded ${normalizedCriteria.length} criteria from provider`
     );
   } catch (error) {
     console.error("[judge-agent] Failed to resolve criteria:", error);
+    if (error instanceof ObservationRequestError) throw error;
     throw new Error(
       `Failed to resolve criteria: ${error instanceof Error ? error.message : String(error)}`
     );
@@ -104,12 +142,14 @@ export async function evaluateWorkspace(
       workspacePath: input.workspacePath,
       criteria: normalizedCriteria,
       criteriaGraph,
-      conversationHistory: input.conversationHistory,
-      personaInstructions: input.personaInstructions,
-      onProgress: input.onProgress,
-      gate: input.gate,
-      iterationToolCalls: input.iterationToolCalls,
-      currentAgentResponse: input.currentAgentResponse,
+      conversationHistory: input.observation ? [] : input.conversationHistory,
+      ...(input.observation ? { observation: input.observation } : {
+        personaInstructions: input.personaInstructions,
+        onProgress: input.onProgress,
+        gate: input.gate,
+        iterationToolCalls: input.iterationToolCalls,
+        currentAgentResponse: input.currentAgentResponse,
+      }),
     });
 
     console.log(
@@ -122,7 +162,12 @@ export async function evaluateWorkspace(
     );
   }
 
-  // 7. Generate feedback (if not all passed)
+  // A false observation is a verdict, not a request for the coder to do more work.
+  if (input.observation) {
+    return { passed: judgeResult.allPassed, feedback: "", criteriaResults: judgeResult.results };
+  }
+
+  // 7. Generate feedback for the coding agent (if not all passed)
   let feedback: string;
   if (judgeResult.allPassed) {
     feedback = "All requirements met.";

@@ -29,7 +29,7 @@ export function CreateCriterion() {
     wizard.step === 1 ? wizard.handleContinue : wizard.handleCreate,
     wizard.step === 1
       ? wizard.canContinue
-      : !!wizard.prompt.trim() && !wizard.createMutation.isPending,
+      : wizard.canCreate,
   );
 
   return (
@@ -112,7 +112,7 @@ export function CreateCriterion() {
             </Button>
             <Button
               onClick={wizard.handleCreate}
-              disabled={!wizard.prompt.trim() || wizard.createMutation.isPending}
+              disabled={!wizard.canCreate}
               className="gap-1.5"
             >
               {wizard.createMutation.isPending ? (

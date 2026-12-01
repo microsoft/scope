@@ -31,6 +31,7 @@ describe("AtifHandler WebSocket HAR extraction (real atifact)", () => {
 
     ctx = {
       claimId: "owner",
+      criteriaCollection: {} as HandlerContext["criteriaCollection"],
       ownerFilter: { _id: "req-ws", "run._id": "run-ws", "run.handlerStatus.pp-atif.claimId": "owner", "run.handlerStatus.pp-atif.status": "processing" },
       blobStorage: {
         downloadBlobToBuffer: async () => harBuffer,

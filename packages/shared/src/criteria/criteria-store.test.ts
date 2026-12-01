@@ -30,6 +30,10 @@ function fakeCollection(seed: CriteriaDocument[] = []) {
         if (!Array.isArray(doc.dependsOn) || !doc.dependsOn.includes(cond)) return false;
         continue;
       }
+      if (key === "id" && typeof cond === "object" && cond && "$in" in cond && Array.isArray(cond.$in)) {
+        if (!cond.$in.includes(doc.id)) return false;
+        continue;
+      }
       if (doc[key] !== cond) return false;
     }
     return true;
@@ -335,6 +339,105 @@ describe("CriteriaStore per-project isolation (migration 026)", () => {
     );
   });
 
+  describe("observation criteria", () => {
+    it("defaults kind to gate and subject to iteration", async () => {
+      const store = new CriteriaStore(fakeCollection());
+      const created = await store.create({ projectId: "proj-test", id: "g1", prompt: "p" });
+      expect(created.kind).toBe("gate");
+      expect(created.subject).toBe("iteration");
+    });
+
+    it("defaults an observation's subject to run", async () => {
+      const store = new CriteriaStore(fakeCollection());
+      const created = await store.create({
+        projectId: "proj-test",
+        id: "obs1",
+        prompt: "p",
+        kind: "observation",
+      });
+      expect(created.kind).toBe("observation");
+      expect(created.subject).toBe("run");
+    });
+
+    it("rejects run subject on gate criteria", async () => {
+      const store = new CriteriaStore(fakeCollection());
+      await expect(
+        store.create({
+          projectId: "proj-test",
+          id: "g3",
+          prompt: "p",
+          kind: "gate",
+          subject: "run",
+        }),
+      ).rejects.toThrow(CriteriaValidationError);
+    });
+
+    it("enforces same-kind dependencies and resolves observations", async () => {
+      const col = fakeCollection([
+        { projectId: "proj-test", id: "obs", prompt: "o", dependsOn: [], kind: "observation", createdAt: new Date() },
+        { projectId: "proj-test", id: "gate", prompt: "g", dependsOn: [], kind: "gate", createdAt: new Date() },
+      ]);
+      const store = new CriteriaStore(col, "proj-test");
+      await expect(
+        store.create({
+          projectId: "proj-test",
+          id: "gate_child",
+          prompt: "p",
+          kind: "gate",
+          dependsOn: ["obs"],
+        }),
+      ).rejects.toThrow(CriteriaValidationError);
+      await expect(store.resolveObservations(["obs"])).resolves.toHaveLength(1);
+      await expect(store.resolveObservations(["gate"])).rejects.toThrow(CriteriaValidationError);
+    });
+
+    it.each(["gate", "observation"] as const)("rejects changing the kind of a %s parent with an active dependent", async kind => {
+      const store = new CriteriaStore(fakeCollection(), "proj-test");
+      await store.create({ projectId: "proj-test", id: "parent", prompt: "Parent", kind });
+      await store.create({ projectId: "proj-test", id: "child", prompt: "Child", dependsOn: ["parent"], kind });
+
+      // Supplying a legal subject isolates the reverse-edge invariant from metadata validation.
+      const target = kind === "gate" ? "observation" : "gate";
+      await expect(store.update("parent", { kind: target, subject: "iteration" })).rejects.toThrow(/child.*cannot depend on.*parent/);
+      expect((await store.resolveWithAncestors(["child"])).map(c => c.kind)).toEqual([kind, kind]);
+    });
+
+    it("only considers active local dependents, including legacy gates with no kind", async () => {
+      const parent = { id: "parent", projectId: "local", prompt: "Parent", createdAt: new Date() };
+      const child = { ...parent, id: "child", dependsOn: ["parent"] };
+      const store = new CriteriaStore(fakeCollection([parent, child, { ...child, projectId: "other" }]), "local");
+      await expect(store.update("parent", { kind: "observation" })).rejects.toThrow(CriteriaValidationError);
+
+      // The soft-deleted local row and the live same-id child elsewhere must not block editing.
+      await store.delete("child");
+      await expect(store.update("parent", { kind: "observation" })).resolves.toMatchObject({ kind: "observation" });
+    });
+
+    it("supports an explicit per-iteration observation and rejects an invalid kind flip", async () => {
+      const col = fakeCollection();
+      const store = new CriteriaStore(col, "proj-test");
+      const created = await store.create({
+        projectId: "proj-test",
+        id: "obs_iter",
+        prompt: "p",
+        kind: "observation",
+        subject: "iteration",
+      });
+      expect(created.subject).toBe("iteration");
+
+      const runObservation = await store.create({
+        projectId: "proj-test",
+        id: "obs_run",
+        prompt: "p",
+        kind: "observation",
+      });
+      expect(runObservation.subject).toBe("run");
+      await expect(store.update("obs_run", { kind: "gate" })).rejects.toThrow(
+        CriteriaValidationError,
+      );
+    });
+  });
+
   it("still rejects a same-id duplicate WITHIN a project", async () => {
     const col = fakeCollection();
     const storeA = new CriteriaStore(col, "proj-a");
@@ -358,6 +461,15 @@ describe("CriteriaStore per-project isolation (migration 026)", () => {
 
     expect((await storeA.get("shared_id"))!.prompt).toBe("from A");
     expect((await storeB.get("shared_id"))!.prompt).toBe("from B");
+  });
+
+  it("uses the create input's project to resolve previously imported children", async () => {
+    const store = new CriteriaStore(fakeCollection([
+      { projectId: "other", id: "waiting", prompt: "?", dependsOn: ["parent"], createdAt: new Date() },
+    ]));
+    // A gate waiting on this slug elsewhere must not veto an observation in our project.
+    await expect(store.create({ projectId: "local", id: "parent", prompt: "?", kind: "observation" }))
+      .resolves.toMatchObject({ projectId: "local", kind: "observation" });
   });
 
   it("confines DAG dependency resolution to the store's project", async () => {
@@ -405,4 +517,3 @@ describe("CriteriaStore per-project isolation (migration 026)", () => {
     expect(col._docs()).toEqual([expect.objectContaining({ id: "y", projectId: "proj-a" })]);
   });
 });
-

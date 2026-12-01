@@ -414,7 +414,7 @@ describe("run submit gates", () => {
     vi.restoreAllMocks();
   });
 
-  it("sends parsed gates in the request body", async () => {
+  it("sends observation selections separately from coding gates", async () => {
     mockFetchWith({
       id: "req-gates-1",
       workerType: "coder-acp-copilot",
@@ -444,6 +444,7 @@ describe("run submit gates", () => {
           { gate: "select", criteria: ["implements_task"] },
           { gate: "build", promptId: "build-prompt", criteria: [], maxIterations: 1 },
         ]),
+        "--observations", "used_tool", "changed_approach",
         "--no-stream",
         "-u",
         "http://localhost:3100",
@@ -467,9 +468,18 @@ describe("run submit gates", () => {
           { gate: "select", criteria: ["implements_task"] },
           { gate: "build", promptId: "build-prompt", criteria: [], maxIterations: 1 },
         ],
+        observations: ["used_tool", "changed_approach"],
       }),
     );
   });
+});
+
+it("retries only the indicated failed observation generation", async () => {
+  mockFetchWith({});
+  await makeProgram().parseAsync(["run", "retry-observations", "--id", "r", "--run-id", "a", "--claim-id", "c",
+    "--url", "http://localhost:3100"], { from: "user" });
+  expect(lastRequest).toEqual({ url: "http://localhost:3100/api/v1/requests/r/runs/a/observations/retry",
+    method: "POST", body: '{"claimId":"c"}' });
 });
 
 describe("run submit codebase", () => {

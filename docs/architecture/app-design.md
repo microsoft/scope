@@ -718,6 +718,9 @@ Criteria are reusable evaluation rules stored in the database and optionally def
 - **AI-generated prompts** — natural language behavior descriptions can be converted to evaluation prompts via LLM
 - **Traits** — reusable labels for filtering and composition (e.g., `has_azure`, `has_node`)
 - **Gate compatibility** — a `gates: GateId[]` list controls which [gates](#gates--multi-phase-evaluation-pipeline) a criterion may be selected for (empty = all); the list is downward-closed along the DAG
+- **Observations** — project-scoped record-only criteria (`kind: observation`) are selected separately from coding gates. Their `subject` is `run` by default, or `iteration`. Dependencies must be of the same kind, including when a parent is edited. In New Run, authors can create an observation inline without leaving the submission form.
+
+The API persists observation IDs on each request, including every profile variation, repetition and resubmitted copy. A retry of the coding task reuses the selection but starts a fresh attempt. Verdicts and post-processing state belong to the specific attempt, never to the shared submission. See [Observations](post-processing.md#observations) for evidence scopes, result locations and retry behavior.
 
 See [`ENV_VARIABLES.md`](../../scope-mt-app/ENV_VARIABLES.md) for related configuration options.
 

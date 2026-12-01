@@ -886,7 +886,7 @@ services:
       api:
         condition: service_started
 
-  register-handler-post-processor:
+  register-handler-post-processor: &register-post-processor
     build:
       context: .
       dockerfile: apps/workers/post-processor/Dockerfile
@@ -904,6 +904,17 @@ services:
     restart: "no"
     entrypoint: ["node", "/app/packages/shared/dist/scripts/register-handler.js"]
 
+  register-handler-observations:
+    <<: *register-post-processor
+    environment:
+      <<: *common-env
+      HANDLER_YAML_PATH: /app/apps/workers/post-processor/handler.observations.yaml
+      SCHEDULER_URL: http://scheduler:8080
+      SCHEDULER_CONTROL_TOKEN: ${SCHEDULER_CONTROL_TOKEN:-}
+    depends_on:
+      register-handler-post-processor:
+        condition: service_completed_successfully
+
   post-processor:
     # Resource limits mirror prod K8s main container
     cpus: "1"
@@ -917,6 +928,7 @@ services:
     environment:
       <<: *common-env
       AZURE_STORAGE_QUEUE_POSTPROCESSOR: post-processor-queue
+      JUDGE_SERVICE_URL: http://judge:80
       SCOPE_MT_API_URL: http://api:80
       SCHEDULER_URL: http://scheduler:8080
       SCHEDULER_CONTROL_TOKEN: ${SCHEDULER_CONTROL_TOKEN:-}
@@ -930,7 +942,7 @@ services:
         condition: service_healthy
       api:
         condition: service_started
-      register-handler-post-processor:
+      register-handler-observations:
         condition: service_completed_successfully
 
 volumes:

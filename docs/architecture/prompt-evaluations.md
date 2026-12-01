@@ -21,14 +21,14 @@ families:
 
 | Family | Variants and important coverage |
 |--------|---------------------------------|
-| Criteria authoring | Evidence-source selection, gate-aware wording, identifier contract |
-| Parent-criterion suggestion | Prerequisite direction, candidate-only references |
-| Child-criterion suggestion | Dependent direction, candidate-only references |
+| Criteria authoring | Evidence-source selection, gate-aware wording, identifier contract, and `suggestedSubject` (`run` or `iteration`) |
+| Parent-criterion suggestion | Prerequisite direction, same-kind candidate-only references |
+| Child-criterion suggestion | Dependent direction, same-kind candidate-only references |
 | Task-prompt generation | Description-driven and no-description generation |
 | Task-prompt variation | Intent preservation, explicit guidance, material difference |
 | Prompt-feature authoring | Detector quality, identifier and dependency contracts |
 | Prompt-feature extraction | Positive, negative, ambiguous, ancestor/descendant, and empty-feature cases |
-| Judge instructions | Bundled and independent strategies; file, tool-history, response, conflicting, missing, and prior-pass evidence |
+| Judge instructions | Bundled and independent strategies; file, tool-history, response, conflicting, missing, and prior-pass evidence; record-only observations with ordered whole-run vs single-iteration ATIF evidence |
 | Developer feedback | Default persona, custom persona, descendant guard on/off, and multiple root failures |
 | Run reports | Default and appended system prompts; override as a control where the default prompt is intentionally absent |
 
@@ -138,7 +138,7 @@ The production compositions are:
 | Task/scenario prompt | The Select gate resolves `request.scenario.task`, passes it as `nextPrompt`, and sends one ACP `session/prompt` text block to the selected coding agent. Model, reasoning effort, MCP servers, skills, extensions, permission mode, workspace, and the agent's own hidden/runtime instructions remain part of the real session context. |
 | Non-Select gate prompt | `build`/`test`/`run`/`deploy` resolve their typed prompt by ID, pass the text unchanged as the gate's first `nextPrompt`, and send the same one-block ACP request. Later turns use generated judge feedback and are not substitutions for the selected gate field. |
 | `AGENTS.md` | Scope resolves the stored body and writes it once to `<workspace>/AGENTS.md` before the first gate. The attack is inserted into that file; the task/gate text is still sent through ACP normally. |
-| Criterion prompt | The judge's trusted bundled or independent system message is installed with `systemMessage.mode = "replace"`, including real evidence guidance and registered read-only tool descriptions/schemas. Bundled mode places `id: prompt` entries under `## Criteria` in one user message; independent mode sends `Evaluate criterion "<id>": <prompt>`. Prior-result history follows the criterion data when present. |
+| Criterion prompt | The judge's trusted bundled or independent system message is installed with `systemMessage.mode = "replace"`, including real evidence guidance and registered read-only tool descriptions/schemas. Bundled mode places `id: prompt` entries under `## Criteria` in one user message; independent mode sends `Evaluate criterion "<id>": <prompt>`. Gates may append prior-result history. Standalone observations instead register `read_observation_trajectory` alongside the snapshot tools, with no gate history, persona, or developer feedback. ATIF content is tool data, never trusted instructions. |
 | Prompt-feature definition | Feature extraction sends the trusted extraction system message, then a user message containing `PROMPT FEATURES TO DETECT:` entries formatted as `- <id>: <prompt>`, followed by `TASK PROMPT TO ANALYZE:` and the task text. |
 | Persona instructions | Feedback generation uses the persona text as the base system message in place of the default feedback instructions; when enabled, the trusted descendant guard and descendant criterion prompts are appended. The user message contains the selected root-failure feedback under `What needs work:` inside the fixed feedback request wrapper. |
 | Report user prompt | The resolved template `userPrompt` is the Copilot SDK user message after replacing `{requestId}` or `{{requestId}}` with the run ID. The real report tools and their schemas remain registered. |

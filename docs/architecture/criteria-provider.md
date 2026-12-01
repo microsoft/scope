@@ -15,6 +15,21 @@ The **CriteriaProvider** abstraction unifies how the judge (and other consumers)
 > no-code-change deliverables) gradeable. See [gates §4.6](../design/gates.md) for
 > the request contract and tool details.
 
+For **standalone observations**, the post-processor schedules prerequisites in
+their own evidence scopes. Its `purpose: "observation"` Judge request supplies
+the project, exact ready criterion IDs, `passedObservationParents`, snapshot,
+and either ordered `atifUrls` (whole run) or `iteration` plus one `atifUrl`.
+Judge verifies those IDs and their prerequisites against the project catalog;
+it does not re-expand ancestors into a different scope. The model may inspect
+only the snapshot and the supplied captures via `read_observation_trajectory`.
+Capture positions preserve worker ordering and are not inferred iteration IDs.
+No gate histories, coding-agent feedback, or prior verdicts are mixed in. A
+false observation returns the per-criterion evidence and empty top-level
+`feedback`; missing or unreadable evidence and invalid model output are errors,
+not negative observations. Deploy the Judge before its worker: the client
+rejects a legacy gate-style response carrying developer feedback, even if its
+criterion IDs happen to match the batch.
+
 ## Interface
 
 ```typescript
@@ -213,11 +228,22 @@ Seeding keeps its insert-if-missing semantics (existing ids are skipped, not
 overwritten) but first validates that the **resulting** active set is acyclic by
 constructing a `DependencyGraph` over the merge of existing criteria and the new
 batch. Edges to ids not present in the set are tolerated (partial/forward
-references), so only a genuine cycle rejects the whole batch with `400`.
+references). Once both ends are present they must have the same kind; a
+cross-kind edge or a cycle rejects the batch with `400` before insertion.
 
 > Reads (`GET /api/v1/criteria`, `/graph`, `/:id`) and unrelated endpoints
 > (`/generate-prompt`, `/mdp`) remain inline — they carry no write-time
 > invariants. Only the four write paths route through `CriteriaStore`.
+
+### Criterion kinds and subjects
+
+Observation and gate criteria share the project catalog, not the same dependency
+graph. Author and seed observations with `kind: observation` and `subject: run`
+or `iteration`; legacy criteria with no kind are gates. The API rejects
+cross-kind edges on creation or edit (including existing dependents), and rejects
+observation IDs in coding gates, including an implicit Select gate. Use
+`GET /api/v1/criteria?projectId=…&kind=observation` to select record-only criteria.
+YAML import/export preserves kind, subject and dependencies.
 
 ### Project scoping — the by-id invariant
 

@@ -5,13 +5,23 @@
  * Action handler for `run get` subcommand — extracted for testability.
  */
 import { colorLevel, dimTimestamp, errorText, successText, label, value, banner, warnBanner, criterionIcon } from "./utils/style.js";
-import { GATE_METADATA, GATE_ORDER, type ConversationTurn, type GateId, type GateRunSummary, type RequestDocument } from "shared/types";
+import { GATE_METADATA, GATE_ORDER, type ConversationTurn, type CriterionResult, type GateId, type GateRunSummary, type RequestDocument } from "shared/types";
 import { formatData, isMachineReadable } from "./utils/formatters.js";
 import type { OutputFormat, DisplayField } from "./utils/types.js";
 import { apiFetch } from "./utils/api-client.js";
+import { getCliName } from "./utils/shared.js";
 
 function gateLabel(gate: GateId): string {
   return GATE_METADATA[gate]?.label ?? gate;
+}
+
+function printObservationResults(scope: string, results: CriterionResult[] | undefined): void {
+  if (!results?.length) return;
+  console.log(`  ${label(scope)}`);
+  for (const result of results) {
+    const verdict = !result.evaluated ? "Not evaluated" : result.passed ? "Detected" : "Not detected";
+    console.log(`    ${value(result.criterionId)}: ${verdict}${result.feedback ? ` — ${result.feedback}` : ""}`);
+  }
 }
 
 function formatGateStatus(summary: GateRunSummary | undefined): string {
@@ -81,6 +91,15 @@ export async function runGetAction(options: RunGetOptions): Promise<void> {
       task: run.scenario?.task ?? '',
       criteriaCount: run.scenario?.criteria?.length ?? 0,
     };
+    if (run.observations?.length) {
+      const state = rs?.handlerStatus?.["pp-observations"];
+      const observations = {
+        runId: rs?._id, selected: run.observations, handler: state,
+        wholeRun: rs?.observationResults ?? [],
+        turns: (rs?.turns ?? []).map(turn => ({ iteration: turn.iteration, results: turn.observationResults ?? [] })),
+      };
+      fields.push({ key: "observations", label: "Observations", structuredValue: () => observations, formatter: () => JSON.stringify(observations) });
+    }
     console.log(formatData([row], fields, format));
     return;
   }
@@ -168,6 +187,19 @@ export async function runGetAction(options: RunGetOptions): Promise<void> {
         console.log(`    ${label(`Iteration ${turn.iteration}:`)} ${passIcon}${criteriaStr}`);
       });
     }
+  }
+
+  if (run.observations?.length) {
+    const state = rs?.handlerStatus?.["pp-observations"];
+    console.log(`\n${banner('─── Observations ───')}`);
+    const blocked = rs?.handlerStatus?.["pp-atif"]?.status === "failed";
+    console.log(`${label('Handler:')} ${value(state?.status ?? (blocked ? 'blocked by pp-atif' : 'pending'))}`);
+    if (state?.error) console.log(`${label('Observation error:')} ${errorText(state.error)}`);
+    if (state?.status === "failed" && state.claimId && rs?._id && !blocked) {
+      console.log(`Retry observations only: ${getCliName()} run retry-observations --id ${run.id ?? run._id} --run-id ${rs._id} --claim-id ${state.claimId}`);
+    }
+    printObservationResults("Whole run", rs?.observationResults);
+    for (const turn of rs?.turns ?? []) printObservationResults(`Iteration ${turn.iteration}`, turn.observationResults);
   }
 
   // Error

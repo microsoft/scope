@@ -27,6 +27,16 @@ export interface ToolCall {
   timestamp?: string;
 }
 
+export type CriterionKind = "gate" | "observation";
+
+/**
+ * Evaluation granularity for a criterion (#1156).
+ * - `iteration` — evaluated on each iteration in isolation (gates are always this).
+ * - `run` — evaluated once against the whole run (final snapshot + merged
+ *   trajectory). The default for observations; rejected for gates.
+ */
+export type CriterionSubject = "run" | "iteration";
+
 export interface ConversationTurn {
   iteration: number;
   gate?: GateId;
@@ -36,6 +46,7 @@ export interface ConversationTurn {
   passed: boolean;
   timestamp: string;
   criteriaResults?: CriterionResult[];
+  observationResults?: CriterionResult[];
   harUrl?: string;
   videoUrls?: string[];
   tokenUsage?: TokenUsage;
@@ -80,6 +91,19 @@ export interface OsInfo {
 }
 
 /**
+ * Per-handler post-processing status in the DAG (issue #1147). Keys in
+ * `RunState.handlerStatus` are handler IDs (e.g. "pp-atif", "pp-observations").
+ */
+export interface HandlerRunStatus {
+  status: "queued" | "processing" | "done" | "failed";
+  /** Generation token required to retry exactly the displayed failed evaluation. */
+  claimId?: string;
+  version?: number;
+  updatedAt?: string;
+  error?: string;
+}
+
+/**
  * Per-attempt mutable state (nested under `Run.run` in API responses since
  * migration 014). Fields here change as a single attempt progresses; fields
  * on the parent `Run` are immutable across attempts.
@@ -115,6 +139,22 @@ export interface RunState {
   resumedAt?: string;
   postProcessorVersion?: number;
   postProcessorStatus?: "queued" | "processing" | "done" | "failed";
+  /**
+   * Per-handler post-processing status keyed by handler ID (e.g. "pp-atif",
+   * "pp-observations"). Drives the aggregate "Enriched" badge so it only flips to
+   * done once every handler in the DAG is terminal — not after the first
+   * handler (pp-atif) completes. The legacy `postProcessorStatus` scalar only
+   * tracks pp-atif and is kept for backward compatibility.
+   */
+  handlerStatus?: Record<string, HandlerRunStatus>;
+  /**
+   * Whole-run observation results — one entry per selected `subject:"run"`
+   * observation criterion, evaluated once against the final snapshot + the
+   * merged trajectory across all iterations (#1156). Per-iteration
+   * (`subject:"iteration"`) observations live on `turn.observationResults`
+   * instead. Empty/absent when no run-subject observations were selected.
+   */
+  observationResults?: CriterionResult[];
 }
 
 export interface Run {
@@ -149,6 +189,7 @@ export interface Run {
   /** Parent AGENTS.md prompt ids forming the AGENTS.md lineage (mutation/merge edges). */
   agentsMdParentIds?: string[];
   gates?: GateConfig[];
+  observations?: string[];
   gateSummaries?: GateRunSummary[];
 }
 
@@ -208,6 +249,8 @@ export interface CriteriaConfig {
   prompt: string;
   dependsOn?: string[];
   gates?: GateId[];
+  kind?: CriterionKind;
+  subject?: CriterionSubject;
 }
 
 export interface CriteriaDocument extends CriteriaConfig {
@@ -217,7 +260,7 @@ export interface CriteriaDocument extends CriteriaConfig {
 }
 
 export interface CriteriaGraphData {
-  nodes: Array<{ id: string; prompt: string; dependsOn: string[]; gates?: GateId[] }>;
+  nodes: Array<CriteriaConfig & { dependsOn: string[] }>;
   edges: Array<{ source: string; target: string }>;
 }
 
@@ -226,6 +269,7 @@ export interface GeneratePromptResponse {
   suggestedId: string;
   suggestedParents: string[];
   suggestedChildren: string[];
+  suggestedSubject?: CriterionSubject;
 }
 
 // Prompt Feature types
