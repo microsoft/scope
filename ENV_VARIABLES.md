@@ -1015,10 +1015,20 @@ Azure Storage Queue name used by both the scheduler (to enqueue post-processing 
 **Default:** (not set)
 **Type:** URL string
 
-Optional base URL for the scheduler's HTTP notification endpoints. When set, coder workers call `POST /notify/run-terminal` after a run reaches a terminal state, and post-processing handlers call `POST /notify/handler-complete` after a handler finishes. If unset, workers fall back to the legacy direct post-processor queue enqueue path and the scheduler's polling loop catches up.
+Base URL of the scheduler's HTTP control server. Required for handler registration
+(`POST /handlers/register`) and for event-driven DAG notifications. Coder workers
+call `POST /notify/run-terminal`; post-processors call `POST /notify/handler-complete`.
+Without the URL, registration fails, while coder workers retain the legacy
+direct enqueue fallback and post-processors rely on scheduler polling.
 
-- **Docker Compose:** `http://scheduler:8080`
-- **Kubernetes:** `http://scheduler-service.scoped.svc.cluster.local:8080`
+- **Docker Compose:** `http://scheduler:8080` (the `scheduler` service listens on port 8080).
+- **Kubernetes / external deployments:** there is no scheduler Service manifest
+  in this checkout and no default cluster hostname. Set `SCHEDULER_URL` explicitly
+  on the registration Job and notifying worker coordinators to the base URL of
+  the deployed scheduler Service, using its actual DNS name, namespace and
+  **Service port**. Run the authenticated registration Job successfully before
+  starting the corresponding post-processor; a successful health probe alone
+  does not register a handler.
 - **Local dev:** Leave unset to rely on legacy queue fallback unless you are also running the scheduler locally
 
 ### SCHEDULER_CONTROL_TOKEN
