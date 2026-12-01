@@ -261,4 +261,35 @@ describe("PostProcessor", () => {
     expect(defer).toHaveBeenCalledWith("message-1", "pop-1", 120);
     expect(safeDeleteMessage).not.toHaveBeenCalled();
   });
+
+  it("renews only the acquired handler generation and stops renewing on completion", async () => {
+    vi.useFakeTimers();
+    const { processor, collection } = makeProcessor();
+    let finish!: () => void;
+    const work = new Promise<void>(resolve => { finish = resolve; });
+    const entered = new Promise<void>(resolve => {
+      handler.process = async () => { resolve(); await work; };
+    });
+    processor.registerHandler(handler);
+    collection.findOneAndUpdate.mockResolvedValue(makeDoc());
+    collection.updateOne.mockResolvedValue({ matchedCount: 1 });
+    const processing = (processor as any).handleRequest(makeDoc(), makeMessage(), makeHeartbeat(), log,
+      { type: "atif", requestId: "req-1", runId: "run-1" });
+    try {
+      await entered;
+      const acquired = collection.findOneAndUpdate.mock.calls[0][1].$set;
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(collection.updateOne).toHaveBeenCalledWith({
+        _id: "req-1", "run._id": "run-1", "run.handlerStatus.pp-atif.status": "processing",
+        "run.handlerStatus.pp-atif.claimId": acquired["run.handlerStatus.pp-atif.claimId"],
+      }, { $max: { "run.handlerStatus.pp-atif.leaseExpiresAt": new Date(Date.now() + 120_000) } });
+      finish();
+      await processing;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(collection.updateOne).toHaveBeenCalledTimes(2);
+    } finally {
+      finish();
+      vi.useRealTimers();
+    }
+  });
 });

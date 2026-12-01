@@ -13,6 +13,7 @@ export default defineConfig({
     include: [
       "packages/*/src/**/*.integration.test.ts",
       "apps/*/src/**/*.integration.test.ts",
+      "apps/scheduler/test/**/*.integration.test.ts",
       "apps/workers/*/src/**/*.integration.test.ts",
       "apps/model-scanners/*/src/**/*.integration.test.ts",
     ],
