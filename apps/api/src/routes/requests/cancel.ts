@@ -73,6 +73,7 @@ apiRoute(ctx.app, ctx.registry, {
   path: "/api/v1/requests/:id/runs/:runId/cancel",
   tags: ["Requests"],
   summary: "Cancel only the specified current attempt",
+  successStatus: 200,
   params: z.object({ id: z.string(), runId: z.string() }),
   response: z.object({ id: z.string(), runId: z.string(), status: z.literal("done"), outcome: z.literal("failed") }),
   errorResponses: { 404: { description: "Request not found" }, 409: { description: "Attempt or status changed" } },
