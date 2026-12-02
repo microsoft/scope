@@ -2,11 +2,13 @@
 // Licensed under the MIT License.
 
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { expect, screen, userEvent } from "storybook/test";
 import { HttpResponse, http } from "msw";
-import { MemoryRouter, Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes } from "react-router-dom";
+import { getSelectedProjectId, setSelectedProjectIdHolder } from "@/lib/project-scope";
 import { ExperimentDetail } from "./ExperimentDetail";
+import { ReportPreviewPanel } from "./ReportPreviewPanel";
 
 const currentExecution = {
   experimentExecutionId: "execution-current",
@@ -170,22 +172,30 @@ const currentReports = [
   },
 ];
 
-function ExperimentDetailStory() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+const historicalReport = {
+  ...currentReports[0],
+  _id: "report-history",
+  id: "report-history",
+  experimentExecutionId: "execution-history",
+  content: "# Historical readout\n\nEvidence from attempt one.",
+};
+
+function ExperimentDetailStory({ start = "/experiments/experiment-demo" }: { start?: string }) {
+  const [scopeReady, setScopeReady] = useState(false);
+  useEffect(() => {
+    const previous = getSelectedProjectId();
+    setSelectedProjectIdHolder("demo-project");
+    setScopeReady(true);
+    return () => setSelectedProjectIdHolder(previous);
+  }, []);
+
+  if (!scopeReady) return null;
   return (
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter>
-        <Routes>
-          <Route
-            path="/"
-            element={<Navigate to="/experiments/experiment-demo" replace />}
-          />
-          <Route path="/experiments/:id" element={<ExperimentDetail />} />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>
+    <Routes>
+      <Route path="/" element={<Navigate to={start} replace />} />
+      <Route path="/experiments/:id" element={<ExperimentDetail />} />
+      <Route path="/reports/:id/preview" element={<ReportPreviewPanel />} />
+    </Routes>
   );
 }
 
@@ -195,6 +205,7 @@ const meta = {
     layout: "fullscreen",
     msw: {
       handlers: [
+        http.get("/api/v1/reports/report-history", () => HttpResponse.json(historicalReport)),
         http.get("/api/v1/experiments/experiment-demo", () =>
           HttpResponse.json({ ...experiment, execution: { ...currentExecution, requests: [] } }),
         ),
@@ -219,7 +230,7 @@ const meta = {
             HttpResponse.json(
               params.executionId === "execution-current"
                 ? currentReports
-                : [],
+                : [historicalReport],
             ),
         ),
         http.get("/api/v1/report-templates", () =>
@@ -264,6 +275,20 @@ const meta = {
 
 export default meta;
 type Story = StoryObj<typeof meta>;
+
+export const HistoricalReportNavigation = {
+  tags: ["ai-generated", "needs-work"],
+  render: () => <ExperimentDetailStory start="/reports/report-history/preview" />,
+  play: async ({ canvas }) => {
+    const link = await canvas.findByRole("link", { name: "Open experiment" });
+    await expect(link).toHaveAttribute(
+      "href", "/experiments/experiment-demo?executionId=execution-history&tab=reports&reportId=report-history",
+    );
+    await userEvent.click(link);
+    await expect(await canvas.findByText("Historical attempt")).toBeVisible();
+    await expect(await canvas.findByRole("heading", { name: "Historical readout" })).toBeVisible();
+  },
+} satisfies Story;
 
 export const AttemptSelectionAndRunsTable: Story = {
   play: async ({ canvas, canvasElement }) => {

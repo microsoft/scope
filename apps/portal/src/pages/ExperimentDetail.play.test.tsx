@@ -3,7 +3,10 @@
 
 // @vitest-environment happy-dom
 import { cleanup, render, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeAll, describe, it, vi } from "vitest";
+import type { Report } from "@/types";
 import type {
   ExperimentExecutionView,
   ExperimentView,
@@ -15,6 +18,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
     ...original,
     api: {
       ...original.api,
+      getReport: vi.fn(),
       getExperiment: vi.fn(),
       listExperimentExecutions: vi.fn(),
       getExperimentExecution: vi.fn(),
@@ -35,6 +39,7 @@ import experimentDetailMeta, {
   AttemptSelectionAndRunsTable,
   DeletedLifecycleAndRestore,
   ReportTemplateConfiguration,
+  HistoricalReportNavigation,
 } from "./ExperimentDetail.stories";
 
 class ResizeObserverMock {
@@ -55,7 +60,6 @@ beforeAll(() => {
     value: ResizeObserverMock,
   });
 
-  afterEach(() => cleanup());
   Object.defineProperty(globalThis, "IntersectionObserver", {
     configurable: true,
     value: IntersectionObserverMock,
@@ -124,6 +128,12 @@ beforeAll(() => {
   };
 
   vi.mocked(api.getExperiment).mockResolvedValue(experiment);
+  const historicalReport: Report = {
+    _id: "report-history", id: "report-history", experimentId: "experiment-demo",
+    experimentExecutionId: "execution-history", status: "completed",
+    content: "# Historical readout", createdAt: "2026-10-15T10:00:00.000Z",
+  };
+  vi.mocked(api.getReport).mockResolvedValue(historicalReport);
   vi.mocked(api.listExperimentExecutions).mockResolvedValue({
     items: [currentExecution, historicalExecution],
   });
@@ -170,7 +180,7 @@ beforeAll(() => {
               createdAt: "2026-10-16T10:20:00.000Z",
             },
           ]
-        : [],
+        : [historicalReport],
   );
   vi.mocked(api.listReportTemplates).mockResolvedValue([
     {
@@ -206,34 +216,24 @@ beforeAll(() => {
   ]);
 });
 
-describe("ExperimentDetail stories", () => {
-  it("runs the attempt-selection interaction", async () => {
-    const StoryRender = experimentDetailMeta.render;
-    if (!StoryRender) throw new Error("Experiment detail story is missing render");
-    const { container } = render(<StoryRender />);
-    const play = AttemptSelectionAndRunsTable.play as unknown as
-      | ((context: {
-          canvas: ReturnType<typeof within>;
-          canvasElement: HTMLElement;
-        }) => Promise<void>)
-      | undefined;
-    await play?.({
-      canvas: within(container),
-      canvasElement: container,
-    });
-  });
+afterEach(cleanup);
 
-  it("runs the report-template configuration interaction", async () => {
-    const StoryRender = experimentDetailMeta.render;
-    if (!StoryRender) throw new Error("Experiment detail story is missing render");
-    const { container } = render(<StoryRender />);
-    const play = ReportTemplateConfiguration.play as unknown as
-      | ((context: {
-          canvas: ReturnType<typeof within>;
-          canvasElement: HTMLElement;
-        }) => Promise<void>)
-      | undefined;
-    if (!play) throw new Error("Report template story is missing play");
+describe("ExperimentDetail stories", () => {
+  it.each([
+    { name: "attempt selection", renderStory: experimentDetailMeta.render, playStory: AttemptSelectionAndRunsTable.play },
+    { name: "historical report navigation", renderStory: HistoricalReportNavigation.render, playStory: HistoricalReportNavigation.play },
+    { name: "report template configuration", renderStory: experimentDetailMeta.render, playStory: ReportTemplateConfiguration.play },
+  ])("exercises $name", async ({ renderStory: StoryRender, playStory }) => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter><StoryRender /></MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const play = playStory as unknown as (context: {
+      canvas: ReturnType<typeof within>;
+      canvasElement: HTMLElement;
+    }) => Promise<void>;
     await play({
       canvas: within(container),
       canvasElement: container,
@@ -290,7 +290,10 @@ describe("ExperimentDetail stories", () => {
       blocking: [],
     });
     const StoryRender = experimentDetailMeta.render;
-    const { container } = render(<StoryRender />);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      <QueryClientProvider client={queryClient}><MemoryRouter><StoryRender /></MemoryRouter></QueryClientProvider>,
+    );
     const play = DeletedLifecycleAndRestore.play as unknown as
       | ((context: {
           canvas: ReturnType<typeof within>;

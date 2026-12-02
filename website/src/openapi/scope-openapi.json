@@ -1616,9 +1616,17 @@
             ],
             "type": "object"
           },
+          "reportTemplateOverflow": {
+            "minimum": 65,
+            "type": "integer"
+          },
           "reportTemplates": {
             "additionalProperties": {
               "properties": {
+                "blockerCount": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
                 "blockers": {
                   "items": {
                     "properties": {
@@ -2167,9 +2175,17 @@
                 ],
                 "type": "object"
               },
+              "reportTemplateOverflow": {
+                "minimum": 65,
+                "type": "integer"
+              },
               "reportTemplates": {
                 "additionalProperties": {
                   "properties": {
+                    "blockerCount": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
                     "blockers": {
                       "items": {
                         "properties": {
@@ -3916,6 +3932,9 @@
           "templateId": {
             "type": "string"
           },
+          "templateRootId": {
+            "type": "string"
+          },
           "timeoutMs": {
             "exclusiveMinimum": 0,
             "type": "integer"
@@ -3933,6 +3952,7 @@
         },
         "required": [
           "_id",
+          "templateRootId",
           "projectId",
           "templateId",
           "version",
@@ -4150,6 +4170,10 @@
             ],
             "type": "object"
           },
+          "experimentClaimFence": {
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
           "experimentExpectedRequestCount": {
             "minimum": 0,
             "type": "integer"
@@ -4172,6 +4196,10 @@
           },
           "experimentMembershipRevisionId": {
             "type": "string"
+          },
+          "experimentMembershipRevisionNumber": {
+            "exclusiveMinimum": 0,
+            "type": "integer"
           },
           "experimentRequestIndex": {
             "minimum": 0,
@@ -5577,7 +5605,125 @@
             ]
           },
           "trigger": {
-            "$ref": "#/components/schemas/ReportTrigger"
+            "anyOf": [
+              {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "always"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "criteriaIds": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "match": {
+                    "enum": [
+                      "any",
+                      "all"
+                    ],
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": [
+                      "criteria"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "criteriaIds"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "taskPromptIds": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "type": {
+                    "enum": [
+                      "taskPrompt"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "taskPromptIds"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "featureIds": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "match": {
+                    "enum": [
+                      "any",
+                      "all"
+                    ],
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": [
+                      "promptFeature"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "featureIds"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "reportTemplateIds": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "type": {
+                    "enum": [
+                      "run-report-templates"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "reportTemplateIds"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "userPrompt": {
             "type": "string"
@@ -12104,6 +12250,8 @@
                     "items": {
                       "type": "string"
                     },
+                    "maxItems": 100,
+                    "minItems": 1,
                     "type": "array"
                   }
                 },

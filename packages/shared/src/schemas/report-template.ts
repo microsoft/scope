@@ -100,7 +100,7 @@ export const UpdateReportTemplateInputSchema = z
     description: z.string().optional(),
     userPrompt: z.string().optional(),
     systemPrompt: ReportTemplateSystemPromptSchema.nullable().optional(),
-    trigger: ReportTriggerSchema.optional(),
+    trigger: z.union([ReportTriggerSchema, z.null()]).optional(),
     model: z.string().nullable().optional(),
     timeoutMs: z.number().int().positive().nullable().optional(),
     enabled: z.boolean().optional(),
@@ -133,6 +133,7 @@ export const ReportTemplateResponseSchema = z
 export const ReportTemplateVersionResponseSchema = z
   .object({
     _id: z.string(),
+    templateRootId: z.string(),
     projectId: z.string(),
     templateId: z.string(),
     version: z.number().int().positive(),
