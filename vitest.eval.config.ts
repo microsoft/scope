@@ -36,7 +36,7 @@ export default defineConfig({
     globals: false,
     testTimeout: 300_000, // 5 min — evals make many spaced real-LLM calls
     hookTimeout: 60_000,
-    // Eval files share a single Models rate-limit budget, so run files serially;
+    // Eval files share a single credential's quota, so run files serially;
     // in-file call spacing already paces individual requests.
     fileParallelism: false,
     // 429s are handled in-code via `withRetry`; a vitest-level retry of a whole
