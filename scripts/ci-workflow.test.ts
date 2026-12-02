@@ -241,6 +241,16 @@ describe("CI execution prerequisites", () => {
 });
 
 describe("CI repository and credential boundaries", () => {
+  it("uses the same PAT for GitHub Models generation and grading without enabling Copilot", () => {
+    const env = {
+      ...jobs["llm-evals"].env,
+      ...step("llm-evals", "Run LLM evals").env,
+    };
+    expect(env.GITHUB_MODELS_API_KEY).toBe("${{ secrets.COPILOT_GITHUB_TOKEN }}");
+    // A generic GitHub token would route the generator to Copilot before GitHub Models.
+    expect(env.GITHUB_TOKEN).toBeUndefined();
+  });
+
   it.each([
     { repository: "microsoft/scope", integration: true },
     { repository: "growth-ecosystems/scope-core", integration: false },
