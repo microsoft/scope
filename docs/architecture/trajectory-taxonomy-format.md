@@ -505,6 +505,23 @@ input-validation issues, and archive origin. A discovery is evidence only when
 it occurs in `step.extra.scope.discoveries`; an available/configured capability
 is not a discovery.
 
+For Copilot ACP, `tool_call.extra.scope.copilot_acp` records the last reported
+`status` (`value` and `observed_at`), an optional bounded `raw_output` projection
+and, for open calls, an optional `open_at_prompt_boundary` (`prompt_cancelled`
+or `worker_session_deadline`, with `observed_at`). All times are observed by
+the worker. The prompt boundary is **not** a terminal call status, an end
+timestamp or proof the tool interrupted progress. `raw_output` is untrusted
+even when the provider reported `failed`; its provenance does not authenticate
+its content. See [retained fields and example](post-processing.md#atif-generation-pp-atif).
+
+The deterministic Timeout element accepts existing explicit `outcome: "timeout"`
+evidence or a policy-length delay with independent interruption, abandonment or
+pending evidence. A subsequent ACP `pending` report still pending at the policy
+boundary qualifies; merely seeing `pending` once and then a cancelled prompt
+does not. A timed ACP completion is negative regardless of duration, absent
+independent interruption evidence. These interpretations belong to the separate
+taxonomy assessment, not to the captured trajectory.
+
 Attribution is resolved only from recorded ATIF fields such as
 `tool_call.extra.scope.source_id`. Consumers MUST NOT infer an MCP server or
 capability from `function_name`.

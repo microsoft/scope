@@ -24,10 +24,11 @@ const peer = `
     if (method === "initialize") send({id, result: {protocolVersion: 1, agentCapabilities: {}, authMethods: []}});
     if (method === "session/new") send({id, result: {sessionId: "s"}});
     if (method === "session/prompt") {
-      for (const toolCallId of ["a", "b", "c", "d", "e"]) notify({sessionUpdate: "tool_call", toolCallId, title: "query"});
+      for (const toolCallId of ["a", "b", "c", "d", "e"]) notify({sessionUpdate: "tool_call", toolCallId, title: "query", status: "pending"});
       notify({sessionUpdate: "agent_thought_chunk", content: {type: "text", text: "advance fixture clock"}});
       for (const toolCallId of ["e", "b", "c", "d"]) notify({sessionUpdate: "tool_call_update", toolCallId, status: "completed"});
-      if (process.argv[1] === "timeout") notify({sessionUpdate: "tool_call_update", toolCallId: "a", status: "failed", rawOutput: {error: {code: "ETIMEDOUT"}}});
+      if (process.argv[1] === "raw-code") notify({sessionUpdate: "tool_call_update", toolCallId: "a", status: "failed", rawOutput: {error: {code: "ETIMEDOUT", message: "private-output"}, token: "private-token"}});
+      if (process.argv[1] === "still-pending") notify({sessionUpdate: "tool_call_update", toolCallId: "a", status: "pending"});
       if (process.argv[1] === "end_turn") notify({sessionUpdate: "tool_call_update", toolCallId: "a", status: "completed"});
       send({id, result: {stopReason: process.argv[1] === "cancelled" ? "cancelled" : "end_turn"}});
     }
@@ -41,9 +42,10 @@ const log = async () => {};
 afterEach(() => vi.useRealTimers());
 
 it.each([
-  ["cancelled", "current", true],
+  ["cancelled", "current", undefined],
   ["end_turn", "current", false],
-  ["timeout", "current", true],
+  ["raw-code", "current", undefined],
+  ["still-pending", "current", true],
   ["cancelled", "other-run", undefined],
   ["cancelled", "duplicate-rows", undefined],
   ["cancelled", "unreadable", undefined],
@@ -51,7 +53,7 @@ it.each([
 ] as const)("saves and evaluates %s / %s lifecycle evidence", async (stop, sidecar, observed) => {
   const dir = await mkdtemp(join(tmpdir(), "atif-timing-test-"));
   const harFilePath = join(dir, "capture.har");
-  const duration = stop === "timeout" ? 5 : 30_000;
+  const duration = stop === "raw-code" ? 5 : 30_000;
   const end = new Date(Date.parse(start) + duration).toISOString();
   try {
     // The HAR's HTTP timestamp deliberately predates execution. Call names and ordering
@@ -124,15 +126,25 @@ it.each([
     const atif = parseScopeAtif(JSON.parse(saved));
     const calls = atif.steps.flatMap(step => step.tool_calls ?? []);
     expect(calls.map(call => call.tool_call_id)).toEqual(ids);
+    expect(rows + saved).not.toMatch(/private-output|private-token|"outcome"|"progress_interrupted"/);
     if (sidecar === "current") {
       expect(getToolCalls).toHaveBeenCalledWith(requestId, runId, iteration);
       for (const call of calls) {
-        const interrupted = stop !== "end_turn" && call.tool_call_id === "a";
-        const outcome = !interrupted ? "completed" : stop === "timeout" ? "timeout" : "abandoned";
-        expect(call.extra?.scope).toEqual({
-          started_at: start, ended_at: end, duration_ms: duration,
-          outcome, progress_interrupted: interrupted,
-        });
+        const scope = call.extra?.scope;
+        if (call.tool_call_id !== "a" || stop === "end_turn") {
+          expect(scope).toEqual({ started_at: start, ended_at: end, duration_ms: duration,
+            copilot_acp: { status: { value: "completed", observed_at: end } } });
+        } else if (stop === "raw-code") {
+          expect(scope).toEqual({ started_at: start, ended_at: end, duration_ms: duration,
+            copilot_acp: { status: { value: "failed", observed_at: end }, raw_output: {
+              kind: "object", notification: "tool_call_update", observed_at: end, error: { code: "ETIMEDOUT" },
+            } } });
+        } else {
+          expect(scope).toEqual({ started_at: start, copilot_acp: {
+            status: { value: "pending", observed_at: stop === "cancelled" ? start : end },
+            ...(stop === "cancelled" && { open_at_prompt_boundary: { event: "prompt_cancelled", observed_at: end } }),
+          } });
+        }
       }
     } else {
       if (sidecar === "har-only" || sidecar === "other-run") expect(getToolCalls).not.toHaveBeenCalled();

@@ -48,21 +48,48 @@ The exact turn stores its stable `atifUrl`. The handler supports both HTTP/SSE
 and WebSocket HAR captures. Its focused unit tests mock conversion, while the
 WebSocket fixture test exercises the real parser.
 
-For Copilot ACP captures, the worker timestamps each `tool_call` announcement
-and terminal update on receipt. It writes the resulting `timing` on the matching
-call in the existing per-attempt, per-iteration `tool-calls.jsonl` blob. Before
-upload, `pp-atif` joins unique provider call IDs from that turn's HAR and sidecar
-and saves `started_at`, `ended_at`, `duration_ms`, `outcome`, and (when known)
-`progress_interrupted` under `steps[].tool_calls[].extra.scope`. The HAR
-`timestamp` is an HTTP request time, **not** a tool start.
+The HAR can contain the result sent back to the model. It does **not** capture
+the separate ACP `rawOutput` notification or the time the tool ran. Copilot
+workers now add measured times and ACP facts to the matching `timing` row in
+that request/run/iteration's `tool-calls.jsonl`. `pp-atif` copies the validated
+row to `steps[].tool_calls[].extra.scope` only for an unambiguous provider call
+ID and matching HAR function name. Neither producer writes a call `outcome` or
+`progress_interrupted` verdict. Historical HAR-only inputs still convert as
+before; there is no migration or backfill.
 
-A completed call is not a timeout just because it ran for 30 seconds. A failed
-call with a structured `rawOutput.error.code` of `ETIMEDOUT` is explicit timeout
-evidence; an ordinary failure is not. Cancellation or the worker's session
-deadline marks still-open calls as abandoned, not individually timed out. A
-missing terminal on a normal return or unexpected exit supplies no end or
-duration. Ambiguous IDs, missing sidecars and historical HAR-only captures
-remain unenriched. Existing artifacts are not backfilled.
+`started_at` is receipt of the announcement; `ended_at` is receipt of the
+first terminal status. `duration_ms` requires both. An open call at cancellation
+or a worker deadline has a **prompt** observation, not an inferred tool end.
+For example, this call was reported pending when announced, then the prompt
+was cancelled 30 seconds later. The call's final status is unknown:
+
+```json
+{
+  "started_at": "2026-01-01T00:00:00.000Z",
+  "copilot_acp": {
+    "status": { "value": "pending", "observed_at": "2026-01-01T00:00:00.000Z" },
+    "open_at_prompt_boundary": { "event": "prompt_cancelled", "observed_at": "2026-01-01T00:00:30.000Z" }
+  }
+}
+```
+
+`copilot_acp.raw_output`, when present, is a **projection**, not the payload.
+It retains the latest explicitly supplied output's JSON kind, ACP notification
+type and receipt timestamp. For an object it also copies `rawOutput.error.code`
+verbatim if it is an allowlisted public system code (`EACCES`, `ECANCELED`,
+`ECONNREFUSED`, `ECONNRESET`, `EHOSTUNREACH`, `EIO`, `ENETUNREACH`, `ENOENT`,
+`EPIPE`, `ETIMEDOUT`) or a reserved JSON-RPC error integer (-32768 to -32000).
+All other values, including messages, stdout, credential-like strings, arrays'
+contents and unknown code strings, are omitted. No payload is traversed,
+stringified or added to logs by this projection.
+
+The ACP schema specifies `rawOutput` as `unknown`, not a trusted error envelope.
+An offline fixture exercises `{ "error": { "code": "ETIMEDOUT" } }`; it does not
+establish that a released Copilot CLI emits that shape. A provider-reported
+`failed` status establishes failure, not its cause. The **Taxonome evaluator**
+interprets evidence and writes a *separate* assessment: cancellation alone,
+elapsed time alone and raw tool output alone do not prove a timeout. See the
+[Scope extension contract](trajectory-taxonomy-format.md#scope-extension).
 
 ## Taxonome evaluation (`pp-taxonomy`)
 

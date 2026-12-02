@@ -3,12 +3,30 @@
 
 import type { SessionNotification } from "@agentclientprotocol/sdk";
 import type { ToolCallTiming } from "shared";
+import { acpRawErrorCodeSchema } from "shared/types";
 
-/** Generic failures and tool output prose do not establish that a call timed out. */
-function isTimeoutError(output: unknown): boolean {
-  if (!output || typeof output !== "object" || !("error" in output)) return false;
-  const error = output.error;
-  return !!error && typeof error === "object" && "code" in error && error.code === "ETIMEDOUT";
+type AcpFacts = ToolCallTiming["copilot_acp"];
+
+/** ACP rawOutput is arbitrary tool data. Read one literal path; do not walk, stringify or log it. */
+function projectRawOutput(output: unknown): Pick<NonNullable<AcpFacts["raw_output"]>, "kind" | "error"> {
+  if (output === null) return { kind: "null" };
+  if (Array.isArray(output)) return { kind: "array" };
+  if (typeof output === "object") {
+    if (Object.hasOwn(output, "error") && "error" in output) {
+      const error = output.error;
+      if (error && typeof error === "object" && !Array.isArray(error) && Object.hasOwn(error, "code") && "code" in error) {
+        const value = error.code;
+        if (typeof value === "number" || (typeof value === "string" && value.length <= 16)) {
+          const code = acpRawErrorCodeSchema.safeParse(value);
+          if (code.success) return { kind: "object", error: { code: code.data } };
+        }
+      }
+    }
+    return { kind: "object" };
+  }
+  if (typeof output === "number") return { kind: "number" };
+  if (typeof output === "boolean") return { kind: "boolean" };
+  return { kind: "string" }; // All wire values are JSON.
 }
 
 /** One ACP prompt's lifecycle notifications; never uses HAR, log text or cross-call ordering. */
@@ -23,58 +41,50 @@ export class ToolCallTimings {
         (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update")) return;
     const { toolCallId: id, status } = update;
     if (!id || this.ambiguous.has(id)) return;
-    const call = this.calls.get(id);
+    const previous = this.calls.get(id);
     const terminal = status === "completed" || status === "failed";
-    const outcome = status === "completed" ? "completed"
-      : status === "failed" ? (isTimeoutError(update.rawOutput) ? "timeout" : "error")
-      : undefined;
+    const now = new Date();
 
     // Reused IDs and conflicting terminal updates cannot be joined unambiguously.
-    if (call && (update.sessionUpdate === "tool_call" ||
-        (call.outcome && status && (!terminal || outcome !== call.outcome)))) {
+    if (previous && (update.sessionUpdate === "tool_call" ||
+        (previous.ended_at && status && status !== previous.copilot_acp.status?.value) ||
+        (previous.started_at && now.getTime() < Date.parse(previous.started_at)))) {
       this.ambiguous.add(id);
       this.calls.delete(id);
       return;
     }
-    if (call?.outcome) return; // A duplicate terminal notification does not extend the call.
-
-    const timing = call ?? {};
-    this.calls.set(id, timing);
-    if (outcome) {
-      this.finish(id, timing, outcome, new Date());
-    } else if (update.sessionUpdate === "tool_call") {
-      timing.started_at = new Date().toISOString();
+    const timing = previous ?? { copilot_acp: {} };
+    const observed_at = now.toISOString();
+    if (update.rawOutput !== undefined) {
+      timing.copilot_acp.raw_output = {
+        notification: update.sessionUpdate, observed_at, ...projectRawOutput(update.rawOutput),
+      };
     }
-  }
-
-  /** A cancelled prompt/session deadline interrupts open calls, not calls already settled. */
-  interrupt(): void {
-    const end = new Date();
-    for (const [id, timing] of this.calls) {
-      if (timing.started_at && !timing.outcome) this.finish(id, timing, "abandoned", end);
-    }
-  }
-
-  private finish(id: string, timing: ToolCallTiming, outcome: NonNullable<ToolCallTiming["outcome"]>, end: Date): void {
-    if (timing.started_at) {
-      const duration = end.getTime() - Date.parse(timing.started_at);
-      if (duration < 0) {
-        this.ambiguous.add(id);
-        this.calls.delete(id);
-        return;
+    if (!timing.ended_at) {
+      if (status) timing.copilot_acp.status = { value: status, observed_at };
+      if (terminal) {
+        timing.ended_at = observed_at;
+        if (timing.started_at) timing.duration_ms = now.getTime() - Date.parse(timing.started_at);
+      } else if (update.sessionUpdate === "tool_call") {
+        timing.started_at = observed_at;
       }
-      timing.duration_ms = duration;
     }
-    timing.ended_at = end.toISOString();
-    timing.outcome = outcome;
-    if (outcome !== "error") timing.progress_interrupted = outcome !== "completed";
+    this.calls.set(id, timing);
+  }
+
+  /** Record prompt context for open calls; it is not a terminal notification for any of them. */
+  recordPromptBoundary(event: NonNullable<AcpFacts["open_at_prompt_boundary"]>["event"]): void {
+    const observed_at = new Date().toISOString();
+    for (const timing of this.calls.values()) {
+      if (timing.started_at && !timing.ended_at) timing.copilot_acp.open_at_prompt_boundary = { event, observed_at };
+    }
   }
 
   /** Missing terminals retain only their announcement; missing announcements have no duration. */
   evidence(): ReadonlyMap<string, ToolCallTiming> {
     const snapshot = new Map<string, ToolCallTiming>();
     for (const [id, call] of this.calls) {
-      if (call.started_at || call.ended_at) snapshot.set(id, { ...call });
+      snapshot.set(id, structuredClone(call));
     }
     return snapshot;
   }

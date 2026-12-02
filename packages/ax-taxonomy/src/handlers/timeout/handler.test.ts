@@ -107,6 +107,7 @@ describe("scope/timeout-v1", () => {
       function_name: "other",
       arguments: {},
     });
+
     const evaluation = (await evaluate(
       { atif, taxonomy: loaded },
       ["beh-timeout"],
@@ -117,5 +118,33 @@ describe("scope/timeout-v1", () => {
       state: "completed",
       observed: true,
     });
+  });
+
+  it("requires independent explicit evidence for a failed ACP call, regardless of the raw error code", async () => {
+    const observed_at = "2026-01-01T00:00:00.005Z";
+    const evidence = {
+      started_at: "2026-01-01T00:00:00.000Z", ended_at: observed_at, duration_ms: 5,
+      copilot_acp: {
+        status: { value: "failed", observed_at },
+        raw_output: { kind: "object", notification: "tool_call_update", observed_at, error: { code: "ETIMEDOUT" } },
+      },
+    };
+    expect(await result(evidence)).toMatchObject({ state: "indeterminate" });
+    expect(await result({ ...evidence, outcome: "timeout" })).toMatchObject({ state: "completed", observed: true });
+
+    // Neither raw output nor contradictory explicit evidence overrides an observed ACP completion.
+    const completed = { ...evidence, copilot_acp: { ...evidence.copilot_acp, status: { value: "completed", observed_at } } };
+    expect(await result(completed)).toMatchObject({ state: "completed", observed: false });
+    expect(await result({ ...completed, outcome: "timeout" })).toMatchObject({ state: "indeterminate" });
+  });
+
+  it("uses a provider pending update, not time at the prompt boundary, for the delay policy", async () => {
+    const started_at = "2026-01-01T00:00:00.000Z";
+    const waiting = (observed_at: string) => ({
+      started_at, copilot_acp: { status: { value: "pending", observed_at },
+        open_at_prompt_boundary: { event: "worker_session_deadline", observed_at: "2026-01-01T00:01:00.000Z" } },
+    });
+    expect(await result(waiting("2026-01-01T00:00:29.999Z"))).toMatchObject({ state: "indeterminate" });
+    expect(await result(waiting("2026-01-01T00:00:30.000Z"))).toMatchObject({ state: "completed", observed: true });
   });
 });

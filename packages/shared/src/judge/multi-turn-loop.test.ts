@@ -326,7 +326,7 @@ describe("runMultiTurnLoop — tool call extraction", () => {
     mockSanitizeHarFile.mockResolvedValue({ log: { entries: [] } });
     mockExtractToolCalls.mockReturnValue([{ id: "open", name: "query", arguments: {} }]);
     const config = makeConfig();
-    const timing = { started_at: "2026-01-01T00:00:00.000Z" };
+    const timing = { started_at: "2026-01-01T00:00:00.000Z", copilot_acp: {} };
     config.processor.processMessage.mockImplementation(async (_prompt, _log, options: WorkerProcessorOptions) => {
       // An unexpected exit has no per-call terminal event; do not invent one.
       options.onToolCallTimings?.(new Map([["open", timing]]));

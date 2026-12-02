@@ -705,7 +705,7 @@ export async function runACPSession(
       ],
     });
 
-    if (promptResult.stopReason === "cancelled") clientHandler.timings.interrupt();
+    if (promptResult.stopReason === "cancelled") clientHandler.timings.recordPromptBoundary("prompt_cancelled");
     onLog(`Agent completed with: ${promptResult.stopReason}`);
 
     return {
@@ -722,7 +722,7 @@ export async function runACPSession(
     if (sessionTimeoutMs > 0) {
       racers.push(new Promise<never>((_, reject) => {
         timeoutId = setTimeout(() => {
-          clientHandler.timings?.interrupt();
+          clientHandler.timings?.recordPromptBoundary("worker_session_deadline");
           reject(new Error(`ACP session timed out after ${sessionTimeoutMs}ms`));
         }, sessionTimeoutMs);
       }));

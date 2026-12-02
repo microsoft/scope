@@ -34,25 +34,42 @@ function evaluateTimeout(
       const startedAt = evidence?.started_at ? Date.parse(evidence.started_at) : undefined;
       const endedAt = evidence?.ended_at ? Date.parse(evidence.ended_at) : undefined;
       const elapsedMs = startedAt !== undefined && endedAt !== undefined ? endedAt - startedAt : undefined;
+      const status = evidence?.copilot_acp?.status;
+      const statusAt = status ? Date.parse(status.observed_at) : undefined;
+      // Only a *reported* pending status at this time proves the call was still waiting.
+      // A prompt cancellation/deadline is not a call status, end time, or cause.
+      const pendingMs = status?.value === "pending" && startedAt !== undefined && statusAt !== undefined
+        ? statusAt - startedAt : undefined;
       const durationMs = evidence?.duration_ms ?? elapsedMs;
+      const reportedCompleted = status?.value === "completed";
 
       if (
         (elapsedMs !== undefined && elapsedMs < 0) ||
-        (elapsedMs !== undefined && evidence?.duration_ms !== undefined && Math.abs(elapsedMs - evidence.duration_ms) > 1)
+        (elapsedMs !== undefined && evidence?.duration_ms !== undefined && Math.abs(elapsedMs - evidence.duration_ms) > 1) ||
+        (startedAt !== undefined && statusAt !== undefined && statusAt < startedAt) ||
+        (status && endedAt !== undefined &&
+          (!(reportedCompleted || status.value === "failed") || statusAt !== endedAt)) ||
+        (reportedCompleted && evidence?.outcome !== undefined && evidence.outcome !== "completed") ||
+        (status?.value === "failed" && evidence?.outcome === "completed")
       ) {
         hasUnknownEvidence = true;
         continue;
       }
 
-      const explicitTimeout = evidence?.outcome === "timeout";
+      // rawOutput is arbitrary tool output even on a failed ACP notification.
+      // Preserve explicitly attributed legacy evidence, but never upgrade that payload to a cause.
+      const outcome = evidence?.outcome ?? (reportedCompleted ? "completed" : undefined);
+      const progressInterrupted = evidence?.progress_interrupted ?? (reportedCompleted ? false : undefined);
+      const explicitTimeout = outcome === "timeout";
       const exceedsPolicy = durationMs !== undefined &&
         config.threshold_ms !== undefined &&
         durationMs >= config.threshold_ms;
-      const interrupted = evidence?.progress_interrupted === true ||
-        evidence?.outcome === "abandoned" ||
-        evidence?.outcome === "pending";
+      const interrupted = progressInterrupted === true || outcome === "abandoned" ||
+        outcome === "pending";
+      const observedStillPending = config.threshold_ms !== undefined &&
+        pendingMs !== undefined && pendingMs >= config.threshold_ms;
 
-      if (explicitTimeout || (exceedsPolicy && interrupted)) {
+      if (explicitTimeout || observedStillPending || (exceedsPolicy && interrupted)) {
         occurrences.push({
           evidence: [{
             role: "call",
@@ -61,10 +78,10 @@ function evaluateTimeout(
         });
       } else if (
         durationMs === undefined ||
-        !evidence?.outcome ||
-        evidence.outcome === "pending" ||
-        (config.threshold_ms === undefined && evidence?.progress_interrupted !== false) ||
-        (exceedsPolicy && evidence?.progress_interrupted === undefined)
+        !outcome ||
+        outcome === "pending" ||
+        (config.threshold_ms === undefined && progressInterrupted !== false) ||
+        (exceedsPolicy && progressInterrupted === undefined)
       ) {
         hasUnknownEvidence = true;
       }
