@@ -12,7 +12,7 @@ import { mkdtempSync, rmSync, createReadStream, createWriteStream } from "fs";
 import { tmpdir } from "os";
 import { join, basename } from "path";
 import { pipeline } from "stream/promises";
-import { createGunzip } from "zlib";
+import { createGunzip, gunzipSync } from "zlib";
 import { extract } from "tar";
 import type { LogEvent } from "../types/types.js";
 import type { ToolCall } from "../har/types.js";
@@ -38,6 +38,13 @@ const EXCLUDE_PATTERNS = [
 export interface BlobStorageConfig {
   storageAccountName: string;
   storageConnectionString?: string; // For local Azurite
+}
+
+/** A deterministic size refusal, distinct from a missing blob or failed transfer. */
+export class BlobSizeLimitError extends Error {
+  constructor(maxBytes: number) {
+    super(`Blob exceeds ${maxBytes} bytes`);
+  }
 }
 
 export class BlobStorage {
@@ -512,7 +519,7 @@ export class BlobStorage {
    * Downloads and parses a JSON blob. Accepts either a full blob URL (Azure or
    * Azurite) or a bare blob name within the snapshots container.
    */
-  async downloadJson<T = unknown>(urlOrBlobName: string): Promise<T> {
+  async downloadJson<T = unknown>(urlOrBlobName: string, maxBytes?: number): Promise<T> {
     await this.ensureContainer();
     let blobName = urlOrBlobName;
     if (urlOrBlobName.startsWith("http://") || urlOrBlobName.startsWith("https://")) {
@@ -526,7 +533,41 @@ export class BlobStorage {
       }
       blobName = decodeURIComponent(url.pathname.substring(containerIndex + containerPrefix.length));
     }
-    const buf = await this.downloadBlobToBuffer(blobName);
+    const buf = maxBytes === undefined
+      ? await this.downloadBlobToBuffer(blobName)
+      : await this.downloadBoundedJsonBytes(blobName, maxBytes);
     return JSON.parse(buf.toString("utf-8")) as T;
+  }
+
+  /** Bound bytes on the wire and after gzip inflation, before decoding/parsing JSON. */
+  private async downloadBoundedJsonBytes(blobName: string, maxBytes: number): Promise<Buffer> {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError("Invalid blob size limit");
+    const controller = new AbortController();
+    try {
+      const blob = this.containerClient.getBlockBlobClient(blobName);
+      const download = await blob.download(0, undefined, { abortSignal: controller.signal });
+      if ((download.contentLength ?? 0) > maxBytes) throw new BlobSizeLimitError(maxBytes);
+      if (!download.readableStreamBody) throw new Error("Missing JSON blob body");
+
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of download.readableStreamBody as AsyncIterable<Buffer>) {
+        size += chunk.length;
+        if (size > maxBytes) throw new BlobSizeLimitError(maxBytes);
+        chunks.push(chunk);
+      }
+      const bytes = Buffer.concat(chunks, size);
+      if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
+      try {
+        return gunzipSync(bytes, { maxOutputLength: maxBytes });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE") {
+          throw new BlobSizeLimitError(maxBytes);
+        }
+        throw error;
+      }
+    } finally {
+      controller.abort();
+    }
   }
 }

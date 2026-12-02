@@ -194,7 +194,15 @@ export class FixedPayloadStore {
   async readRequests(
     identity: FixedPayloadIdentity,
     payload: FixedPayload<ExperimentRequestState>,
+    maxEntries?: number,
   ): Promise<ExperimentRequestState[]> {
+    if (maxEntries !== undefined && (
+      !Number.isSafeInteger(maxEntries) || maxEntries < 1 ||
+      payload.entryCount > maxEntries ||
+      (payload.storage === "inline" ? payload.entries.length : payload.chunkIds.length) > maxEntries
+    )) {
+      throw new Error(`Experiment vector exceeds read limit (${maxEntries} entries)`);
+    }
     if (payload.storage === "inline") {
       const entries = payload.entries.map((entry) =>
         ExperimentRequestStateSchema.parse(entry),
@@ -202,29 +210,29 @@ export class FixedPayloadStore {
       this.assertPayloadFingerprint(payload, entries);
       return entries;
     }
-    const documents: ExperimentChunkDocument[] = [];
-    for (const chunkId of payload.chunkIds) {
+    // Keep only verified states, not all chunk documents plus a sorted copy.
+    const entries: ExperimentRequestState[] = [];
+    let loaded = 0;
+    for (const [index, chunkId] of payload.chunkIds.entries()) {
       const raw: unknown = await this.chunks.findOne({ _id: chunkId } as Document);
       if (!raw) throw new Error(`Missing experiment chunk ${chunkId}`);
       const document = ExperimentChunkDocumentSchema.parse(
         raw,
       ) as ExperimentChunkDocument;
       this.assertIdentity(document, identity, payload);
-      documents.push(document);
+      if (maxEntries !== undefined && document.chunkIndex !== index) throw new Error("Experiment chunk index mismatch");
+      for (const { position, state } of document.entries) {
+        if (position >= payload.entryCount || entries[position] !== undefined) {
+          throw new Error("Experiment payload positions are incomplete or duplicated");
+        }
+        if (maxEntries !== undefined) assertExperimentRequestEntryBudget(state);
+        entries[position] = state;
+        loaded++;
+      }
     }
-    documents.sort((left, right) => left.chunkIndex - right.chunkIndex);
-    const positioned = documents
-      .flatMap((document) => document.entries)
-      .sort((left, right) => left.position - right.position);
-    if (
-      positioned.some((entry, index) => entry.position !== index)
-    ) {
-      throw new Error("Experiment payload positions are incomplete or duplicated");
-    }
-    const entries = positioned.map((entry) => entry.state);
-    if (entries.length !== payload.entryCount) {
+    if (loaded !== payload.entryCount) {
       throw new Error(
-        `Experiment payload expected ${payload.entryCount} entries but loaded ${entries.length}`,
+        `Experiment payload expected ${payload.entryCount} entries but loaded ${loaded}`,
       );
     }
     this.assertPayloadFingerprint(payload, entries);

@@ -318,6 +318,8 @@ export class ExperimentStore {
     projectId: string;
     experimentId: string;
     experimentExecutionId: string;
+    /** Refuse an oversized descriptor before reading any referenced chunks. */
+    maxEntries?: number;
   }): Promise<ExperimentRequestState[] | null> {
     const experiment = await this.get(input.projectId, input.experimentId);
     const execution =
@@ -326,7 +328,7 @@ export class ExperimentStore {
         ? experiment.execution
         : await this.getExecution(input);
     if (!execution) return null;
-    return this.payloads.readRequests(
+    const entries = await this.payloads.readRequests(
       {
         projectId: input.projectId,
         experimentId: input.experimentId,
@@ -334,7 +336,12 @@ export class ExperimentStore {
         generation: execution.attemptNumber,
       },
       execution.requests,
+      input.maxEntries,
     );
+    if (input.maxEntries !== undefined && fingerprintExperimentRequestVector(entries) !== execution.vectorFingerprint) {
+      throw new Error("Experiment execution vector fingerprint mismatch");
+    }
+    return entries;
   }
 
   async listExecutionHistory(input: {
