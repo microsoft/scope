@@ -44,6 +44,9 @@ Read each assessment alongside its evidence. `completed` with `observed: false` 
 
 Plain inputs must declare a supported ATIF version and satisfy that version's schema. Taxonome validates ATIF v1.6, v1.7, or v1.8 before converting to normalized v1.8. Evidence paths refer to this normalized document. See [taxonomy and evidence contracts](/reference/taxonome-taxonomy/).
 
+Use the [ATIF Scope extension schemas](/reference/taxonome-atif-scope/) to
+interpret recorded run context, step discoveries, and tool-call evidence.
+
 ## Process a Scope archive
 
 Place a downloaded Scope archive at `submission.tar.gz` in the repository root. For a multi-run archive, supply an output directory:

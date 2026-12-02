@@ -4,8 +4,27 @@
 import { AxeBuilder } from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import { loadTaxonomeCatalog } from '../src/lib/taxonome-catalog.mjs';
+import scopeSchemas from '../src/data/atif-scope-schemas.json' with { type: 'json' };
 
 const catalog = await loadTaxonomeCatalog();
+
+test('Scope extension fields distinguish input defaults and discriminated shapes', async ({ page }) => {
+	await page.goto('/scope/reference/taxonome-atif-scope/');
+	const main = page.getByRole('main');
+	const contracts = main.locator('details pre code');
+	for (const [i, schema] of [scopeSchemas.trajectory, scopeSchemas.step, scopeSchemas.toolCall].entries()) {
+		await expect(contracts.nth(i)).toHaveText(JSON.stringify(schema, null, 2));
+	}
+
+	// A defaulted input is optional, even though normalization always fills it.
+	const state = main.getByRole('row', { name: /^trajectory_state / });
+	await expect(state.getByRole('cell')).toHaveText([
+		'string: "complete" or "partial" or "unknown"', 'Optional', '"complete"',
+	]);
+	const invalid = main.getByRole('heading', { name: 'input_validation when status = "invalid"', exact: true });
+	await expect(invalid.locator('+ table').getByRole('row', { name: /^issues / })).toContainText('Required');
+	await expect(main.getByRole('heading', { name: 'input_validation.issues[] when status = "invalid"', exact: true })).toBeVisible();
+});
 
 test('canonical Taxonome sources are generated, readable and keyboard accessible', async ({ page }) => {
 	const requests: string[] = [];
@@ -41,6 +60,7 @@ test('contract reference source panels and guide remain accessible', async ({ pa
 		'guides/taxonome',
 		'reference/taxonome-cli',
 		'reference/taxonome-taxonomy',
+		'reference/taxonome-atif-scope',
 		'reference/taxonome-handlers',
 	]) {
 		await page.goto(`/scope/${route}/`);
@@ -58,10 +78,10 @@ test('contract reference source panels and guide remain accessible', async ({ pa
 	}
 });
 
-test('one workflow guide links all four precise Taxonome references', async ({ page }) => {
+test('one workflow guide links every Taxonome reference', async ({ page }) => {
 	await page.goto('/scope/guides/taxonome/');
 	await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-	for (const slug of ['cli', 'taxonomy', 'elements', 'handlers']) {
+	for (const slug of ['cli', 'taxonomy', 'atif-scope', 'elements', 'handlers']) {
 		const link = page.locator(`main a[href="/scope/reference/taxonome-${slug}/"]`).first();
 		await expect(link).toBeVisible();
 	}

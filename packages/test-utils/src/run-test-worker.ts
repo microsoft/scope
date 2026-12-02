@@ -7,21 +7,29 @@
 import type Docker from "dockerode";
 import { TEST_RESULT_MARKER, type TestResult } from "./types.js";
 
-// Docker's multiplexed log stream embeds control bytes in each frame header.
-const CONTROL_CHARS = /[\x00-\x09\x0b\x0c\x0e-\x1f]/g;
-
-export function stripControlChars(text: string): string {
-  return text.replace(CONTROL_CHARS, "");
-}
-
-/** Extract the harness's TEST_RESULT JSON from raw container output. */
-export function parseTestResult(output: string): TestResult {
-  const clean = stripControlChars(output);
-  const match = clean.match(new RegExp(`${TEST_RESULT_MARKER}(\\{.*\\})`));
-  if (!match) {
-    throw new Error(`No TEST_RESULT found in container output:\n${clean.substring(0, 2000)}`);
+/** Read stdout from Docker's non-TTY logs response before decoding the harness's JSON line. */
+export function parseTestResult(logs: Buffer): TestResult {
+  const stdout: Buffer[] = [];
+  for (let offset = 0; offset < logs.length;) {
+    // Each frame starts with stream ID, three reserved bytes and uint32be payload length.
+    // The length can contain printable bytes or a newline. Neither is payload.
+    if (logs.length - offset < 8) throw new Error(`Incomplete Docker log header at byte ${offset}`);
+    const streamId = logs[offset];
+    if ((streamId !== 1 && streamId !== 2) || logs.readUIntBE(offset + 1, 3) !== 0) {
+      throw new Error(`Invalid Docker log header at byte ${offset}`);
+    }
+    const start = offset + 8;
+    const end = start + logs.readUInt32BE(offset + 4);
+    if (end > logs.length) throw new Error(`Incomplete Docker log payload at byte ${offset}`);
+    if (streamId === 1) stdout.push(logs.subarray(start, end));
+    offset = end;
   }
-  return JSON.parse(match[1]) as TestResult;
+
+  // Even a UTF-8 code point can straddle frames. Decode once, then look for the
+  // record written by the harness, not a quoted marker in another log message.
+  const line = Buffer.concat(stdout).toString("utf8").split("\n").find(text => text.startsWith(TEST_RESULT_MARKER));
+  if (!line) throw new Error("No TEST_RESULT found in container stdout");
+  return JSON.parse(line.slice(TEST_RESULT_MARKER.length)) as TestResult;
 }
 
 export interface RunTestWorkerOptions {
@@ -46,6 +54,7 @@ export async function runTestWorker(
     Image: opts.image,
     Cmd: opts.cmd ?? ["npx", "tsx", "src/test-worker.ts"],
     Env: opts.env,
+    Tty: false,
     WorkingDir: opts.workingDir,
     HostConfig: {},
   });
@@ -57,13 +66,7 @@ export async function runTestWorker(
     stderr: true,
   });
 
-  stream.on("data", (chunk: Buffer) => {
-    const text = stripControlChars(chunk.toString("utf-8"));
-    if (text.trim()) {
-      process.stderr.write(`[container] ${text}`);
-      if (!text.endsWith("\n")) process.stderr.write("\n");
-    }
-  });
+  docker.modem.demuxStream(stream, process.stderr, process.stderr);
 
   await container.start();
   const { StatusCode } = await container.wait();
@@ -72,5 +75,5 @@ export async function runTestWorker(
   const logBuffer = await container.logs({ stdout: true, stderr: true });
   await container.remove().catch(() => {});
 
-  return { result: parseTestResult(logBuffer.toString("utf-8")), exitCode: StatusCode };
+  return { result: parseTestResult(logBuffer), exitCode: StatusCode };
 }
