@@ -1,0 +1,49 @@
+---
+title: ATIF Scope extension schemas
+description: Fields, allowed values, and defaults for Scope metadata on an ATIF trajectory, step, or tool call.
+---
+
+import ScopeSchemaFields from '../../../components/taxonome/ScopeSchemaFields.astro';
+
+`extra.scope` records evidence about a run in an Agent Trajectory
+Interchange Format (ATIF) document. Choose the location that owns the fact:
+the whole trajectory, one step, or one tool call. These are **input**
+schemas, not [Taxonome evaluation results](/reference/taxonome-taxonomy/).
+An optional field is not a promise that a worker captures it. For example,
+missing timing data does not establish that a call was fast or timed out.
+
+The tables are generated from the validators used during ingestion.
+“Required” applies **when the containing object is present**; `[]` denotes
+an array item. The extension objects reject unknown keys. Expand the JSON
+Schema under each location for exact constraints and timestamp patterns.
+
+## Trajectory
+
+`$.extra.scope` describes the run: its completeness, task, run identity,
+and which sources and capabilities were available. Availability is not
+evidence that the agent discovered or invoked a source. If the namespace is
+absent, Taxonome supplies the extension version, a complete trajectory state,
+and an empty source list during normalization. If the namespace is supplied,
+it must declare its version.
+
+<ScopeSchemaFields location="trajectory" />
+
+## Step
+
+`$.steps[i].extra.scope` records where this step came from and any
+discoveries recorded on that step. `origin` can retain original iteration
+and step identifiers when a Scope archive is assembled into one trajectory.
+
+<ScopeSchemaFields location="step" />
+
+## Tool call
+
+`$.steps[i].tool_calls[j].extra.scope` describes one invocation. This slot
+is available in ATIF v1.7 and later. Use the recorded source ID for
+attribution; a function name alone does not identify a source. Input
+validation describes the call's arguments, not whether the task succeeded.
+Only the `invalid` variant carries an issue list. If the call records a
+`response` and no observation result already refers to that call, Taxonome
+uses the recorded response to fill in the missing result.
+
+<ScopeSchemaFields location="toolCall" />
