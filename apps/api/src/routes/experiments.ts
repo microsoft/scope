@@ -303,10 +303,11 @@ async function streamExperimentExecutionLogs(
 
   if (fromStart) {
     try {
-      const pastLogs = await ctx.blobStorage.getLogEvents(
-        experiment.experimentId,
-        execution.experimentExecutionId,
+      // Unlike legacy request logs, a missing execution blob must not replay a flat subject log.
+      const logsUrl = ctx.blobStorage.getLogsBlobUrl(
+        `${experiment.experimentId}/runs/${execution.experimentExecutionId}/run.jsonl`,
       );
+      const pastLogs = await ctx.blobStorage.getLogEvents(logsUrl);
       for (const log of pastLogs) {
         res.write(`data: ${JSON.stringify(log)}\n\n`);
       }
@@ -346,8 +347,7 @@ async function streamExperimentExecutionLogs(
   }, 30_000);
   const client: SSEClient = {
     res,
-    accepts: (event) =>
-      event.data?.runId === execution.experimentExecutionId,
+    routingRunId: execution.experimentExecutionId,
     cleanup: () => {
       if (cleaned) return;
       cleaned = true;
