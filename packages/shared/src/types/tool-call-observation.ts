@@ -10,11 +10,8 @@ export const toolOutputErrorCodeSchema = z.union([
   z.int().min(-32768).max(-32000),
 ]);
 
-/** Facts a worker may supply for one exact tool invocation. No field identifies or selects a protocol. */
-export const toolCallObservationSchema = z.strictObject({
-  started_at: z.iso.datetime({ offset: true }).optional(),
-  ended_at: z.iso.datetime({ offset: true }).optional(),
-  duration_ms: z.number().nonnegative().optional(),
+/** Optional lifecycle facts. No field identifies or selects a worker or wire protocol. */
+export const toolCallLifecycleSchema = z.strictObject({
   reported_status: z.strictObject({
     value: z.enum(["pending", "running", "completed", "failed"]),
     observed_at: z.iso.datetime({ offset: true }),
@@ -30,6 +27,16 @@ export const toolCallObservationSchema = z.strictObject({
     reason: z.enum(["cancelled", "deadline"]),
     observed_at: z.iso.datetime({ offset: true }),
   }).optional(),
+});
+
+// The existing ATIF start/end contract requires seconds; some Zod versions also accept HH:mm.
+const timestamp = z.iso.datetime({ offset: true }).regex(/T\d{2}:\d{2}:\d{2}/);
+
+/** The exact per-call evidence a worker may write to the iteration's tool-call sidecar. */
+export const toolCallObservationSchema = toolCallLifecycleSchema.extend({
+  started_at: timestamp.optional(),
+  ended_at: timestamp.optional(),
+  duration_ms: z.number().nonnegative().optional(),
 });
 
 export type ToolCallObservation = z.infer<typeof toolCallObservationSchema>;

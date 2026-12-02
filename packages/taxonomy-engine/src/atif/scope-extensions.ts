@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import { z } from "zod";
-import { toolCallObservationSchema } from "shared/types";
+import { toolCallLifecycleSchema } from "shared/types";
 import { canonicalJsonStringify } from "../canonical-json.js";
 import { originalAtifPath } from "./source-map.js";
 import type {
@@ -45,7 +45,6 @@ const inputValidationSchema = z.discriminatedUnion("status", [
 const toolCallScopeSchema = z.object({
   origin: originSchema.optional(),
   source_id: z.string().min(1).optional(),
-  ...toolCallObservationSchema.shape,
   outcome: z.enum([
     "timeout",
     "completed",
@@ -53,7 +52,11 @@ const toolCallScopeSchema = z.object({
     "abandoned",
     "pending",
   ]).optional(),
+  duration_ms: z.number().finite().nonnegative().optional(),
+  started_at: z.string().datetime({ offset: true }).optional(),
+  ended_at: z.string().datetime({ offset: true }).optional(),
   progress_interrupted: z.boolean().optional(),
+  ...toolCallLifecycleSchema.shape,
   input_validation: inputValidationSchema.optional(),
   response: z.unknown().optional(),
 }).strict();
