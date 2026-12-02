@@ -192,14 +192,14 @@ reportTemplate
   .command("versions")
   .description("List immutable versions of a report template")
   .requiredOption("-i, --id <id>", "Report template ID (slug)")
-  .option("--version <versionId>", "Get one exact immutable version")
+  .option("--version-id <id>", "Get one exact immutable version")
   .option("-u, --url <url>", "API base URL", getDefaultApiUrl())
 ))
   .action(async (options) => {
     try {
       const projectId = requireProjectId(options.project);
-      const suffix = options.version
-        ? `/versions/${encodeURIComponent(options.version)}`
+      const suffix = options.versionId
+        ? `/versions/${encodeURIComponent(options.versionId)}`
         : "/versions";
       const response = await apiFetch(
         options.url,
