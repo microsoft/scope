@@ -502,11 +502,18 @@ prompt-optimization run:
 
 1. It creates one empty Experiment, or targets `SCOPE_EXPERIMENT_ID` and reads
    its current revision.
-2. Each candidate batch submits standalone requests without retrying the
-   submission POSTs.
-3. It adds the successful request IDs in one revision-guarded membership POST.
-4. It polls the exact request runs and exact `experimentExecutionId` using
-   idempotent GET retries, then reads reports from that exact execution.
+2. Each example in a candidate batch holds a slot from standalone submission through
+   terminal state of the exact coding attempt. On timeout or polling failure it
+   cancels that attempt once; an ambiguous result requires terminal read-back.
+   If a possible live attempt cannot be identified or cleanup is unconfirmed,
+   admission stops without cancelling or replacing a different attempt.
+3. Only after the attempts settle does it add the submitted request IDs in one
+   revision-guarded membership POST. It checks the published request/run pairs
+   rather than attributing a concurrent retry. A lost receipt is never replayed:
+   only the immediate successor revision with the expected size, initial execution
+   and exact submitted pairs can confirm the batch.
+4. It polls that exact `experimentExecutionId` using idempotent GET retries,
+   then reads reports from that execution.
 5. It stores `experimentId`, `experimentRevisionId`,
    `experimentExecutionId`, and report references in GEPA outputs and
    reflective trajectories.

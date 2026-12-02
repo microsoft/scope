@@ -8,8 +8,9 @@ Only the handful of endpoints the optimizer needs are implemented:
 * ``create_experiment`` — POST one canonical empty Experiment.
 * ``add_requests`` — publish a membership revision for evaluated requests.
 * ``submit_request`` — POST a standalone request (task + criteria + AGENTS.md).
+* ``cancel_request`` — cancel one submitted request and confirm terminal state.
 * ``get_request`` — GET a request doc (including its ``run`` state).
-* ``wait_for_completion`` — poll ``get_request`` until ``run.status == "done"``.
+* ``wait_for_completion`` — poll one exact request/run attempt until terminal.
 * ``wait_for_execution`` — poll one exact Experiment execution.
 * ``list_execution_reports`` — read reports for that exact execution.
 * ``get_criterion`` — used for preflight validation of criterion ids.
@@ -27,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 import httpx
@@ -43,12 +45,34 @@ class SystemicScopeError(ScopeError):
     """A failure that should abort the whole optimization (auth, schema, 5xx)."""
 
 
+class UnconfirmedWrite(SystemicScopeError):
+    """A POST may have committed; never replay it or assume it had no effect."""
+
+
 class RequestFailedError(ScopeError):
     """A single submission failed in a way that is local to that example."""
 
 
 class RequestTimeout(ScopeError):
     """A run did not reach a terminal state within the timeout."""
+
+
+@dataclass(frozen=True)
+class ExperimentRevision:
+    """Public revision metadata used to identify the immediate successor after a lost POST."""
+
+    id: str
+    number: int
+    member_count: int
+
+    @classmethod
+    def parse(cls, revision: Any) -> ExperimentRevision:
+        if isinstance(revision, Mapping):
+            rid = revision.get("experimentRevisionId")
+            number, count = revision.get("revisionNumber"), revision.get("memberCount")
+            if isinstance(rid, str) and rid and type(number) is int and type(count) is int:
+                return cls(rid, number, count)
+        raise SystemicScopeError("Experiment response omitted revision metadata")
 
 
 def _is_systemic_status(status: int) -> bool:
@@ -119,7 +143,7 @@ class ScopeClient:
         agents_md_parent_ids: Sequence[str] | None = None,
         max_iterations: int | None = None,
     ) -> Mapping[str, Any]:
-        """Submit one request. Returns the created request doc (with ``_id``)."""
+        """Submit one standalone request. Its receipt pins the request and initial run IDs."""
         body: dict[str, Any] = {"scenario": {"task": task, "criteria": list(criteria)}}
         if model:
             body["model"] = model
@@ -130,25 +154,7 @@ class ScopeClient:
         if agents_md_parent_ids:
             body["agentsMdParentIds"] = list(agents_md_parent_ids)
 
-        url = f"{self.base_url}/api/v1/requests"
-        try:
-            resp = await client.post(
-                url,
-                params={"worker": self.worker, "projectId": self.project_id},
-                json=body,
-            )
-        except (httpx.TransportError, httpx.TimeoutException) as exc:
-            # The outcome is ambiguous, so never retry and risk a duplicate run.
-            raise RequestFailedError(f"POST /requests transport error: {exc}") from exc
-
-        if resp.status_code >= 400:
-            text = resp.text[:500]
-            if _is_systemic_status(resp.status_code):
-                raise SystemicScopeError(
-                    f"POST /requests -> {resp.status_code}: {text}"
-                )
-            raise RequestFailedError(f"POST /requests -> {resp.status_code}: {text}")
-        return resp.json()
+        return await self._post_json(client, "/api/v1/requests", body, submission=True)
 
     async def create_experiment(
         self,
@@ -161,7 +167,7 @@ class ScopeClient:
         metadata = {"name": name}
         if description:
             metadata["description"] = description
-        return await self._systemic_post_json(
+        return await self._post_json(
             client,
             "/api/v1/experiments",
             {
@@ -181,7 +187,7 @@ class ScopeClient:
         request_ids: Sequence[str],
     ) -> Mapping[str, Any]:
         """Publish one canonical membership revision. This POST is never retried."""
-        return await self._systemic_post_json(
+        return await self._post_json(
             client,
             f"/api/v1/experiments/{experiment_id}/requests",
             {
@@ -190,33 +196,77 @@ class ScopeClient:
             },
         )
 
-    async def _systemic_post_json(
+    async def _post_json(
         self,
         client: httpx.AsyncClient,
         path: str,
         body: Mapping[str, Any],
+        *,
+        submission: bool = False,
     ) -> Mapping[str, Any]:
+        params = {"projectId": self.project_id}
+        if submission:
+            params["worker"] = self.worker
         try:
             resp = await client.post(
-                f"{self.base_url}{path}",
-                params={"projectId": self.project_id},
-                json=body,
+                f"{self.base_url}{path}", params=params, json=body,
             )
-        except (httpx.TransportError, httpx.TimeoutException) as exc:
-            raise SystemicScopeError(f"POST {path} transport error: {exc}") from exc
+        except httpx.TransportError as exc:
+            raise UnconfirmedWrite(f"POST {path} transport error: {exc}") from exc
+        if resp.status_code >= 500 or resp.status_code == 408 or resp.is_redirect:
+            raise UnconfirmedWrite(f"POST {path} -> {resp.status_code}: {resp.text[:500]}")
         if resp.status_code >= 400:
-            raise SystemicScopeError(
-                f"POST {path} -> {resp.status_code}: {resp.text[:500]}"
-            )
-        payload = resp.json()
+            message = f"POST {path} -> {resp.status_code}: {resp.text[:500]}"
+            if submission and not _is_systemic_status(resp.status_code):
+                raise RequestFailedError(message)
+            raise SystemicScopeError(message)
+        try:
+            payload = resp.json()
+        except ValueError as exc:
+            raise UnconfirmedWrite(f"POST {path} returned invalid JSON") from exc
         if not isinstance(payload, Mapping):
-            raise SystemicScopeError(f"POST {path} returned a non-object response")
+            raise UnconfirmedWrite(f"POST {path} returned a non-object response")
         return payload
+
+    async def cancel_request(self, client: httpx.AsyncClient, request_id: str, run_id: str) -> str | None:
+        """Cancel once. If the receipt is inconclusive, reconcile via exact GET."""
+        try:
+            receipt = await self._post_json(client, f"/api/v1/requests/{request_id}/runs/{run_id}/cancel", {})
+            if (receipt.get("id"), receipt.get("runId"), receipt.get("status"), receipt.get("outcome")) == (
+                request_id, run_id, DONE_STATUS, "failed",
+            ):
+                return None
+            raise UnconfirmedWrite("cancel receipt did not confirm the requested ID and done/failed")
+        except SystemicScopeError as exc:
+            cancel_error = str(exc)
+
+        # A lost response or 409 can race with a committed cancellation or completion.
+        try:
+            run = await self.get_attempt(client, request_id, run_id)
+        except (ScopeError, ValueError) as exc:
+            raise UnconfirmedWrite(f"{cancel_error}; read-back failed: {exc}") from exc
+        status = run.get("status")
+        if status != DONE_STATUS:
+            raise UnconfirmedWrite(f"{cancel_error}; read-back status={status}")
+        return f"{cancel_error}; read-back confirmed terminal attempt {request_id}/{run_id}"
 
     async def get_request(
         self, client: httpx.AsyncClient, request_id: str
     ) -> Mapping[str, Any]:
-        return await self._get_json(client, f"/api/v1/requests/{request_id}")
+        doc = await self._get_json(client, f"/api/v1/requests/{request_id}")
+        if not isinstance(doc, Mapping) or (doc.get("id") or doc.get("_id")) != request_id:
+            raise SystemicScopeError(f"GET request {request_id} returned a different or missing identity")
+        if not isinstance(doc.get("run"), Mapping):
+            raise SystemicScopeError(f"GET request {request_id} returned no run")
+        return doc
+
+    async def get_attempt(
+        self, client: httpx.AsyncClient, request_id: str, run_id: str,
+    ) -> Mapping[str, Any]:
+        run = await self._get_json(client, f"/api/v1/requests/{request_id}/runs/{run_id}")
+        if not isinstance(run, Mapping) or run.get("_id") != run_id:
+            raise SystemicScopeError(f"GET attempt {request_id}/{run_id} returned a different or missing identity")
+        return run
 
     async def get_experiment(
         self, client: httpx.AsyncClient, experiment_id: str
@@ -231,12 +281,18 @@ class ScopeClient:
         client: httpx.AsyncClient,
         experiment_id: str,
         experiment_execution_id: str,
+        *,
+        request_offset: int | None = None,
     ) -> Mapping[str, Any]:
-        return await self._get_json(
+        execution = await self._get_json(
             client,
             f"/api/v1/experiments/{experiment_id}/executions/"
-            f"{experiment_execution_id}?projectId={self.project_id}",
+            f"{experiment_execution_id}?projectId={self.project_id}"
+            + (f"&requestOffset={request_offset}&requestLimit=100" if request_offset is not None else ""),
         )
+        if not isinstance(execution, Mapping) or execution.get("experimentExecutionId") != experiment_execution_id:
+            raise SystemicScopeError(f"GET execution {experiment_execution_id} returned a different or missing identity")
+        return execution
 
     async def list_execution_reports(
         self,
@@ -267,21 +323,21 @@ class ScopeClient:
         self,
         client: httpx.AsyncClient,
         request_id: str,
+        run_id: str,
         *,
         timeout_seconds: float,
         poll_interval_seconds: float,
     ) -> Mapping[str, Any]:
-        """Poll until ``run.status == "done"``; raise ``RequestTimeout`` if not."""
+        """Poll only the original attempt, including after it moves to history."""
         loop = asyncio.get_event_loop()
         deadline = loop.time() + timeout_seconds
         while True:
-            doc = await self.get_request(client, request_id)
-            run = doc.get("run") or {}
+            run = await self.get_attempt(client, request_id, run_id)
             if run.get("status") == DONE_STATUS:
-                return doc
+                return run
             if loop.time() >= deadline:
                 raise RequestTimeout(
-                    f"request {request_id} not done within {timeout_seconds}s "
+                    f"attempt {request_id}/{run_id} not done within {timeout_seconds}s "
                     f"(last status={run.get('status')})"
                 )
             await asyncio.sleep(poll_interval_seconds)

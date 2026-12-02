@@ -621,6 +621,19 @@ completion site (the queue processors' terminal writes via `durationSetFields`, 
 `cancel.ts` and the stuck-run reaper) and **backfilled** for existing finished runs by
 migration 022. Unfinished runs leave it unset.
 
+### Cancelling an exact coding attempt
+
+Single-request `POST /api/v1/requests` receipts include both `id` (request)
+and `runId` (initial attempt). Clients that own an attempt can poll
+`GET /api/v1/requests/:id/runs/:runId` and cancel it via
+`POST /api/v1/requests/:id/runs/:runId/cancel`. Cancellation compares the
+current run ID and observed nonterminal status in the terminal write. A
+concurrent retry or status change returns `409` without signalling a replacement.
+Success confirms durable `done`/`failed` for the named attempt, not physical
+worker exit. A lost receipt can be checked with the exact attempt GET, including
+after a retry has moved it to history. The existing request-level and bulk
+cancel routes remain available to clients intending to cancel the current run.
+
 ### Facets
 
 `GET /api/v1/requests/facets` drives the filter rail: it returns, per categorical dimension,
