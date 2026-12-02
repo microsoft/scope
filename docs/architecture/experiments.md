@@ -185,6 +185,8 @@ sequenceDiagram
   existing dropped-notice path sends that same generation again. A pre-lease
   `pp-readout` processing row becomes reclaimable one lease interval after
   its stored `updatedAt`; unrelated non-leased handlers are not reclaimed.
+  Deploy lease-aware readers/coordinator and stop old readout workers before
+  enabling takeover: an old binary cannot honor the new write fences.
 - The worker stages immutable blobs, including a replayable report record,
   before atomically committing `done`, the winning handler `reportId`, and
   the execution's report reference. Only that winner may be inserted into

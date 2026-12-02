@@ -1,12 +1,16 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   composeExperimentReadout,
   renderExperimentReadoutMarkdown,
   type ExperimentEvidence,
+  type ReadoutSynthesis,
 } from "./readout-builder.js";
+import { synthesizeReadout } from "./readout-generator.js";
+import { READOUT_LIMITS as L } from "./readout-limits.js";
+import { READOUT_SYSTEM_PROMPT } from "./prompt.js";
 
 function evidence(): ExperimentEvidence {
   const criterion = {
@@ -41,6 +45,13 @@ function evidence(): ExperimentEvidence {
     experimentId: "experiment-1",
     experimentExecutionId: "execution-1",
     runs: [{ request, run, criteria: [criterion], trajectories: [] }],
+    manifest: [{
+      requestId: request._id, runId: run._id, task: request.scenario.task,
+      workerType: request.workerType, profileId: request.profileId, profileVersionId: request.profileVersionId,
+      status: run.status, outcome: run.outcome,
+      counts: { turns: 1, passedTurns: 0, criteriaPassed: 0, criteriaFailed: 1, criteriaSkipped: 0, recordedTrajectories: 0 },
+    }],
+    truncated: false, oversizedTrajectories: 0,
   };
 }
 
@@ -90,11 +101,80 @@ describe("experiment readout composition", () => {
       profileId: "profile-1",
       requestIds: ["request-1"],
       summary: "One profiled run.",
+      rollup: { totalRuns: 1, succeededRuns: 0, failedRuns: 1, finishedRuns: 0 },
     }]);
     expect(readout.summary.failedRuns).toBe(1);
     expect(renderExperimentReadoutMarkdown(readout)).toContain(
       "`request-1/run-1` iteration 1: The deprecated API remained.",
     );
+  });
+
+  describe("readout model-output boundary", () => {
+      const valid: ReadoutSynthesis = {
+        title: "Test", executiveSummary: "Observed evidence.", profiles: [], runs: [], findings: [], actions: [],
+      };
+      const finding = {
+        id: "f", title: "Failure", description: "The gate failed.", severity: "low" as const,
+        evidence: [{ requestId: "request-1", runId: "run-1", iteration: 1, excerpt: "deprecated API" }],
+      };
+      it.each([
+        ["duplicate finding", { findings: [finding, finding] }],
+        ["wrong profile", { profiles: [{ profileId: "other", requestIds: ["request-1"], summary: "Claim" }] }],
+        ["unknown request in profile", { profiles: [{ profileId: "profile-1", requestIds: ["another"], summary: "Claim" }] }],
+        ["fabricated excerpt", { findings: [{ ...finding, evidence: [{ ...finding.evidence[0], excerpt: "Invented" }] }] }],
+        ["criterion from another iteration", {
+          findings: [{ ...finding, evidence: [{ ...finding.evidence[0], criterionId: "second-turn-only" }] }],
+        }],
+        ["unobserved trajectory", { runs: [{ requestId: "request-1", runId: "run-1", trajectoryHighlights: ["Ran tests."] }] }],
+        ["invalid finding link", { actions: [{ id: "a", title: "Fix", description: "Fix it.", priority: "low", relatedFindingIds: ["bad"] }] }],
+        ["oversized schema field", { title: "x".repeat(513) }],
+      ] as const)("repairs %s within the same three-attempt budget", async (_name, invalid) => {
+        const vector = evidence();
+        vector.runs[0].criteria.push({ id: "second-turn-only", prompt: "Another check" });
+        const send = vi.fn<(prompt: string) => Promise<string>>()
+          .mockResolvedValueOnce(JSON.stringify({ ...valid, ...invalid }))
+          .mockResolvedValueOnce(JSON.stringify(valid));
+        const artifact = await synthesizeReadout(vector, send, vi.fn());
+        expect(artifact.runs[0].runId).toBe("run-1");
+        expect(send).toHaveBeenCalledTimes(2);
+        const [initial, correction] = send.mock.calls.map(([prompt]) => prompt);
+        expect(correction).toContain(initial);
+        expect(Buffer.byteLength(READOUT_SYSTEM_PROMPT + correction)).toBeLessThanOrEqual(L.promptBytes);
+      });
+
+      it("counts pre-parse oversized bytes, empty responses, and malformed JSON against one budget", async () => {
+        // Whitespace counts before trimming. Never replay the huge invalid output in a correction.
+        const send = vi.fn<(prompt: string) => Promise<string>>()
+          .mockResolvedValueOnce(" ".repeat(L.modelOutputBytes) + JSON.stringify(valid))
+          .mockResolvedValueOnce("").mockResolvedValueOnce("not JSON");
+        await expect(synthesizeReadout(evidence(), send, vi.fn())).rejects.toThrow("valid JSON");
+        expect(send).toHaveBeenCalledTimes(3);
+        expect(send.mock.calls[1][0]).toContain("output byte limit");
+        expect(send.mock.calls[1][0].length).toBeLessThan(L.promptBytes);
+      });
+
+      it("propagates transport errors on either the initial call or a correction", async () => {
+        for (const needsCorrection of [false, true]) {
+          const failed = new Error("session timeout");
+          const send = vi.fn<(prompt: string) => Promise<string>>();
+          if (needsCorrection) send.mockResolvedValueOnce("");
+          send.mockRejectedValue(failed);
+          await expect(synthesizeReadout(evidence(), send, vi.fn())).rejects.toBe(failed);
+          expect(send).toHaveBeenCalledTimes(needsCorrection ? 2 : 1);
+        }
+      });
+
+      it("refuses an oversized exact artifact without dropping members or requesting model repairs", async () => {
+        const vector = evidence();
+        const member = vector.manifest[0];
+        // Escaped metadata fits the per-field source budget but produces an oversized JSON manifest.
+        vector.manifest = Array.from({ length: L.vectorMembers }, (_, index) => ({
+          ...member, requestId: `request-${index}`, runId: `run-${index}`, task: "\u0001".repeat(384),
+        }));
+        const send = vi.fn().mockResolvedValue(JSON.stringify(valid));
+        await expect(synthesizeReadout(vector, send, vi.fn())).rejects.toThrow("artifact size limit");
+        expect(send).toHaveBeenCalledTimes(1);
+      });
   });
 
   it("rejects evidence outside the exact vector", () => {
@@ -141,7 +221,7 @@ describe("experiment readout composition", () => {
         }],
       }],
       actions: [],
-    })).toThrow("unknown iteration 2");
+    })).toThrow("unknown iteration");
   });
 
   it("rejects criteria belonging only to another vector member", () => {
@@ -153,6 +233,7 @@ describe("experiment readout composition", () => {
       run: { ...member.run, _id: "other-run", turns: [] },
       criteria: [],
     });
+    vector.manifest.push({ ...vector.manifest[0], requestId: "other-request", runId: "other-run" });
 
     expect(() => composeExperimentReadout(vector, {
       title: "Mixed provenance",
@@ -164,7 +245,7 @@ describe("experiment readout composition", () => {
           requestId: "other-request", runId: "other-run", criterionId: "uses-current-api", excerpt: "Deprecated API",
         }],
       }],
-    })).toThrow("unknown criterion uses-current-api");
+    })).toThrow("unknown criterion");
   });
 
   it("canonically retains every exact-vector profile when synthesis omits it", () => {
@@ -181,6 +262,7 @@ describe("experiment readout composition", () => {
       profileId: "profile-1",
       requestIds: ["request-1"],
       summary: "1 exact-vector run.",
+      rollup: { totalRuns: 1, succeededRuns: 0, failedRuns: 1, finishedRuns: 0 },
     }]);
   });
 });

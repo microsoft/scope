@@ -1,28 +1,35 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { CopilotClient, type PermissionHandler, SessionEvent } from "@github/copilot-sdk";
+import { CopilotClient, type PermissionHandler } from "@github/copilot-sdk";
 import type { LogEvent } from "shared";
-import {
-  composeExperimentReadout,
-  readoutSynthesisSchema,
-  type ExperimentEvidence,
-} from "./readout-builder.js";
-import {
-  READOUT_SYSTEM_PROMPT,
-  composeReadoutUserPrompt,
-} from "./prompt.js";
+import { composeExperimentReadout, parseReadoutOutput, ReadoutOutputError } from "./readout-builder.js";
+import type { ExperimentEvidence } from "./readout-evidence.js";
+import { composeCorrectionPrompt, prepareReadoutPrompt, READOUT_SYSTEM_PROMPT } from "./prompt.js";
 
-const approveNoTools: PermissionHandler = () => ({
-  kind: "denied-by-rules",
-  rules: [],
-});
+const approveNoTools: PermissionHandler = () => ({ kind: "denied-by-rules", rules: [] });
+type ReadoutLog = (level: LogEvent["level"], message: string, data?: Record<string, unknown>) => Promise<void> | void;
 
-type ReadoutLog = (
-  level: LogEvent["level"],
-  message: string,
-  data?: Record<string, unknown>,
-) => Promise<void> | void;
+/** At most two corrections, each with bounded evidence; transport is outside the correction boundary. */
+export async function synthesizeReadout(
+  evidence: ExperimentEvidence,
+  send: (prompt: string) => Promise<string>,
+  log: ReadoutLog,
+) {
+  const packet = prepareReadoutPrompt(evidence);
+  let prompt = packet.prompt;
+  for (let attempt = 1; ; attempt++) {
+    await log("info", `Generating Experiment readout (${attempt}/3)`);
+    const text = await send(prompt);
+    try {
+      return composeExperimentReadout(evidence, parseReadoutOutput(text), new Date(), packet);
+    } catch (error) {
+      if (!(error instanceof ReadoutOutputError) || attempt === 3) throw error;
+      // Only trusted, bounded diagnostics; never echo model/evidence strings as instructions.
+      prompt = composeCorrectionPrompt(packet.prompt, error.message);
+    }
+  }
+}
 
 export async function generateExperimentReadout(input: {
   evidence: ExperimentEvidence;
@@ -32,66 +39,20 @@ export async function generateExperimentReadout(input: {
   log: ReadoutLog;
 }) {
   const client = new CopilotClient({ gitHubToken: input.githubToken });
-  let latestMessage = "";
-  let streamedResponse = "";
   try {
-    const session = await client.createSession({
-      model: input.model,
-      streaming: true,
-      availableTools: [],
-      excludedTools: ["builtin:*", "mcp:*"],
-      onPermissionRequest: approveNoTools,
-      systemMessage: { mode: "replace", content: READOUT_SYSTEM_PROMPT },
-    });
-    session.on((event: SessionEvent) => {
-      if (event.type === "assistant.message_delta") {
-        streamedResponse += event.data.deltaContent;
-      } else if (event.type === "assistant.message") {
-        latestMessage = event.data.content;
-      } else if (event.type === "session.error") {
-        void input.log("error", event.data.message, {
-          errorType: event.data.errorType,
-        });
-      }
-    });
-
-    let prompt = composeReadoutUserPrompt(input.evidence);
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
-      streamedResponse = "";
-      latestMessage = "";
-      await input.log("info", `Generating Experiment readout (${attempt}/3)`);
+    return await synthesizeReadout(input.evidence, async (prompt) => {
+      // Start clean so a malformed/oversized previous response is not replayed unboundedly.
+      const session = await client.createSession({
+        model: input.model,
+        streaming: false,
+        availableTools: [],
+        excludedTools: ["builtin:*", "mcp:*"],
+        onPermissionRequest: approveNoTools,
+        systemMessage: { mode: "replace", content: READOUT_SYSTEM_PROMPT },
+      });
       const response = await session.sendAndWait({ prompt }, input.timeoutMs);
-      const text =
-        response?.data.content?.trim() ||
-        latestMessage.trim() ||
-        streamedResponse.trim();
-      if (!text) throw new Error("Copilot SDK returned an empty readout response");
-      const jsonText = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(jsonText) as unknown;
-      } catch (error) {
-        if (attempt === 3) {
-          throw new Error(`Readout response was not valid JSON: ${String(error)}`);
-        }
-        prompt = "Return the complete corrected readout synthesis as raw JSON only.";
-        continue;
-      }
-      const result = readoutSynthesisSchema.safeParse(parsed);
-      if (result.success) {
-        return composeExperimentReadout(input.evidence, result.data);
-      }
-      if (attempt === 3) {
-        throw new Error(
-          `Readout synthesis failed schema validation: ${result.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ")}`,
-        );
-      }
-      prompt = [
-        "Return the complete corrected readout synthesis as raw JSON only.",
-        `Validation errors: ${result.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ")}`,
-      ].join("\n");
-    }
-    throw new Error("Readout generation ended without a valid result");
+      return response?.data.content ?? "";
+    }, input.log);
   } finally {
     await client.stop().catch(async (error: unknown) => {
       await input.log("warn", "Failed to stop Copilot SDK client cleanly", {

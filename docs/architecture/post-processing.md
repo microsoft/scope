@@ -184,9 +184,32 @@ Readout uses the available gate and outcome evidence for that turn, without
 inventing trajectory steps.
 
 The queue message identifies the Experiment and execution, execution version,
-handler version, and claim token. The worker loads each vector member from
-the embedded or archived run with that exact ID. It downloads the ATIF JSON
-for each recorded iteration, including tool calls and results.
+handler version, and claim token. The worker refuses vectors over **4,096
+members** before reading their chunks. It verifies the ordered vector and
+payload fingerprints, then reads projected request and archived-attempt
+fields in project-scoped pages of eight. Each position must resolve its
+exact request/run pair; a newer embedded attempt is not a substitute.
+
+The structured artifact lists **every member** in vector order. Code, not
+the model, computes profile membership, outcome totals, turn pass counts,
+criterion pass/fail/skip counts, and recorded trajectory counts. For prose,
+the model sees those totals plus bounded details from the first eight
+members: at most four turns, twelve criterion definitions, and two ATIFs per
+member. ATIF reads are sequential; each blob is limited to 256 KiB both on
+the wire and after gzip inflation. An oversized trajectory is counted as
+omitted, not parsed. Other blob errors fail the read. Bounded previews retain
+native ATIF observations and tool results, not entire transcripts.
+
+The serialized tool-free request (system and user text) fits 64 KiB, including
+space for correction feedback. Samples may be reduced further to fit. The
+artifact records which runs the model saw, sampled turn/trajectory counts,
+oversized omissions and whether detail was truncated. Markdown shows the
+same coverage and at most 32 manifest rows; use structured JSON for the full
+list. Model output is capped at 64 KiB before parsing. Only invalid model
+output (including invented references) is corrected, at most twice, with a
+fresh evidence-only request; transport failures are not model repairs.
+Markdown is capped at 256 KiB and structured JSON at 8 MiB. Over-budget exact
+manifests fail rather than being silently published as complete.
 
 `GET /api/v1/experiments/:id/executions/:experimentExecutionId/reports` returns
 the exact execution's reports newest first. The global report endpoint resolves

@@ -5,6 +5,8 @@ import type { DequeuedMessageItem } from "@azure/storage-queue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   EXPERIMENT_STORAGE_PROFILE_VERSION,
+  EXPERIMENT_STORAGE_PROFILE,
+  PROCESSING_LEASE_MS,
   ExperimentStore,
   type CriteriaDocument,
   type ExperimentDocument,
@@ -59,6 +61,7 @@ const experiment: ExperimentDocument = {
         status: "processing",
         version: 1,
         claimToken: "claim-1",
+        leaseExpiresAt: new Date("2099-01-01T00:00:00Z"),
         updatedAt: now,
       },
     },
@@ -88,6 +91,8 @@ const heartbeat = {
 } as unknown as VisibilityHeartbeat;
 
 function processor() {
+  // These process-lifetime shutdown listeners belong to a real worker, not a per-test fixture.
+  const signals = vi.spyOn(process, "on").mockReturnValue(process);
   const instance = new ReadoutQueueProcessor({
     mongoUri: "mongodb://localhost:27017",
     mongoDatabase: "scope",
@@ -103,16 +108,21 @@ function processor() {
     model: "test-model",
     sessionTimeoutMs: 1_000,
   });
-  const insertOne = vi.fn().mockResolvedValue({ acknowledged: true });
+  signals.mockRestore();
+  const updateOne = vi.fn().mockResolvedValue({ acknowledged: true });
   const uploadJson = vi.fn().mockResolvedValue(
     "https://storage.example/reports/report/structured.json",
   );
   const safeDeleteMessage = vi.fn().mockResolvedValue(undefined);
+  const safeDeferMessage = vi.fn().mockResolvedValue(undefined);
+  const updateRoot = vi.fn();
+  const downloadJson = vi.fn();
   Object.assign(instance as object, {
-    collection: {},
+    collection: { findOne: vi.fn().mockResolvedValue(experiment), updateOne: updateRoot },
+    logPublisher: { publish: vi.fn(), evictRun: vi.fn() },
     db: {
       collection: vi.fn((name: string) =>
-        name === "reports" ? { insertOne } : {}
+        name === "reports" ? { updateOne } : {}
       ),
     },
     loadEvidence: vi.fn().mockResolvedValue({
@@ -123,10 +133,10 @@ function processor() {
     tokenClient: {
       acquireToken: vi.fn().mockResolvedValue("token"),
     },
-    blobStorage: { uploadJson },
-    safeDeleteMessage,
+    blobStorage: { uploadJson, downloadJson },
+    safeDeleteMessage, safeDeferMessage,
   });
-  return { instance, insertOne, uploadJson, safeDeleteMessage };
+  return { instance, updateOne, uploadJson, downloadJson, safeDeleteMessage, safeDeferMessage, updateRoot };
 }
 
 async function handle(instance: ReadoutQueueProcessor, log = vi.fn()) {
@@ -167,15 +177,19 @@ describe("readout queue orchestration", () => {
     });
   });
 
-  it("discards stale or duplicate exact-execution messages before generation", async () => {
+  it("discards superseded generations but defers active duplicate deliveries", async () => {
     vi.spyOn(ExperimentStore.prototype, "claimHandler").mockResolvedValue(null);
-    const { instance, insertOne, safeDeleteMessage } = processor();
+    vi.spyOn(ExperimentStore.prototype, "getExecution")
+      .mockResolvedValueOnce(null).mockResolvedValueOnce(experiment.execution);
+    const { instance, updateOne, safeDeleteMessage, safeDeferMessage } = processor();
 
+    await handle(instance);
     await handle(instance);
 
     expect(generate).not.toHaveBeenCalled();
-    expect(insertOne).not.toHaveBeenCalled();
+    expect(updateOne).not.toHaveBeenCalled();
     expect(safeDeleteMessage).toHaveBeenCalledOnce();
+    expect(safeDeferMessage).toHaveBeenCalledOnce();
   });
 
   it("publishes the report reference with final handler completion in one CAS", async () => {
@@ -184,15 +198,15 @@ describe("readout queue orchestration", () => {
     const complete = vi
       .spyOn(ExperimentStore.prototype, "completeHandler")
       .mockResolvedValue(experiment);
-    const { instance, insertOne } = processor();
+    const { instance, updateOne, safeDeleteMessage } = processor();
 
     await handle(instance);
 
-    expect(insertOne).toHaveBeenCalledWith(expect.objectContaining({
-      experimentId: experiment.experimentId,
-      experimentExecutionId: experiment.execution.experimentExecutionId,
-      status: "completed",
-    }));
+    expect(updateOne).toHaveBeenCalledWith(expect.objectContaining({
+      experimentId: experiment.experimentId, experimentExecutionId: experiment.execution.experimentExecutionId,
+    }), { $setOnInsert: expect.objectContaining({ status: "completed" }) }, { upsert: true });
+    expect(complete.mock.invocationCallOrder[0]).toBeLessThan(updateOne.mock.invocationCallOrder[0]);
+    expect(updateOne.mock.invocationCallOrder[0]).toBeLessThan(safeDeleteMessage.mock.invocationCallOrder[0]);
     expect(complete).toHaveBeenCalledOnce();
     expect(complete).toHaveBeenCalledWith(expect.objectContaining({
       expectedExecutionVersion: experiment.execution.version,
@@ -203,31 +217,112 @@ describe("readout queue orchestration", () => {
     }));
   });
 
-  it("keeps an inserted report historical when work is superseded in flight", async () => {
+  it("never exposes a report when ownership is lost just before the terminal CAS", async () => {
     vi.spyOn(ExperimentStore.prototype, "claimHandler").mockResolvedValue(experiment);
-    vi.spyOn(ExperimentStore.prototype, "get")
-      .mockResolvedValueOnce(experiment)
-      .mockResolvedValueOnce(experiment)
-      .mockResolvedValueOnce(experiment)
-      .mockResolvedValueOnce(experiment)
-      .mockResolvedValueOnce(experiment)
-      .mockResolvedValueOnce(null);
+    vi.spyOn(ExperimentStore.prototype, "get").mockResolvedValue(experiment);
+    vi.spyOn(ExperimentStore.prototype, "completeHandler").mockResolvedValue(null);
+    const { instance, updateOne, safeDeleteMessage } = processor();
+
+    await expect(handle(instance)).rejects.toThrow("not committed");
+    expect(updateOne).not.toHaveBeenCalled();
+    expect(safeDeleteMessage).not.toHaveBeenCalled();
+  });
+
+  it("does not fail B when A's in-flight synthesis rejects after takeover", async () => {
+    vi.spyOn(ExperimentStore.prototype, "claimHandler").mockResolvedValue(experiment);
+    const read = vi.spyOn(ExperimentStore.prototype, "get").mockResolvedValue(experiment);
     const complete = vi.spyOn(ExperimentStore.prototype, "completeHandler");
-    const { instance, insertOne } = processor();
-    const log = vi.fn().mockResolvedValue(undefined);
+    const { instance, safeDeleteMessage } = processor();
+    generate.mockImplementationOnce(async () => {
+      const successor = structuredClone(experiment);
+      successor.execution.handlerSummary["pp-readout"].claimToken = "generation-B";
+      successor.execution.version++;
+      read.mockResolvedValue(successor);
+      throw new Error("A's SDK session failed");
+    });
 
-    await handle(instance, log);
-
-    expect(insertOne).toHaveBeenCalledOnce();
+    await expect(handle(instance)).rejects.toThrow("no longer the live owner");
     expect(complete).not.toHaveBeenCalled();
-    expect(log).toHaveBeenCalledWith(
-      "warn",
-      "Readout report remained historical after supersession",
-      expect.objectContaining({
-        experimentId: experiment.experimentId,
-        experimentExecutionId: experiment.execution.experimentExecutionId,
-      }),
-    );
+    expect(safeDeleteMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(["claim", "ownership read", "failure write", "publication CAS", "report upsert"])(
+    "defers an indeterminate %s without a legacy root write or delete", async (failure) => {
+      const { instance, updateOne, updateRoot, safeDeferMessage, safeDeleteMessage } = processor();
+      const unavailable = new Error("storage unavailable");
+      const claim = vi.spyOn(ExperimentStore.prototype, "claimHandler").mockResolvedValue(experiment);
+      const get = vi.spyOn(ExperimentStore.prototype, "get").mockResolvedValue(experiment);
+      const complete = vi.spyOn(ExperimentStore.prototype, "completeHandler").mockResolvedValue(experiment);
+      if (failure === "claim") claim.mockRejectedValue(unavailable);
+      if (failure === "ownership read") get.mockRejectedValue(unavailable);
+      if (failure === "failure write") generate.mockRejectedValue(new Error("bad evidence"));
+      if (failure === "failure write" || failure === "publication CAS") complete.mockRejectedValue(unavailable);
+      if (failure === "report upsert") updateOne.mockRejectedValue(unavailable);
+
+      // Exercise the real base-class exception path, not just handleRequest's rejection.
+      await (instance as unknown as { processMessage(item: DequeuedMessageItem): Promise<void> }).processMessage({
+        ...message, popReceipt: "receipt", messageText: Buffer.from(JSON.stringify(payload)).toString("base64"),
+      });
+      expect(safeDeferMessage).toHaveBeenCalledWith("message-1", "receipt", 30);
+      expect(updateRoot).not.toHaveBeenCalled();
+      expect(safeDeleteMessage).not.toHaveBeenCalled();
+      if (failure === "claim" || failure === "ownership read") expect(complete).not.toHaveBeenCalled();
+    },
+  );
+
+  it("repairs only a committed winner on redelivery without running the model again", async () => {
+    const { instance, uploadJson, downloadJson, updateOne, safeDeleteMessage } = processor();
+    vi.spyOn(ExperimentStore.prototype, "claimHandler").mockResolvedValueOnce(experiment).mockResolvedValue(null);
+    vi.spyOn(ExperimentStore.prototype, "get").mockResolvedValue(experiment);
+    const complete = vi.spyOn(ExperimentStore.prototype, "completeHandler").mockResolvedValue(experiment);
+    updateOne.mockRejectedValueOnce(new Error("lost report write response"));
+    await expect(handle(instance)).rejects.toThrow("lost report write response");
+    expect(safeDeleteMessage).not.toHaveBeenCalled();
+
+    // Archive the winning execution between deliveries. Repair must replay its
+    // staged record, not today's model/configuration or a regenerated report.
+    const reportId = complete.mock.calls[0][0].report!.reportId;
+    const recordPath = `reports/${reportId}/record.json`;
+    const record = uploadJson.mock.calls.find(([path]) => path === recordPath)?.[1];
+    expect(record).toMatchObject({ _id: reportId, status: "completed" });
+    downloadJson.mockResolvedValue(JSON.parse(JSON.stringify(record)));
+    vi.spyOn(ExperimentStore.prototype, "getExecution").mockResolvedValue({
+      ...experiment.execution, frozenAt: now,
+      handlerSummary: { "pp-readout": { status: "done", version: 1, claimToken: "claim-1", updatedAt: now, reportId } },
+    });
+    await handle(instance);
+    expect(downloadJson).toHaveBeenCalledWith(recordPath, EXPERIMENT_STORAGE_PROFILE.maxDocumentBytes);
+    expect(updateOne.mock.calls[1]).toEqual(updateOne.mock.calls[0]);
+    expect(generate).toHaveBeenCalledOnce();
+    expect(complete).toHaveBeenCalledOnce();
+    expect(safeDeleteMessage).toHaveBeenCalledOnce();
+  });
+
+  it("renews across a long generation and stops renewing after durable failure", async () => {
+    vi.useFakeTimers({ now });
+    try {
+      vi.spyOn(ExperimentStore.prototype, "claimHandler").mockResolvedValue(experiment);
+      vi.spyOn(ExperimentStore.prototype, "get").mockResolvedValue(experiment);
+      const renew = vi.spyOn(ExperimentStore.prototype, "renewHandlerLease").mockResolvedValue(true);
+      const complete = vi.spyOn(ExperimentStore.prototype, "completeHandler").mockResolvedValue(experiment);
+      let rejectGeneration!: (error: Error) => void;
+      generate.mockImplementation(() => new Promise((_resolve, reject) => { rejectGeneration = reject; }));
+      const { instance, safeDeleteMessage } = processor();
+
+      const work = handle(instance);
+      await vi.advanceTimersByTimeAsync(PROCESSING_LEASE_MS / 3);
+      expect(renew).toHaveBeenCalledWith(payload, new Date(Date.now() + PROCESSING_LEASE_MS));
+      rejectGeneration(new Error("invalid synthesis"));
+      await work;
+      expect(complete).toHaveBeenCalledWith(expect.objectContaining({
+        claimToken: payload.claimToken, status: "failed", error: "invalid synthesis",
+      }));
+      expect(safeDeleteMessage).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(PROCESSING_LEASE_MS);
+      expect(renew).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("loads the archived run's gate evidence and ATIF, not the current attempt", async () => {
@@ -287,7 +382,7 @@ describe("readout queue orchestration", () => {
         createdAt: now,
       },
     ] satisfies CriteriaDocument[];
-    const historyFindOne = vi.fn().mockResolvedValue(archivedRun);
+    const historyFind = vi.fn(() => ({ toArray: vi.fn().mockResolvedValue([archivedRun]) }));
     const criteriaFind = vi.fn(() => ({
       toArray: vi.fn().mockResolvedValue(criteria),
     }));
@@ -309,7 +404,7 @@ describe("readout queue orchestration", () => {
               })),
             };
           }
-          if (name === "runs") return { findOne: historyFindOne };
+          if (name === "runs") return { find: historyFind };
           if (name === "criteria") return { find: criteriaFind };
           return {};
         }),
@@ -320,19 +415,19 @@ describe("readout queue orchestration", () => {
       loadEvidence(value: typeof payload): Promise<ExperimentEvidence>;
     }).loadEvidence(payload);
 
-    expect(historyFindOne).toHaveBeenCalledWith({
-      _id: "run-1",
-      requestId: "request-1",
+    expect(historyFind).toHaveBeenCalledWith({
+      $or: [{ _id: "run-1", requestId: "request-1" }],
       projectId: "project-1",
-    });
+    }, expect.objectContaining({ limit: 1, projection: expect.objectContaining({ "turns.judgeFeedback": 1 }) }));
     expect(evidence.runs[0]?.run._id).toBe("run-1");
     expect(evidence.runs[0]?.run.outcome).toBe("failed");
     expect(evidence.runs[0]?.request).not.toHaveProperty("run");
     expect(evidence.runs[0]?.run.turns[0].criteriaResults).toEqual(archivedRun.turns[0].criteriaResults);
     expect(criteriaFind).toHaveBeenCalledWith({
       projectId: "project-1", id: { $in: ["task-criterion", "result-criterion"] },
-    });
-    expect(downloadJson.mock.calls).toEqual([["old-trajectory"]]);
+    }, { projection: { id: 1, prompt: 1 }, limit: 2 });
+    expect(downloadJson.mock.calls).toEqual([["old-trajectory", expect.any(Number)]]);
     expect(evidence.runs[0]?.trajectories).toEqual([{ iteration: 1, trajectory }]);
+    expect(evidence.manifest[0]).toMatchObject({ runId: "run-1", counts: { turns: 1, recordedTrajectories: 1, criteriaFailed: 1 } });
   });
 });
