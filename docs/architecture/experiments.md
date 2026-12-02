@@ -176,6 +176,22 @@ sequenceDiagram
   handler version/status, and an unfrozen execution with no rollover claim.
 - Freeze competes through the same execution-version compare-and-swap. A
   writer/freezer race has one winner.
+- A renewable Experiment handler (`pp-readout`) claims the queued generation
+  with a two-minute database lease. Every 40 seconds it may extend **only its
+  own unexpired** `leaseExpiresAt`; renewal does not advance `execution.version`.
+  The coordinator recovers expired processing by CAS on the exact current
+  execution/version, handler version, old `claimToken`, and unrenewed deadline.
+  It writes `queued` with a fresh token before sending. If send fails, the
+  existing dropped-notice path sends that same generation again. A pre-lease
+  `pp-readout` processing row becomes reclaimable one lease interval after
+  its stored `updatedAt`; unrelated non-leased handlers are not reclaimed.
+- The worker stages immutable blobs, including a replayable report record,
+  before atomically committing `done`, the winning handler `reportId`, and
+  the execution's report reference. Only that winner may be inserted into
+  `reports`. If the worker dies after the CAS, redelivery can finish the
+  idempotent insert from the exact current **or archived** execution.
+  Uncommitted blobs are not visible reports. Storage uncertainty defers the
+  queue delivery; the readout never uses legacy run failure fields on an Experiment.
 - Retry and drift rollover compete on an unfrozen execution with no active
   request-state update. The winning write freezes it **and** records the exact
   successor ID, payload, and reason atomically. Repair only acts on that journal;

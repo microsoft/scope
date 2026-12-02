@@ -4,6 +4,7 @@
 import type { Collection, Document } from "mongodb";
 import { describe, expect, it } from "vitest";
 import { ExperimentStore } from "./experiment-store.js";
+import { PROCESSING_LEASE_MS } from "../queue/claim-renewal.js";
 import { FixedPayloadStore } from "./fixed-payload-store.js";
 import {
   fingerprintExperimentPayload,
@@ -53,6 +54,9 @@ function unsetPath(target: object, path: string): void {
 function matches(document: object, filter: Document): boolean {
   return Object.entries(filter).every(([path, expected]) => {
     const actual = getPath(document, path);
+    if (path === "$or") return (expected as Document[]).some((term) => matches(document, term));
+    if (expected?.$lte instanceof Date) return actual instanceof Date && actual <= expected.$lte;
+    if (expected?.$gt instanceof Date) return actual instanceof Date && actual > expected.$gt;
     if (
       typeof expected === "object" &&
       expected !== null &&
@@ -84,6 +88,7 @@ function atomicCollection(initial: ExperimentDocument) {
       update: {
         $set?: Record<string, unknown>;
         $inc?: Record<string, number>;
+        $max?: Record<string, Date>;
         $unset?: Record<string, unknown>;
       },
     ) {
@@ -100,6 +105,10 @@ function atomicCollection(initial: ExperimentDocument) {
         const value = getPath(next, path);
         if (typeof value !== "number") throw new Error(`Non-number ${path}`);
         setPath(next, path, value + increment);
+      }
+      for (const [path, date] of Object.entries(update.$max ?? {})) {
+        const current = getPath(next, path);
+        if (!(current instanceof Date) || current < date) setPath(next, path, date);
       }
       for (const path of Object.keys(update.$unset ?? {})) {
         unsetPath(next, path);
@@ -218,6 +227,62 @@ function chunkCollection() {
 }
 
 describe("ExperimentStore CAS contracts", () => {
+  it("renews A, recovers only after expiry, and fences late A from B's writes", async () => {
+    const root = experiment();
+    const db = atomicCollection(root);
+    const store = new ExperimentStore({
+      experiments: db as unknown as Collection<ExperimentDocument>,
+      executions: {} as Collection<ExperimentExecutionHistoryDocument>, chunks: {} as Collection,
+    });
+    const a = {
+      projectId: root.projectId, experimentId: root._id, experimentExecutionId: "execution-1",
+      handlerId: "report", handlerVersion: 1, claimToken: "claim-1",
+    };
+    const t = root.createdAt.getTime();
+    const renewedUntil = new Date(t + PROCESSING_LEASE_MS * 1.5);
+    const recover = { ...a, nextClaimToken: "claim-2", expectedExecutionVersion: 2 };
+    await store.claimHandler({ ...a, renewable: true, expectedExecutionVersion: 1, now: root.createdAt });
+    expect(await store.renewHandlerLease(a, renewedUntil, new Date(t + PROCESSING_LEASE_MS / 2))).toBe(true);
+    expect(await store.requeueExpiredHandler({ ...recover, now: new Date(t + PROCESSING_LEASE_MS) })).toBeNull();
+
+    // At the deadline the old generation cannot resurrect itself, even before B's CAS wins.
+    const lateRenewal = new Date(renewedUntil.getTime() + PROCESSING_LEASE_MS);
+    expect(await store.renewHandlerLease(a, lateRenewal, renewedUntil)).toBe(false);
+    expect(await store.completeHandler({ ...a, expectedExecutionVersion: 2, status: "done", now: renewedUntil })).toBeNull();
+    const queued = await store.requeueExpiredHandler({ ...recover, now: renewedUntil });
+    expect(queued?.execution.handlerSummary.report).toMatchObject({ status: "queued", claimToken: "claim-2" });
+    const b = { ...a, claimToken: "claim-2" };
+    const owned = await store.claimHandler({ ...b, expectedExecutionVersion: 3, renewable: true, now: renewedUntil });
+    expect(owned?.execution.version).toBe(4);
+
+    // Even learning the latest execution version cannot authorize late A's failure or report pointer.
+    const report = { reportId: "winner", url: "/reports/winner", updatedAt: renewedUntil };
+    const current = { expectedExecutionVersion: 4, now: renewedUntil };
+    expect(await store.renewHandlerLease(a, lateRenewal, renewedUntil)).toBe(false);
+    expect(await store.completeHandler({ ...a, ...current, status: "failed" })).toBeNull();
+    expect(await store.completeHandler({ ...a, ...current, status: "done", report })).toBeNull();
+    expect((await store.completeHandler({ ...b, ...current, status: "done", report }))?.execution.report).toEqual(report);
+  });
+
+  it("recovers old processing rows without lease only for readout after a full lease interval", async () => {
+    const root = experiment();
+    const started = root.createdAt;
+    root.execution.handlerSummary = Object.fromEntries(["pp-readout", "unrelated"].map((id) =>
+      [id, { status: "processing", version: 1, claimToken: "legacy", updatedAt: started }]));
+    const store = new ExperimentStore({
+      experiments: atomicCollection(root) as unknown as Collection<ExperimentDocument>,
+      executions: {} as Collection<ExperimentExecutionHistoryDocument>, chunks: {} as Collection,
+    });
+    const recover = {
+      projectId: root.projectId, experimentId: root._id, experimentExecutionId: "execution-1",
+      expectedExecutionVersion: 1, claimToken: "legacy", nextClaimToken: "new", handlerVersion: 1,
+    };
+    const expired = new Date(started.getTime() + PROCESSING_LEASE_MS);
+    expect(await store.requeueExpiredHandler({ ...recover, handlerId: "pp-readout", now: started })).toBeNull();
+    expect(await store.requeueExpiredHandler({ ...recover, handlerId: "unrelated", now: expired })).toBeNull();
+    expect((await store.requeueExpiredHandler({ ...recover, handlerId: "pp-readout", now: expired }))
+      ?.execution.handlerSummary["pp-readout"].claimToken).toBe("new");
+  });
   it("resumes the journalled successor after a crash without stealing a later freeze", async () => {
     const experiments = atomicCollection(experiment());
     const history = chunkCollection();
