@@ -893,8 +893,30 @@ describe("YAML/archive/plugin CLI process contract", () => {
     }
   });
 
-  it("rejects invalid element selectors and splits before resolving inputs", async () => {
-    const base = [
+  it.each([
+    {
+      invalid: "an unknown element",
+      args: ["--element", "beh-unknown"],
+      message: "Unknown element 'beh-unknown'",
+    },
+    {
+      invalid: "repeated element selectors",
+      args: ["--element", "beh-timeout", "--element", "beh-discovered"],
+      message: "--element may be supplied only once",
+    },
+    {
+      invalid: "an invalid split",
+      args: ["--split", "unit"],
+      message: "Invalid split",
+    },
+    {
+      invalid: "out-of-range concurrency",
+      args: ["--concurrency", "17"],
+      message: "--concurrency must be 1..16",
+    },
+  ])("rejects $invalid before resolving eval inputs", async ({ args, message }) => {
+    // Missing files expose any attempt to resolve inputs before validating options.
+    await expect(runCli([
       "eval",
       "--taxonomy",
       "packages/ax-taxonomy/taxonomy/taxonomy.yaml",
@@ -902,36 +924,9 @@ describe("YAML/archive/plugin CLI process contract", () => {
       "missing-inputs.jsonl",
       "--ground-truth",
       "missing-ground-truth.json",
-    ];
-    await expect(runCli([
-      ...base,
-      "--element",
-      "beh-unknown",
+      ...args,
     ])).rejects.toMatchObject({
-      stderr: expect.stringContaining("Unknown element 'beh-unknown'"),
-    });
-    await expect(runCli([
-      ...base,
-      "--element",
-      "beh-timeout",
-      "--element",
-      "beh-discovered",
-    ])).rejects.toMatchObject({
-      stderr: expect.stringContaining("--element may be supplied only once"),
-    });
-    await expect(runCli([
-      ...base,
-      "--split",
-      "unit",
-    ])).rejects.toMatchObject({
-      stderr: expect.stringContaining("Invalid split"),
-    });
-    await expect(runCli([
-      ...base,
-      "--concurrency",
-      "17",
-    ])).rejects.toMatchObject({
-      stderr: expect.stringContaining("--concurrency must be 1..16"),
+      stderr: expect.stringContaining(message),
     });
   });
 
@@ -997,7 +992,7 @@ output:
     }
   });
 
-  it("validates optimize target selection before model initialization", async () => {
+  describe("optimize target selection before model initialization", () => {
     const base = [
       "optimize",
       "--taxonomy", "packages/ax-taxonomy/taxonomy/taxonomy.yaml",
@@ -1006,35 +1001,46 @@ output:
       "packages/ax-taxonomy/fixtures/timeout-ground-truth.json",
       "--output-dir", "unused-output",
     ];
-    await expect(runCli([
-      ...base,
-      "--element", "beh-timeout",
-    ])).rejects.toMatchObject({
-      stderr: expect.stringContaining(
-        "Deterministic elements cannot be optimized: beh-timeout",
-      ),
+    it("rejects a deterministic element", async () => {
+      await expect(runCli([
+        ...base,
+        "--element", "beh-timeout",
+      ])).rejects.toMatchObject({
+        stderr: expect.stringContaining(
+          "Deterministic elements cannot be optimized: beh-timeout",
+        ),
+      });
     });
-    await expect(runCli([
-      ...base,
-      "--element", "missing-element",
-    ])).rejects.toMatchObject({
-      stderr: expect.stringContaining(
-        "Unknown --element ID(s): missing-element",
-      ),
+
+    it("rejects an unknown element", async () => {
+      await expect(runCli([
+        ...base,
+        "--element", "missing-element",
+      ])).rejects.toMatchObject({
+        stderr: expect.stringContaining(
+          "Unknown --element ID(s): missing-element",
+        ),
+      });
     });
-    await expect(runCli([
-      ...base,
-      "--element", "beh-skipped-invocation",
-      "--element", "beh-skipped-invocation",
-    ])).rejects.toMatchObject({
-      stderr: expect.stringContaining(
-        "Duplicate --element ID(s): beh-skipped-invocation",
-      ),
+
+    it("rejects a duplicate element", async () => {
+      await expect(runCli([
+        ...base,
+        "--element", "beh-skipped-invocation",
+        "--element", "beh-skipped-invocation",
+      ])).rejects.toMatchObject({
+        stderr: expect.stringContaining(
+          "Duplicate --element ID(s): beh-skipped-invocation",
+        ),
+      });
     });
-    await expect(runCli(base)).rejects.toMatchObject({
-      stderr: expect.stringContaining(
-        "beh-skipped-invocation: missing eligible Train input",
-      ),
+
+    it("rejects a default target without eligible Train input", async () => {
+      await expect(runCli(base)).rejects.toMatchObject({
+        stderr: expect.stringContaining(
+          "beh-skipped-invocation: missing eligible Train input",
+        ),
+      });
     });
   });
 
@@ -1627,7 +1633,7 @@ output:
     expect(stderr).toContain("--json");
   });
 
-  it("keeps redirected help/errors plain and accessible", async () => {
+  it("writes plain run help and supported options to redirected stderr", async () => {
     const help = await runCli(["run", "--help"]);
     expect(help.stdout).toBe("");
     expect(help.stderr).toContain("Usage:");
@@ -1639,46 +1645,15 @@ output:
     expect(help.stderr).toContain("--force");
     expect(help.stderr).not.toContain("--context");
     expect(help.stderr).not.toMatch(ANSI_PATTERN);
+  });
 
+  it("lists taxonomy and input options in redirected readout help", async () => {
     const readoutHelp = await runCli(["readout", "--help"]);
     expect(readoutHelp.stderr).toContain("--taxonomy <path>");
     expect(readoutHelp.stderr).toContain("--inputs <pattern>");
+  });
 
-    const optimizeHelp = await runCli(["optimize", "--help"]);
-    expect(optimizeHelp.stderr).toContain("--output-dir <path>");
-    expect(optimizeHelp.stderr).toContain("--in-place");
-    expect(optimizeHelp.stderr).toContain("--from-candidate <path>");
-    expect(optimizeHelp.stderr).toContain(
-      "--element <id>",
-    );
-    expect(optimizeHelp.stderr).not.toContain("--artifact");
-    expect(optimizeHelp.stderr).not.toContain("--element-override");
-
-    await expect(runCli([
-      "optimize",
-      "--taxonomy", "packages/ax-taxonomy/taxonomy/taxonomy.yaml",
-      "--from-candidate", "candidate.yaml",
-    ])).rejects.toMatchObject({
-      stderr: expect.stringContaining(
-        "--from-candidate requires --in-place",
-      ),
-    });
-    await expect(runCli([
-      "optimize",
-      "--taxonomy", "packages/ax-taxonomy/taxonomy/taxonomy.yaml",
-      "--from-candidate", "candidate.yaml",
-      "--in-place",
-      "--inputs", "inputs.jsonl",
-    ])).rejects.toMatchObject({
-      stderr: expect.stringContaining(
-        "--from-candidate derives elements from selected YAML",
-      ),
-    });
-
-    const evalHelp = await runCli(["eval", "--help"]);
-    expect(evalHelp.stderr).toContain("--element-override <path>");
-    expect(evalHelp.stderr).not.toContain("--artifact");
-
+  it("honors NO_COLOR over FORCE_COLOR for redirected run errors", async () => {
     const error = runCli(
       ["run", "missing.json", "--taxonomy", "missing.yaml"],
       root,
@@ -1692,5 +1667,49 @@ output:
     await expect(error).rejects.toMatchObject({
       stderr: expect.not.stringMatching(ANSI_PATTERN),
     });
+  });
+
+  it("shows candidate output and publication options in optimize help", async () => {
+    const optimizeHelp = await runCli(["optimize", "--help"]);
+    expect(optimizeHelp.stderr).toContain("--output-dir <path>");
+    expect(optimizeHelp.stderr).toContain("--in-place");
+    expect(optimizeHelp.stderr).toContain("--from-candidate <path>");
+    expect(optimizeHelp.stderr).toContain(
+      "--element <id>",
+    );
+    expect(optimizeHelp.stderr).not.toContain("--artifact");
+    expect(optimizeHelp.stderr).not.toContain("--element-override");
+  });
+
+  it("requires --in-place when publishing an optimize candidate", async () => {
+    await expect(runCli([
+      "optimize",
+      "--taxonomy", "packages/ax-taxonomy/taxonomy/taxonomy.yaml",
+      "--from-candidate", "candidate.yaml",
+    ])).rejects.toMatchObject({
+      stderr: expect.stringContaining(
+        "--from-candidate requires --in-place",
+      ),
+    });
+  });
+
+  it("rejects --inputs when publishing an optimize candidate", async () => {
+    await expect(runCli([
+      "optimize",
+      "--taxonomy", "packages/ax-taxonomy/taxonomy/taxonomy.yaml",
+      "--from-candidate", "candidate.yaml",
+      "--in-place",
+      "--inputs", "inputs.jsonl",
+    ])).rejects.toMatchObject({
+      stderr: expect.stringContaining(
+        "--from-candidate derives elements from selected YAML",
+      ),
+    });
+  });
+
+  it("shows --element-override rather than --artifact in eval help", async () => {
+    const evalHelp = await runCli(["eval", "--help"]);
+    expect(evalHelp.stderr).toContain("--element-override <path>");
+    expect(evalHelp.stderr).not.toContain("--artifact");
   });
 });
