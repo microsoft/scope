@@ -49,8 +49,9 @@ and WebSocket HAR captures. Its focused unit tests mock conversion, while the
 WebSocket fixture test exercises the real parser.
 
 The HAR can contain the result sent back to the model. It does **not** capture
-the separate ACP `rawOutput` notification or the time the tool ran. Copilot
-workers now add measured times and ACP facts to the matching `timing` row in
+the separate tool lifecycle or the time the tool ran. The GitHub Copilot and
+Claude Code workers translate their ACP notifications into the same
+worker-independent observations. Either worker can add these to the `timing` row in
 that request/run/iteration's `tool-calls.jsonl`. `pp-atif` copies the validated
 row to `steps[].tool_calls[].extra.scope` only for an unambiguous provider call
 ID and matching HAR function name. Neither producer writes a call `outcome` or
@@ -66,16 +67,16 @@ was cancelled 30 seconds later. The call's final status is unknown:
 ```json
 {
   "started_at": "2026-01-01T00:00:00.000Z",
-  "copilot_acp": {
-    "status": { "value": "pending", "observed_at": "2026-01-01T00:00:00.000Z" },
-    "open_at_prompt_boundary": { "event": "prompt_cancelled", "observed_at": "2026-01-01T00:00:30.000Z" }
-  }
+  "reported_status": { "value": "pending", "observed_at": "2026-01-01T00:00:00.000Z" },
+  "open_at_boundary": { "scope": "turn", "reason": "cancelled", "observed_at": "2026-01-01T00:00:30.000Z" }
 }
 ```
 
-`copilot_acp.raw_output`, when present, is a **projection**, not the payload.
-It retains the latest explicitly supplied output's JSON kind, ACP notification
-type and receipt timestamp. For an object it also copies `rawOutput.error.code`
+`raw_output`, when present, is a **projection**, not the payload. It retains
+the latest explicitly supplied output's JSON kind, receipt timestamp and,
+if known, its phase (`announcement` or `update`). At the adapter boundary,
+ACP `in_progress` becomes `reported_status.value: "running"`. For an object
+the adapter also copies `rawOutput.error.code`
 verbatim if it is an allowlisted public system code (`EACCES`, `ECANCELED`,
 `ECONNREFUSED`, `ECONNRESET`, `EHOSTUNREACH`, `EIO`, `ENETUNREACH`, `ENOENT`,
 `EPIPE`, `ETIMEDOUT`) or a reserved JSON-RPC error integer (-32768 to -32000).
@@ -85,11 +86,16 @@ stringified or added to logs by this projection.
 
 The ACP schema specifies `rawOutput` as `unknown`, not a trusted error envelope.
 An offline fixture exercises `{ "error": { "code": "ETIMEDOUT" } }`; it does not
-establish that a released Copilot CLI emits that shape. A provider-reported
+establish that either released provider emits that shape. A provider-reported
 `failed` status establishes failure, not its cause. The **Taxonome evaluator**
 interprets evidence and writes a *separate* assessment: cancellation alone,
 elapsed time alone and raw tool output alone do not prove a timeout. See the
 [Scope extension contract](trajectory-taxonomy-format.md#scope-extension).
+
+Both adapters report a cancelled prompt as a turn boundary. Only the Copilot
+adapter currently has a worker-enforced ACP session deadline; Claude Code
+does not synthesize one. A source without a matching HAR call or lifecycle
+notification cannot supply the missing observation.
 
 ## Taxonome evaluation (`pp-taxonomy`)
 

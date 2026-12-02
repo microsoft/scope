@@ -88,6 +88,13 @@ interface WorkerResult {
 
 The queue processor handles uploading HAR and video files to Azure Blob Storage — the worker only needs to provide local file paths.
 
+Workers that observe tool execution can also send `options.onToolCallTimings`
+a map keyed by the provider's exact call ID for this iteration. Translate native
+events into [worker-neutral observations](post-processing.md#atif-generation-pp-atif);
+do not derive execution timing from the HAR or decide a taxonomy outcome.
+Copilot and Claude Code share the ACP translation. The callback remains optional
+for workers without lifecycle evidence.
+
 **Source:** [`packages/shared/src/types/types.ts`](../../packages/shared/src/types/types.ts) — `WorkerResult` interface.
 
 ---

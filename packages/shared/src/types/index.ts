@@ -10,4 +10,4 @@ export * from "./extension.js";
 export * from "./profile.js";
 export * from "./project.js";
 export * from "./taxonomy.js";
-export { acpRawErrorCodeSchema, copilotAcpFactsSchema } from "../har/types.js";
+export * from "./tool-call-observation.js";

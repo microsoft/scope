@@ -11,7 +11,7 @@
 import { spawn, ChildProcess } from "node:child_process";
 import * as acp from "@agentclientprotocol/sdk";
 import type { McpServerConfig, WorkerProcessorOptions } from "shared";
-import { ToolCallTimings } from "./tool-call-timings.js";
+import { AcpToolCallTimings } from "shared/acp/tool-call-timings";
 
 /** Default ACP session timeout: 60 minutes */
 const DEFAULT_SESSION_TIMEOUT_MS = 60 * 60 * 1000;
@@ -230,7 +230,7 @@ export function selectFirstAvailableNonDefaultModel(
  * ACP Client implementation that handles permission requests and session updates
  */
 class ACPClientHandler implements acp.Client {
-  timings?: ToolCallTimings;
+  timings?: AcpToolCallTimings;
   private responseChunks: string[] = [];
   private onLog: (message: string) => void;
   /** Maps a tool call id to its title and kind so updates can show the
@@ -694,7 +694,7 @@ export async function runACPSession(
 
     // Send prompt
     onLog(`Sending prompt...`);
-    clientHandler.timings = new ToolCallTimings(sessionResult.sessionId);
+    clientHandler.timings = new AcpToolCallTimings(sessionResult.sessionId);
     const promptResult = await connection.prompt({
       sessionId: sessionResult.sessionId,
       prompt: [
@@ -705,7 +705,7 @@ export async function runACPSession(
       ],
     });
 
-    if (promptResult.stopReason === "cancelled") clientHandler.timings.recordPromptBoundary("prompt_cancelled");
+    if (promptResult.stopReason === "cancelled") clientHandler.timings.recordPromptBoundary({ scope: "turn", reason: "cancelled" });
     onLog(`Agent completed with: ${promptResult.stopReason}`);
 
     return {
@@ -722,7 +722,7 @@ export async function runACPSession(
     if (sessionTimeoutMs > 0) {
       racers.push(new Promise<never>((_, reject) => {
         timeoutId = setTimeout(() => {
-          clientHandler.timings?.recordPromptBoundary("worker_session_deadline");
+          clientHandler.timings?.recordPromptBoundary({ scope: "session", reason: "deadline" });
           reject(new Error(`ACP session timed out after ${sessionTimeoutMs}ms`));
         }, sessionTimeoutMs);
       }));

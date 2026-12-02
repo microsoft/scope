@@ -5,7 +5,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { runACPSession } from "../apps/workers/coder-acp-copilot/src/acp-client.js";
+import { runACPSession as runCopilot } from "../apps/workers/coder-acp-copilot/src/acp-client.js";
+import { runACPSession as runClaude } from "../apps/workers/coder-acp-claude-code/src/acp-client.js";
 import { AtifHandler } from "../apps/workers/post-processor/src/handlers/atif-handler.js";
 import type { HandlerContext } from "../apps/workers/post-processor/src/types.js";
 import { loadAgentBehaviorTaxonomy } from "../packages/ax-taxonomy/src/index.js";
@@ -41,16 +42,27 @@ const baseUrl = "https://fixture.invalid/snapshots/";
 const log = async () => {};
 afterEach(() => vi.useRealTimers());
 
-it.each([
+const cases = [
   ["cancelled", "current", undefined],
   ["end_turn", "current", false],
   ["raw-code", "current", undefined],
   ["still-pending", "current", true],
+  ["no-terminal", "current", undefined],
   ["cancelled", "other-run", undefined],
   ["cancelled", "duplicate-rows", undefined],
   ["cancelled", "unreadable", undefined],
   ["end_turn", "har-only", undefined],
-] as const)("saves and evaluates %s / %s lifecycle evidence", async (stop, sidecar, observed) => {
+] as const;
+const adapters = [
+  { workerName: "coder-acp-copilot", runSession: runCopilot },
+  { workerName: "coder-acp-claude-code", runSession: runClaude },
+] as const;
+const scenarios = adapters.flatMap(adapter =>
+  cases.map(([stop, sidecar, observed]) => ({ ...adapter, stop, sidecar, observed })));
+
+it.each(scenarios)("$workerName saves and evaluates $stop / $sidecar evidence", async ({
+  workerName, runSession, stop, sidecar, observed,
+}) => {
   const dir = await mkdtemp(join(tmpdir(), "atif-timing-test-"));
   const harFilePath = join(dir, "capture.har");
   const duration = stop === "raw-code" ? 5 : 30_000;
@@ -59,12 +71,20 @@ it.each([
     // The HAR's HTTP timestamp deliberately predates execution. Call names and ordering
     // are not unique correlation keys either.
     const ids = ["b", "e", "a", "d", "c"];
-    const tool_calls = ids.map((id, index) => ({
-      id, index, function: { name: "query", arguments: "{}" },
-    }));
+    // Both production session adapters receive ACP notifications, but their HARs
+    // can encode the same invocations in different provider wire formats.
+    const anthropic = workerName === "coder-acp-claude-code";
+    const responseBody = anthropic
+      ? ids.map((id, index) => `event: content_block_start\ndata: ${JSON.stringify({
+          type: "content_block_start", index, content_block: { type: "tool_use", id, name: "query", input: {} },
+        })}\n\n`).join("")
+      : `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: ids.map((id, index) => ({
+          id, index, function: { name: "query", arguments: "{}" },
+        })) } }] })}\n`;
     await writeFile(harFilePath, JSON.stringify(makeHar([makeEntry({
+      ...(anthropic && { url: "https://api.anthropic.com/v1/messages" }),
       requestBody: { model: "fixture", messages: [{ role: "user", content: "query" }] },
-      responseBody: `data: ${JSON.stringify({ choices: [{ delta: { tool_calls } }] })}\n`,
+      responseBody,
     })])));
 
     // Only the blob/database boundaries are replaced. Keep the serialized uploaded
@@ -99,9 +119,9 @@ it.each([
       requestId, runId, iterationOffset: iteration - 1, log, workspacePath: dir,
       blobStorage: storage as BlobStorage, maxIterations: 1, task: "query",
       processor: {
-        workerName: "fixture",
+        workerName,
         async processMessage(prompt, _, options) {
-          await runACPSession(prompt, {
+          await runSession(prompt, {
             command: process.execPath, args: ["-e", peer, stop], cwd: dir,
             onToolCallTimings: options?.onToolCallTimings,
             onLog: msg => { if (msg.startsWith("[Thinking] advance fixture clock")) vi.setSystemTime(end); },
@@ -133,17 +153,17 @@ it.each([
         const scope = call.extra?.scope;
         if (call.tool_call_id !== "a" || stop === "end_turn") {
           expect(scope).toEqual({ started_at: start, ended_at: end, duration_ms: duration,
-            copilot_acp: { status: { value: "completed", observed_at: end } } });
+            reported_status: { value: "completed", observed_at: end } });
         } else if (stop === "raw-code") {
           expect(scope).toEqual({ started_at: start, ended_at: end, duration_ms: duration,
-            copilot_acp: { status: { value: "failed", observed_at: end }, raw_output: {
-              kind: "object", notification: "tool_call_update", observed_at: end, error: { code: "ETIMEDOUT" },
-            } } });
+            reported_status: { value: "failed", observed_at: end }, raw_output: {
+              kind: "object", phase: "update", observed_at: end, error: { code: "ETIMEDOUT" },
+            } });
         } else {
-          expect(scope).toEqual({ started_at: start, copilot_acp: {
-            status: { value: "pending", observed_at: stop === "cancelled" ? start : end },
-            ...(stop === "cancelled" && { open_at_prompt_boundary: { event: "prompt_cancelled", observed_at: end } }),
-          } });
+          expect(scope).toEqual({ started_at: start,
+            reported_status: { value: "pending", observed_at: stop === "still-pending" ? end : start },
+            ...(stop === "cancelled" && { open_at_boundary: { scope: "turn", reason: "cancelled", observed_at: end } }),
+          });
         }
       }
     } else {

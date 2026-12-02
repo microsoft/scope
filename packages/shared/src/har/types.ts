@@ -1,41 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { z } from "zod";
-
-/** Only public error identifiers can cross the raw-output boundary, never arbitrary strings. */
-export const acpRawErrorCodeSchema = z.union([
-  z.enum(["EACCES", "ECANCELED", "ECONNREFUSED", "ECONNRESET", "EHOSTUNREACH", "EIO",
-    "ENETUNREACH", "ENOENT", "EPIPE", "ETIMEDOUT"]),
-  z.int().min(-32768).max(-32000), // JSON-RPC reserved error codes
-]);
-
-/** Source-qualified facts, not an interpretation of why a tool stopped. */
-export const copilotAcpFactsSchema = z.strictObject({
-  status: z.strictObject({
-    value: z.enum(["pending", "in_progress", "completed", "failed"]),
-    observed_at: z.iso.datetime(),
-  }).optional(),
-  raw_output: z.strictObject({
-    notification: z.enum(["tool_call", "tool_call_update"]),
-    observed_at: z.iso.datetime(),
-    kind: z.enum(["null", "boolean", "number", "string", "array", "object"]),
-    error: z.strictObject({ code: acpRawErrorCodeSchema }).optional(),
-  }).optional(),
-  open_at_prompt_boundary: z.strictObject({
-    event: z.enum(["prompt_cancelled", "worker_session_deadline"]),
-    observed_at: z.iso.datetime(),
-  }).optional(),
-});
-
-/** Only an observed tool terminal, not the end of the prompt, supplies ended_at/duration_ms. */
-export const toolCallTimingSchema = z.strictObject({
-  started_at: z.iso.datetime().optional(),
-  ended_at: z.iso.datetime().optional(),
-  duration_ms: z.number().nonnegative().optional(),
-  copilot_acp: copilotAcpFactsSchema,
-});
-export type ToolCallTiming = z.infer<typeof toolCallTimingSchema>;
+import type { ToolCallObservation } from "../types/tool-call-observation.js";
 
 /**
  * Tool call extracted from a HAR file.
@@ -53,7 +19,7 @@ export interface ToolCall {
   /** ISO timestamp of the HTTP request */
   timestamp?: string;
   /** Optional execution evidence; never derived from the HAR timestamp. */
-  timing?: ToolCallTiming;
+  timing?: ToolCallObservation;
 }
 
 /**

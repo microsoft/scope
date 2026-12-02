@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PostProcessHandler, PostProcessorMessage, HandlerContext } from "../types.js";
 import type { Trajectory } from "atifact/dist/src/types.js";
-import { readHandlerDocument, toolCallTimingSchema, type ToolCall } from "shared";
+import { readHandlerDocument, toolCallObservationSchema, type ToolCall } from "shared";
 
 /**
  * Extracts the blob name (path within the container) from a full blob storage URL.
@@ -40,7 +40,7 @@ function applyToolCallTimings(trajectory: Trajectory, rows: ToolCall[]): void {
   for (const { id, name, timing } of rows) {
     const call = candidates.get(id);
     if (!call || call.function_name !== name || !timing) continue;
-    const parsed = toolCallTimingSchema.safeParse(timing);
+    const parsed = toolCallObservationSchema.safeParse(timing);
     if (!parsed.success) continue;
     // atifact currently emits no Scope namespace. Never overwrite another producer's evidence.
     if (call.extra?.scope === undefined) call.extra = { ...call.extra, scope: parsed.data };

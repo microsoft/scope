@@ -18,11 +18,11 @@ import {
 } from "./acp-client.js";
 import type * as acp from "@agentclientprotocol/sdk";
 import os from "node:os";
-import { ToolCallTimings } from "./tool-call-timings.js";
+import { AcpToolCallTimings } from "shared/acp/tool-call-timings";
 
 describe("ACP tool call timing evidence", () => {
   it("retains a bounded, source-qualified projection, not a cause or arbitrary raw output", () => {
-    const calls = new ToolCallTimings("s");
+    const calls = new AcpToolCallTimings("s");
     for (const [id, rawOutput] of [
       ["code", { error: { code: "ETIMEDOUT", message: "private-message" }, token: "private-token" }],
       ["number", { error: { code: -32603 } }],
@@ -34,8 +34,8 @@ describe("ACP tool call timing evidence", () => {
       calls.record({ sessionId: "s", update: { sessionUpdate: "tool_call", toolCallId: id, title: "query" } });
       calls.record({ sessionId: "s", update: { sessionUpdate: "tool_call_update", toolCallId: id, status: "failed", rawOutput } });
     }
-    const outputs = [...calls.evidence().values()].map(call => call.copilot_acp.raw_output);
-    const origin = { notification: "tool_call_update", observed_at: expect.any(String) };
+    const outputs = [...calls.evidence().values()].map(call => call.raw_output);
+    const origin = { phase: "update", observed_at: expect.any(String) };
     expect(outputs).toEqual([
       { ...origin, kind: "object", error: { code: "ETIMEDOUT" } },
       { ...origin, kind: "object", error: { code: -32603 } },
@@ -45,7 +45,7 @@ describe("ACP tool call timing evidence", () => {
   });
 
   it("never fills a missing endpoint from another session or a contradictory/reused ID", () => {
-    const calls = new ToolCallTimings("s");
+    const calls = new AcpToolCallTimings("s");
     const start = (id: string) => calls.record({
       sessionId: "s", update: { sessionUpdate: "tool_call", toolCallId: id, title: "query" },
     });
@@ -58,25 +58,24 @@ describe("ACP tool call timing evidence", () => {
 
     const evidence = calls.evidence();
     expect([...evidence.keys()]).toEqual(["open", "orphan"]);
-    expect(evidence.get("open")).toEqual({ started_at: expect.any(String), copilot_acp: {} });
+    expect(evidence.get("open")).toEqual({ started_at: expect.any(String) });
     expect(evidence.get("orphan")).toEqual({
-      ended_at: expect.any(String), copilot_acp: { status: { value: "completed", observed_at: expect.any(String) } },
+      ended_at: expect.any(String), reported_status: { value: "completed", observed_at: expect.any(String) },
     });
   });
 
   it("keeps a worker deadline separate from provider-reported pending and a later terminal", () => {
-    const calls = new ToolCallTimings("s");
+    const calls = new AcpToolCallTimings("s");
     calls.record({ sessionId: "s", update: {
-      sessionUpdate: "tool_call", toolCallId: "open", title: "query", status: "pending",
+      sessionUpdate: "tool_call", toolCallId: "open", title: "query", status: "in_progress",
     } });
-    calls.recordPromptBoundary("worker_session_deadline");
+    calls.recordPromptBoundary({ scope: "session", reason: "deadline" });
     const snapshot = calls.evidence();
     calls.record({ sessionId: "s", update: { sessionUpdate: "tool_call_update", toolCallId: "open", status: "failed" } });
     expect(snapshot.get("open")).toEqual({
-      started_at: expect.any(String), copilot_acp: {
-        status: { value: "pending", observed_at: expect.any(String) },
-        open_at_prompt_boundary: { event: "worker_session_deadline", observed_at: expect.any(String) },
-      },
+      started_at: expect.any(String),
+      reported_status: { value: "running", observed_at: expect.any(String) },
+      open_at_boundary: { scope: "session", reason: "deadline", observed_at: expect.any(String) },
     });
   });
 });

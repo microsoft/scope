@@ -34,7 +34,7 @@ function evaluateTimeout(
       const startedAt = evidence?.started_at ? Date.parse(evidence.started_at) : undefined;
       const endedAt = evidence?.ended_at ? Date.parse(evidence.ended_at) : undefined;
       const elapsedMs = startedAt !== undefined && endedAt !== undefined ? endedAt - startedAt : undefined;
-      const status = evidence?.copilot_acp?.status;
+      const status = evidence?.reported_status;
       const statusAt = status ? Date.parse(status.observed_at) : undefined;
       // Only a *reported* pending status at this time proves the call was still waiting.
       // A prompt cancellation/deadline is not a call status, end time, or cause.
@@ -56,7 +56,7 @@ function evaluateTimeout(
         continue;
       }
 
-      // rawOutput is arbitrary tool output even on a failed ACP notification.
+      // Tool output is untrusted even when the provider reported a failure.
       // Preserve explicitly attributed legacy evidence, but never upgrade that payload to a cause.
       const outcome = evidence?.outcome ?? (reportedCompleted ? "completed" : undefined);
       const progressInterrupted = evidence?.progress_interrupted ?? (reportedCompleted ? false : undefined);

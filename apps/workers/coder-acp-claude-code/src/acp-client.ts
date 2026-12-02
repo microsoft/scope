@@ -13,7 +13,8 @@ import { Duplex } from "node:stream";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, resolve, isAbsolute } from "node:path";
 import * as acp from "@agentclientprotocol/sdk";
-import type { McpServerConfig } from "shared";
+import type { McpServerConfig, WorkerProcessorOptions } from "shared";
+import { AcpToolCallTimings } from "shared/acp/tool-call-timings";
 
 /**
  * Argument keys whose values are redacted in log previews to avoid leaking
@@ -124,6 +125,7 @@ export interface ACPClientOptions {
   env?: Record<string, string>;
   cwd: string;
   onLog?: (message: string) => void;
+  onToolCallTimings?: WorkerProcessorOptions["onToolCallTimings"];
   mcpServers?: McpServerConfig[];
   /** Reasoning effort level to apply via ACP config option (e.g. "low", "medium", "high"). */
   reasoningEffort?: string;
@@ -138,6 +140,7 @@ export interface ACPSessionResult {
  * ACP Client implementation that handles permission requests and session updates
  */
 export class ACPClientHandler implements acp.Client {
+  timings?: AcpToolCallTimings;
   private responseChunks: string[] = [];
   private onLog: (message: string) => void;
   private workspacePath: string;
@@ -180,6 +183,7 @@ export class ACPClientHandler implements acp.Client {
   }
 
   async sessionUpdate(params: acp.SessionNotification): Promise<void> {
+    this.timings?.record(params);
     const update = params.update;
 
     switch (update.sessionUpdate) {
@@ -428,6 +432,7 @@ export async function runACPSession(
 
     // Send prompt
     onLog(`Sending prompt...`);
+    clientHandler.timings = new AcpToolCallTimings(sessionResult.sessionId);
     const promptResult = await connection.prompt({
       sessionId: sessionResult.sessionId,
       prompt: [
@@ -438,6 +443,7 @@ export async function runACPSession(
       ],
     });
 
+    if (promptResult.stopReason === "cancelled") clientHandler.timings.recordPromptBoundary({ scope: "turn", reason: "cancelled" });
     onLog(`Agent completed with: ${promptResult.stopReason}`);
 
     return {
@@ -454,5 +460,6 @@ export async function runACPSession(
     // Cleanup
     stdinStream.end();
     agentProcess.kill();
+    if (clientHandler.timings) options.onToolCallTimings?.(clientHandler.timings.evidence());
   }
 }

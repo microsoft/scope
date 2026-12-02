@@ -16,7 +16,8 @@ import type { SkillConfig } from "../types/skill.js";
 import type { ExtensionConfig } from "../types/extension.js";
 import { BlobStorage, BlobStorageConfig } from "../storage/blob-storage.js";
 import { sanitizeHarFile, extractToolCalls } from "../har/har-parser.js";
-import type { HarFile, ToolCallTiming } from "../har/types.js";
+import type { HarFile } from "../har/types.js";
+import type { ToolCallObservation } from "../types/tool-call-observation.js";
 import { JudgeClient, JudgeInfrastructureError } from "./judge-client.js";
 
 export interface MultiTurnConfig {
@@ -175,7 +176,7 @@ export async function runMultiTurnLoop(
     let turnChatResultUrl: string | undefined;
     let turnChatResultFormat: string | undefined;
     const turnVideoUrls: string[] = [];
-    let timings: ReadonlyMap<string, ToolCallTiming> | undefined;
+    let timings: ReadonlyMap<string, ToolCallObservation> | undefined;
 
     // Both successful and interrupted prompts can leave a HAR. Keep their evidence
     // in the existing attempt/iteration JSONL, not an unbounded array in Mongo.

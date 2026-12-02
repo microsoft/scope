@@ -1,14 +1,18 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import type { SessionNotification } from "@agentclientprotocol/sdk";
-import type { ToolCallTiming } from "shared";
-import { acpRawErrorCodeSchema } from "shared/types";
+import { toolOutputErrorCodeSchema, type ToolCallObservation } from "../types/tool-call-observation.js";
 
-type AcpFacts = ToolCallTiming["copilot_acp"];
+/** Wire fields used by the ACP adapter; neither the artifact nor its consumers depend on these names. */
+interface AcpUpdate {
+  sessionUpdate: string;
+  toolCallId?: string;
+  status?: "pending" | "in_progress" | "completed" | "failed" | null;
+  rawOutput?: unknown;
+}
 
 /** ACP rawOutput is arbitrary tool data. Read one literal path; do not walk, stringify or log it. */
-function projectRawOutput(output: unknown): Pick<NonNullable<AcpFacts["raw_output"]>, "kind" | "error"> {
+function projectRawOutput(output: unknown): Pick<NonNullable<ToolCallObservation["raw_output"]>, "kind" | "error"> {
   if (output === null) return { kind: "null" };
   if (Array.isArray(output)) return { kind: "array" };
   if (typeof output === "object") {
@@ -17,7 +21,7 @@ function projectRawOutput(output: unknown): Pick<NonNullable<AcpFacts["raw_outpu
       if (error && typeof error === "object" && !Array.isArray(error) && Object.hasOwn(error, "code") && "code" in error) {
         const value = error.code;
         if (typeof value === "number" || (typeof value === "string" && value.length <= 16)) {
-          const code = acpRawErrorCodeSchema.safeParse(value);
+          const code = toolOutputErrorCodeSchema.safeParse(value);
           if (code.success) return { kind: "object", error: { code: code.data } };
         }
       }
@@ -30,16 +34,17 @@ function projectRawOutput(output: unknown): Pick<NonNullable<AcpFacts["raw_outpu
 }
 
 /** One ACP prompt's lifecycle notifications; never uses HAR, log text or cross-call ordering. */
-export class ToolCallTimings {
-  private readonly calls = new Map<string, ToolCallTiming>();
+export class AcpToolCallTimings {
+  private readonly calls = new Map<string, ToolCallObservation>();
   private readonly ambiguous = new Set<string>();
 
   constructor(private readonly sessionId: string) {}
 
-  record({ sessionId, update }: SessionNotification): void {
+  record<T extends AcpUpdate>({ sessionId, update }: { sessionId: string; update: T }): void {
     if (sessionId !== this.sessionId ||
         (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update")) return;
-    const { toolCallId: id, status } = update;
+    const id = update.toolCallId;
+    const status = update.status === "in_progress" ? "running" : update.status;
     if (!id || this.ambiguous.has(id)) return;
     const previous = this.calls.get(id);
     const terminal = status === "completed" || status === "failed";
@@ -47,21 +52,22 @@ export class ToolCallTimings {
 
     // Reused IDs and conflicting terminal updates cannot be joined unambiguously.
     if (previous && (update.sessionUpdate === "tool_call" ||
-        (previous.ended_at && status && status !== previous.copilot_acp.status?.value) ||
+        (previous.ended_at && status && status !== previous.reported_status?.value) ||
         (previous.started_at && now.getTime() < Date.parse(previous.started_at)))) {
       this.ambiguous.add(id);
       this.calls.delete(id);
       return;
     }
-    const timing = previous ?? { copilot_acp: {} };
+    const timing = previous ?? {};
     const observed_at = now.toISOString();
     if (update.rawOutput !== undefined) {
-      timing.copilot_acp.raw_output = {
-        notification: update.sessionUpdate, observed_at, ...projectRawOutput(update.rawOutput),
+      timing.raw_output = {
+        phase: update.sessionUpdate === "tool_call" ? "announcement" : "update",
+        observed_at, ...projectRawOutput(update.rawOutput),
       };
     }
     if (!timing.ended_at) {
-      if (status) timing.copilot_acp.status = { value: status, observed_at };
+      if (status) timing.reported_status = { value: status, observed_at };
       if (terminal) {
         timing.ended_at = observed_at;
         if (timing.started_at) timing.duration_ms = now.getTime() - Date.parse(timing.started_at);
@@ -73,16 +79,16 @@ export class ToolCallTimings {
   }
 
   /** Record prompt context for open calls; it is not a terminal notification for any of them. */
-  recordPromptBoundary(event: NonNullable<AcpFacts["open_at_prompt_boundary"]>["event"]): void {
+  recordPromptBoundary(boundary: Pick<NonNullable<ToolCallObservation["open_at_boundary"]>, "scope" | "reason">): void {
     const observed_at = new Date().toISOString();
     for (const timing of this.calls.values()) {
-      if (timing.started_at && !timing.ended_at) timing.copilot_acp.open_at_prompt_boundary = { event, observed_at };
+      if (timing.started_at && !timing.ended_at) timing.open_at_boundary = { ...boundary, observed_at };
     }
   }
 
   /** Missing terminals retain only their announcement; missing announcements have no duration. */
-  evidence(): ReadonlyMap<string, ToolCallTiming> {
-    const snapshot = new Map<string, ToolCallTiming>();
+  evidence(): ReadonlyMap<string, ToolCallObservation> {
+    const snapshot = new Map<string, ToolCallObservation>();
     for (const [id, call] of this.calls) {
       snapshot.set(id, structuredClone(call));
     }
