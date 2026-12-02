@@ -184,17 +184,19 @@ function renderDetail(
   initialEntry = "/experiments/experiment-1",
   experimentValue = experiment,
 ) {
-  vi.mocked(api.getExperiment).mockResolvedValue(experimentValue);
-  vi.mocked(api.listExperimentExecutions).mockResolvedValue({
-    items: [currentExecution, historicalExecution],
+  const attempts = [experimentValue.execution, historicalExecution];
+  // The root supplies metadata; only the selected execution query supplies rows.
+  vi.mocked(api.getExperiment).mockResolvedValue({
+    ...experimentValue,
+    execution: { ...experimentValue.execution, requests: [] },
   });
+  vi.mocked(api.listExperimentExecutions).mockResolvedValue({ items: attempts });
   vi.mocked(api.getExperimentExecution).mockImplementation(
     async (_experimentId, executionId, page) => {
-      if (executionId === historicalExecution.experimentExecutionId) {
-        return historicalExecution;
-      }
+      const attempt = attempts.find((entry) => entry.experimentExecutionId === executionId);
+      if (!attempt) throw new ApiError("Experiment execution not found", 404);
       const offset = page?.requestOffset ?? 0;
-      return { ...currentExecution, requests: currentRequests.slice(offset, offset + (page?.requestLimit ?? 10)) };
+      return { ...attempt, requests: attempt.requests.slice(offset, offset + (page?.requestLimit ?? 10)) };
     },
   );
 
@@ -286,10 +288,11 @@ describe("ExperimentDetail", () => {
       "/experiments/experiment-1?executionId=execution-history",
     );
 
-    expect(
-      await screen.findByText("Historical attempt"),
-    ).toBeTruthy();
-    expect(screen.getByText("Runs in attempt 1")).toBeTruthy();
+    expect(await screen.findByText("Runs in attempt 1")).toBeTruthy();
+    expect(screen.getByText("Historical attempt")).toBeTruthy();
+    expect(api.getExperimentExecution).toHaveBeenCalledWith("experiment-1", "execution-history", {
+      requestOffset: 0, requestLimit: 10,
+    });
     expect(screen.getAllByText("Historical task").length).toBeGreaterThan(0);
     expect(screen.queryAllByText("Current task 1")).toHaveLength(0);
     expect(
@@ -498,10 +501,6 @@ describe("ExperimentDetail", () => {
   });
 
   it("falls back safely from a stale attempt while preserving a valid tab", async () => {
-    vi.mocked(api.getExperimentExecution).mockRejectedValueOnce(
-      new ApiError("Experiment execution not found", 404),
-    );
-
     renderDetail(
       "/experiments/experiment-1?executionId=execution-missing&tab=runs&reportId=report-missing",
     );
@@ -614,6 +613,8 @@ describe("ExperimentDetail", () => {
     const rowCheckboxes = await screen.findAllByRole("checkbox", {
       name: "Select row",
     });
+    // Membership publication creates a new current execution after the initial page loads.
+    vi.mocked(api.getExperimentExecution).mockResolvedValue(nextExperiment.execution);
     fireEvent.click(rowCheckboxes[1]);
     fireEvent.click(screen.getByRole("button", { name: "Remove (1)" }));
     fireEvent.click(screen.getByRole("button", { name: /Remove runs/ }));
