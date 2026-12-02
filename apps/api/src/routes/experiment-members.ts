@@ -39,7 +39,7 @@ export function executionProjection(root: boolean, page?: MemberPage): Document 
     ? { projectId: 1, experimentId: 1, metadata: 1, revision: 1, createdAt: 1, updatedAt: 1 }
     : {};
   for (const field of [
-    "experimentExecutionId", "attemptNumber", "blocking", "handlerSummary",
+    "experimentExecutionId", "attemptNumber", "blocking", "handlerSummary", "reportTemplates", "reportTemplateOverflow",
     "createdAt", "updatedAt", "startedAt", "finishedAt", "discardedAt", "discardReason",
     "supersededAt", "supersededByExperimentExecutionId", "supersededReason", "requests.entryCount", "requests.storage", "requests.bucketCount",
   ]) projection[prefix + field] = 1;

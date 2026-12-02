@@ -110,6 +110,15 @@ Linked IDs are a canonical non-empty set of active, nondeleted, same-project
 deleted, cross-project, wrong-subject, or automatic ID rejects the full
 operation with the invalid IDs.
 
+Template readiness counts **all** linked-report blockers, retaining the first
+16 diagnostics in sorted linked-template and immutable member order. The
+latest report is chosen for each exact request/run/template. An execution has
+64 slots, including retained historical slots, automatic templates and manual
+selections. If their union exceeds 64, detail and list show `blocked` and
+`reportTemplateOverflow` (the total); existing slots continue, but no new
+slot is admitted until the catalog fits. Unchanged summaries retain their
+timestamp and execution version.
+
 ### Exact request/run vector
 
 Each `ExperimentRequestState` is a bounded, nonrecursive leaf containing the

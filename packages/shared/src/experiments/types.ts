@@ -147,6 +147,8 @@ export interface ExperimentTemplateReportSummary {
   status: ExperimentTemplateReportStatus;
   claimToken?: string;
   matchingRunCount: number;
+  /** Total blockers, including those omitted from the bounded diagnostic sample. */
+  blockerCount?: number;
   blockers: ExperimentTemplateReportBlocker[];
   report?: ExperimentReportReference;
   updatedAt: Date;
@@ -161,6 +163,8 @@ export interface ExperimentExecution {
   vectorFingerprint: string;
   handlerSummary: Record<string, ExperimentHandlerSummary>;
   reportTemplates: Record<string, ExperimentTemplateReportSummary>;
+  /** Number of distinct candidates when the execution's 64 slots would overflow. */
+  reportTemplateOverflow?: number;
   blocking: ExperimentBlocker[];
   report?: ExperimentReportReference;
   createdAt: Date;

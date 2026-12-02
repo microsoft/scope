@@ -146,6 +146,7 @@ const ExperimentTemplateReportSummarySchema = z.object({
     "failed",
   ]),
   matchingRunCount: z.number().int().nonnegative(),
+  blockerCount: z.number().int().nonnegative().optional(),
   blockers: z.array(z.object({
     requestId: z.string().optional(),
     runId: z.string().optional(),
@@ -192,6 +193,7 @@ const ExperimentResponseSchema = z
         }),
       ),
       progress: HandlerProgressSchema,
+      reportTemplateOverflow: z.number().int().min(65).optional(),
       reportTemplates: z.record(
         z.string(),
         ExperimentTemplateReportSummarySchema,
@@ -230,6 +232,7 @@ const ExecutionResponseSchema = z
       error: z.string().optional(),
     })),
     progress: HandlerProgressSchema,
+    reportTemplateOverflow: z.number().int().min(65).optional(),
     reportTemplates: z.record(
       z.string(),
       ExperimentTemplateReportSummarySchema,
@@ -370,6 +373,7 @@ function sendMembershipError(
 function readiness(execution: ExperimentExecution): Readiness {
   if (execution.requests.entryCount === 0) return "empty";
   if (execution.discardedAt) return "failed";
+  if (execution.reportTemplateOverflow) return "blocked";
   if (execution.blocking.some((blocker) => blocker.reason === "dependency-failed")) {
     return "failed";
   }
@@ -410,7 +414,10 @@ function executionResponse(execution: ExperimentExecution) {
         },
       ]),
     ),
-    reportTemplates: execution.reportTemplates,
+    reportTemplates: Object.fromEntries(Object.entries(execution.reportTemplates ?? {}).map(
+      ([id, summary]) => [id, ExperimentTemplateReportSummarySchema.parse(summary)],
+    )),
+    reportTemplateOverflow: execution.reportTemplateOverflow,
     createdAt: execution.createdAt,
     updatedAt: execution.updatedAt,
     ...(execution.startedAt ? { startedAt: execution.startedAt } : {}),
@@ -1163,6 +1170,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
             ...summary,
             status: "queued",
             claimToken: uuidv4(),
+            blockerCount: 0,
             blockers: [],
             report: {
               reportId,
@@ -1173,6 +1181,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
             error: undefined,
           },
         },
+        previousSummaries: experiment.execution.reportTemplates,
         now,
       });
       if (!updated) {

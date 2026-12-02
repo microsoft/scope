@@ -9,6 +9,7 @@ import {
   ExperimentExecutionSchema,
   ExperimentMetadataSchema,
   ExperimentRequestStateSchema,
+  ExperimentReportTemplatesSchema,
   ExperimentRevisionSchema,
 } from "./schemas.js";
 import {
@@ -459,9 +460,33 @@ export class ExperimentStore {
     experimentExecutionId: string;
     expectedExecutionVersion: number;
     summaries: Record<string, ExperimentTemplateReportSummary>;
+    previousSummaries: Record<string, ExperimentTemplateReportSummary>;
+    overflow?: number | null;
     now?: Date;
   }): Promise<ExperimentDocument | null> {
     const now = input.now ?? new Date();
+    const summaries = ExperimentReportTemplatesSchema.parse(input.summaries);
+    if (input.overflow != null && (!Number.isSafeInteger(input.overflow) || input.overflow <= 64)) {
+      throw new Error("Report template overflow requires more than 64 candidates");
+    }
+    // Write only changed slots. In particular, never overwrite a heartbeat
+    // on a processing sibling: renewal does not advance execution.version.
+    const set: Document = { "execution.updatedAt": now, updatedAt: now };
+    const unset: Document = {};
+    for (const [id, summary] of Object.entries(summaries)) {
+      assertHandlerId(id);
+      if (fingerprintExperimentPayload(summary) !== fingerprintExperimentPayload(input.previousSummaries[id] ?? null)) {
+        set[`execution.reportTemplates.${id}`] = summary;
+      }
+    }
+    for (const id of Object.keys(input.previousSummaries)) {
+      if (!(id in summaries)) {
+        assertHandlerId(id);
+        unset[`execution.reportTemplates.${id}`] = "";
+      }
+    }
+    if (input.overflow === null) unset["execution.reportTemplateOverflow"] = "";
+    else if (input.overflow !== undefined) set["execution.reportTemplateOverflow"] = input.overflow;
     const updated = await this.collections.experiments.findOneAndUpdate(
       {
         _id: input.experimentId,
@@ -472,11 +497,8 @@ export class ExperimentStore {
         "execution.rollover": { $exists: false },
       } as Document,
       {
-        $set: {
-          "execution.reportTemplates": input.summaries,
-          "execution.updatedAt": now,
-          updatedAt: now,
-        },
+        $set: set,
+        ...(Object.keys(unset).length ? { $unset: unset } : {}),
         $inc: { "execution.version": 1, stateVersion: 1 },
       } as Document,
       { returnDocument: "after" },

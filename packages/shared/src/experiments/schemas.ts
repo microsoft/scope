@@ -121,6 +121,7 @@ const ExperimentExecutionBaseSchema = z
       .refine((value) => Object.keys(value).length <= 64, {
         message: "handlerSummary is limited to 64 handlers",
       }),
+    reportTemplateOverflow: z.number().int().min(65).optional(),
     reportTemplates: z
       .record(
         IdSchema,
@@ -142,6 +143,7 @@ const ExperimentExecutionBaseSchema = z
             ]),
             claimToken: IdSchema.optional(),
             matchingRunCount: z.number().int().nonnegative(),
+            blockerCount: z.number().int().nonnegative().optional(),
             blockers: z
               .array(
                 z
@@ -209,6 +211,8 @@ const ExperimentExecutionBaseSchema = z
       .optional(),
   })
   .strict();
+
+export const ExperimentReportTemplatesSchema = ExperimentExecutionBaseSchema.shape.reportTemplates;
 
 export const ExperimentExecutionSchema: z.ZodType = ExperimentExecutionBaseSchema
   .extend({
