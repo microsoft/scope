@@ -69,6 +69,8 @@ export const ExperimentHandlerSummarySchema = z
     status: z.enum(["queued", "processing", "done", "failed"]),
     version: z.number().int().nonnegative(),
     claimToken: IdSchema.optional(),
+    leaseExpiresAt: z.coerce.date().optional(),
+    reportId: IdSchema.optional(),
     updatedAt: z.coerce.date(),
     error: ErrorSchema.optional(),
   })

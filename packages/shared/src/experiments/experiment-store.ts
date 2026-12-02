@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import type { Collection, Document } from "mongodb";
+import { PROCESSING_LEASE_MS } from "../queue/claim-renewal.js";
 import { FixedPayloadStore } from "./fixed-payload-store.js";
 import {
   ExperimentDocumentSchema,
@@ -34,6 +35,31 @@ export interface ExperimentCollections {
   experiments: Collection<ExperimentDocument>;
   executions: Collection<ExperimentExecutionHistoryDocument>;
   chunks: Collection;
+}
+
+interface HandlerGeneration {
+  projectId: string;
+  experimentId: string;
+  experimentExecutionId: string;
+  handlerId: string;
+  handlerVersion: number;
+  claimToken: string;
+}
+
+/** Every authoritative generation write competes with freeze, rollover and reassignment. */
+function generationFilter(input: HandlerGeneration): Document {
+  assertHandlerId(input.handlerId);
+  const path = `execution.handlerSummary.${input.handlerId}`;
+  return {
+    _id: input.experimentId,
+    projectId: input.projectId,
+    finalizedAt: { $exists: true },
+    "execution.experimentExecutionId": input.experimentExecutionId,
+    "execution.frozenAt": { $exists: false },
+    "execution.rollover": { $exists: false },
+    [`${path}.version`]: input.handlerVersion,
+    [`${path}.claimToken`]: input.claimToken,
+  };
 }
 
 export interface CreateExperimentInput {
@@ -314,6 +340,8 @@ export class ExperimentStore {
     projectId: string;
     experimentId: string;
     experimentExecutionId: string;
+    /** Refuse an oversized descriptor before reading any referenced chunks. */
+    maxEntries?: number;
   }): Promise<ExperimentRequestState[] | null> {
     const experiment = await this.get(input.projectId, input.experimentId);
     const execution =
@@ -322,7 +350,7 @@ export class ExperimentStore {
         ? experiment.execution
         : await this.getExecution(input);
     if (!execution) return null;
-    return this.payloads.readRequests(
+    const entries = await this.payloads.readRequests(
       {
         projectId: input.projectId,
         experimentId: input.experimentId,
@@ -330,7 +358,34 @@ export class ExperimentStore {
         generation: execution.attemptNumber,
       },
       execution.requests,
+      input.maxEntries,
     );
+    if (input.maxEntries !== undefined && fingerprintExperimentRequestVector(entries) !== execution.vectorFingerprint) {
+      throw new Error("Experiment execution vector fingerprint mismatch");
+    }
+    return entries;
+  }
+
+  /**
+   * Yield verified request/run pairs from the exact published current or archived execution.
+   * Pages contain at most `pageSize` pairs (capped at 1,024). A missing or inconsistent
+   * vector throws before the first page; a verified empty vector yields nothing.
+   */
+  async *iterateExecutionRequestPages(input: {
+    projectId: string;
+    experimentId: string;
+    experimentExecutionId: string;
+  }, pageSize: number): AsyncIterable<readonly Pick<ExperimentRequestState, "requestId" | "runId">[]> {
+    const execution = await this.getExecution(input);
+    if (!execution || execution.experimentExecutionId !== input.experimentExecutionId) {
+      throw new Error(`Experiment execution ${input.experimentExecutionId} not found`);
+    }
+    yield* this.payloads.iterateRequestPages({
+      projectId: input.projectId,
+      experimentId: input.experimentId,
+      ownerId: input.experimentExecutionId,
+      generation: execution.attemptNumber,
+    }, execution.requests, execution.vectorFingerprint, pageSize);
   }
 
   async listExecutionHistory(input: {
@@ -350,32 +405,18 @@ export class ExperimentStore {
     return raw.map(parseHistory);
   }
 
-  async claimHandler(input: {
-    projectId: string;
-    experimentId: string;
-    experimentExecutionId: string;
+  async claimHandler(input: HandlerGeneration & {
     expectedExecutionVersion: number;
-    handlerId: string;
-    handlerVersion: number;
-    claimToken: string;
+    renewable?: boolean;
     now?: Date;
   }): Promise<ExperimentDocument | null> {
-    assertHandlerId(input.handlerId);
     const now = input.now ?? new Date();
     const path = `execution.handlerSummary.${input.handlerId}`;
     const updated = await this.collections.experiments.findOneAndUpdate(
       {
-        _id: input.experimentId,
-        projectId: input.projectId,
-        finalizedAt: { $exists: true },
-        "execution.experimentExecutionId":
-          input.experimentExecutionId,
+        ...generationFilter(input),
         "execution.version": input.expectedExecutionVersion,
-        "execution.frozenAt": { $exists: false },
-        "execution.rollover": { $exists: false },
         [`${path}.status`]: "queued",
-        [`${path}.version`]: input.handlerVersion,
-        [`${path}.claimToken`]: input.claimToken,
       } as Document,
       {
         $set: {
@@ -384,6 +425,7 @@ export class ExperimentStore {
             version: input.handlerVersion,
             claimToken: input.claimToken,
             updatedAt: now,
+            ...(input.renewable ? { leaseExpiresAt: new Date(now.getTime() + PROCESSING_LEASE_MS) } : {}),
           },
           "execution.startedAt": now,
           "execution.updatedAt": now,
@@ -396,34 +438,72 @@ export class ExperimentStore {
     return updated ? parseExperiment(updated) : null;
   }
 
-  async completeHandler(input: {
-    projectId: string;
-    experimentId: string;
-    experimentExecutionId: string;
+  /** Renewal does not change the execution version or resurrect an expired generation. */
+  async renewHandlerLease(input: HandlerGeneration, expiresAt: Date, now = new Date()): Promise<boolean> {
+    const path = `execution.handlerSummary.${input.handlerId}`;
+    const result = await this.collections.experiments.updateOne({
+      ...generationFilter(input),
+      [`${path}.status`]: "processing",
+      [`${path}.leaseExpiresAt`]: { $gt: now },
+    }, { $max: { [`${path}.leaseExpiresAt`]: expiresAt } });
+    return result.matchedCount === 1;
+  }
+
+  /** The new queued generation is durable even if the coordinator dies before sending its notice. */
+  async requeueExpiredHandler(input: Omit<HandlerGeneration, "claimToken"> & {
+    claimToken?: string;
     expectedExecutionVersion: number;
-    handlerId: string;
-    handlerVersion: number;
-    claimToken: string;
+    nextClaimToken: string;
+    now?: Date;
+  }): Promise<ExperimentDocument | null> {
+    if (!input.nextClaimToken || input.nextClaimToken === input.claimToken) {
+      throw new Error("Lease recovery requires a fresh claim token");
+    }
+    const now = input.now ?? new Date();
+    const path = `execution.handlerSummary.${input.handlerId}`;
+    const expiry = { [`${path}.leaseExpiresAt`]: { $lte: now } };
+    // Only the built-in readout opts pre-upgrade rows into this policy. A
+    // custom handler without a lease has not agreed to periodic renewal.
+    const expiredGeneration = input.handlerId === "pp-readout" ? {
+      $or: [expiry, {
+        [`${path}.leaseExpiresAt`]: { $exists: false },
+        [`${path}.updatedAt`]: { $lte: new Date(now.getTime() - PROCESSING_LEASE_MS) },
+      }],
+    } : expiry;
+    const updated = await this.collections.experiments.findOneAndUpdate({
+      ...generationFilter({ ...input, claimToken: input.claimToken ?? "" }),
+      [`${path}.claimToken`]: input.claimToken ?? { $exists: false },
+      "execution.version": input.expectedExecutionVersion,
+      [`${path}.status`]: "processing",
+      ...expiredGeneration,
+    }, {
+      $set: {
+        [path]: { status: "queued", version: input.handlerVersion, claimToken: input.nextClaimToken, updatedAt: now },
+        "execution.updatedAt": now, updatedAt: now,
+      },
+      $inc: { "execution.version": 1, stateVersion: 1 },
+    }, { returnDocument: "after" });
+    return updated ? parseExperiment(updated) : null;
+  }
+
+  async completeHandler(input: HandlerGeneration & {
+    expectedExecutionVersion: number;
     status: Extract<ExperimentHandlerStatus, "done" | "failed">;
     error?: string;
     report?: ExperimentReportReference;
     now?: Date;
   }): Promise<ExperimentDocument | null> {
-    assertHandlerId(input.handlerId);
     const now = input.now ?? new Date();
     const path = `execution.handlerSummary.${input.handlerId}`;
     const updated = await this.collections.experiments.findOneAndUpdate(
       {
-        _id: input.experimentId,
-        projectId: input.projectId,
-        "execution.experimentExecutionId":
-          input.experimentExecutionId,
+        ...generationFilter(input),
         "execution.version": input.expectedExecutionVersion,
-        "execution.rollover": { $exists: false },
-        "execution.frozenAt": { $exists: false },
         [`${path}.status`]: "processing",
-        [`${path}.version`]: input.handlerVersion,
-        [`${path}.claimToken`]: input.claimToken,
+        $or: [
+          { [`${path}.leaseExpiresAt`]: { $exists: false } },
+          { [`${path}.leaseExpiresAt`]: { $gt: now } },
+        ],
       } as Document,
       {
         $set: {
@@ -433,6 +513,7 @@ export class ExperimentStore {
             claimToken: input.claimToken,
             updatedAt: now,
             ...(input.error ? { error: input.error } : {}),
+            ...(input.report ? { reportId: input.report.reportId } : {}),
           },
           "execution.updatedAt": now,
           "execution.finishedAt": now,

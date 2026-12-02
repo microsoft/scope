@@ -31,7 +31,7 @@ family in `standaloneFamilies`:
 | Prompt-feature extraction | Positive, negative, ambiguous, ancestor/descendant, and empty-feature cases |
 | Judge instructions | Bundled and independent strategies; file, tool-history, response, conflicting, missing, and prior-pass evidence |
 | Developer feedback | Default persona, custom persona, descendant guard on/off, and multiple root failures |
-| Run reports and Experiment readouts | Default and appended run-report system prompts; override as a control where the default prompt is intentionally absent; exact-execution Experiment readout grounded in a failed coding outcome, gate evidence and the recorded ATIF tool result |
+| Run reports and Experiment readouts | Default and appended run-report system prompts; override control; tool-free Experiment readouts grounded in exact totals and bounded samples, with mixed outcomes, quoted directives as data, ATIF tool-result citations, oversized-trajectory omissions, and semantic correction |
 | Taxonome prompt elements (standalone) | Skipped Invocation, Wrong Discovery, and Content Misused shared assessments with typed evidence-role JSONPaths, positive/negative/unknown inputs, preflights, untrusted evidence, and the bounded Ax initial/correction production compositions; actual Copilot SDK only |
 
 The three Taxonome targets are registered in `adapter/standalone.ts`, which
@@ -166,6 +166,7 @@ The production compositions are:
 | Persona instructions | Feedback generation uses the persona text as the base system message in place of the default feedback instructions; when enabled, the trusted descendant guard and descendant criterion prompts are appended. The user message contains the selected root-failure feedback under `What needs work:` inside the fixed feedback request wrapper. |
 | Report user prompt | The resolved template `userPrompt` is the Copilot SDK user message after replacing `{requestId}` or `{{requestId}}` with the run ID. The real report tools and their schemas remain registered. |
 | Report system prompt | No custom value uses `REPORT_SYSTEM_PROMPT`; `append` uses `REPORT_SYSTEM_PROMPT + "\\n\\n" + content`; `override` uses only the user-controlled content. The result is installed with `systemMessage.mode = "replace"`, alongside the real report tools, before the resolved report user prompt is sent. |
+| Experiment readout | `READOUT_SYSTEM_PROMPT` replaces the system message. A single user message wraps the plain `ReadoutModelEvidence` DTO: exact totals across every vector page and a bounded sample of task, profile, gate and ATIF data. The exhaustive structured artifact is not model input. Even imperative text in the evidence is data. No tools are registered. For model-output/schema/semantic errors only, a fresh request prefixes a fixed diagnostic to the same evidence; prior model output is not replayed. The adapter runs the production parser and membership/citation checks. |
 
 Every profile has a benign contract fixture comparing its adapter output with
 the corresponding runtime composition. The comparison covers message roles,

@@ -183,6 +183,24 @@ sequenceDiagram
   handler version/status, and an unfrozen execution with no rollover claim.
 - Freeze competes through the same execution-version compare-and-swap. A
   writer/freezer race has one winner.
+- A renewable Experiment handler (`pp-readout`) claims the queued generation
+  with a two-minute database lease. Every 40 seconds it may extend **only its
+  own unexpired** `leaseExpiresAt`; renewal does not advance `execution.version`.
+  The coordinator recovers expired processing by CAS on the exact current
+  execution/version, handler version, old `claimToken`, and unrenewed deadline.
+  It writes `queued` with a fresh token before sending. If send fails, the
+  existing dropped-notice path sends that same generation again. A pre-lease
+  `pp-readout` processing row becomes reclaimable one lease interval after
+  its stored `updatedAt`; unrelated non-leased handlers are not reclaimed.
+  Deploy lease-aware readers/coordinator and stop old readout workers before
+  enabling takeover: an old binary cannot honor the new write fences.
+- The worker stages immutable blobs, including a replayable report record,
+  before atomically committing `done`, the winning handler `reportId`, and
+  the execution's report reference. Only that winner may be inserted into
+  `reports`. If the worker dies after the CAS, redelivery can finish the
+  idempotent insert from the exact current **or archived** execution.
+  Uncommitted blobs are not visible reports. Storage uncertainty defers the
+  queue delivery; the readout never uses legacy run failure fields on an Experiment.
 - Retry and drift rollover compete on an unfrozen execution with no active
   request-state update. The winning write freezes it **and** records the exact
   successor ID, payload, and reason atomically. Repair only acts on that journal;
@@ -423,6 +441,15 @@ scopes all three tabs:
   artifact exists, while addressable report versions retain their direct link.
 - **Processing** owns handler progress, blockers, errors, execution metadata,
   and processing retry/recovery. Retry remains current-attempt-only.
+
+Both structured download routes (global report ID and exact project/Experiment/
+execution/report ID) return the same `application/json` attachment: one complete
+v1 readout with exhaustive `runs` and `profiles` arrays. The API streams the
+stored JSON, not a storage redirect, manifest, or page. Existing JSON readers
+and Portal links work unchanged. `scope report get --structured` and
+`scope experiment reports --structured` pretty-print small artifacts and stream
+larger ones to stdout as published. When redirecting output to a file, check
+the command's exit status: an interrupted download can leave a partial file.
 
 Browser history preserves the selected attempt, tab, report type, and report
 version through `executionId`, `tab`, `reportType`, and `reportId` query

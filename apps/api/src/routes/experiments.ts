@@ -9,7 +9,6 @@ import {
   ExperimentStore,
   fingerprintExperimentPayload,
   ReportResponseSchema,
-  withRetry,
   type ExperimentDocument,
   type ExperimentExecution,
   type ExperimentExecutionHistoryDocument,
@@ -18,6 +17,7 @@ import { creationIntents, publishExperimentCreation } from "../experiment-creati
 import type { RequestDocument, RouteContext } from "../route-context.js";
 import { apiRoute } from "../openapi/api-route.js";
 import { executionProjection, readMemberPage } from "./experiment-members.js";
+import { sendStructuredReport } from "./structured-report.js";
 import { ExperimentRequestInputSchema, MAX_EXPERIMENT_MEMBERS, expandedMemberCount, prepareExperimentRequests } from "./experiment-composition.js";
 import { SubmissionError } from "./requests/submission-profile.js";
 import {
@@ -371,10 +371,11 @@ async function streamExperimentExecutionLogs(
 
   if (fromStart) {
     try {
-      const pastLogs = await ctx.blobStorage.getLogEvents(
-        experiment.experimentId,
-        execution.experimentExecutionId,
+      // Unlike legacy request logs, a missing execution blob must not replay a flat subject log.
+      const logsUrl = ctx.blobStorage.getLogsBlobUrl(
+        `${experiment.experimentId}/runs/${execution.experimentExecutionId}/run.jsonl`,
       );
+      const pastLogs = await ctx.blobStorage.getLogEvents(logsUrl);
       for (const log of pastLogs) {
         res.write(`data: ${JSON.stringify(log)}\n\n`);
       }
@@ -414,8 +415,7 @@ async function streamExperimentExecutionLogs(
   }, 30_000);
   const client: SSEClient = {
     res,
-    accepts: (event) =>
-      event.data?.runId === execution.experimentExecutionId,
+    routingRunId: execution.experimentExecutionId,
     cleanup: () => {
       if (cleaned) return;
       cleaned = true;
@@ -872,22 +872,15 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         projectId,
         experimentId: req.params.id,
         experimentExecutionId: req.params.experimentExecutionId,
-      });
+        deletedAt: { $exists: false },
+      }, { projection: { structuredArtifact: 1 } });
       if (!report?.structuredArtifact) {
         res.status(404).json({
           error: "Experiment report structured artifact not found",
         });
         return;
       }
-      const structured = await withRetry(() =>
-        ctx.blobStorage.downloadJson(report.structuredArtifact!.url)
-      );
-      res.setHeader("Content-Type", "application/json");
-      res.setHeader(
-        "Content-Disposition",
-        `attachment; filename="${req.params.reportId}.structured.json"`,
-      );
-      res.json(structured);
+      await sendStructuredReport(res, ctx.blobStorage, req.params.reportId, report.structuredArtifact.url);
     },
   });
 

@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import express from "express";
+import { Readable } from "node:stream";
 import request from "supertest";
 import {
   OpenAPIRegistry,
@@ -11,8 +12,9 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { RouteContext } from "../route-context.js";
-import { ExperimentStore, type ExperimentDocument } from "shared";
+import { EXPERIMENT_STORAGE_PROFILE_VERSION, ExperimentStore, type ExperimentDocument } from "shared";
 import { registerExperimentsRoutes } from "./experiments.js";
+import * as sse from "../utils/sse.js";
 
 extendZodWithOpenApi(z);
 
@@ -146,6 +148,59 @@ describe("Experiment API contract", () => {
 
     expect(emptyWithMembers.status).toBe(400);
     expect(composeWithoutMembers.status).toBe(400);
+  });
+
+  it("replays and forwards identical public events only for the selected execution", async ({ onTestFinished }) => {
+    const now = new Date();
+    const experiment: ExperimentDocument = {
+      _id: "exp", projectId: "p", experimentId: "exp", metadata: { name: "test" },
+      storageProfileVersion: EXPERIMENT_STORAGE_PROFILE_VERSION, stateVersion: 1, createdAt: now, updatedAt: now, finalizedAt: now,
+      revision: {
+        experimentRevisionId: "rev", revisionNumber: 1, memberCount: 1,
+        membershipFingerprint: "members", definitionFingerprint: "definition", createdAt: now,
+      },
+      execution: {
+        experimentExecutionId: "attempt", attemptNumber: 1, version: 1, vectorFingerprint: "vector",
+        requests: {
+          storage: "inline", entryCount: 1, payloadVersion: 1, payloadFingerprint: "payload",
+          entries: [{ requestId: "member", runId: "member-run", dependencies: [], blockers: [] }],
+        },
+        blocking: [], handlerSummary: {}, createdAt: now, updatedAt: now,
+      },
+    };
+    const log = {
+      timestamp: "2026-10-16T10:00:00Z", level: "info", message: "member completed",
+      data: { runId: "member-run", final: true },
+    };
+    const getLogEvents = vi.fn().mockResolvedValue([log]);
+    const { app } = harness({
+      experimentCollection: {
+        findOne: vi.fn().mockResolvedValue(experiment),
+        watch: () => ({ on: vi.fn(), close: vi.fn().mockResolvedValue(undefined) }),
+      },
+      blobStorage: { getLogEvents, getLogsBlobUrl: (path: string) => `https://fixture.invalid/logs/${path}` },
+    } as unknown as Partial<RouteContext>);
+
+    // Replace only the subscription; use the production Redis fan-out and real SSE response.
+    vi.stubEnv("REDIS_HOST", "fixture");
+    const subscribe = vi.spyOn(sse, "subscribeClient").mockImplementation(async (_id, client) => {
+      setImmediate(() => {
+        // Even a final event claiming this attempt in application data must not close it.
+        const unrelated = { ...log, data: { runId: "attempt", final: true }, message: "wrong attempt" };
+        sse.forwardRedisLog([client], JSON.stringify({ ...unrelated, routingRunId: "other" }));
+        sse.forwardRedisLog([client], JSON.stringify(unrelated));
+        sse.forwardRedisLog([client], JSON.stringify({ ...log, routingRunId: "attempt" }));
+      });
+    });
+    onTestFinished(() => { subscribe.mockRestore(); vi.unstubAllEnvs(); });
+
+    const response = await request(app)
+      .get("/api/v1/experiments/exp/executions/attempt/logs?projectId=p&fromStart=true")
+      .buffer(true).timeout({ deadline: 3000 }).expect(200);
+    expect(getLogEvents).toHaveBeenCalledWith("https://fixture.invalid/logs/exp/runs/attempt/run.jsonl");
+    expect(subscribe).toHaveBeenCalledWith("exp", expect.objectContaining({ routingRunId: "attempt" }));
+    const line = `data: ${JSON.stringify(log)}\n\n`;
+    expect(response.text).toBe(`${line}${line}event: done\ndata: {"status":"done"}\n\n`);
   });
 
   it("rejects a Judge Observations field rather than silently dropping it from a composition", async () => {
@@ -471,15 +526,20 @@ describe("Experiment API contract", () => {
         },
         createdAt: new Date(),
       });
-      const downloadJson = vi.fn().mockResolvedValue({
+      const readout = {
         meta: {
           experimentId: "experiment-1",
           experimentExecutionId: "execution-2",
         },
+        runs: [{ runId: "historical-run" }],
+        profiles: [{ profileId: "profile-1" }],
+      };
+      const openBlobReadStream = vi.fn().mockResolvedValue({
+        body: Readable.from([JSON.stringify(readout)]),
       });
       const { app } = harness({
         reportCollection: { findOne },
-        blobStorage: { downloadJson },
+        blobStorage: { openBlobReadStream },
       } as unknown as Partial<RouteContext>);
 
       const response = await request(app).get(
@@ -492,13 +552,12 @@ describe("Experiment API contract", () => {
         projectId: "project-1",
         experimentId: "experiment-1",
         experimentExecutionId: "execution-2",
-      });
-      expect(downloadJson).toHaveBeenCalledWith(
+        deletedAt: { $exists: false },
+      }, { projection: { structuredArtifact: 1 } });
+      expect(openBlobReadStream).toHaveBeenCalledWith(
         "https://storage.invalid/readout.json",
+        expect.any(AbortSignal),
       );
-      expect(response.body.meta).toEqual({
-        experimentId: "experiment-1",
-        experimentExecutionId: "execution-2",
-      });
+      expect(response.body).toEqual(readout);
   });
 });

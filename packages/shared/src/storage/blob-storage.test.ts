@@ -3,6 +3,8 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { LogEvent } from "../types/types.js";
+import { Readable } from "node:stream";
+import { gzipSync } from "node:zlib";
 
 // ─── Mock @azure/storage-blob ──────────────────────────────────────────────
 
@@ -19,6 +21,7 @@ const mockLogsContainerClient = {
 
 const mockSnapshotsContainerClient = {
   createIfNotExists: vi.fn().mockResolvedValue(undefined),
+  getBlockBlobClient: vi.fn(),
 };
 
 const mockBlobServiceClient = {
@@ -56,6 +59,61 @@ function makeLogEvent(msg: string): LogEvent {
 }
 
 // ─── Tests ─────────────────────────────────────────────────────────────────
+
+describe("streaming JSON publication", () => {
+  it("passes the source to a bounded block upload and closes it on transfer failure", async () => {
+    const source = Readable.from(['{"runs":[', "]}"]);
+    const error = new Error("stage block failed");
+    const uploadStream = vi.fn().mockRejectedValue(error);
+    mockSnapshotsContainerClient.getBlockBlobClient.mockReturnValue({ uploadStream });
+    await expect(makeStorage().uploadJsonStream("reports/id/structured.json", source)).rejects.toBe(error);
+    expect(uploadStream).toHaveBeenCalledWith(source, 1024 * 1024, 2, {
+      blobHTTPHeaders: { blobContentType: "application/json" },
+    });
+    expect(source.destroyed).toBe(true);
+  });
+});
+
+describe("streaming snapshot downloads", () => {
+  it.each([
+    "https://fixture.invalid/snapshots/reports/a%20b.json?sig=private",
+    "http://localhost:10000/account/snapshots/reports/a%20b.json",
+    "reports/a b.json",
+  ])("opens the configured blob by name without consuming its body: %s", async (stored) => {
+    const body = Readable.from([Buffer.from("{}")]);
+    const download = vi.fn().mockResolvedValue({ readableStreamBody: body, contentLength: 2 });
+    mockSnapshotsContainerClient.getBlockBlobClient.mockReturnValue({ download });
+    const controller = new AbortController();
+    const opened = await makeStorage().openBlobReadStream(stored, controller.signal);
+
+    expect(mockSnapshotsContainerClient.getBlockBlobClient).toHaveBeenLastCalledWith("reports/a b.json");
+    expect(download).toHaveBeenCalledWith(0, undefined, { abortSignal: controller.signal });
+    expect(opened.body).toBe(body);
+    expect(opened.contentLength).toBe(2);
+    expect(body.readableDidRead).toBe(false);
+    body.destroy();
+  });
+});
+
+describe("bounded JSON downloads", () => {
+  it("rejects a gzip expansion and a body exceeding its missing/incorrect length header", async () => {
+    // Both transfers fit a misleading declared size. Neither may reach JSON.parse.
+    const large = Buffer.from(JSON.stringify({ value: "λ".repeat(4096) }));
+    for (const body of [gzipSync(large), large]) {
+      const download = vi.fn().mockResolvedValue({ contentLength: 1, readableStreamBody: Readable.from([body]) });
+      mockSnapshotsContainerClient.getBlockBlobClient.mockReturnValue({ download });
+      await expect(makeStorage().downloadJson("trajectory", 128)).rejects.toThrow("exceeds 128 bytes");
+      expect(download.mock.calls[0][2].abortSignal.aborted).toBe(true);
+    }
+  });
+
+  it("decodes a valid gzip JSON body within both budgets", async () => {
+    mockSnapshotsContainerClient.getBlockBlobClient.mockReturnValue({
+      download: vi.fn().mockResolvedValue({ readableStreamBody: Readable.from([gzipSync('{"steps":[]}')]) }),
+    });
+    await expect(makeStorage().downloadJson("trajectory", 128)).resolves.toEqual({ steps: [] });
+  });
+});
 
 describe("BlobStorage — log helpers", () => {
   beforeEach(() => {

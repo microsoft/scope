@@ -92,6 +92,10 @@ export interface ExperimentHandlerSummary {
   status: ExperimentHandlerStatus;
   version: number;
   claimToken?: string;
+  /** Present on renewable processing generations, independently of queue visibility. */
+  leaseExpiresAt?: Date;
+  /** Winning report candidate. A redelivery can finish exposing it after a crash. */
+  reportId?: string;
   updatedAt: Date;
   error?: string;
 }
