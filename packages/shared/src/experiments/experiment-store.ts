@@ -344,6 +344,28 @@ export class ExperimentStore {
     return entries;
   }
 
+  /**
+   * Yield verified request/run pairs from the exact published current or archived execution.
+   * Pages contain at most `pageSize` pairs (capped at 1,024). A missing or inconsistent
+   * vector throws before the first page; a verified empty vector yields nothing.
+   */
+  async *iterateExecutionRequestPages(input: {
+    projectId: string;
+    experimentId: string;
+    experimentExecutionId: string;
+  }, pageSize: number): AsyncIterable<readonly Pick<ExperimentRequestState, "requestId" | "runId">[]> {
+    const execution = await this.getExecution(input);
+    if (!execution || execution.experimentExecutionId !== input.experimentExecutionId) {
+      throw new Error(`Experiment execution ${input.experimentExecutionId} not found`);
+    }
+    yield* this.payloads.iterateRequestPages({
+      projectId: input.projectId,
+      experimentId: input.experimentId,
+      ownerId: input.experimentExecutionId,
+      generation: execution.attemptNumber,
+    }, execution.requests, execution.vectorFingerprint, pageSize);
+  }
+
   async listExecutionHistory(input: {
     projectId: string;
     experimentId: string;
