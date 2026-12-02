@@ -58,7 +58,7 @@ describe("structured report download", () => {
     );
   });
 
-  it("filters experiment reports by the exact execution and project", async () => {
+  it("filters non-deleted experiment reports by the exact execution and project", async () => {
     const app = express();
     app.use(express.json());
     const toArray = vi.fn().mockResolvedValue([{
