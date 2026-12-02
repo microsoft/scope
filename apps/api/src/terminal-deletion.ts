@@ -2,7 +2,19 @@
 // Licensed under the MIT License.
 
 import type { Collection, Document } from "mongodb";
-import type { ReportDocument, RequestDocument } from "shared";
+import type { ReportDocument, RequestDocument, RunState } from "shared";
+
+type FenceRunKeys = "_id" | "status" | "handlerStatus" | "postProcessorStatus" | "reportsTriggeredAt"
+  | "reportsTriggerCompletedAt" | "reportPublicationIds" | "reportPublicationVersion";
+export type DeletionCandidate = Pick<RequestDocument, "_id" | "projectId" | "experimentId" | "deletedAt" | "experimentMembershipOperationId">
+  & { run?: Pick<RunState, FenceRunKeys> };
+
+export const terminalDeletionProjection = {
+  _id: 1, projectId: 1, experimentId: 1, deletedAt: 1, experimentMembershipOperationId: 1,
+  "run._id": 1, "run.status": 1, "run.handlerStatus": 1, "run.postProcessorStatus": 1,
+  "run.reportsTriggeredAt": 1, "run.reportsTriggerCompletedAt": 1, "run.reportPublicationIds": 1,
+  "run.reportPublicationVersion": 1,
+} satisfies Record<Exclude<keyof DeletionCandidate, "run"> | `run.${FenceRunKeys}`, 1>;
 
 /** Exact work identities preventing a visibility-only delete. */
 export interface DeletionConflict {
@@ -24,7 +36,7 @@ export class TerminalDeletionError extends Error {
 
 /** Preflight the entire selection before membership changes or tombstones. */
 export async function assertTerminalDeletion(
-  requests: readonly RequestDocument[],
+  requests: readonly DeletionCandidate[],
   reports: Collection<ReportDocument>,
 ): Promise<void> {
   const conflicts: DeletionConflict[] = [];
@@ -79,7 +91,7 @@ export async function assertTerminalDeletion(
 
 /** Compare exact work state without copying large artifact/turn payloads into
  * the write command. Retry and publication/handler claims share these fields. */
-export function terminalDeletionFilter(request: RequestDocument): Document {
+export function terminalDeletionFilter(request: DeletionCandidate): Document {
   return {
     _id: request._id,
     projectId: request.projectId,

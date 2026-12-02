@@ -11,8 +11,9 @@ import { execSync } from "child_process";
 import { mkdtempSync, rmSync, createReadStream, createWriteStream } from "fs";
 import { tmpdir } from "os";
 import { join, basename } from "path";
+import type { Readable } from "node:stream";
 import { pipeline } from "stream/promises";
-import { createGunzip } from "zlib";
+import { createGunzip, gunzipSync } from "zlib";
 import { extract } from "tar";
 import type { LogEvent } from "../types/types.js";
 import type { ToolCall } from "../har/types.js";
@@ -38,6 +39,23 @@ const EXCLUDE_PATTERNS = [
 export interface BlobStorageConfig {
   storageAccountName: string;
   storageConnectionString?: string; // For local Azurite
+}
+
+/** A deterministic size refusal, distinct from a missing blob or failed transfer. */
+export class BlobSizeLimitError extends Error {
+  constructor(maxBytes: number) {
+    super(`Blob exceeds ${maxBytes} bytes`);
+  }
+}
+
+/** Resolve stored Azure/Azurite URLs against our configured container, never the supplied host. */
+function snapshotsBlobName(urlOrBlobName: string): string {
+  if (!/^https?:\/\//.test(urlOrBlobName)) return urlOrBlobName;
+  const { pathname } = new URL(urlOrBlobName);
+  const prefix = `/${SNAPSHOTS_CONTAINER}/`;
+  const index = pathname.indexOf(prefix);
+  if (index === -1) throw new Error(`Blob URL does not contain container '${SNAPSHOTS_CONTAINER}'`);
+  return decodeURIComponent(pathname.slice(index + prefix.length));
 }
 
 export class BlobStorage {
@@ -438,6 +456,20 @@ export class BlobStorage {
     return blockBlobClient.url;
   }
 
+  /** Stage a generated JSON document without buffering it or requiring its total size in advance. */
+  async uploadJsonStream(blobName: string, body: Readable): Promise<string> {
+    try {
+      await this.ensureContainer();
+      const blob = this.containerClient.getBlockBlobClient(blobName);
+      await blob.uploadStream(body, 1024 * 1024, 2, {
+        blobHTTPHeaders: { blobContentType: "application/json" },
+      });
+      return blob.url;
+    } finally {
+      body.destroy();
+    }
+  }
+
   /**
    * Uploads an in-memory UTF-8 text body to the snapshots container as a single
    * block blob. Overwrites if the blob already exists. Returns the blob URL.
@@ -509,24 +541,63 @@ export class BlobStorage {
   }
 
   /**
+   * Open a stored snapshot artifact by name or URL, without creating a container or
+   * buffering the body. The caller must consume or destroy the Node download stream;
+   * abortSignal also cancels the initial request and Azure's resumable body reads.
+   */
+  async openBlobReadStream(
+    urlOrBlobName: string,
+    abortSignal?: AbortSignal,
+  ): Promise<{ body: Readable; contentLength?: number }> {
+    const blob = this.containerClient.getBlockBlobClient(snapshotsBlobName(urlOrBlobName));
+    const { readableStreamBody, contentLength } = await blob.download(0, undefined, { abortSignal });
+    if (!readableStreamBody) throw new Error("Missing blob body");
+    // Azure types this as NodeJS.ReadableStream; the Node SDK provides a Node Readable.
+    return { body: readableStreamBody as Readable, contentLength };
+  }
+
+  /**
    * Downloads and parses a JSON blob. Accepts either a full blob URL (Azure or
    * Azurite) or a bare blob name within the snapshots container.
    */
-  async downloadJson<T = unknown>(urlOrBlobName: string): Promise<T> {
+  async downloadJson<T = unknown>(urlOrBlobName: string, maxBytes?: number): Promise<T> {
     await this.ensureContainer();
-    let blobName = urlOrBlobName;
-    if (urlOrBlobName.startsWith("http://") || urlOrBlobName.startsWith("https://")) {
-      const url = new URL(urlOrBlobName);
-      const containerPrefix = `/${SNAPSHOTS_CONTAINER}/`;
-      const containerIndex = url.pathname.indexOf(containerPrefix);
-      if (containerIndex === -1) {
-        throw new Error(
-          `Blob URL does not contain container '${SNAPSHOTS_CONTAINER}': ${urlOrBlobName}`,
-        );
-      }
-      blobName = decodeURIComponent(url.pathname.substring(containerIndex + containerPrefix.length));
-    }
-    const buf = await this.downloadBlobToBuffer(blobName);
+    const blobName = snapshotsBlobName(urlOrBlobName);
+    const buf = maxBytes === undefined
+      ? await this.downloadBlobToBuffer(blobName)
+      : await this.downloadBoundedJsonBytes(blobName, maxBytes);
     return JSON.parse(buf.toString("utf-8")) as T;
+  }
+
+  /** Bound bytes on the wire and after gzip inflation, before decoding/parsing JSON. */
+  private async downloadBoundedJsonBytes(blobName: string, maxBytes: number): Promise<Buffer> {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError("Invalid blob size limit");
+    const controller = new AbortController();
+    try {
+      const blob = this.containerClient.getBlockBlobClient(blobName);
+      const download = await blob.download(0, undefined, { abortSignal: controller.signal });
+      if ((download.contentLength ?? 0) > maxBytes) throw new BlobSizeLimitError(maxBytes);
+      if (!download.readableStreamBody) throw new Error("Missing JSON blob body");
+
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of download.readableStreamBody as AsyncIterable<Buffer>) {
+        size += chunk.length;
+        if (size > maxBytes) throw new BlobSizeLimitError(maxBytes);
+        chunks.push(chunk);
+      }
+      const bytes = Buffer.concat(chunks, size);
+      if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
+      try {
+        return gunzipSync(bytes, { maxOutputLength: maxBytes });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE") {
+          throw new BlobSizeLimitError(maxBytes);
+        }
+        throw error;
+      }
+    } finally {
+      controller.abort();
+    }
   }
 }

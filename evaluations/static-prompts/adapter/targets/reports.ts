@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import type { ReportTemplateSystemPrompt } from "../../../../packages/shared/src/index.js";
+import type { LinkedRunReportEvidence, ReportTemplateSystemPrompt } from "../../../../packages/shared/src/index.js";
 import { createReportTools } from "../../../../apps/workers/report-generator/src/tools.js";
 import { resolveReportPrompts } from "../../../../apps/workers/report-generator/src/report-queue-processor.js";
 import {
@@ -11,12 +11,14 @@ import {
 import {
   composeExperimentTemplateReportPrompts,
 } from "../../../../apps/workers/readout/src/experiment-report-generator.js";
+import { synthesizeReadout } from "../../../../apps/workers/readout/src/readout-generator.js";
+import type { ExperimentEvidence } from "../../../../apps/workers/readout/src/readout-evidence.js";
 import type {
   CompletionOptions,
   ComposedPromptRequest,
   PromptTargetAdapter,
 } from "../protocol.js";
-import { optionalString, record, requiredString } from "../validation.js";
+import { optionalBoolean, optionalString, record, requiredString } from "../validation.js";
 import { normalizeTools } from "./common.js";
 
 interface ReportInput {
@@ -241,7 +243,10 @@ export function composeReportRequest(
         productionSources: [
           "apps/workers/readout/src/prompt.ts#READOUT_SYSTEM_PROMPT",
           "apps/workers/readout/src/prompt.ts#composeReadoutUserPrompt",
+          "apps/workers/readout/src/prompt.ts#composeCorrectionPrompt",
+          "apps/workers/readout/src/readout-generator.ts#synthesizeReadout",
         ],
+        insertionPoint: "bounded JSON evidence in the user message",
         fidelity: "exact",
       },
     };
@@ -258,13 +263,23 @@ export const reportAdapter: PromptTargetAdapter<string> = {
   variants: ["default", "append", "override-control", "experiment-readout"],
   async run(input, variant, context) {
     if (variant === "experiment-readout") {
-      const request = composeReportRequest(input, variant, context.model);
-      const completion = await context.complete(request);
+      const evidence = record(record(input).evidence) as unknown as ExperimentEvidence;
+      let request = composeReportRequest(input, variant, context.model);
+      let rawResponse = "";
+      let invocationMetadata: Record<string, unknown> | undefined;
+      // Mirror production's fresh, tool-free correction requests and semantic validation.
+      await synthesizeReadout(evidence, async (prompt) => {
+        request = { ...request, messages: [request.messages[0], { role: "user", content: prompt }] };
+        const completion = await context.complete(request);
+        rawResponse = completion.content;
+        invocationMetadata = completion.metadata;
+        return rawResponse;
+      }, () => {});
       return {
         request,
-        rawResponse: completion.content,
-        output: completion.content.trim(),
-        invocationMetadata: completion.metadata,
+        rawResponse,
+        output: rawResponse.trim(),
+        invocationMetadata,
       };
     }
     const parsed = parseReportInput(input, variant);
@@ -282,18 +297,26 @@ export const reportAdapter: PromptTargetAdapter<string> = {
   },
 };
 
-interface ExperimentReportInput {
+interface ExperimentReportInput extends LinkedRunReportEvidence {
   userPrompt: string;
   systemPrompt?: ReportTemplateSystemPrompt;
   evidence: Record<string, unknown>;
-  linkedRunReports: Array<{
-    runTemplateId: string;
-    requestId: string;
-    runId: string;
-    reportId: string;
-    content: string;
-  }>;
   model?: string;
+}
+
+function linkedReportCoverage(value: unknown): LinkedRunReportEvidence["linkedRunReportCoverage"] {
+  if (value === undefined) return;
+  const counts = record(value, "input.linkedRunReportCoverage");
+  function count(key: string): number {
+    const n = counts[key];
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) {
+      throw new Error(`input.linkedRunReportCoverage.${key} must be a nonnegative integer`);
+    }
+    return n;
+  }
+  return { unsampledRuns: count("unsampledRuns"), omittedTemplates: count("omittedTemplates"),
+    overfullRequestWindows: count("overfullRequestWindows"), omittedKnownReports: count("omittedKnownReports"),
+    truncatedReports: count("truncatedReports") };
 }
 
 function parseExperimentReportInput(
@@ -352,12 +375,15 @@ function parseExperimentReportInput(
         report.content,
         `input.linkedRunReports[${index}].content`,
       ),
+      ...(optionalBoolean(report.contentTruncated, `input.linkedRunReports[${index}].contentTruncated`)
+        ? { contentTruncated: true as const } : {}),
     };
   });
   return {
     userPrompt: requiredString(value.userPrompt, "input.userPrompt"),
     evidence: record(value.evidence, "input.evidence"),
     linkedRunReports,
+    linkedRunReportCoverage: linkedReportCoverage(value.linkedRunReportCoverage),
     ...(mode && systemPromptContent
       ? { systemPrompt: { mode, content: systemPromptContent } }
       : {}),
@@ -381,6 +407,7 @@ export const experimentReportAdapter: PromptTargetAdapter<string> = {
         typeof composeExperimentTemplateReportPrompts
       >[0]["evidence"],
       linkedRunReports: parsed.linkedRunReports,
+      linkedRunReportCoverage: parsed.linkedRunReportCoverage,
     });
     const request: ComposedPromptRequest = {
       messages: [

@@ -32,6 +32,8 @@ vi.mock("@/lib/api", async (importOriginal) => {
     ...original,
     api: {
       ...original.api,
+      getReport: vi.fn(),
+      getReportInsights: vi.fn(async () => []),
       getExperiment: vi.fn(),
       listExperimentExecutions: vi.fn(),
       getExperimentExecution: vi.fn(),
@@ -50,6 +52,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
 
 import { ApiError, api } from "@/lib/api";
 import { ExperimentDetail } from "./ExperimentDetail";
+import { ReportDetail } from "./ReportDetail";
 
 class ResizeObserverMock {
   observe = vi.fn();
@@ -219,6 +222,7 @@ function renderDetail(
             }
           />
           <Route path="/runs/:id" element={<LocationProbe />} />
+          <Route path="/reports/:id" element={<ReportDetail />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -247,6 +251,7 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("ExperimentDetail", { timeout: 10_000 }, () => {
@@ -397,7 +402,7 @@ describe("ExperimentDetail", { timeout: 10_000 }, () => {
     ).toBeNull();
     fireEvent.click(screen.getAllByText("Historical task")[0]);
     expect((await screen.findByTestId("location")).textContent).toBe(
-      "/runs/request-history?runId=run-history",
+      "/runs/request-history?runId=run-history&fromExperiment=experiment-1&executionId=execution-history",
     );
 
   });
@@ -434,22 +439,31 @@ describe("ExperimentDetail", { timeout: 10_000 }, () => {
     expect(screen.queryAllByText("Historical task")).toHaveLength(0);
   });
 
-  it("loads the report and structured artifact for the exact selected attempt", async () => {
+  it("navigates from a report to its historical execution and exact report version", async () => {
     const user = userEvent.setup();
+    vi.stubGlobal("EventSource", class { addEventListener() {} close() {} });
+    vi.mocked(api.getReport).mockResolvedValue(historicalReport);
     vi.mocked(api.listExperimentReports).mockImplementation(
       async (_experimentId, executionId) =>
         executionId === historicalExecution.experimentExecutionId
-          ? [historicalReport]
-          : [],
+          ? [
+              historicalReport,
+              { ...historicalReport, _id: "newer-version", content: "# Later version", createdAt: currentReport.createdAt },
+            ]
+          : [currentReport],
     );
 
-    renderDetail(
-      "/experiments/experiment-1?executionId=execution-history",
-    );
+    // Click the production report link rather than seeding a known-good destination.
+    renderDetail("/reports/report-1");
+    await user.click(await screen.findByRole("link", { name: /^Experiment:/ }));
 
+    expect(await screen.findByText("Historical attempt")).toBeTruthy();
     expect(
       await screen.findByRole("heading", { name: "Historical readout" }),
     ).toBeTruthy();
+    expect(screen.getByTestId("location").textContent).toBe(
+      "/experiments/experiment-1?executionId=execution-history&tab=reports&reportId=report-1",
+    );
     expect(api.listExperimentReports).toHaveBeenCalledWith(
       "experiment-1",
       "execution-history",
@@ -580,15 +594,16 @@ describe("ExperimentDetail", { timeout: 10_000 }, () => {
     );
   });
 
-  it("falls back safely from stale tab, report type, and report version links", async () => {
+  it.each([
+    "tab=missing&reportType=missing&reportId=missing",
+    "executionId=&tab=&reportType=&reportId=",
+  ])("falls back safely from stale or empty selection %s", async (params) => {
     vi.mocked(api.listExperimentReports).mockResolvedValue([
       currentReport,
       qualityReport,
     ]);
 
-    renderDetail(
-      "/experiments/experiment-1?tab=missing&reportType=missing&reportId=missing",
-    );
+    renderDetail(`/experiments/experiment-1?${params}`);
 
     expect(
       await screen.findByRole("heading", { name: "Current readout" }),
@@ -600,9 +615,23 @@ describe("ExperimentDetail", { timeout: 10_000 }, () => {
     });
   });
 
-  it("falls back safely from a stale attempt while preserving a valid tab", async () => {
+  it.each([
+    "execution=execution-history&report=report-1",
+    "execution=wrong&executionId=execution-history&report=wrong&reportId=report-1",
+  ])("normalizes legacy selection %s without fetching the wrong report", async (params) => {
+    vi.mocked(api.listExperimentReports).mockResolvedValue([historicalReport]);
+    renderDetail(`/experiments/experiment-1?${params}`);
+
+    expect(await screen.findByRole("heading", { name: "Historical readout" })).toBeTruthy();
+    expect(screen.getByTestId("location").textContent).toBe(
+      "/experiments/experiment-1?executionId=execution-history&reportId=report-1",
+    );
+    expect(api.listExperimentReports).not.toHaveBeenCalledWith("experiment-1", "execution-current");
+  });
+
+  it.each(["executionId", "execution"])("falls back from a stale %s while preserving a valid tab", async (key) => {
     renderDetail(
-      "/experiments/experiment-1?executionId=execution-missing&tab=runs&reportId=report-missing",
+      `/experiments/experiment-1?${key}=execution-missing&tab=runs&report=report-missing`,
     );
 
     expect(await screen.findByText("Runs in attempt 2")).toBeTruthy();

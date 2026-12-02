@@ -184,9 +184,49 @@ Readout uses the available gate and outcome evidence for that turn, without
 inventing trajectory steps.
 
 The queue message identifies the Experiment and execution, execution version,
-handler version, and claim token. The worker loads each vector member from
-the embedded or archived run with that exact ID. It downloads the ATIF JSON
-for each recorded iteration, including tool calls and results.
+handler version, and claim token. Readout supports the full native Experiment
+population (up to 250,000 members). `ExperimentStore.iterateExecutionRequestPages`
+checks the payload and ordered identity fingerprints, then supplies vector
+positions in order. Project-scoped request and archive lookups use at most
+eight pairs per page. Each position must resolve its exact run; a newer
+embedded attempt is not a substitute.
+
+The structured artifact lists **every member** in vector order. Code, not
+the model, computes profile membership, outcome totals, turn pass counts,
+criterion pass/fail/skip counts, and recorded trajectory counts. For prose,
+the model sees those totals plus bounded details from the first eight
+members: at most four turns, twelve criterion definitions, and two ATIFs per
+member. ATIF reads are sequential; each blob is limited to 256 KiB both on
+the wire and after gzip inflation. An oversized trajectory is counted as
+omitted, not parsed. Other blob errors fail the read. Bounded previews retain
+native ATIF observations and tool results, not entire transcripts.
+
+The serialized tool-free request (system and user text) fits 64 KiB, including
+space for correction feedback. Samples may be reduced further to fit. The
+artifact records which runs the model saw, sampled turn/trajectory counts,
+oversized omissions and whether detail was truncated. Markdown shows the
+same coverage and at most 32 manifest rows; use structured JSON for the full
+list. Model output is capped at 64 KiB before parsing. Only invalid model
+output (including invented references) is corrected, at most twice, with a
+fresh evidence-only request; transport failures are not model repairs.
+Markdown is capped at 256 KiB. The exhaustive structured JSON does **not**
+share the model or Markdown budget. Attempt-local SQLite scratch indexes
+hold ordered members and profile membership on disk, including the case where
+all members share one profile or every member has its own. The worker emits
+the ordinary `scope.experiment-readout@1.0` document in 64 KiB blocks, with
+two 1 MiB Azure upload buffers. `runs[]` remains exhaustive and in vector
+order; each `profiles[].requestIds` contains all of that profile's members
+in vector order. No new artifact type, URL, shard lookup, or reader migration
+is required. Temporary disk must accommodate the fixed-vector verification
+index and manifest; temporary resources close on completion or error.
+
+Template consumers should serialize **`prepareReadoutPrompt(evidence).modelEvidence`**
+(`ReadoutModelEvidence` in `apps/workers/readout/src/prompt.ts`). This plain
+JSON DTO contains the experiment and execution IDs, exact population totals,
+full rollups for the represented profiles, coverage, and explicitly labeled
+`samples` with their exact request/run IDs. It does not contain a cursor,
+all-member manifest, or artifact writer. Narrative run/profile previews are
+not the downloadable readout.
 
 `GET /api/v1/experiments/:id/executions/:experimentExecutionId/reports` returns
 the exact execution's reports newest first. The global report endpoint resolves

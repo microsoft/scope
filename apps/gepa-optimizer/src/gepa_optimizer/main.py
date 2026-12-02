@@ -21,6 +21,7 @@ import json
 import os
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 from dotenv import load_dotenv
@@ -35,11 +36,18 @@ from .dataset import (
 )
 from .lineage import reconstruct_lineage
 from .scope_adapter import ScopeAdapter
-from .scope_client import ScopeClient
+from .scope_client import ExperimentRevision, ScopeClient
 
 
 def _env(name: str, default: str) -> str:
     return os.getenv(name, default)
+
+
+def _create_run_dir() -> Path:
+    """Never let GEPA resume another invocation's state, even in the same Experiment."""
+    run_dir = Path("runs") / f"{datetime.now():%Y%m%d_%H%M%S}_{uuid4()}"
+    run_dir.mkdir(parents=True, exist_ok=False)
+    return run_dir
 
 
 def main() -> None:
@@ -65,9 +73,6 @@ def main() -> None:
         f"GEPA AGENTS.md optimization {datetime.now().isoformat(timespec='seconds')}",
     )
 
-    run_dir = Path(f"runs/{datetime.now().strftime('%Y%m%d_%H%M%S')}")
-    run_dir.mkdir(parents=True, exist_ok=True)
-
     trainset, valset = default_dataset()
 
     client = ScopeClient(base_url, project_id=project_id, worker=worker)
@@ -76,7 +81,7 @@ def main() -> None:
     all_criteria = collect_criteria([trainset, valset])
     preflight_criteria(client, sorted(all_criteria))
 
-    async def prepare_experiment() -> tuple[str, str]:
+    async def prepare_experiment() -> tuple[str, ExperimentRevision]:
         async with httpx.AsyncClient(timeout=client.timeout_seconds) as http:
             if configured_experiment_id:
                 payload = await client.get_experiment(
@@ -94,22 +99,18 @@ def main() -> None:
                 )
                 experiment = payload.get("experiment") or {}
             experiment_id = experiment.get("experimentId")
-            revision_id = (experiment.get("revision") or {}).get(
-                "experimentRevisionId"
-            )
-            if not isinstance(experiment_id, str) or not isinstance(revision_id, str):
-                raise ValueError(
-                    "Experiment response omitted experiment/revision identity"
-                )
-            return experiment_id, revision_id
+            if (not isinstance(experiment_id, str) or experiment.get("projectId") != project_id
+                or (configured_experiment_id and experiment_id != configured_experiment_id)):
+                raise ValueError("Experiment response omitted or changed Experiment/project identity")
+            return experiment_id, ExperimentRevision.parse(experiment.get("revision"))
 
-    experiment_id, experiment_revision_id = asyncio.run(prepare_experiment())
+    experiment_id, experiment_revision = asyncio.run(prepare_experiment())
 
     adapter = ScopeAdapter(
         client,
         model=model,
         experiment_id=experiment_id,
-        experiment_revision_id=experiment_revision_id,
+        experiment_revision=experiment_revision,
         max_iterations=max_iterations,
         max_concurrency=max_concurrency,
         run_timeout_seconds=run_timeout,
@@ -119,10 +120,11 @@ def main() -> None:
 
     print(
         f"Experiment id: {experiment_id} "
-        f"(starting revision {experiment_revision_id})"
+        f"(starting revision {experiment_revision.id})"
     )
     print(f"Worker={worker} model={model} strategy={score_strategy}")
 
+    run_dir = _create_run_dir()
     result = gepa.optimize(
         seed_candidate={"AGENTS.md": SEED_AGENTS_MD},
         trainset=trainset,
@@ -141,7 +143,7 @@ def main() -> None:
     parents = getattr(result, "parents", None) or []
     payload["lineage"] = reconstruct_lineage(candidates, parents)
     payload["experimentId"] = experiment_id
-    payload["experimentRevisionId"] = adapter.experiment_revision_id
+    payload["experimentRevisionId"] = adapter.experiment_revision.id
 
     (run_dir / "results.json").write_text(json.dumps(payload, indent=2, default=str))
 

@@ -132,6 +132,10 @@ export interface ExperimentHandlerSummary {
   status: ExperimentHandlerStatus;
   version: number;
   claimToken?: string;
+  /** Present on renewable processing generations, independently of queue visibility. */
+  leaseExpiresAt?: Date;
+  /** Winning report candidate. A redelivery can finish exposing it after a crash. */
+  reportId?: string;
   updatedAt: Date;
   error?: string;
 }
@@ -139,6 +143,10 @@ export interface ExperimentHandlerSummary {
 export interface ExperimentRolloverClaim {
   nextExecution: ExperimentExecution;
   nextRevision?: ExperimentRevision;
+  /** Request-side anti-replay generation for this membership reservation. */
+  membershipFence?: number;
+  /** Irreversible decision precedes archive or release of claimed requests. */
+  membershipDecision?: "publish" | "abort";
   reason: "rollover" | "retry" | "membership" | "templates";
   claimedAt: Date;
 }
@@ -185,7 +193,10 @@ export interface ExperimentTemplateReportSummary {
   source: "always" | "linked" | "selected";
   status: ExperimentTemplateReportStatus;
   claimToken?: string;
+  leaseExpiresAt?: Date;
   matchingRunCount: number;
+  /** Total blockers, including those omitted from the bounded diagnostic sample. */
+  blockerCount?: number;
   blockers: ExperimentTemplateReportBlocker[];
   report?: ExperimentReportReference;
   updatedAt: Date;
@@ -200,6 +211,8 @@ export interface ExperimentExecution {
   vectorFingerprint: string;
   handlerSummary: Record<string, ExperimentHandlerSummary>;
   reportTemplates: Record<string, ExperimentTemplateReportSummary>;
+  /** Number of distinct candidates when the execution's 64 slots would overflow. */
+  reportTemplateOverflow?: number;
   blocking: ExperimentBlocker[];
   report?: ExperimentReportReference;
   createdAt: Date;
@@ -230,6 +243,8 @@ export interface ExperimentDocument {
   finalizedAt?: Date;
   deletedAt?: Date;
   lifecycle?: ExperimentLifecycleState;
+  /** Compact, post-publication receipt; derive the delta from the old archive and current membership. */
+  membershipCleanup?: { previousExecutionId: string; operationId: string };
 }
 
 export interface ExperimentExecutionHistoryDocument

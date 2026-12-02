@@ -89,6 +89,7 @@ describe.runIf(uri)("Experiment lifecycle on MongoDB with a fixture worker", () 
       app, registry: new OpenAPIRegistry(), db, requestCollection: requests,
       experimentCollection: experiments, experimentExecutionsCollection: executions,
       experimentChunksCollection: chunks, runsCollection: db.collection("runs"),
+      reportCollection: db.collection("reports"),
       agentCollection: agents, criteriaCollection: db.collection("criteria"), modelCollection: db.collection("models"),
       taskPromptStore: new TaskPromptStore(db.collection("task-prompts")),
       blobStorage: createMockBlobStorage(),
@@ -99,6 +100,23 @@ describe.runIf(uri)("Experiment lifecycle on MongoDB with a fixture worker", () 
 
   afterAll(async () => {
     try { await db.dropDatabase(); } finally { await client.close(); }
+  });
+
+  it("bulk-deletes only when the projected exact run has no active work", async () => {
+    const id = "bulk-delete-projection";
+    await requests.insertOne({
+      _id: id, projectId, workerType, scenario: { task: "check deletion preflight", criteria: [] },
+      priority: 1, createdAt: new Date(), run: { _id: "exact-attempt", attemptNumber: 1, status: "done",
+        reportsTriggerCompletedAt: new Date(), reportPublicationIds: ["publishing"], reportPublicationVersion: 1 },
+    });
+    const remove = () => request(app).delete("/api/v1/requests/bulk").send({ ids: [id] });
+    const blocked = await remove().expect(409);
+    expect(blocked.body.conflicts).toContainEqual({ requestId: id, runId: "exact-attempt",
+      reportId: "publishing", reason: "report-publication-active" });
+    await requests.updateOne({ _id: id }, { $set: { "run.reportPublicationIds": [], "run.reportPublicationVersion": 2 } });
+    const done = await remove().expect(200);
+    expect(done.body.deleted).toBe(1);
+    expect(await requests.findOne({ _id: id })).toMatchObject({ deletedAt: expect.any(Date), run: { _id: "exact-attempt" } });
   });
 
   it("normalizes the legacy restored root twice without replaying the operation", async () => {

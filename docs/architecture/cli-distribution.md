@@ -1,5 +1,9 @@
 # CLI Distribution
 
+`scope report-template versions --project PROJECT --id SLUG` lists immutable
+versions. Add `--version-id ID` to fetch one exact version; `scope --version`
+prints the installed CLI version.
+
 How the Scope CLI is bundled, released, installed and updated from the public
 `microsoft/scope` repository without internal repository dependencies.
 
