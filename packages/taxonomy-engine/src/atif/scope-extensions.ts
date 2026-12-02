@@ -98,6 +98,9 @@ const rootScopeSchema = z.object({
   }).strict().optional(),
 }).strict();
 
+// The documentation exporter reads the same validators that normalization uses below.
+export { rootScopeSchema, stepScopeSchema, toolCallScopeSchema };
+
 export type ScopeSource = z.infer<typeof sourceSchema>;
 export type ScopeInputValidationIssue = z.infer<
   typeof inputValidationIssueSchema

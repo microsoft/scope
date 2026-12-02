@@ -4,7 +4,15 @@
 export * from "./ingest.js";
 export * from "./ownership.js";
 export * from "./policy.js";
-export * from "./scope-extensions.js";
+export {
+  SCOPE_ATIF_EXTENSION_VERSION,
+  normalizeOwnedScopeExtensions,
+  normalizeScopeExtensions,
+  type ScopeAtif,
+  type ScopeDiscovery,
+  type ScopeInputValidationIssue,
+  type ScopeSource,
+} from "./scope-extensions.js";
 export * from "./source-map.js";
 export * from "./types.js";
 export * from "./upcasters/v1.6-to-v1.7.js";
