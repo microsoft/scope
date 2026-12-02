@@ -614,6 +614,8 @@ describe("ExperimentDetail", () => {
     const rowCheckboxes = await screen.findAllByRole("checkbox", {
       name: "Select row",
     });
+    // Membership publication creates a new current execution after the initial page loads.
+    vi.mocked(api.getExperimentExecution).mockResolvedValue(nextExperiment.execution);
     fireEvent.click(rowCheckboxes[1]);
     fireEvent.click(screen.getByRole("button", { name: "Remove (1)" }));
     fireEvent.click(screen.getByRole("button", { name: /Remove runs/ }));
