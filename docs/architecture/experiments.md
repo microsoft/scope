@@ -93,6 +93,9 @@ name, description, enablement, and a pointer to immutable content versions.
 Every content edit appends a version containing the canonical prompt, optional
 system prompt, trigger, model, timeout, and SHA-256 content fingerprint.
 Metadata-only edits do not append a content version.
+An edit validates the effective subject and trigger together. Omit a field to
+preserve it, or send `null` to clear the trigger, model, timeout or system
+prompt. A supplied model must be currently available from GitHub Copilot.
 
 Experiment templates have three distinct modes:
 

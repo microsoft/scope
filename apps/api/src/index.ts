@@ -182,7 +182,7 @@ async function initializeClients(): Promise<void> {
   taskPromptStore = new TaskPromptStore(taskPromptCollection, blobStorage);
   featureFlagCollection = db.collection<FeatureFlagDocument>("feature-flags");
   reportTemplateCollection = db.collection<ReportTemplateDocument>("report-templates");
-  reportTemplateVersionCollection = db.collection("report-template-versions");
+  reportTemplateVersionCollection = db.collection("report-template-versions-v2");
   skillCollection = db.collection<SkillDocument>("skills");
   extensionCollection = db.collection<ExtensionDocument>("extensions");
   skillRevisionCollection = db.collection<SkillRevisionDocument>("skill-revisions");

@@ -57,7 +57,7 @@ export class ExperimentDispatcher {
         chunks,
         services: db.collection<ServiceHandlerDocument>("services"),
         reportTemplates: db.collection("report-templates"),
-        reportTemplateVersions: db.collection("report-template-versions"),
+        reportTemplateVersions: db.collection("report-template-versions-v2"),
         reports: db.collection("reports"),
       },
       (service, message) => this.enqueue(service, message),

@@ -201,7 +201,7 @@ export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument
         const template = await withRetry(() =>
           this.db
             .collection<ReportTemplateVersionDocument>(
-              "report-template-versions",
+              "report-template-versions-v2",
             )
             .findOne({
               _id: payload.templateVersionId,

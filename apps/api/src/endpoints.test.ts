@@ -1665,6 +1665,32 @@ describe("API Endpoints", () => {
       expect(mocks.reportTemplateCollection.updateOne).not.toHaveBeenCalled();
     });
 
+    it("rejects unavailable models on create or edit before publishing a version", async () => {
+      vi.mocked(mocks.modelCollection.find).mockReturnValue({
+        toArray: async () => [{ _id: "github-copilot:offered" }],
+      } as ReturnType<typeof mocks.modelCollection.find>);
+      vi.mocked(mocks.reportTemplateCollection.findOne).mockResolvedValue(seededTemplate);
+      const base = "/api/v1/report-templates";
+      for (const response of [
+        await request(testServer()).post(`${base}?projectId=${TEST_PROJECT_ID}`).send({ ...seededTemplate, model: "typo" }),
+        await request(testServer()).put(`${base}/${TID}?projectId=${TEST_PROJECT_ID}`).send({ model: "typo" }),
+      ]) {
+        expect(response.status).toBe(400);
+        expect(response.body.validModels).toEqual(["offered"]);
+      }
+      expect(mocks.reportTemplateCollection.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["experiment", { type: "criteria", criteriaIds: ["c"] }],
+      ["run", { type: "run-report-templates", reportTemplateIds: ["r"] }],
+    ])("validates the stored %s subject against the replacement trigger", async (subject, trigger) => {
+      vi.mocked(mocks.reportTemplateCollection.findOne).mockResolvedValue({ ...seededTemplate, subject });
+      const response = await request(testServer()).put(`/api/v1/report-templates/${TID}?projectId=${TEST_PROJECT_ID}`).send({ trigger });
+      expect(response.status).toBe(400);
+      expect(mocks.reportTemplateCollection.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
     it("PUT /:id?projectId scopes both the existence check and the update to { projectId, id }", async () => {
       (mocks.reportTemplateCollection.findOne as any).mockResolvedValue(seededTemplate);
       (mocks.reportTemplateCollection.findOneAndUpdate as any).mockResolvedValue({

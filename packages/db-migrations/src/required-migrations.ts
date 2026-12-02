@@ -51,4 +51,5 @@ export const REQUIRED_MIGRATIONS: readonly string[] = [
   "035-version-report-templates.ts",
   "038-establish-dag-report-cutover.ts",
   "039-experiment-creation-repair.ts",
+  "041-scope-report-template-versions.ts",
 ];

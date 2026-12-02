@@ -905,6 +905,7 @@ export interface ReportTemplateDocument {
 /** Immutable prompt/config revision for a stable report-template identity. */
 export interface ReportTemplateVersionDocument {
   _id: string;
+  templateRootId: string;
   projectId: string;
   templateId: string;
   version: number;

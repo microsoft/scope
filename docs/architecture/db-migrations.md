@@ -82,6 +82,18 @@ Defaults match the `docker-compose.yml` local dev environment, so no configurati
 
 ## How It Works
 
+**035/041 template-version cutover:** drain old template/report writers before
+migrating; start the new API and workers only after 041 succeeds. Fresh 035
+provisions `report-template-versions-v2` with a verified unique root/ordinal
+key before backfill. On an existing 035 installation, 041 copies the old
+immutable rows with their original IDs. The old collection and its indexes
+are left intact; a missing or incorrect index there does not determine the new
+invariant. Ambiguous roots, conflicting versions, an inconsistent current
+pointer or an incompatible target collection stop the migration for operator
+repair. Rerunning resumes without changing an existing report pin. Eligible
+pending/generating run reports without a pin receive their root's cutover
+version. Rolling back requires coordinating writers, not dropping history.
+
 The CLI entry point (`packages/db-migrations/src/migrate.ts`) configures `mongo-migrate-ts` with:
 
 - Connection URI and database name from environment variables (with local dev defaults)
