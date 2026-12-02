@@ -817,6 +817,8 @@ export interface ReportDocument {
   enqueueLease?: { claimId: string; expiresAt: Date };
   /** Renewable execution claim. Only this owner may publish the report result. */
   generationLease?: { claimId: string; expiresAt: Date };
+  /** Experiment template result fence; version is the monotonic successful claim CAS version. */
+  experimentGeneration?: { claimToken: string; version: number };
   /** Written only after the queue acknowledges the send for this logical report. */
   enqueuedAt?: Date;
   error?: string;
@@ -882,7 +884,7 @@ export interface ReportTemplateSystemPrompt {
 
 /** Report template document stored in MongoDB */
 export interface ReportTemplateDocument {
-  _id: string;                           // Auto-generated UUID
+  _id: string;                           // Stable root identity across edits, deletion and restoration
   projectId: string;                     // FK → ProjectDocument._id (immutable scope)
   id: string;                            // Human-readable slug (e.g. "default", "failure-analysis")
   subject: ReportTemplateSubject;

@@ -146,6 +146,7 @@ export interface ExperimentTemplateReportSummary {
   source: "always" | "linked" | "selected";
   status: ExperimentTemplateReportStatus;
   claimToken?: string;
+  leaseExpiresAt?: Date;
   matchingRunCount: number;
   /** Total blockers, including those omitted from the bounded diagnostic sample. */
   blockerCount?: number;

@@ -8,6 +8,8 @@ import {
   DependencyGraph,
   ExperimentStore,
   ExperimentReportTemplatesSchema,
+  bsonSize,
+  PROCESSING_LEASE_MS,
   FixedPayloadStore,
   fingerprintExperimentPayload,
   type ExperimentBlocker,
@@ -667,11 +669,15 @@ export class ExperimentCoordinator {
       const blockers: ExperimentTemplateReportSummary["blockers"] = [];
       const reasons = new Set<ExperimentTemplateReportSummary["blockers"][number]["reason"]>();
       let blockerCount = 0;
+      let sampleBytes = 0;
       const block = (blocker: ExperimentTemplateReportSummary["blockers"][number]) => {
         blockerCount++;
         reasons.add(blocker.reason);
-        // Keep the exact vector order and cap the diagnostic bytes per slot.
-        if (blockers.length < 16) blockers.push(blocker);
+        // Keep a stable prefix and a byte budget even for multi-byte IDs.
+        if (blockers.length < 16 && sampleBytes < 8192) {
+          sampleBytes += bsonSize(blocker) + 8;
+          if (sampleBytes <= 8192) blockers.push(blocker);
+        }
       };
       let matchingRunCount = 0;
       if (template.trigger?.type === "run-report-templates") {
@@ -762,6 +768,7 @@ export class ExperimentCoordinator {
         status: "queued",
         claimToken,
         matchingRunCount,
+        blockerCount: 0,
         blockers: [],
         report: {
           reportId,
@@ -806,7 +813,22 @@ export class ExperimentCoordinator {
     }
 
     let dispatched = false;
-    for (const summary of Object.values(experiment.execution.reportTemplates)) {
+    for (let summary of Object.values(experiment.execution.reportTemplates)) {
+      const expiry = summary.leaseExpiresAt?.getTime() ?? summary.updatedAt.getTime() + PROCESSING_LEASE_MS;
+      if (summary.status === "processing" && expiry <= now.getTime() &&
+          summary.claimToken && summary.templateVersionId && summary.report) {
+        const recovered = await this.store.requeueExpiredReportTemplate({
+          projectId: experiment.projectId, experimentId: experiment.experimentId,
+          experimentExecutionId: experiment.execution.experimentExecutionId,
+          expectedExecutionVersion: experiment.execution.version, templateId: summary.templateId,
+          templateVersionId: summary.templateVersionId, reportId: summary.report.reportId,
+          claimToken: summary.claimToken, nextClaimToken: randomUUID(), leaseExpiresAt: summary.leaseExpiresAt, now,
+        });
+        if (!recovered) continue;
+        experiment = recovered;
+        summary = recovered.execution.reportTemplates[summary.templateId];
+        newlyQueued.add(summary.templateId);
+      }
       if (
         summary.status !== "queued" ||
         !summary.claimToken ||

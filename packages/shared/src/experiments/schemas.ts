@@ -142,6 +142,7 @@ const ExperimentExecutionBaseSchema = z
               "failed",
             ]),
             claimToken: IdSchema.optional(),
+            leaseExpiresAt: z.coerce.date().optional(),
             matchingRunCount: z.number().int().nonnegative(),
             blockerCount: z.number().int().nonnegative().optional(),
             blockers: z
@@ -177,6 +178,10 @@ const ExperimentExecutionBaseSchema = z
       )
       .refine((value) => Object.keys(value).length <= 64, {
         message: "reportTemplates is limited to 64 templates",
+      })
+      .refine(value => Object.entries(value).every(([id, summary]) =>
+        id === summary.templateId && !id.includes(".") && !id.startsWith("$")), {
+        message: "reportTemplates keys must match the template ID and be safe update paths",
       })
       .default({}),
     blocking: z.array(ExperimentBlockerSchema).max(32),

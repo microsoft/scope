@@ -180,6 +180,19 @@ describe("readout queue orchestration", () => {
     expect(safeDeleteMessage).toHaveBeenCalledOnce();
   });
 
+  it("preserves a template delivery if processing fails before it can read the durable claim", async () => {
+    const { instance, safeDeleteMessage } = processor();
+    const safeDeferMessage = vi.fn();
+    const job = { ...payload, type: "experiment-report", templateId: "template", templateVersionId: "v1", reportId: "r" };
+    Object.assign(instance, { safeDeferMessage, extractDocumentId: () => { throw new Error("pre-claim failure"); } });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await (instance as unknown as { processMessage(message: DequeuedMessageItem): Promise<void> }).processMessage({
+      messageId: "m", popReceipt: "receipt", messageText: Buffer.from(JSON.stringify(job)).toString("base64"),
+    } as DequeuedMessageItem);
+    expect(safeDeferMessage).toHaveBeenCalledWith("m", "receipt", 30);
+    expect(safeDeleteMessage).not.toHaveBeenCalled();
+  });
+
   it("publishes the report reference with final handler completion in one CAS", async () => {
     vi.spyOn(ExperimentStore.prototype, "claimHandler").mockResolvedValue(experiment);
     vi.spyOn(ExperimentStore.prototype, "get").mockResolvedValue(experiment);

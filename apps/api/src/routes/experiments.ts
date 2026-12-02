@@ -403,7 +403,10 @@ function executionResponse(execution: ExperimentExecution) {
     experimentExecutionId: execution.experimentExecutionId,
     attemptNumber: execution.attemptNumber,
     readiness: readiness(execution),
-    blockers: execution.blocking,
+    blockers: execution.reportTemplateOverflow
+      ? [...execution.blocking, { handlerId: "report-templates", reason: "report-template-capacity",
+          error: `${execution.reportTemplateOverflow} report templates need slots; the execution limit is 64` }]
+      : execution.blocking,
     progress: Object.fromEntries(
       Object.entries(execution.handlerSummary).map(([handlerId, status]) => [
         handlerId,
@@ -1052,7 +1055,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         })
         .sort({ createdAt: -1 })
         .toArray();
-      res.json(reports.map((report) => ({ ...report, id: report._id })));
+      res.json(reports.map(({ experimentGeneration: _internal, ...report }) => ({ ...report, id: report._id })));
     },
   });
 
@@ -1097,6 +1100,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
       }
       if (
         summary.status === "queued" ||
+        (summary.status === "failed" && summary.blockers.length > 0) ||
         summary.status === "processing" ||
         summary.status === "waiting" ||
         summary.status === "not-applicable" ||
@@ -1119,6 +1123,10 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
       );
       const now = new Date();
       const reportVersion = (previous?.reportVersion ?? 0) + 1;
+      if (previous?.status === "pending" || previous?.status === "generating") {
+        res.status(409).json({ error: "The current template report is still being published" });
+        return;
+      }
       const reportId = `experiment-report-${createHash("sha256")
         .update(
           JSON.stringify([

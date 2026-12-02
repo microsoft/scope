@@ -3,6 +3,7 @@
 
 import type { Collection, Document } from "mongodb";
 import { FixedPayloadStore } from "./fixed-payload-store.js";
+import { PROCESSING_LEASE_MS } from "../queue/claim-renewal.js";
 import {
   ExperimentDocumentSchema,
   ExperimentExecutionHistoryDocumentSchema,
@@ -36,6 +37,26 @@ export interface ExperimentCollections {
   experiments: Collection<ExperimentDocument>;
   executions: Collection<ExperimentExecutionHistoryDocument>;
   chunks: Collection;
+}
+
+export interface ExperimentTemplateClaim {
+  projectId: string;
+  experimentId: string;
+  experimentExecutionId: string;
+  templateId: string;
+  templateVersionId: string;
+  reportId: string;
+  claimToken: string;
+}
+
+function templateClaimFilter(input: ExperimentTemplateClaim, status: "queued" | "processing"): Document {
+  assertHandlerId(input.templateId);
+  const path = `execution.reportTemplates.${input.templateId}`;
+  return { _id: input.experimentId, projectId: input.projectId,
+    "execution.experimentExecutionId": input.experimentExecutionId,
+    "execution.frozenAt": { $exists: false }, "execution.rollover": { $exists: false },
+    [`${path}.status`]: status, [`${path}.templateVersionId`]: input.templateVersionId,
+    [`${path}.report.reportId`]: input.reportId, [`${path}.claimToken`]: input.claimToken };
 }
 
 export interface CreateExperimentInput {
@@ -506,34 +527,21 @@ export class ExperimentStore {
     return updated ? parseExperiment(updated) : null;
   }
 
-  async claimReportTemplate(input: {
-    projectId: string;
-    experimentId: string;
-    experimentExecutionId: string;
+  async claimReportTemplate(input: ExperimentTemplateClaim & {
     expectedExecutionVersion: number;
-    templateId: string;
-    templateVersionId: string;
-    claimToken: string;
     now?: Date;
   }): Promise<ExperimentDocument | null> {
-    assertHandlerId(input.templateId);
     const now = input.now ?? new Date();
     const path = `execution.reportTemplates.${input.templateId}`;
     const updated = await this.collections.experiments.findOneAndUpdate(
       {
-        _id: input.experimentId,
-        projectId: input.projectId,
-        "execution.experimentExecutionId": input.experimentExecutionId,
+        ...templateClaimFilter(input, "queued"),
         "execution.version": input.expectedExecutionVersion,
-        "execution.frozenAt": { $exists: false },
-        "execution.rollover": { $exists: false },
-        [`${path}.status`]: "queued",
-        [`${path}.templateVersionId`]: input.templateVersionId,
-        [`${path}.claimToken`]: input.claimToken,
       } as Document,
       {
         $set: {
           [`${path}.status`]: "processing",
+          [`${path}.leaseExpiresAt`]: new Date(now.getTime() + PROCESSING_LEASE_MS),
           [`${path}.updatedAt`]: now,
           "execution.updatedAt": now,
           updatedAt: now,
@@ -545,16 +553,37 @@ export class ExperimentStore {
     return updated ? parseExperiment(updated) : null;
   }
 
-  async completeReportTemplate(input: {
-    projectId: string;
-    experimentId: string;
-    experimentExecutionId: string;
+  async renewReportTemplateLease(input: ExperimentTemplateClaim, expiresAt: Date, now = new Date()): Promise<boolean> {
+    const lease = `execution.reportTemplates.${input.templateId}.leaseExpiresAt`;
+    const result = await this.collections.experiments.updateOne(
+      { ...templateClaimFilter(input, "processing"), [lease]: { $gt: now } },
+      { $max: { [lease]: expiresAt } });
+    return result.matchedCount === 1;
+  }
+
+  /** A heartbeat can win without incrementing execution.version, so the CAS
+   * must match the observed expiry as well as the version and old generation. */
+  async requeueExpiredReportTemplate(input: ExperimentTemplateClaim & {
+    expectedExecutionVersion: number; nextClaimToken: string; leaseExpiresAt?: Date; now: Date;
+  }): Promise<ExperimentDocument | null> {
+    const path = `execution.reportTemplates.${input.templateId}`;
+    if (input.nextClaimToken === input.claimToken) throw new Error("Recovery requires a fresh template claim token");
+    if (input.leaseExpiresAt && input.leaseExpiresAt > input.now) return null;
+    const updated = await this.collections.experiments.findOneAndUpdate({
+      ...templateClaimFilter(input, "processing"), "execution.version": input.expectedExecutionVersion,
+      [`${path}.leaseExpiresAt`]: input.leaseExpiresAt ?? { $exists: false },
+      ...(!input.leaseExpiresAt ? { [`${path}.updatedAt`]: { $lte: new Date(input.now.getTime() - PROCESSING_LEASE_MS) } } : {}),
+    }, {
+      $set: { [`${path}.status`]: "queued", [`${path}.claimToken`]: input.nextClaimToken, [`${path}.updatedAt`]: input.now,
+        "execution.updatedAt": input.now, updatedAt: input.now },
+      $unset: { [`${path}.leaseExpiresAt`]: "" }, $inc: { "execution.version": 1, stateVersion: 1 },
+    }, { returnDocument: "after" });
+    return updated ? parseExperiment(updated) : null;
+  }
+
+  async completeReportTemplate(input: ExperimentTemplateClaim & {
     expectedExecutionVersion: number;
-    templateId: string;
-    templateVersionId: string;
-    claimToken: string;
     status: "done" | "failed" | "unavailable";
-    report?: ExperimentReportReference;
     error?: string;
     now?: Date;
   }): Promise<ExperimentDocument | null> {
@@ -563,25 +592,20 @@ export class ExperimentStore {
     const path = `execution.reportTemplates.${input.templateId}`;
     const updated = await this.collections.experiments.findOneAndUpdate(
       {
-        _id: input.experimentId,
-        projectId: input.projectId,
-        "execution.experimentExecutionId": input.experimentExecutionId,
+        ...templateClaimFilter(input, "processing"),
         "execution.version": input.expectedExecutionVersion,
-        "execution.frozenAt": { $exists: false },
-        "execution.rollover": { $exists: false },
-        [`${path}.status`]: "processing",
-        [`${path}.templateVersionId`]: input.templateVersionId,
-        [`${path}.claimToken`]: input.claimToken,
+        [`${path}.leaseExpiresAt`]: { $gt: now },
       } as Document,
       {
         $set: {
           [`${path}.status`]: input.status,
           [`${path}.updatedAt`]: now,
-          ...(input.report ? { [`${path}.report`]: input.report } : {}),
-          ...(input.error ? { [`${path}.error`]: input.error } : {}),
+          [`${path}.report.updatedAt`]: now,
+          ...(input.error ? { [`${path}.error`]: input.error.slice(0, 2048) } : {}),
           "execution.updatedAt": now,
           updatedAt: now,
         },
+        $unset: { [`${path}.leaseExpiresAt`]: "" },
         $inc: { "execution.version": 1, stateVersion: 1 },
       } as Document,
       { returnDocument: "after" },

@@ -111,13 +111,29 @@ deleted, cross-project, wrong-subject, or automatic ID rejects the full
 operation with the invalid IDs.
 
 Template readiness counts **all** linked-report blockers, retaining the first
-16 diagnostics in sorted linked-template and immutable member order. The
+16 diagnostics (at most 8 KiB) in sorted linked-template and immutable member order. The
 latest report is chosen for each exact request/run/template. An execution has
 64 slots, including retained historical slots, automatic templates and manual
 selections. If their union exceeds 64, detail and list show `blocked` and
 `reportTemplateOverflow` (the total); existing slots continue, but no new
 slot is admitted until the catalog fits. Unchanged summaries retain their
 timestamp and execution version.
+
+Template dispatch uses a 120-second processing lease independent of queue
+visibility. Renewal matches the current, unfrozen execution, template version,
+report ID and live claim token; it does not advance the execution version.
+After expiry the dispatcher rotates just that slot's token and queues the
+same report, not a new report version. A pre-lease `processing` slot receives
+the same grace period from its last update. A live duplicate defers.
+
+The worker stages its result privately in `experiment-template-report-results`
+under the dispatch token. Only a terminal CAS with a live lease commits the
+result. The public `reports` write matches the authorized generation on that
+exact report. If the worker stops between commit and copy, delivery replay
+reads the terminal summary (current or archived) and finishes the copy without
+calling the model. The projection is not a cross-document transaction: readers
+can briefly see a terminal summary while the report still says `generating`.
+Manual retry waits for publication and then appends a *new* report version.
 
 ### Exact request/run vector
 

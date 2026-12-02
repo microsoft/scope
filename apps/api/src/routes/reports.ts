@@ -163,7 +163,7 @@ apiRoute(ctx.app, ctx.registry, {
         : [];
       const taskByRequestId = new Map(runs.map(r => [r._id, r.scenario?.task]));
 
-      res.json(reports.map((report) => ({
+      res.json(reports.map(({ experimentGeneration: _internal, ...report }) => ({
         ...report,
         id: report._id,
         ...(report.requestId
@@ -398,7 +398,8 @@ apiRoute(ctx.app, ctx.registry, {
         return;
       }
 
-      res.json({ ...report, id: report._id });
+      const { experimentGeneration: _internal, ...visible } = report;
+      res.json({ ...visible, id: report._id });
     } catch (error) {
       next(error);
     }

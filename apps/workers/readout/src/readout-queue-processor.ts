@@ -14,7 +14,9 @@ import {
   type ExperimentExecutionHistoryDocument,
   type ExperimentQueueMessagePayload,
   ExperimentStore,
+  startClaimRenewal,
   type LogEvent,
+  type Reporter,
   type ReportDocument,
   type ReportTemplateVersionDocument,
   type RequestDocument,
@@ -60,6 +62,19 @@ interface ExperimentReportQueueMessage extends ExperimentQueueMessagePayload {
   reportId: string;
 }
 
+type ReportOutcome =
+  | { status: "done"; content: string; reporter: Reporter }
+  | { status: "unavailable" | "failed"; error: string };
+type StagedReport = ReturnType<typeof reportIdentity> & {
+  _id: string; reportId: string; outcome: ReportOutcome;
+};
+type WorkerLog = (level: LogEvent["level"], message: string, data?: Record<string, unknown>) => Promise<void>;
+
+function reportIdentity(job: ExperimentReportQueueMessage) {
+  return { projectId: job.projectId, experimentId: job.experimentId, experimentExecutionId: job.experimentExecutionId,
+    templateId: job.templateId, templateVersionId: job.templateVersionId };
+}
+
 function isReadoutMessage(
   payload: Record<string, unknown> | undefined,
 ): payload is Record<string, unknown> & ReadoutQueueMessage {
@@ -88,6 +103,9 @@ function isExperimentReportMessage(
 }
 
 export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument> {
+  // A read failure before handleRequest must not consume the only delivery
+  // able to materialize an already-committed template result.
+  protected override readonly deferOnProcessingError = isExperimentReportMessage;
   private readonly readoutConfig: ReadoutQueueProcessorConfig;
   private readonly tokenClient: TokenManagerClient;
   private readonly blobStorage: BlobStorage;
@@ -117,237 +135,10 @@ export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument
     ) => Promise<void>,
     payload?: Record<string, unknown>,
   ): Promise<void> {
-    const handleExperimentReport = async (
-      payload: ExperimentReportQueueMessage,
-      message: DequeuedMessageItem,
-      heartbeat: VisibilityHeartbeat,
-      log: (
-        level: LogEvent["level"],
-        message: string,
-        data?: Record<string, unknown>,
-      ) => Promise<void>,
-    ): Promise<void> => {
-      const store = this.experimentStore();
-      const claimed = await withRetry(() =>
-        store.claimReportTemplate({
-          projectId: payload.projectId,
-          experimentId: payload.experimentId,
-          experimentExecutionId: payload.experimentExecutionId,
-          expectedExecutionVersion: payload.executionVersion,
-          templateId: payload.templateId,
-          templateVersionId: payload.templateVersionId,
-          claimToken: payload.claimToken,
-        })
-      );
-      if (!claimed) {
-        await log("info", "Discarding stale or duplicate Experiment report", {
-          experimentId: payload.experimentId,
-          experimentExecutionId: payload.experimentExecutionId,
-          templateId: payload.templateId,
-        });
-        await this.safeDeleteMessage(message.messageId, heartbeat.stop());
-        return;
-      }
-
-      try {
-        let completionVersion = await this.currentTemplateClaimVersion(payload);
-        if (completionVersion === null) return;
-        const root = await withRetry(() =>
-          this.db.collection("report-templates").findOne({
-            projectId: payload.projectId,
-            id: payload.templateId,
-            subject: "experiment",
-            enabled: true,
-            deletedAt: { $exists: false },
-          })
-        );
-        if (!root) {
-          await withRetry(() =>
-            this.db.collection<ReportDocument>("reports").updateOne(
-              {
-                _id: payload.reportId,
-                projectId: payload.projectId,
-                experimentExecutionId: payload.experimentExecutionId,
-                templateVersionId: payload.templateVersionId,
-              },
-              {
-                $set: {
-                  status: "failed",
-                  error: "Experiment report template became unavailable",
-                  updatedAt: new Date(),
-                },
-              },
-            )
-          );
-          completionVersion = await this.currentTemplateClaimVersion(payload);
-          if (completionVersion !== null) {
-            const unavailableVersion = completionVersion;
-            await withRetry(() =>
-              store.completeReportTemplate({
-                projectId: payload.projectId,
-                experimentId: payload.experimentId,
-                experimentExecutionId: payload.experimentExecutionId,
-                expectedExecutionVersion: unavailableVersion,
-                templateId: payload.templateId,
-                templateVersionId: payload.templateVersionId,
-                claimToken: payload.claimToken,
-                status: "unavailable",
-                error: "Experiment report template became unavailable",
-              })
-            );
-          }
-          return;
-        }
-        const template = await withRetry(() =>
-          this.db
-            .collection<ReportTemplateVersionDocument>(
-              "report-template-versions-v2",
-            )
-            .findOne({
-              _id: payload.templateVersionId,
-              projectId: payload.projectId,
-              templateId: payload.templateId,
-            })
-        );
-        if (!template) {
-          throw new Error(
-            `Frozen template version ${payload.templateVersionId} was not found`,
-          );
-        }
-        const evidence = await this.loadEvidence(payload);
-        const linkedRunReports = await this.loadLinkedRunReports(
-          payload,
-          template,
-        );
-        const githubToken = await this.tokenClient.acquireToken("copilot-sdk");
-        completionVersion = await this.currentTemplateClaimVersion(payload);
-        if (completionVersion === null) return;
-        const model = template.model ?? this.readoutConfig.model;
-        const content = await generateExperimentTemplateReport({
-          template,
-          evidence,
-          linkedRunReports,
-          model,
-          githubToken,
-          timeoutMs:
-            template.timeoutMs ?? this.readoutConfig.sessionTimeoutMs,
-          log,
-        });
-        completionVersion = await this.currentTemplateClaimVersion(payload);
-        if (completionVersion === null) return;
-        const now = new Date();
-        const persisted = await withRetry(() =>
-          this.db.collection<ReportDocument>("reports").updateOne(
-            {
-              _id: payload.reportId,
-              projectId: payload.projectId,
-              experimentId: payload.experimentId,
-              experimentExecutionId: payload.experimentExecutionId,
-              templateId: payload.templateId,
-              templateVersionId: payload.templateVersionId,
-              status: { $in: ["pending", "generating"] },
-            },
-            {
-              $set: {
-                status: "completed",
-                content,
-                reporter: {
-                  id: "experiment-report-generator",
-                  name: "Experiment Report Generator",
-                  gitHash: process.env.GIT_COMMIT || "unknown",
-                  model,
-                  agentId: "copilot-sdk",
-                  agentVersion:
-                    process.env.COPILOT_SDK_VERSION || "unknown",
-                },
-                updatedAt: now,
-              },
-            },
-          )
-        );
-        if (persisted.matchedCount === 0) {
-          throw new Error(`Experiment report ${payload.reportId} is stale`);
-        }
-        completionVersion = await this.currentTemplateClaimVersion(payload);
-        const completed = completionVersion === null
-          ? null
-          : await withRetry(() =>
-            store.completeReportTemplate({
-              projectId: payload.projectId,
-              experimentId: payload.experimentId,
-              experimentExecutionId: payload.experimentExecutionId,
-              expectedExecutionVersion: completionVersion,
-              templateId: payload.templateId,
-              templateVersionId: payload.templateVersionId,
-              claimToken: payload.claimToken,
-              status: "done",
-              report: {
-                reportId: payload.reportId,
-                url: `/api/v1/reports/${payload.reportId}`,
-                updatedAt: now,
-              },
-            })
-          );
-        await log(
-          completed ? "info" : "warn",
-          completed
-            ? "Experiment report completed"
-            : "Experiment report remained historical after supersession",
-          {
-            experimentId: payload.experimentId,
-            experimentExecutionId: payload.experimentExecutionId,
-            templateId: payload.templateId,
-            reportId: payload.reportId,
-          },
-        );
-      } catch (error) {
-        const errorMessage =
-          error instanceof Error ? error.message : String(error);
-        await withRetry(() =>
-          this.db.collection<ReportDocument>("reports").updateOne(
-            {
-              _id: payload.reportId,
-              projectId: payload.projectId,
-              experimentExecutionId: payload.experimentExecutionId,
-              templateVersionId: payload.templateVersionId,
-            },
-            {
-              $set: {
-                status: "failed",
-                error: errorMessage,
-                updatedAt: new Date(),
-              },
-            },
-          )
-        );
-        const completionVersion = await this.currentTemplateClaimVersion(payload);
-        if (completionVersion !== null) {
-          await withRetry(() =>
-            store.completeReportTemplate({
-              projectId: payload.projectId,
-              experimentId: payload.experimentId,
-              experimentExecutionId: payload.experimentExecutionId,
-              expectedExecutionVersion: completionVersion,
-              templateId: payload.templateId,
-              templateVersionId: payload.templateVersionId,
-              claimToken: payload.claimToken,
-              status: "failed",
-              error: errorMessage,
-            })
-          );
-        }
-        await log("error", `Experiment report failed: ${errorMessage}`, {
-          experimentId: payload.experimentId,
-          experimentExecutionId: payload.experimentExecutionId,
-          templateId: payload.templateId,
-        });
-      } finally {
-        await this.safeDeleteMessage(message.messageId, heartbeat.stop());
-      }
-    };
-
     if (isExperimentReportMessage(payload)) {
-      await handleExperimentReport(payload, message, heartbeat, log);
+      const acknowledge = await this.processTemplateReport(payload, log);
+      if (acknowledge) await this.safeDeleteMessage(message.messageId, heartbeat.stop());
+      else await this.safeDeferMessage(message.messageId, heartbeat.stop(), 30);
       return;
     }
     if (!isReadoutMessage(payload)) {
@@ -526,22 +317,117 @@ export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument
       : null;
   }
 
-  private async currentTemplateClaimVersion(
-    payload: ExperimentReportQueueMessage,
-  ): Promise<number | null> {
-    const experiment = await withRetry(() =>
-      this.experimentStore().get(payload.projectId, payload.experimentId)
-    );
-    const execution = experiment?.execution;
-    const summary = execution?.reportTemplates[payload.templateId];
-    return execution?.experimentExecutionId === payload.experimentExecutionId &&
-        !execution.frozenAt &&
-        !execution.rollover &&
-        summary?.status === "processing" &&
-        summary.templateVersionId === payload.templateVersionId &&
-        summary.claimToken === payload.claimToken
-      ? execution.version
-      : null;
+  /** One generation owns the sibling-independent lease; queue visibility
+   * protects delivery only. The report's monotonic fence also prevents a
+   * delayed first claim from reinstalling itself after takeover. */
+  private async processTemplateReport(job: ExperimentReportQueueMessage, log: WorkerLog): Promise<boolean> {
+    const store = this.experimentStore();
+    const claimed = await store.claimReportTemplate({ ...job, expectedExecutionVersion: job.executionVersion });
+    if (!claimed) return this.finishTemplatePublication(job);
+
+    const reports = this.db.collection<ReportDocument>("reports");
+    const identity = { _id: job.reportId, ...reportIdentity(job) };
+    const generation = { claimToken: job.claimToken, version: claimed.execution.version };
+    let lost = false;
+    const stop = startClaimRenewal(`template/${job.reportId}/${job.claimToken}`, async expiresAt => {
+      try {
+        if (!await store.renewReportTemplateLease(job, expiresAt)) lost = true;
+      } catch (error) {
+        lost = true;
+        throw error;
+      }
+    });
+    try {
+      const owner = await reports.updateOne({ ...identity, status: { $in: ["pending", "generating"] },
+        $or: [{ experimentGeneration: { $exists: false } }, { "experimentGeneration.version": { $lt: generation.version } }],
+      }, { $set: { status: "generating", experimentGeneration: generation, updatedAt: new Date() } });
+      let decision: { status: ReportOutcome["status"]; error?: string };
+      if (!owner.matchedCount) {
+        // Pre-lease workers could publish before recording summary completion.
+        // Adopt that already-visible result; never overwrite it with a new run.
+        const legacy = await reports.findOne({ ...identity, experimentGeneration: { $exists: false },
+          status: { $in: ["completed", "failed"] } }, { projection: { status: 1, error: 1 } });
+        if (!legacy) return this.finishTemplatePublication(job);
+        decision = { status: legacy.status === "completed" ? "done" : "failed", error: legacy.error };
+      } else {
+        let outcome: ReportOutcome;
+        try {
+          outcome = await this.generateTemplateOutcome(job, log);
+        } catch (error) {
+          outcome = { status: "failed", error: String(error instanceof Error ? error.message : error).slice(0, 2048) };
+        }
+        if (lost) return false;
+        const stage = { _id: job.claimToken, ...reportIdentity(job), reportId: job.reportId };
+        await this.db.collection<StagedReport>("experiment-template-report-results")
+          .updateOne(stage, { $setOnInsert: { ...stage, outcome } }, { upsert: true });
+        decision = outcome.status === "done" ? { status: "done" } : { status: outcome.status, error: outcome.error };
+      }
+      // Another sibling may legitimately advance the version during generation.
+      // Refresh only the version; the terminal write still tests the exact owner.
+      const current = await store.get(job.projectId, job.experimentId);
+      if (!lost && current) {
+        await store.completeReportTemplate({ ...job, ...decision, expectedExecutionVersion: current.execution.version });
+      }
+      return this.finishTemplatePublication(job);
+    } finally { stop(); }
+  }
+
+  /** The terminal summary (current or archived) is the commit record. A
+   * scratch write alone never makes content, failure, or a new pointer public. */
+  private async finishTemplatePublication(job: ExperimentReportQueueMessage): Promise<boolean> {
+    const execution = await this.experimentStore().getExecution(job);
+    const summary = execution?.reportTemplates[job.templateId];
+    const stages = this.db.collection<StagedReport>("experiment-template-report-results");
+    const stage = { _id: job.claimToken, ...reportIdentity(job), reportId: job.reportId };
+    if (!summary || summary.templateVersionId !== job.templateVersionId ||
+        summary.report?.reportId !== job.reportId || summary.claimToken !== job.claimToken) {
+      await stages.deleteOne(stage);
+      return true;
+    }
+    if (summary.status !== "done" && summary.status !== "failed" && summary.status !== "unavailable") {
+      // Queued notices are repaired from the current version by the dispatcher.
+      return Boolean(execution?.frozenAt || execution?.rollover || execution?.supersededAt ||
+        (summary.status === "queued" && execution?.version !== job.executionVersion));
+    }
+    const reports = this.db.collection<ReportDocument>("reports");
+    const identity = { _id: job.reportId, ...reportIdentity(job) };
+    const finalStatus = summary.status === "done" ? "completed" : "failed";
+    const staged = await stages.findOne(stage);
+    if (staged) {
+      if (staged.outcome.status !== summary.status) throw new Error("Committed template report outcome mismatch");
+      const outcome = staged.outcome;
+      await reports.updateOne({ ...identity, status: "generating", "experimentGeneration.claimToken": job.claimToken }, {
+        $set: { status: finalStatus, updatedAt: summary.updatedAt,
+          ...(outcome.status === "done" ? { content: outcome.content, reporter: outcome.reporter } : { error: outcome.error }) },
+      });
+    }
+    const visible = await reports.findOne({ ...identity, status: finalStatus,
+      $or: [{ "experimentGeneration.claimToken": job.claimToken }, { experimentGeneration: { $exists: false } }],
+    }, { projection: { _id: 1 } });
+    if (!visible) throw new Error("Committed template report has not been materialized");
+    if (staged) await stages.deleteOne(stage);
+    return true;
+  }
+
+  private async generateTemplateOutcome(job: ExperimentReportQueueMessage, log: WorkerLog): Promise<ReportOutcome> {
+    const root = await this.db.collection("report-templates").findOne({
+      projectId: job.projectId, id: job.templateId, subject: "experiment", enabled: true, deletedAt: { $exists: false },
+    }, { projection: { _id: 1 } });
+    if (!root) return { status: "unavailable", error: "Experiment report template became unavailable" };
+    const template = await this.db.collection<ReportTemplateVersionDocument>("report-template-versions-v2").findOne({
+      _id: job.templateVersionId, projectId: job.projectId, templateId: job.templateId, templateRootId: String(root._id),
+    });
+    if (!template) throw new Error(`Frozen template version ${job.templateVersionId} was not found`);
+    const evidence = await this.loadEvidence(job);
+    const linkedRunReports = await this.loadLinkedRunReports(job, template);
+    const model = template.model ?? this.readoutConfig.model;
+    const content = await generateExperimentTemplateReport({ template, evidence, linkedRunReports, model, log,
+      githubToken: await this.tokenClient.acquireToken("copilot-sdk"),
+      timeoutMs: template.timeoutMs ?? this.readoutConfig.sessionTimeoutMs });
+    return { status: "done", content, reporter: {
+      id: "experiment-report-generator", name: "Experiment Report Generator", gitHash: process.env.GIT_COMMIT || "unknown",
+      model, agentId: "copilot-sdk", agentVersion: process.env.COPILOT_SDK_VERSION || "unknown",
+    } };
   }
 
   private async loadLinkedRunReports(

@@ -53,6 +53,7 @@ function unsetPath(target: object, path: string): void {
 function matches(document: object, filter: Document): boolean {
   return Object.entries(filter).every(([path, expected]) => {
     const actual = getPath(document, path);
+    if (expected?.$gt instanceof Date) return actual instanceof Date && actual > expected.$gt;
     if (
       typeof expected === "object" &&
       expected !== null &&
@@ -405,6 +406,7 @@ describe("ExperimentStore CAS contracts", () => {
         claimToken: "claim-1",
         matchingRunCount: 0,
         blockers: [],
+        report: { reportId: "report-1", url: "/reports/report-1", updatedAt: root.updatedAt },
         updatedAt: root.updatedAt,
       },
     };
@@ -423,6 +425,7 @@ describe("ExperimentStore CAS contracts", () => {
         expectedExecutionVersion: 1,
         templateId: "summary",
         templateVersionId: "summary:v2",
+        reportId: "report-1",
         claimToken: "claim-1",
       }),
     ).resolves.toBeNull();
@@ -434,6 +437,7 @@ describe("ExperimentStore CAS contracts", () => {
       expectedExecutionVersion: 1,
       templateId: "summary",
       templateVersionId: "summary:v1",
+      reportId: "report-1",
       claimToken: "claim-1",
     });
     expect(claimed?.execution.version).toBe(2);
@@ -446,6 +450,7 @@ describe("ExperimentStore CAS contracts", () => {
         expectedExecutionVersion: 2,
         templateId: "summary",
         templateVersionId: "summary:v1",
+        reportId: "report-1",
         claimToken: "stale",
         status: "done",
       }),
@@ -460,11 +465,7 @@ describe("ExperimentStore CAS contracts", () => {
       templateVersionId: "summary:v1",
       claimToken: "claim-1",
       status: "done",
-      report: {
-        reportId: "report-1",
-        url: "/reports/report-1",
-        updatedAt: new Date("2026-01-01T00:01:00.000Z"),
-      },
+      reportId: "report-1",
     });
     expect(completed?.execution.reportTemplates.summary).toMatchObject({
       status: "done",

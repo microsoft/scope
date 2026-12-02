@@ -60,6 +60,11 @@ that execution. Editing a template does not reinterpret historical reports,
 and retrying a selected report appends a version within the same exact
 execution.
 
+To inspect the exact template used by a report, run
+`scope report-template versions --project PROJECT --id SLUG --version-id VERSION_ID`.
+Omit `--version-id` to list the template's history. A worker restart retries
+the same report after its claim expires; it does not create a new report version.
+
 The selected attempt, tab, report type, and report version are preserved in
 the URL. Old links without these values continue to use the latest defaults,
 and stale selections fall back to available data. Empty Experiments remain
