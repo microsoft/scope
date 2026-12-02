@@ -245,8 +245,9 @@ i.e. a parent must be compatible with at least every gate its child is compatibl
     > Summary** (success-or-skipped).
     > Add a case to `CRITERIA_PROMPT_EVAL_CASES` when a new behavior class needs a
     > guard. Note: each sample makes **two** LLM calls (generate + grade), and the job
-    > needs a real GitHub PAT (the legacy Models endpoint the code uses does not accept
-    > the ephemeral Actions `GITHUB_TOKEN`).
+    > supplies the same PAT to both calls via `GITHUB_MODELS_API_KEY`. Setting
+    > `GITHUB_TOKEN` would select Copilot for generation; the legacy Models endpoint
+    > does not accept the ephemeral Actions token.
   2. **suggest parents** → the parent pool, pre-filtered to `gatesSatisfyInvariant(candidate.gates, newGates)`.
   3. **suggest children** → the child pool, pre-filtered to `gatesSatisfyInvariant(newGates, candidate.gates)`.
   Both directions use `suggestDeps(direction, pool)`. Without `gates`, the API skips gate-list filtering but still enforces project scope. Without `projectId`, authoring still works but both pools are empty. No gate/invariant wording is sent to the model.
