@@ -70,6 +70,8 @@ export const ExperimentHandlerSummarySchema = z
     status: z.enum(["queued", "processing", "done", "failed"]),
     version: z.number().int().nonnegative(),
     claimToken: IdSchema.optional(),
+    leaseExpiresAt: z.coerce.date().optional(),
+    reportId: IdSchema.optional(),
     updatedAt: z.coerce.date(),
     error: ErrorSchema.optional(),
   })
@@ -225,6 +227,8 @@ export const ExperimentExecutionSchema: z.ZodType = ExperimentExecutionBaseSchem
       .object({
         nextExecution: ExperimentExecutionBaseSchema,
         nextRevision: ExperimentRevisionSchema.optional(),
+        membershipFence: z.number().int().positive().optional(),
+        membershipDecision: z.enum(["publish", "abort"]).optional(),
         reason: z.enum(["rollover", "retry", "membership", "templates"]),
         claimedAt: z.coerce.date(),
       })
@@ -246,6 +250,7 @@ export const ExperimentDocumentSchema = z
     createdAt: z.coerce.date(),
     updatedAt: z.coerce.date(),
     finalizedAt: z.coerce.date().optional(),
+    membershipCleanup: z.object({ previousExecutionId: IdSchema, operationId: IdSchema }).strict().optional(),
   })
   .strict();
 

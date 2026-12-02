@@ -672,6 +672,7 @@ describe("ExperimentCoordinator", () => {
         },
       },
     });
+
     vi.spyOn(ExperimentStore.prototype, "get").mockResolvedValue(current);
     vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockResolvedValue([
       requestState,
@@ -718,6 +719,42 @@ describe("ExperimentCoordinator", () => {
         claimToken: "claim-original",
       }),
     );
+  });
+
+  it("re-enqueues a crashed readout only after rotating its expired generation durably", async () => {
+    const member: ExperimentRequestState = {
+      requestId: "request-1", runId: "run-1",
+      dependencies: [{ handlerId: "pp-atif", state: "ready", updatedAt: now }],
+      blockers: [],
+    };
+    const expired = experiment([member], {
+      version: 7, handlerSummary: {
+        "pp-readout": { status: "processing", claimToken: "old", version: 1, updatedAt: now, leaseExpiresAt: new Date(0) },
+      },
+    });
+    vi.spyOn(ExperimentStore.prototype, "get").mockResolvedValue(expired);
+    vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockResolvedValue([member]);
+    const recover = vi.spyOn(ExperimentStore.prototype, "requeueExpiredHandler")
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(experiment([member], { version: 8 }));
+    const enqueue = vi.fn().mockResolvedValue(undefined);
+    const coordinator = new ExperimentCoordinator(collections({
+      services: [atif, { ...consumer, _id: "pp-readout", selector: "readout", version: 1 }],
+      requests: [{
+        _id: member.requestId, projectId: expired.projectId, scenario: { task: "task", criteria: [] },
+        workerType: "worker", priority: 0, createdAt: now,
+        run: { _id: member.runId, attemptNumber: 1, status: "done", handlerStatus: { "pp-atif": { status: "done", updatedAt: now } } },
+      }],
+    }), enqueue);
+    // The failed CAS represents another worker's last-moment renewal.
+    await coordinator.reconcile(expired.projectId, expired.experimentId);
+    expect(enqueue).not.toHaveBeenCalled();
+    await coordinator.reconcile(expired.projectId, expired.experimentId);
+    const replacement = recover.mock.calls[1][0].nextClaimToken;
+    expect(replacement).not.toBe("old");
+    expect(enqueue).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      claimToken: replacement, handlerId: "pp-readout", executionVersion: 8,
+    }));
   });
 
   it("finalizes an interrupted pending creation before marking its requests", async () => {

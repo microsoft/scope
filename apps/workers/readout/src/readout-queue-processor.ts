@@ -10,6 +10,8 @@ import {
   type CriteriaDocument,
   EXPERIMENT_READOUT_SCHEMA_ID,
   EXPERIMENT_READOUT_SCHEMA_VERSION,
+  EXPERIMENT_STORAGE_PROFILE,
+  bsonSize,
   type ExperimentDocument,
   type ExperimentExecutionHistoryDocument,
   type ExperimentQueueMessagePayload,
@@ -17,27 +19,32 @@ import {
   startClaimRenewal,
   MAX_LINKED_REPORT_PAIRS,
   readLinkedReportExcerpts,
+  stringifyExperimentEvidence,
   type LogEvent,
   type Reporter,
   type ReportDocument,
   type ReportTemplateVersionDocument,
+  ReportResponseSchema,
   type RequestDocument,
   type RunHistoryDocument,
-  type RunState,
   TokenManagerClient,
   type VisibilityHeartbeat,
   withRetry,
 } from "shared";
 import {
   renderExperimentReadoutMarkdown,
-  type ExactRunEvidence,
   type ExperimentEvidence,
 } from "./readout-builder.js";
-import { generateExperimentReadout } from "./readout-generator.js";
+import { generateReadoutNarrative } from "./readout-generator.js";
+import { loadReadoutEvidence } from "./readout-evidence.js";
+import { ReadoutManifest, type ReadoutNarrative } from "./readout-manifest.js";
 import { generateExperimentTemplateReport } from "./experiment-report-generator.js";
+import { prepareReadoutPrompt } from "./prompt.js";
 
 const HANDLER_ID = "pp-readout";
 const HANDLER_VERSION = 1;
+
+class ReadoutOwnershipError extends Error {}
 
 export interface ReadoutQueueProcessorConfig extends BaseQueueProcessorConfig {
   model: string;
@@ -105,9 +112,7 @@ function isExperimentReportMessage(
 }
 
 export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument> {
-  // A read failure before handleRequest must not consume the only delivery
-  // able to materialize an already-committed template result.
-  protected override readonly deferOnProcessingError = isExperimentReportMessage;
+  protected override readonly deferOnProcessingError = true;
   private readonly readoutConfig: ReadoutQueueProcessorConfig;
   private readonly tokenClient: TokenManagerClient;
   private readonly blobStorage: BlobStorage;
@@ -152,143 +157,136 @@ export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument
     }
 
     const store = this.experimentStore();
-    const claimed = await withRetry(() =>
-      store.claimHandler({
-        projectId: payload.projectId,
-        experimentId: payload.experimentId,
-        experimentExecutionId: payload.experimentExecutionId,
-        expectedExecutionVersion: payload.executionVersion,
-        handlerId: payload.handlerId,
-        handlerVersion: payload.handlerVersion,
-        claimToken: payload.claimToken,
-      })
-    );
-    if (!claimed) {
-      await log("info", "Discarding stale or duplicate readout message", {
-        experimentId: payload.experimentId,
-        experimentExecutionId: payload.experimentExecutionId,
+    let stopRenewing: (() => void) | undefined;
+    try {
+      const claimed = await withRetry(() => store.claimHandler({
+        ...payload, expectedExecutionVersion: payload.executionVersion, renewable: true,
+      }));
+      if (!claimed) {
+        const execution = await withRetry(() => store.getExecution(payload));
+        const handler = execution?.handlerSummary[payload.handlerId];
+        if (handler?.claimToken === payload.claimToken) {
+          if (handler.status === "done" && handler.reportId) {
+            await this.repairReportPublication(payload, handler.reportId);
+          } else if (!execution?.frozenAt && !execution?.rollover &&
+              (handler.status === "processing" || handler.status === "queued")) {
+            // A duplicate may be the last surviving delivery of an uncommitted generation.
+            await this.safeDeferMessage(message.messageId, heartbeat.stop(), 30);
+            return;
+          }
+        }
+      } else {
+        stopRenewing = startClaimRenewal(`${payload.handlerId}/${payload.claimToken}`,
+          (expiresAt) => store.renewHandlerLease(payload, expiresAt));
+        await ReadoutManifest.use((manifest) => this.processOwned(payload, store, manifest, log));
+      }
+    } finally {
+      stopRenewing?.();
+    }
+    // Exceptions escape to the base class's defer path, never a run-style failure write.
+    await this.safeDeleteMessage(message.messageId, heartbeat.stop());
+  }
+
+  /** After a claim, normal generation failures are terminal only if the owned CAS succeeds. */
+  private async processOwned(payload: ReadoutQueueMessage, store: ExperimentStore, manifest: ReadoutManifest, log: (
+    level: LogEvent["level"], message: string, data?: Record<string, unknown>,
+  ) => Promise<void>): Promise<void> {
+    let readout: ReadoutNarrative;
+    let markdown: string;
+    try {
+      const evidence = await this.loadEvidence(payload, manifest);
+      await this.currentClaimVersion(payload);
+      const githubToken = await this.tokenClient.acquireToken("copilot-sdk");
+      await this.currentClaimVersion(payload);
+      readout = await generateReadoutNarrative({
+        evidence, model: this.readoutConfig.model, githubToken, timeoutMs: this.readoutConfig.sessionTimeoutMs, log,
       });
-      await this.safeDeleteMessage(message.messageId, heartbeat.stop());
+      markdown = renderExperimentReadoutMarkdown(readout);
+    } catch (error) {
+      if (error instanceof ReadoutOwnershipError) throw error;
+      const errorMessage = (error instanceof Error ? error.message : String(error)).slice(0, 2048);
+      await this.failOwned(payload, store, errorMessage);
+      await log("error", `Experiment readout failed: ${errorMessage}`);
       return;
     }
 
-    try {
-      let completionVersion = await this.currentClaimVersion(payload);
-      if (completionVersion === null) return;
-      const evidence = await this.loadEvidence(payload);
-
-      completionVersion = await this.currentClaimVersion(payload);
-      if (completionVersion === null) return;
-      const githubToken = await this.tokenClient.acquireToken("copilot-sdk");
-
-      completionVersion = await this.currentClaimVersion(payload);
-      if (completionVersion === null) return;
-      const readout = await generateExperimentReadout({
-        evidence,
+    await this.currentClaimVersion(payload);
+    const reportId = randomUUID();
+    const structuredUrl = await this.blobStorage.uploadJsonStream(
+      `reports/${reportId}/structured.json`, manifest.structuredJson(readout),
+    );
+    await this.currentClaimVersion(payload);
+    const now = new Date();
+    const report: ReportDocument = {
+      _id: reportId,
+      projectId: payload.projectId,
+      experimentId: payload.experimentId,
+      experimentExecutionId: payload.experimentExecutionId,
+      reporter: {
+        id: HANDLER_ID,
+        name: "Experiment Readout",
+        gitHash: process.env.GIT_COMMIT || "unknown",
         model: this.readoutConfig.model,
-        githubToken,
-        timeoutMs: this.readoutConfig.sessionTimeoutMs,
-        log,
-      });
-      const markdown = renderExperimentReadoutMarkdown(readout);
-
-      completionVersion = await this.currentClaimVersion(payload);
-      if (completionVersion === null) return;
-      const reportId = randomUUID();
-      const structuredUrl = await this.blobStorage.uploadJson(
-        `reports/${reportId}/structured.json`,
-        readout,
-      );
-
-      completionVersion = await this.currentClaimVersion(payload);
-      if (completionVersion === null) return;
-      const now = new Date();
-      const report: ReportDocument = {
-        _id: reportId,
-        projectId: payload.projectId,
-        experimentId: payload.experimentId,
-        experimentExecutionId: payload.experimentExecutionId,
-        reporter: {
-          id: HANDLER_ID,
-          name: "Experiment Readout",
-          gitHash: process.env.GIT_COMMIT || "unknown",
-          model: this.readoutConfig.model,
-          agentId: "copilot-sdk",
-          agentVersion: process.env.COPILOT_SDK_VERSION || "unknown",
-        },
-        content: markdown,
-        structuredArtifact: {
-          schemaId: EXPERIMENT_READOUT_SCHEMA_ID,
-          schemaVersion: EXPERIMENT_READOUT_SCHEMA_VERSION,
-          contentType: "application/json",
-          url: structuredUrl,
-        },
-        status: "completed",
-        createdAt: now,
-        updatedAt: now,
-      };
-      await withRetry(() =>
-        this.db.collection<ReportDocument>("reports").insertOne(report)
-      );
-
-      completionVersion = await this.currentClaimVersion(payload);
-      const completed = completionVersion === null
-        ? null
-        : await withRetry(() =>
-          store.completeHandler({
-            projectId: payload.projectId,
-            experimentId: payload.experimentId,
-            experimentExecutionId: payload.experimentExecutionId,
-            expectedExecutionVersion: completionVersion,
-            handlerId: payload.handlerId,
-            handlerVersion: payload.handlerVersion,
-            claimToken: payload.claimToken,
-            status: "done",
-            report: {
-              reportId,
-              url: `/api/v1/reports/${reportId}`,
-              updatedAt: now,
-            },
-          })
-        );
-      if (!completed) {
-        await log("warn", "Readout report remained historical after supersession", {
-          experimentId: payload.experimentId,
-          experimentExecutionId: payload.experimentExecutionId,
-          reportId,
-        });
-      } else {
-        await log("info", "Experiment readout completed", {
-          experimentId: payload.experimentId,
-          experimentExecutionId: payload.experimentExecutionId,
-          reportId,
-        });
-      }
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      const completionVersion = await this.currentClaimVersion(payload);
-      if (completionVersion !== null) {
-        await withRetry(() =>
-          store.completeHandler({
-            projectId: payload.projectId,
-            experimentId: payload.experimentId,
-            experimentExecutionId: payload.experimentExecutionId,
-            expectedExecutionVersion: completionVersion,
-            handlerId: payload.handlerId,
-            handlerVersion: payload.handlerVersion,
-            claimToken: payload.claimToken,
-            status: "failed",
-            error: errorMessage,
-          })
-        );
-      }
-      await log("error", `Experiment readout failed: ${errorMessage}`, {
-        experimentId: payload.experimentId,
-        experimentExecutionId: payload.experimentExecutionId,
-      });
-    } finally {
-      await this.safeDeleteMessage(message.messageId, heartbeat.stop());
+        agentId: "copilot-sdk",
+        agentVersion: process.env.COPILOT_SDK_VERSION || "unknown",
+      },
+      content: markdown,
+      structuredArtifact: {
+        schemaId: EXPERIMENT_READOUT_SCHEMA_ID,
+        schemaVersion: EXPERIMENT_READOUT_SCHEMA_VERSION,
+        contentType: "application/json",
+        url: structuredUrl,
+      },
+      status: "completed",
+      createdAt: now,
+      updatedAt: now,
+    };
+    if (bsonSize(report) > EXPERIMENT_STORAGE_PROFILE.maxDocumentBytes ||
+        Buffer.byteLength(JSON.stringify(report)) > EXPERIMENT_STORAGE_PROFILE.maxDocumentBytes) {
+      const error = "Readout report record exceeds the storage budget";
+      await this.failOwned(payload, store, error);
+      await log("error", error);
+      return;
     }
+    // Candidates are private blobs. An overlapping loser must never appear in the report list.
+    await this.blobStorage.uploadJson(`reports/${reportId}/record.json`, report);
+    const version = await this.currentClaimVersion(payload);
+    const completed = await withRetry(() => store.completeHandler({
+      ...payload, expectedExecutionVersion: version, status: "done",
+      report: { reportId, url: `/api/v1/reports/${reportId}`, updatedAt: now },
+    }));
+    if (!completed) throw new Error("Readout publication was not committed");
+    await this.materializeReport(report);
+    await log("info", "Experiment readout completed", { reportId });
+  }
+
+  private async failOwned(payload: ReadoutQueueMessage, store: ExperimentStore, error: string): Promise<void> {
+    const version = await this.currentClaimVersion(payload);
+    const failed = await withRetry(() => store.completeHandler({
+      ...payload, expectedExecutionVersion: version, status: "failed", error,
+    }));
+    if (!failed) throw new Error("Readout failure was not committed");
+  }
+
+  private async materializeReport(report: ReportDocument): Promise<void> {
+    const { _id, projectId, experimentId, experimentExecutionId } = report;
+    const result = await withRetry(() => this.db.collection<ReportDocument>("reports").updateOne(
+      { _id, projectId, experimentId, experimentExecutionId },
+      { $setOnInsert: report }, { upsert: true },
+    ));
+    if (!result.acknowledged) throw new Error("Report publication was not acknowledged by storage");
+  }
+
+  /** Repair a lost response/crash after the winning CAS, even after the execution is archived. */
+  private async repairReportPublication(payload: ReadoutQueueMessage, reportId: string): Promise<void> {
+    const report = ReportResponseSchema.parse(await this.blobStorage.downloadJson(
+      `reports/${reportId}/record.json`, EXPERIMENT_STORAGE_PROFILE.maxDocumentBytes,
+    ));
+    if (report.status !== "completed" || report._id !== reportId || report.projectId !== payload.projectId ||
+        report.experimentId !== payload.experimentId || report.experimentExecutionId !== payload.experimentExecutionId) {
+      throw new Error("Committed readout candidate does not match the execution");
+    }
+    await this.materializeReport(report);
   }
 
   private experimentStore(): ExperimentStore {
@@ -303,20 +301,22 @@ export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument
 
   private async currentClaimVersion(
     payload: ReadoutQueueMessage,
-  ): Promise<number | null> {
-    const experiment = await withRetry(() =>
-      this.experimentStore().get(payload.projectId, payload.experimentId)
-    );
+  ): Promise<number> {
+    let experiment: ExperimentDocument | null;
+    try {
+      experiment = await withRetry(() => this.experimentStore().get(payload.projectId, payload.experimentId));
+    } catch (error) {
+      throw new ReadoutOwnershipError("Cannot verify readout ownership", { cause: error });
+    }
     const execution = experiment?.execution;
     const handler = execution?.handlerSummary[payload.handlerId];
-    return execution?.experimentExecutionId === payload.experimentExecutionId &&
-        !execution.frozenAt &&
-        !execution.rollover &&
-        handler?.status === "processing" &&
-        handler.version === payload.handlerVersion &&
-        handler.claimToken === payload.claimToken
-      ? execution.version
-      : null;
+    if (execution?.experimentExecutionId !== payload.experimentExecutionId || execution.frozenAt ||
+        execution.rollover || handler?.status !== "processing" || handler.version !== payload.handlerVersion ||
+        handler.claimToken !== payload.claimToken || !handler.leaseExpiresAt ||
+        handler.leaseExpiresAt.getTime() <= Date.now()) {
+      throw new ReadoutOwnershipError("Readout generation is no longer the live owner");
+    }
+    return execution.version;
   }
 
   /** One generation owns the sibling-independent lease; queue visibility
@@ -420,10 +420,12 @@ export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument
       _id: job.templateVersionId, projectId: job.projectId, templateId: job.templateId, templateRootId: String(root._id),
     });
     if (!template) throw new Error(`Frozen template version ${job.templateVersionId} was not found`);
-    const evidence = await this.loadEvidence(job);
+    const evidence = await ReadoutManifest.use(async (manifest) =>
+      prepareReadoutPrompt(await this.loadEvidence(job, manifest), stringifyExperimentEvidence).modelEvidence
+    );
     const linked = await readLinkedReportExcerpts(this.db.collection<ReportDocument>("reports"), {
-      projectId: job.projectId, totalRuns: evidence.runs.length,
-      samples: evidence.runs.slice(0, MAX_LINKED_REPORT_PAIRS).map(({ request, run }) => ({ requestId: request._id, runId: run._id })),
+      projectId: job.projectId, totalRuns: evidence.totals.totalRuns,
+      samples: evidence.samples.slice(0, MAX_LINKED_REPORT_PAIRS).map(({ request, run }) => ({ requestId: request._id, runId: run._id })),
       templateIds: template.trigger?.type === "run-report-templates" ? template.trigger.reportTemplateIds : [],
     });
     const model = template.model ?? this.readoutConfig.model;
@@ -438,122 +440,25 @@ export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument
 
   private async loadEvidence(
     payload: ReadoutQueueMessage | ExperimentReportQueueMessage,
+    manifest: ReadoutManifest,
   ): Promise<ExperimentEvidence> {
-    const refs = await withRetry(() =>
-      this.experimentStore().readExecutionRequests({
+    return loadReadoutEvidence(payload, {
+      vector: (pageSize) => this.experimentStore().iterateExecutionRequestPages({
         projectId: payload.projectId,
         experimentId: payload.experimentId,
         experimentExecutionId: payload.experimentExecutionId,
-      })
-    );
-    if (!refs) {
-      throw new Error(
-        `Experiment execution ${payload.experimentId}/${payload.experimentExecutionId} was not found`,
-      );
-    }
-    const requests = await withRetry(() =>
-      this.db.collection<RequestDocument>("requests").find({
-        _id: { $in: refs.map((ref) => ref.requestId) },
-        projectId: payload.projectId,
-      }).toArray()
-    );
-    const requestById = new Map(requests.map((request) => [request._id, request]));
-    const history = this.db.collection<RunHistoryDocument>("runs");
-    const exactRuns: Array<{
-      request: RequestDocument;
-      run: RunState;
-      criterionIds: Set<string>;
-    }> = [];
-    for (const ref of refs) {
-      const request = requestById.get(ref.requestId);
-      if (!request) {
-        throw new Error(`Exact-vector request ${ref.requestId} was not found`);
-      }
-      const run = request.run?._id === ref.runId
-        ? request.run
-        : await withRetry(() =>
-          history.findOne({
-            _id: ref.runId,
-            requestId: ref.requestId,
-            projectId: payload.projectId,
-          })
-        );
-      if (!run) {
-        throw new Error(
-          `Exact-vector run ${ref.requestId}/${ref.runId} was not found`,
-        );
-      }
-      // Include results from the exact attempt even if its gate isn't in the scenario's Select gate.
-      const criterionIds = new Set([
-        ...request.scenario.criteria,
-        ...(request.gates ?? []).flatMap((gate) => gate.criteria),
-        ...(run.turns ?? []).flatMap((turn) =>
-          (turn.criteriaResults ?? []).map((result) => result.criterionId)
-        ),
-      ]);
-      exactRuns.push({ request, run, criterionIds });
-    }
-
-    const criterionIds = [...new Set(exactRuns.flatMap((entry) => [...entry.criterionIds]))];
-    const criteria = criterionIds.length === 0
-      ? []
-      : await withRetry(() =>
-        this.db.collection<CriteriaDocument>("criteria").find({
-          projectId: payload.projectId,
-          id: { $in: criterionIds },
-        }).toArray()
-      );
-    const criteriaById = new Map(
-      criteria.map((criterion) => [criterion.id, criterion]),
-    );
-
-    const runs: ExactRunEvidence[] = [];
-    for (const { request, run, criterionIds: runCriterionIds } of exactRuns) {
-      const turns = run.turns ?? [];
-      const trajectories = await Promise.all(turns.flatMap(({ atifUrl, iteration }) => {
-        if (!atifUrl) return [];
-        return withRetry(() => this.blobStorage.downloadJson(atifUrl))
-          .then((trajectory) => ({ iteration, trajectory }));
-      }));
-      // The request may already embed a newer attempt. Only the vector's run
-      // and its own turn evidence belong in the prompt.
-      runs.push({
-        request: {
-          _id: request._id,
-          scenario: request.scenario,
-          gates: request.gates,
-          workerType: request.workerType,
-          model: request.model,
-          profileId: request.profileId,
-          profileVersionId: request.profileVersionId,
-        },
-        run: {
-          _id: run._id,
-          attemptNumber: run.attemptNumber,
-          status: run.status,
-          outcome: run.outcome,
-          result: run.result,
-          error: run.error,
-          turns: turns.map((turn) => ({
-            iteration: turn.iteration,
-            gate: turn.gate,
-            codingAgentResponse: turn.codingAgentResponse,
-            judgeFeedback: turn.judgeFeedback,
-            passed: turn.passed,
-            criteriaResults: turn.criteriaResults,
-          })),
-        },
-        criteria: [...runCriterionIds].flatMap((id) => {
-          const criterion = criteriaById.get(id);
-          return criterion ? [{ id, prompt: criterion.prompt }] : [];
-        }),
-        trajectories,
-      });
-    }
-    return {
-      experimentId: payload.experimentId,
-      experimentExecutionId: payload.experimentExecutionId,
-      runs,
-    };
+      }, pageSize),
+      requests: (ids, projection) => this.db.collection<RequestDocument>("requests").find(
+        { projectId: payload.projectId, _id: { $in: ids } }, { projection, limit: ids.length },
+      ).toArray(),
+      history: (refs, projection) => this.db.collection<RunHistoryDocument>("runs").find(
+        { projectId: payload.projectId, $or: refs.map(({ requestId, runId }) => ({ _id: runId, requestId })) },
+        { projection, limit: refs.length },
+      ).toArray(),
+      criteria: (ids) => this.db.collection<CriteriaDocument>("criteria").find(
+        { projectId: payload.projectId, id: { $in: ids } }, { projection: { id: 1, prompt: 1 }, limit: ids.length },
+      ).toArray(),
+      trajectory: (url, maxBytes) => this.blobStorage.downloadJson(url, maxBytes),
+    }, manifest);
   }
 }

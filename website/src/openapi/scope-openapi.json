@@ -3876,6 +3876,10 @@
               "null"
             ]
           },
+          "experimentClaimFence": {
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
           "experimentExpectedRequestCount": {
             "minimum": 0,
             "type": "integer"
@@ -3898,6 +3902,10 @@
           },
           "experimentMembershipRevisionId": {
             "type": "string"
+          },
+          "experimentMembershipRevisionNumber": {
+            "exclusiveMinimum": 0,
+            "type": "integer"
           },
           "experimentRequestIndex": {
             "minimum": 0,
@@ -11730,6 +11738,8 @@
                     "items": {
                       "type": "string"
                     },
+                    "maxItems": 100,
+                    "minItems": 1,
                     "type": "array"
                   }
                 },

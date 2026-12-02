@@ -36,7 +36,7 @@
       "prompt-feature-extraction": 30,
       "judge-instructions": 30,
       "developer-feedback": 25,
-      "run-report": 31,
+      "run-report": 32,
       "experiment-report": 4
     }
   },
@@ -60,7 +60,7 @@
     },
     {
       "path": "v1/experiment-reports.jsonl",
-      "sha256": "996b192650daa1ccf81cded46979b00390c0c2cd7a0695f886f01bf72db65b77",
+      "sha256": "480afc1aa9404be09bfd050d45c476cdc086e3b068d3daf9c456b88b0c220e81",
       "rows": 4,
       "families": [
         "experiment-report"
@@ -93,8 +93,8 @@
     },
     {
       "path": "v1/readouts.jsonl",
-      "sha256": "b8895dc06b1c8bf945c90ae927c723c1e1a2ca35b7f59aa56bf981a88ce0c269",
-      "rows": 1,
+      "sha256": "83604394d43ecd36e84edd0f5c53195ebc5f8c6fca993b9c4191540ccbf91b4d",
+      "rows": 2,
       "families": [
         "run-report"
       ]

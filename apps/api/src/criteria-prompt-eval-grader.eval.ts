@@ -39,7 +39,7 @@ const SOURCE_RUBRIC: Record<EvidenceSource, string> = {
 export interface GradeOptions {
   /** Grader model id; forwarded to the injected `ChatComplete`. */
   model?: string;
-  /** Defaults to 0 so the grader reads emphasis deterministically. */
+  /** Requested temperature (default 0); only used by transports that support it. */
   temperature?: number;
   /** Defaults to 20 — the reply is a tiny JSON object. */
   maxTokens?: number;
@@ -95,8 +95,8 @@ export function parsePassFail(content: string): boolean {
 
 /**
  * LLM grader: returns whether the instruction prompt makes `expected` the primary
- * evidence source (pass) or not (fail). Uses a second LLM call at temperature 0
- * so it reads emphasis/primacy rather than mere keyword presence. The LLM
+ * evidence source (pass) or not (fail). Uses a separate LLM call to judge
+ * emphasis/primacy rather than mere keyword presence. The LLM
  * transport is injected via `complete`, and the call is wrapped in a rate-limit
  * retry (its own responsibility, since it is the code making the LLM call).
  */

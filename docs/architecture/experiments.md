@@ -119,7 +119,10 @@ selections. If their union exceeds 64, detail and list show `blocked` and
 slot is admitted until the catalog fits. Unchanged summaries retain their
 timestamp and execution version.
 
-Prompt evidence is a sample, not the readiness scan. For linked reports the
+Template prompts use the bounded readout model packet, not the exhaustive
+artifact. Total runs come from the full execution; sample size can be smaller.
+The system and user prompt together (including configured instructions) must
+fit 128 KiB. Prompt evidence is a sample, not the readiness scan. For linked reports the
 worker passes at most 8 exact `(requestId, runId)` pairs, the total run count,
 and the frozen template IDs to `readLinkedReportExcerpts`. The reader considers
 the first 16 trigger IDs. For each sampled request it uses the migration-002
@@ -260,6 +263,24 @@ sequenceDiagram
   handler version/status, and an unfrozen execution with no rollover claim.
 - Freeze competes through the same execution-version compare-and-swap. A
   writer/freezer race has one winner.
+- A renewable Experiment handler (`pp-readout`) claims the queued generation
+  with a two-minute database lease. Every 40 seconds it may extend **only its
+  own unexpired** `leaseExpiresAt`; renewal does not advance `execution.version`.
+  The coordinator recovers expired processing by CAS on the exact current
+  execution/version, handler version, old `claimToken`, and unrenewed deadline.
+  It writes `queued` with a fresh token before sending. If send fails, the
+  existing dropped-notice path sends that same generation again. A pre-lease
+  `pp-readout` processing row becomes reclaimable one lease interval after
+  its stored `updatedAt`; unrelated non-leased handlers are not reclaimed.
+  Deploy lease-aware readers/coordinator and stop old readout workers before
+  enabling takeover: an old binary cannot honor the new write fences.
+- The worker stages immutable blobs, including a replayable report record,
+  before atomically committing `done`, the winning handler `reportId`, and
+  the execution's report reference. Only that winner may be inserted into
+  `reports`. If the worker dies after the CAS, redelivery can finish the
+  idempotent insert from the exact current **or archived** execution.
+  Uncommitted blobs are not visible reports. Storage uncertainty defers the
+  queue delivery; the readout never uses legacy run failure fields on an Experiment.
 - Retry and drift rollover compete on an unfrozen execution with no active
   request-state update. The winning write freezes it **and** records the exact
   successor ID, payload, and reason atomically. Repair only acts on that journal;
@@ -283,6 +304,18 @@ The scheduler does not claim an unmarked native child. See
 [migration 039](db-migrations.md#migration-039-experiment-publication-recovery)
 for backoff and handling old or incomplete writes without inventing configuration.
 
+Existing-run creation uses that same journal and index, but never inserts or
+deletes a user's request. Before each batch of up to 100 claims, the writer
+reserves its IDs and observed request fences by journal version. A due,
+interrupted `claiming` intent can be cancelled: repair first consumes the
+reserved predicates so that delayed writes cannot reattach a run, then releases
+only that operation's provisional ownership. Once all claims are acknowledged,
+`building` repair can reconstruct the exact initial vector from their positions
+and run IDs and resume chunk/root creation. A verified root advances the journal
+to `publishing`. A missed finalization acknowledgement is not proof of failure:
+repair checks the exact published execution (including its archive after rollover)
+and finishes marking its remaining claims before retiring the intent.
+
 Before rollover, the current execution is frozen. Archival writes an immutable
 history document keyed by `experimentExecutionId` with `$setOnInsert`, then
 reads it back and requires exact equality. The history record includes the
@@ -300,15 +333,24 @@ Inspect it rather than clearing it automatically: it could belong to a different
 lifecycle operation.
 
 Membership repair runs before generic rollover repair because denormalized
-request ownership must be claimed before publication. Claims use the exact
-project, request, and current run IDs. A run retry between planning and claim
+request ownership must be claimed before publication. Only additions are read
+from requests, using a membership-only projection. Retained entries come from
+the current execution, even if a member is now a tombstone; a newly selected
+tombstone or foreign-project request is still rejected. Conditional claim
+batches of up to 100 use the exact project, request, run and reservation.
+A run retry between planning and claim
 aborts the unpublished successor, discards its unpublished chunks, and replans
 once from current run identities. Other ownership conflicts abort without
 partial publication and report the exact request IDs and current owners.
 Replaying a completed mutation returns its deterministic successor revision.
 
-After publication, removed requests have `experimentId` cleared and retained
-requests carry the published membership revision. The Experiment revision and
+An abort/publish decision is recorded on the rollover before releasing claims
+or archiving. On abort, advancing the request fence prevents an already-issued
+batch from reclaiming a released member. On publication, a compact cleanup
+receipt pins the prior execution until the denormalized delta is applied.
+Removed requests have `experimentId` cleared; each attachment records its
+revision number so a delayed detach cannot clear a later reattachment. Retained
+requests keep their last attachment revision. The Experiment revision and
 archived exact vectors remain authoritative; `request.experimentId` is only a
 denormalized lookup field. An empty membership revision remains visible and
 non-dispatchable, and a later add can resume it with another revision.
@@ -386,6 +428,10 @@ creates six members: two base, two first variation, two second variation.
 Variation entries omit profile-controlled fields. The API expands all entries in
 order and enforces the 250,000-member limit on their combined expanded vector.
 Existing mode requires one or more standalone request IDs; empty mode requires no configurations or request IDs.
+
+Bulk request deletion (`DELETE /api/v1/requests/bulk`) accepts 1–100 unique
+IDs. The Portal rejects a larger selection rather than splitting it into
+several membership revisions. The CLI's `run delete --id` deletes one request.
 
 The API uses the request submit resolver to pin an active `agentVersion`,
 validate the registered target and model, and apply each profile's own tools,
@@ -479,6 +525,15 @@ scopes all three tabs:
   artifact exists, while addressable report versions retain their direct link.
 - **Processing** owns handler progress, blockers, errors, execution metadata,
   and processing retry/recovery. Retry remains current-attempt-only.
+
+Both structured download routes (global report ID and exact project/Experiment/
+execution/report ID) return the same `application/json` attachment: one complete
+v1 readout with exhaustive `runs` and `profiles` arrays. The API streams the
+stored JSON, not a storage redirect, manifest, or page. Existing JSON readers
+and Portal links work unchanged. `scope report get --structured` and
+`scope experiment reports --structured` pretty-print small artifacts and stream
+larger ones to stdout as published. When redirecting output to a file, check
+the command's exit status: an interrupted download can leave a partial file.
 
 Browser history preserves the selected attempt, tab, report type, and report
 version through `executionId`, `tab`, `reportType`, and `reportId` query

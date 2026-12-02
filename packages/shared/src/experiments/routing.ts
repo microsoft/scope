@@ -54,7 +54,12 @@ export function fingerprintExperimentPayload(value: unknown): string {
 export function fingerprintExperimentRequestVector(
   requests: readonly Pick<ExperimentRequestState, "requestId" | "runId">[],
 ): string {
-  return fingerprintExperimentPayload(
-    requests.map(({ requestId, runId }) => ({ requestId, runId })),
-  );
+  return fingerprintExperimentPayload(requests.map(experimentRequestIdentity));
+}
+
+/** Canonical JSON key order for both materialized and streaming vector fingerprints. */
+export function experimentRequestIdentity(
+  { requestId, runId }: Pick<ExperimentRequestState, "requestId" | "runId">,
+): Pick<ExperimentRequestState, "requestId" | "runId"> {
+  return { requestId, runId };
 }

@@ -218,6 +218,7 @@ export class ExperimentCoordinator {
     for (let attempt = 0; attempt < 4; attempt += 1) {
       let experiment = await this.store.get(projectId, experimentId);
       if (!experiment) return null;
+      if (experiment.membershipCleanup) experiment = (await this.membership.repair(projectId, experimentId)).experiment;
       if (experiment.execution.rollover) {
         if (experiment.execution.rollover.reason === "membership") {
           experiment = (
@@ -493,12 +494,25 @@ export class ExperimentCoordinator {
       const retryDroppedNotice =
         existing?.status === "queued" &&
         Date.now() - existing.updatedAt.getTime() >= 30_000;
-      if (!allReady || (existing && !retryDroppedNotice)) continue;
-
-      const claimToken = existing?.claimToken ?? randomUUID();
       const now = new Date();
+      const deadline = existing?.leaseExpiresAt?.getTime() ??
+        (existing && service._id === "pp-readout" ? existing.updatedAt.getTime() + PROCESSING_LEASE_MS : Infinity);
+      const expired = existing?.status === "processing" && deadline <= now.getTime();
+      if (!allReady || (existing && !retryDroppedNotice && !expired)) continue;
+
+      const claimToken = expired ? randomUUID() : existing?.claimToken ?? randomUUID();
       let current = experiment;
-      if (!existing) {
+      if (expired) {
+        const recovered = await this.store.requeueExpiredHandler({
+          projectId: experiment.projectId, experimentId: experiment.experimentId,
+          experimentExecutionId: experiment.execution.experimentExecutionId,
+          expectedExecutionVersion: experiment.execution.version,
+          handlerId: service._id, handlerVersion: existing.version,
+          claimToken: existing.claimToken, nextClaimToken: claimToken, now,
+        });
+        if (!recovered) continue;
+        current = recovered;
+      } else if (!existing) {
         const path = `execution.handlerSummary.${service._id}`;
         const queued = await this.collections.experiments.findOneAndUpdate(
           {
@@ -507,6 +521,8 @@ export class ExperimentCoordinator {
             "execution.experimentExecutionId":
               experiment.execution.experimentExecutionId,
             "execution.version": experiment.execution.version,
+            "execution.frozenAt": { $exists: false },
+            "execution.rollover": { $exists: false },
             [`${path}.status`]: { $exists: false },
           } as Document,
           {
@@ -534,7 +550,7 @@ export class ExperimentCoordinator {
         experimentExecutionId:
           current.execution.experimentExecutionId,
         handlerId: service._id,
-        handlerVersion: service.version,
+        handlerVersion: existing?.version ?? service.version,
         claimToken,
         executionVersion: current.execution.version,
       });

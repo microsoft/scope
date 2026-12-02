@@ -3,6 +3,7 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { LogEvent } from "../types/types.js";
+import type { RedisLogEvent } from "./log-publisher.js";
 
 // ─── Import after mocks ────────────────────────────────────────────────────
 
@@ -64,11 +65,12 @@ describe("LogPublisher", () => {
       expect(mockRedis.publish).toHaveBeenCalledOnce();
       const [channel, payload] = mockRedis.publish.mock.calls[0];
       expect(channel).toBe("logs:run-abc");
-      const parsed = JSON.parse(payload);
+      const parsed: RedisLogEvent = JSON.parse(payload);
       expect(parsed.message).toBe("hello");
       expect(parsed.level).toBe("info");
       expect(parsed.source).toBe("test-worker");
-      expect(parsed.data.runId).toBe("attempt-1");
+      expect(parsed.routingRunId).toBe("attempt-1");
+      expect(parsed).not.toHaveProperty("data");
     });
 
     it("persists the log event via appendLogEvent under the per-attempt path", async () => {
@@ -83,12 +85,16 @@ describe("LogPublisher", () => {
       expect(event.level).toBe("warn");
     });
 
-    it("includes optional data in the persisted log event", async () => {
+    it("keeps application run IDs intact in both transport and storage", async () => {
       const publisher = makePublisher();
-      await publisher.publish("run-abc", "attempt-1", "info", "msg", { key: "value" });
+      const data = { runId: "member-run", key: "value" };
+      await publisher.publish("run-abc", "attempt-1", "info", "msg", data);
 
       const event: LogEvent = mockAppendLogEvent.mock.calls[0][2];
-      expect(event.data).toEqual({ key: "value" });
+      expect(event.data).toEqual(data);
+      expect(event).not.toHaveProperty("routingRunId");
+      const published: RedisLogEvent = JSON.parse(mockRedis.publish.mock.calls[0][1]);
+      expect(published).toEqual({ ...event, routingRunId: "attempt-1" });
     });
 
     it("does not throw when Redis publish fails", async () => {

@@ -12,7 +12,7 @@ import {
   type LogEvent,
   type ReportTemplateVersionDocument,
 } from "shared";
-import type { ExperimentEvidence } from "./readout-builder.js";
+import type { ReadoutModelEvidence } from "./prompt.js";
 
 export const EXPERIMENT_REPORT_SYSTEM_PROMPT = `You generate one report for an exact immutable Scope Experiment execution.
 
@@ -31,7 +31,7 @@ type ReportLog = (
 
 export function composeExperimentTemplateReportPrompts(input: {
   template: Pick<ReportTemplateVersionDocument, "userPrompt" | "systemPrompt">;
-  evidence: ExperimentEvidence;
+  evidence: ReadoutModelEvidence;
 } & LinkedRunReportEvidence): { systemPrompt: string; userPrompt: string } {
   const configuredSystemPrompt = input.template.systemPrompt;
   const systemPrompt = configuredSystemPrompt?.mode === "override"
@@ -51,12 +51,17 @@ export function composeExperimentTemplateReportPrompts(input: {
     }),
     "</scope_experiment_evidence>",
   ].join("\n");
+  // The evidence DTO and linked excerpts have separate budgets; include the
+  // configured template instructions when enforcing the final request limit.
+  if (Buffer.byteLength(systemPrompt) + Buffer.byteLength(userPrompt) > 128 * 1024) {
+    throw new Error("Experiment template report prompt exceeds 128 KiB including configured instructions");
+  }
   return { systemPrompt, userPrompt };
 }
 
 export async function generateExperimentTemplateReport(input: {
   template: ReportTemplateVersionDocument;
-  evidence: ExperimentEvidence;
+  evidence: ReadoutModelEvidence;
   model: string;
   githubToken: string;
   timeoutMs: number;

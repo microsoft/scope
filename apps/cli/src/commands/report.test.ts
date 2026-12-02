@@ -32,17 +32,13 @@ describe("report get", () => {
     const urls: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (request: Request) => {
       urls.push(request.url);
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          meta: { schemaId: "scope.experiment-readout" },
-        }),
-      };
+      return Response.json({ meta: { schemaId: "scope.experiment-readout" } });
     }));
     const output: string[] = [];
-    vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
-      output.push(parts.map(String).join(" "));
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk, _encoding, done) => {
+      output.push(chunk.toString());
+      done?.();
+      return true;
     });
     const program = new Command();
     registerReportCommands(program);
@@ -63,7 +59,7 @@ describe("report get", () => {
     expect(urls).toEqual([
       "http://localhost:3100/api/v1/reports/report-1/structured",
     ]);
-    expect(output.join("\n")).toContain('"schemaId": "scope.experiment-readout"');
+    expect(output.join("")).toBe('{\n  "meta": {\n    "schemaId": "scope.experiment-readout"\n  }\n}\n');
   });
 
   it("renders experiment subject metadata through standard report retrieval", async () => {

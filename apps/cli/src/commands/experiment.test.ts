@@ -352,8 +352,10 @@ describe("experiment commands", () => {
       });
     }));
     const output: string[] = [];
-    vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
-      output.push(parts.map(String).join(" "));
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk, _encoding, done) => {
+      output.push(chunk.toString());
+      done?.();
+      return true;
     });
 
     await makeProgram().parseAsync(

@@ -93,6 +93,10 @@ export interface ExperimentHandlerSummary {
   status: ExperimentHandlerStatus;
   version: number;
   claimToken?: string;
+  /** Present on renewable processing generations, independently of queue visibility. */
+  leaseExpiresAt?: Date;
+  /** Winning report candidate. A redelivery can finish exposing it after a crash. */
+  reportId?: string;
   updatedAt: Date;
   error?: string;
 }
@@ -100,6 +104,10 @@ export interface ExperimentHandlerSummary {
 export interface ExperimentRolloverClaim {
   nextExecution: ExperimentExecution;
   nextRevision?: ExperimentRevision;
+  /** Request-side anti-replay generation for this membership reservation. */
+  membershipFence?: number;
+  /** Irreversible decision precedes archive or release of claimed requests. */
+  membershipDecision?: "publish" | "abort";
   reason: "rollover" | "retry" | "membership" | "templates";
   claimedAt: Date;
 }
@@ -194,6 +202,8 @@ export interface ExperimentDocument {
   createdAt: Date;
   updatedAt: Date;
   finalizedAt?: Date;
+  /** Compact, post-publication receipt; derive the delta from the old archive and current membership. */
+  membershipCleanup?: { previousExecutionId: string; operationId: string };
 }
 
 export interface ExperimentExecutionHistoryDocument

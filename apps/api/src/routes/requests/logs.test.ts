@@ -1,12 +1,13 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, onTestFinished, vi } from "vitest";
 import request from "supertest";
 import { app, _injectTestDependencies } from "../../index.js";
 import { useTestServer } from "../../test-server.js";
 import { createAllMockDependencies } from "../../test-helpers.js";
 import type { LogEvent } from "shared";
+import * as sse from "../../utils/sse.js";
 
 // ─── Module stubs (required before app import resolves) ────────────────────
 
@@ -61,6 +62,31 @@ describe("SSE log endpoints — blob replay", () => {
     vi.clearAllMocks();
     mocks = createAllMockDependencies();
     _injectTestDependencies(mocks);
+  });
+
+  it.each(["requests", "reports"])("hides private Redis metadata on unfiltered %s streams", async (resource) => {
+    mocks.collection.findOne.mockResolvedValue({ _id: "subject", run: { _id: "attempt", status: "processing" } });
+    mocks.reportCollection.findOne.mockResolvedValue({ _id: "subject", status: "generating" });
+    const raw = { ...makeLogEvent("judge progress"), data: { runId: "member" } };
+    const final = { ...makeLogEvent("worker done"), data: { runId: "member", final: true } };
+
+    // Both untagged judge events and tagged worker events must remain usable by legacy clients.
+    vi.stubEnv("REDIS_HOST", "fixture");
+    const subscribe = vi.spyOn(sse, "subscribeClient").mockImplementation(async (_id, client) => {
+      setImmediate(() => {
+        sse.forwardRedisLog([client], JSON.stringify(raw));
+        sse.forwardRedisLog([client], JSON.stringify({ ...final, routingRunId: "attempt" }));
+      });
+    });
+    onTestFinished(() => { subscribe.mockRestore(); vi.unstubAllEnvs(); });
+
+    const response = await request(testServer()).get(`/api/v1/${resource}/subject/logs`)
+      .buffer(true).timeout({ deadline: 3000 }).expect(200);
+    expect(parseSse(response.text)).toEqual([
+      { data: JSON.stringify(raw) },
+      { data: JSON.stringify(final) },
+      { event: "done", data: '{"status":"done"}' },
+    ]);
   });
 
   // =========================================================================

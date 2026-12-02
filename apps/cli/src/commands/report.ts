@@ -10,6 +10,7 @@ import type { OutputFormat, DisplayField } from "../utils/types.js";
 import { normalizeUrl, withOutputOption, withProjectOption, getCliName, getDefaultApiUrl } from "../utils/shared.js";
 import { requireProjectId } from "../utils/config.js";
 import { apiFetch, getApiBasePath } from "../utils/api-client.js";
+import { printStructuredReport } from "../utils/structured-report.js";
 
 export function registerReportCommands(program: Command): void {
 // ─── Report management ──────────────────────────────────────────────────────
@@ -116,6 +117,7 @@ report
         const structuredResponse = await apiFetch(
           options.url,
           `/reports/${encodeURIComponent(options.id)}/structured`,
+          { sensitiveBody: true }, // Don't tee the download for a debug-log preview.
         );
         if (!structuredResponse.ok) {
           const error = await structuredResponse.json();
@@ -123,7 +125,7 @@ report
           process.exitCode = 1;
           return;
         }
-        console.log(JSON.stringify(await structuredResponse.json(), null, 2));
+        await printStructuredReport(structuredResponse);
         return;
       }
       const response = await apiFetch(options.url, `/reports/${options.id}`);

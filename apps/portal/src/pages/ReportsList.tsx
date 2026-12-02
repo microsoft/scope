@@ -3,8 +3,9 @@
 
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate, useLocation, useOutlet, useParams } from "react-router-dom";
+import { Link, useNavigate, useLocation, useOutlet, useParams } from "react-router-dom";
 import { api } from "@/lib/api";
+import { experimentDetailUrl } from "@/lib/experiments";
 import { ReportStatusBadge } from "@/components/ReportStatusBadge";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -120,17 +121,13 @@ export function ReportsList() {
       width: "120px",
       hidden: columnVisibility.isHidden("runId"),
       cell: (r) => r.experimentId && r.experimentExecutionId ? (
-        <span
+        <Link
+          to={experimentDetailUrl(r.experimentId, r.experimentExecutionId, r._id)}
           className="font-mono text-xs text-muted-foreground hover:text-foreground cursor-pointer"
-          onClick={(event) => {
-            event.stopPropagation();
-            navigate(
-              `/experiments/${r.experimentId}?execution=${encodeURIComponent(r.experimentExecutionId!)}`,
-            );
-          }}
+          onClick={(event) => event.stopPropagation()}
         >
           Experiment {formatId(r.experimentId)}
-        </span>
+        </Link>
       ) : r.requestId ? (
         <span
           className="font-mono text-xs text-muted-foreground hover:text-foreground cursor-pointer"
