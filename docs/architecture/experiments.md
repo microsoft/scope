@@ -295,6 +295,15 @@ ID is never resolved globally.
 
 ## Runtime ownership
 
+**Deployment constraint:** [#1517](https://github.com/microsoft/scope/pull/1517)
+and [#1641](https://github.com/microsoft/scope/pull/1641) are one rollout.
+Do not deploy or roll back to the #1517-only build: it can delete queued or
+running work, and restore can clear a publication freeze or create a new
+execution. Keep delete and restore unavailable until the terminal-work and
+freeze-ownership guards are in place and the reader can load completed
+restores persisted by #1517 (`lifecycle.phase: "restored"` with
+`restoreCompletedAt`). Those records are active and appear in the default list.
+
 The API owns `ExperimentCoordinator`, including authoritative run projection,
 readiness, rollover, retry, publication repair, and Experiment-handler
 dispatch policy. Its polling loop repairs missed notifications, vector drift,
