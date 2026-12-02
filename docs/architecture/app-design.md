@@ -45,6 +45,11 @@ exported as `shared/schemas/request` for validating offline archives. It does
 not initialize Scope clients or require API/Judge/database/queue infrastructure.
 See [Taxonome](taxonome.md) for standalone usage and the extraction boundary.
 
+The ACP integration harness emits one `TEST_RESULT:` JSON line on stdout. Its
+host runner reads non-TTY Docker logs by frame length and reassembles stdout
+before decoding UTF-8. Stderr is diagnostic only; a Docker frame boundary is
+not a line boundary.
+
 ## Data Model
 
 ### Application users and access resolution
