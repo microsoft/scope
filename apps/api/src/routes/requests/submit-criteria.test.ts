@@ -51,8 +51,10 @@ function submitHarness() {
     requestCollection,
     profileCollection,
     profileVersionCollection: {
-      findOne: async ({ profileId }: { profileId: string }) =>
-        ({ _id: `${profileId}@1`, ref: `${profileId}@1`, profileId, projectId, workerType: worker, model: "test-model" }),
+      findOne: async ({ projectId, profileId, version }: { projectId: string; profileId: string; version: number }) => {
+        const ref = `${profileId}@${version}`;
+        return { _id: ref, ref, projectId, profileId, version, workerType: worker, model: "test-model" };
+      },
     },
     modelCollection: { findOne: async () => null },
     agentCollection: {
@@ -89,14 +91,14 @@ describe("criteria on submitted requests", () => {
     const expectedGates = [{ ...gates[1], promptId: "task" }, gates[0]];
     const submit = await request(server()).post("/api/v1/requests").query({ projectId })
       .send({ scenario: { ...scenario, criteria: ["compiles"] }, ...comparative, count: 2, gates });
-    expect(submit.status).toBe(201);
+    expect(submit.status, submit.text).toBe(201);
     expect(docs.map((doc) => doc.profileId)).toEqual(["base", "base", "variation", "variation"]);
     for (const doc of docs) expect(doc.gates).toEqual(expectedGates);
 
     // Detaching the profile on resubmit must not discard its evaluation gates.
     const resubmit = await request(server()).post("/api/v1/requests/bulk-resubmit")
       .send({ ids: [docs[0]._id, docs[2]._id], count: 2, overrides: { profileId: null } });
-    expect(resubmit.status).toBe(201);
+    expect(resubmit.status, resubmit.text).toBe(201);
     expect(docs).toHaveLength(8);
     for (const copy of docs.slice(4)) expect(copy.gates).toEqual(expectedGates);
   });
