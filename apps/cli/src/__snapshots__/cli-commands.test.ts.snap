@@ -221,7 +221,6 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
           "--message",
           "--model",
           "--name",
-          "--observations",
           "--output",
           "--persona",
           "--preview",
