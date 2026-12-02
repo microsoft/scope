@@ -70,6 +70,8 @@ export const ExperimentHandlerSummarySchema = z
     status: z.enum(["queued", "processing", "done", "failed"]),
     version: z.number().int().nonnegative(),
     claimToken: IdSchema.optional(),
+    leaseExpiresAt: z.coerce.date().optional(),
+    reportId: IdSchema.optional(),
     updatedAt: z.coerce.date(),
     error: ErrorSchema.optional(),
   })
@@ -121,6 +123,7 @@ const ExperimentExecutionBaseSchema = z
       .refine((value) => Object.keys(value).length <= 64, {
         message: "handlerSummary is limited to 64 handlers",
       }),
+    reportTemplateOverflow: z.number().int().min(65).optional(),
     reportTemplates: z
       .record(
         IdSchema,
@@ -141,7 +144,9 @@ const ExperimentExecutionBaseSchema = z
               "failed",
             ]),
             claimToken: IdSchema.optional(),
+            leaseExpiresAt: z.coerce.date().optional(),
             matchingRunCount: z.number().int().nonnegative(),
+            blockerCount: z.number().int().nonnegative().optional(),
             blockers: z
               .array(
                 z
@@ -175,6 +180,10 @@ const ExperimentExecutionBaseSchema = z
       )
       .refine((value) => Object.keys(value).length <= 64, {
         message: "reportTemplates is limited to 64 templates",
+      })
+      .refine(value => Object.entries(value).every(([id, summary]) =>
+        id === summary.templateId && !id.includes(".") && !id.startsWith("$")), {
+        message: "reportTemplates keys must match the template ID and be safe update paths",
       })
       .default({}),
     blocking: z.array(ExperimentBlockerSchema).max(32),
@@ -210,12 +219,16 @@ const ExperimentExecutionBaseSchema = z
   })
   .strict();
 
+export const ExperimentReportTemplatesSchema = ExperimentExecutionBaseSchema.shape.reportTemplates;
+
 export const ExperimentExecutionSchema: z.ZodType = ExperimentExecutionBaseSchema
   .extend({
     rollover: z
       .object({
         nextExecution: ExperimentExecutionBaseSchema,
         nextRevision: ExperimentRevisionSchema.optional(),
+        membershipFence: z.number().int().positive().optional(),
+        membershipDecision: z.enum(["publish", "abort"]).optional(),
         reason: z.enum(["rollover", "retry", "membership", "templates"]),
         claimedAt: z.coerce.date(),
       })
@@ -276,6 +289,7 @@ export const ExperimentDocumentSchema = z
       })
       .strict()
       .optional(),
+    membershipCleanup: z.object({ previousExecutionId: IdSchema, operationId: IdSchema }).strict().optional(),
   })
   .strict();
 

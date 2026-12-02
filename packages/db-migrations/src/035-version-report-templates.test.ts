@@ -29,6 +29,7 @@ describe("migration 035: version report templates", () => {
       },
     };
     const db = {
+      listCollections: () => ({ hasNext: async () => true }),
       collection: vi.fn((name: string) => {
         const createIndex =
           indexes.get(name) ??
@@ -44,8 +45,9 @@ describe("migration 035: version report templates", () => {
             createIndex,
           };
         }
-        if (name === "report-template-versions") {
+        if (name === "report-template-versions-v2") {
           return {
+            listIndexes: () => ({ toArray: async () => [{ key: { templateRootId: 1, version: -1 }, unique: true }] }),
             updateOne: vi.fn(async (_filter, update) => {
               versionUpdates.push(update);
               return { modifiedCount: 1 };
@@ -62,6 +64,7 @@ describe("migration 035: version report templates", () => {
     expect(versionUpdates[0]?.$setOnInsert).toMatchObject({
       projectId: "project-1",
       templateId: "quality",
+      templateRootId: "mongo-template-1",
       version: 1,
       userPrompt: "Summarize quality",
       trigger: { type: "criteria", criteriaIds: ["a", "b"] },
@@ -71,10 +74,6 @@ describe("migration 035: version report templates", () => {
       enabled: true,
       currentVersion: 1,
     });
-    expect(indexes.get("report-template-versions")).toHaveBeenCalledWith(
-      { templateId: 1, version: -1 },
-      { unique: true },
-    );
     expect(indexes.get("reports")).toHaveBeenCalledWith(
       {
         experimentExecutionId: 1,

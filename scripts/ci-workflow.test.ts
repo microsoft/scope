@@ -241,14 +241,21 @@ describe("CI execution prerequisites", () => {
 });
 
 describe("CI repository and credential boundaries", () => {
-  it("uses the same PAT for GitHub Models generation and grading without enabling Copilot", () => {
+  it("requires the existing Copilot PAT before starting the orientation evals", () => {
+    const evalStep = step("llm-evals", "Run LLM evals");
     const env = {
       ...jobs["llm-evals"].env,
-      ...step("llm-evals", "Run LLM evals").env,
+      ...evalStep.env,
     };
-    expect(env.GITHUB_MODELS_API_KEY).toBe("${{ secrets.COPILOT_GITHUB_TOKEN }}");
-    // A generic GitHub token would route the generator to Copilot before GitHub Models.
-    expect(env.GITHUB_TOKEN).toBeUndefined();
+    expect(env.GITHUB_TOKEN).toBe("${{ secrets.COPILOT_GITHUB_TOKEN }}");
+    expect(env.GITHUB_MODELS_API_KEY).toBeUndefined();
+    expect(env.CRITERIA_EVAL_SAMPLES).toBe("3");
+    // Empty secrets must fail before Vitest can report a skipped suite.
+    const missing = spawnSync("bash", ["-ec", `PATH=''\n${evalStep.run!}`], {
+      env: { PATH: process.env.PATH, GITHUB_TOKEN: "" }, encoding: "utf8",
+    });
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain("LLM evals require COPILOT_GITHUB_TOKEN");
   });
 
   it.each([

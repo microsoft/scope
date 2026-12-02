@@ -4,6 +4,7 @@
 import { useParams, Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { experimentDetailUrl } from "@/lib/experiments";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -217,7 +218,7 @@ export function InsightDetail() {
                     <TableCell>
                       {report.experimentId && report.experimentExecutionId ? (
                         <Link
-                          to={`/experiments/${report.experimentId}?execution=${encodeURIComponent(report.experimentExecutionId)}`}
+                          to={experimentDetailUrl(report.experimentId, report.experimentExecutionId, report._id)}
                           className="font-mono text-xs text-muted-foreground hover:text-foreground hover:underline"
                         >
                           {formatId(report.experimentId)}

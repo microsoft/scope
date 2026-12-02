@@ -10,7 +10,6 @@ import {
   ExperimentStore,
   fingerprintExperimentPayload,
   ReportResponseSchema,
-  withRetry,
   type ExperimentDocument,
   type ExperimentExecution,
   type ExperimentExecutionHistoryDocument,
@@ -19,6 +18,7 @@ import { creationIntents, publishExperimentCreation } from "../experiment-creati
 import type { RequestDocument, RouteContext } from "../route-context.js";
 import { apiRoute } from "../openapi/api-route.js";
 import { executionProjection, readMemberPage } from "./experiment-members.js";
+import { sendStructuredReport } from "./structured-report.js";
 import { ExperimentRequestInputSchema, MAX_EXPERIMENT_MEMBERS, expandedMemberCount, prepareExperimentRequests } from "./experiment-composition.js";
 import { SubmissionError } from "./requests/submission-profile.js";
 import {
@@ -158,6 +158,7 @@ const ExperimentTemplateReportSummarySchema = z.object({
     "failed",
   ]),
   matchingRunCount: z.number().int().nonnegative(),
+  blockerCount: z.number().int().nonnegative().optional(),
   blockers: z.array(z.object({
     requestId: z.string().optional(),
     runId: z.string().optional(),
@@ -204,6 +205,7 @@ const ExperimentResponseSchema = z
         }),
       ),
       progress: HandlerProgressSchema,
+      reportTemplateOverflow: z.number().int().min(65).optional(),
       reportTemplates: z.record(
         z.string(),
         ExperimentTemplateReportSummarySchema,
@@ -295,6 +297,7 @@ const ExecutionResponseSchema = z
       error: z.string().optional(),
     })),
     progress: HandlerProgressSchema,
+    reportTemplateOverflow: z.number().int().min(65).optional(),
     reportTemplates: z.record(
       z.string(),
       ExperimentTemplateReportSummarySchema,
@@ -486,6 +489,7 @@ function sendMembershipError(
 function readiness(execution: ExperimentExecution): Readiness {
   if (execution.requests.entryCount === 0) return "empty";
   if (execution.discardedAt) return "failed";
+  if (execution.reportTemplateOverflow) return "blocked";
   if (execution.blocking.some((blocker) => blocker.reason === "dependency-failed")) {
     return "failed";
   }
@@ -515,7 +519,10 @@ function executionResponse(execution: ExperimentExecution) {
     experimentExecutionId: execution.experimentExecutionId,
     attemptNumber: execution.attemptNumber,
     readiness: readiness(execution),
-    blockers: execution.blocking,
+    blockers: execution.reportTemplateOverflow
+      ? [...execution.blocking, { handlerId: "report-templates", reason: "report-template-capacity",
+          error: `${execution.reportTemplateOverflow} report templates need slots; the execution limit is 64` }]
+      : execution.blocking,
     progress: Object.fromEntries(
       Object.entries(execution.handlerSummary).map(([handlerId, status]) => [
         handlerId,
@@ -526,7 +533,10 @@ function executionResponse(execution: ExperimentExecution) {
         },
       ]),
     ),
-    reportTemplates: execution.reportTemplates,
+    reportTemplates: Object.fromEntries(Object.entries(execution.reportTemplates ?? {}).map(
+      ([id, summary]) => [id, ExperimentTemplateReportSummarySchema.parse(summary)],
+    )),
+    reportTemplateOverflow: execution.reportTemplateOverflow,
     createdAt: execution.createdAt,
     updatedAt: execution.updatedAt,
     ...(execution.startedAt ? { startedAt: execution.startedAt } : {}),
@@ -566,10 +576,11 @@ async function streamExperimentExecutionLogs(
 
   if (fromStart) {
     try {
-      const pastLogs = await ctx.blobStorage.getLogEvents(
-        experiment.experimentId,
-        execution.experimentExecutionId,
+      // Unlike legacy request logs, a missing execution blob must not replay a flat subject log.
+      const logsUrl = ctx.blobStorage.getLogsBlobUrl(
+        `${experiment.experimentId}/runs/${execution.experimentExecutionId}/run.jsonl`,
       );
+      const pastLogs = await ctx.blobStorage.getLogEvents(logsUrl);
       for (const log of pastLogs) {
         res.write(`data: ${JSON.stringify(log)}\n\n`);
       }
@@ -609,8 +620,7 @@ async function streamExperimentExecutionLogs(
   }, 30_000);
   const client: SSEClient = {
     res,
-    accepts: (event) =>
-      event.data?.runId === execution.experimentExecutionId,
+    routingRunId: execution.experimentExecutionId,
     cleanup: () => {
       if (cleaned) return;
       cleaned = true;
@@ -809,6 +819,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
       if (req.body.mode === "existing") {
         try {
           const result = await membership(ctx).createFromExisting({
+            intents: creationIntents(ctx.db),
             projectId,
             experimentId,
             experimentExecutionId,
@@ -1278,7 +1289,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         })
         .sort({ createdAt: -1 })
         .toArray();
-      res.json(reports.map((report) => ({ ...report, id: report._id })));
+      res.json(reports.map(({ experimentGeneration: _internal, ...report }) => ({ ...report, id: report._id })));
     },
   });
 
@@ -1323,6 +1334,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
       }
       if (
         summary.status === "queued" ||
+        (summary.status === "failed" && summary.blockers.length > 0) ||
         summary.status === "processing" ||
         summary.status === "waiting" ||
         summary.status === "not-applicable" ||
@@ -1345,6 +1357,10 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
       );
       const now = new Date();
       const reportVersion = (previous?.reportVersion ?? 0) + 1;
+      if (previous?.status === "pending" || previous?.status === "generating") {
+        res.status(409).json({ error: "The current template report is still being published" });
+        return;
+      }
       const reportId = `experiment-report-${createHash("sha256")
         .update(
           JSON.stringify([
@@ -1396,6 +1412,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
             ...summary,
             status: "queued",
             claimToken: uuidv4(),
+            blockerCount: 0,
             blockers: [],
             report: {
               reportId,
@@ -1406,6 +1423,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
             error: undefined,
           },
         },
+        previousSummaries: experiment.execution.reportTemplates,
         now,
       });
       if (!updated) {
@@ -1451,22 +1469,15 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         projectId,
         experimentId: req.params.id,
         experimentExecutionId: req.params.experimentExecutionId,
-      });
+        deletedAt: { $exists: false },
+      }, { projection: { structuredArtifact: 1 } });
       if (!report?.structuredArtifact) {
         res.status(404).json({
           error: "Experiment report structured artifact not found",
         });
         return;
       }
-      const structured = await withRetry(() =>
-        ctx.blobStorage.downloadJson(report.structuredArtifact!.url)
-      );
-      res.setHeader("Content-Type", "application/json");
-      res.setHeader(
-        "Content-Disposition",
-        `attachment; filename="${req.params.reportId}.structured.json"`,
-      );
-      res.json(structured);
+      await sendStructuredReport(res, ctx.blobStorage, req.params.reportId, report.structuredArtifact.url);
     },
   });
 

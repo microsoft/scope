@@ -226,8 +226,9 @@ const experimentMembership = new ExperimentMembershipCoordinator({
   chunks: ctx.experimentChunksCollection,
 });
 
+type DeletionMember = Pick<RequestDocument, "_id" | "projectId" | "experimentId">;
 const coordinatedDeletionRevision = async (
-  documents: RequestDocument[],
+  documents: DeletionMember[],
 ): Promise<
   | {
       experimentId: string;
@@ -237,7 +238,7 @@ const coordinatedDeletionRevision = async (
   | undefined
 > => {
   const assigned = documents.filter(
-    (document): document is RequestDocument & { experimentId: string } =>
+    (document): document is DeletionMember & { experimentId: string } =>
       typeof document.experimentId === "string",
   );
   if (assigned.length === 0) return undefined;
@@ -1389,7 +1390,7 @@ apiRoute(ctx.app, ctx.registry, {
   path: "/api/v1/requests/bulk",
   tags: ["Requests"],
   summary: "Bulk soft-delete requests",
-  body: z.object({ ids: z.array(z.string()) }),
+  body: z.object({ ids: z.array(z.string()).min(1).max(100) }),
   response: z.object({
     deleted: z.number(),
     notFound: z.array(z.string()),
@@ -1416,8 +1417,9 @@ apiRoute(ctx.app, ctx.registry, {
       res.status(400).json({ error: "Request IDs must be unique" });
       return;
     }
-    const existingDocs = await ctx.requestCollection.find(
+    const existingDocs = await ctx.requestCollection.find<DeletionMember>(
       { _id: { $in: uniqueIds }, deletedAt: { $exists: false } },
+      { projection: { _id: 1, projectId: 1, experimentId: 1 } },
     ).toArray();
     const existingIds = new Set(existingDocs.map(d => d._id));
 

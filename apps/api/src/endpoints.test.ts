@@ -1161,6 +1161,20 @@ describe("API Endpoints", () => {
   });
 
   describe("DELETE /api/v1/requests/bulk", () => {
+    it("accepts 100 IDs and rejects 101 before reading or writing any requests", async () => {
+      const ids = Array.from({ length: 101 }, (_, index) => `request-${index}`);
+      const server = testServer();
+      await request(server).delete("/api/v1/requests/bulk").send({ ids }).expect(400);
+      expect(mocks.collection.find).not.toHaveBeenCalled();
+      expect(mocks.collection.updateMany).not.toHaveBeenCalled();
+
+      vi.mocked(mocks.collection.find).mockReturnValueOnce({ toArray: async () => [] });
+      vi.mocked(mocks.collection.updateMany).mockResolvedValueOnce({ matchedCount: 0, modifiedCount: 0 });
+      const atLimit = ids.slice(1);
+      const result = await request(server).delete("/api/v1/requests/bulk").send({ ids: atLimit }).expect(200);
+      expect(result.body.notFound).toEqual(atLimit);
+    });
+
     it("cascades only to reports for requests that were actually deleted", async () => {
       (mocks.collection.find as any).mockReturnValue({
         toArray: vi.fn().mockResolvedValue([{ _id: "r1" }, { _id: "r3" }]),
@@ -1663,6 +1677,32 @@ describe("API Endpoints", () => {
       const res = await request(testServer()).put(`/api/v1/report-templates/${TID}`).send({ name: "x" });
       expect(res.status).toBe(400);
       expect(mocks.reportTemplateCollection.updateOne).not.toHaveBeenCalled();
+    });
+
+    it("rejects unavailable models on create or edit before publishing a version", async () => {
+      vi.mocked(mocks.modelCollection.find).mockReturnValue({
+        toArray: async () => [{ _id: "github-copilot:offered" }],
+      } as ReturnType<typeof mocks.modelCollection.find>);
+      vi.mocked(mocks.reportTemplateCollection.findOne).mockResolvedValue(seededTemplate);
+      const base = "/api/v1/report-templates";
+      for (const response of [
+        await request(testServer()).post(`${base}?projectId=${TEST_PROJECT_ID}`).send({ ...seededTemplate, model: "typo" }),
+        await request(testServer()).put(`${base}/${TID}?projectId=${TEST_PROJECT_ID}`).send({ model: "typo" }),
+      ]) {
+        expect(response.status).toBe(400);
+        expect(response.body.validModels).toEqual(["offered"]);
+      }
+      expect(mocks.reportTemplateCollection.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["experiment", { type: "criteria", criteriaIds: ["c"] }],
+      ["run", { type: "run-report-templates", reportTemplateIds: ["r"] }],
+    ])("validates the stored %s subject against the replacement trigger", async (subject, trigger) => {
+      vi.mocked(mocks.reportTemplateCollection.findOne).mockResolvedValue({ ...seededTemplate, subject });
+      const response = await request(testServer()).put(`/api/v1/report-templates/${TID}?projectId=${TEST_PROJECT_ID}`).send({ trigger });
+      expect(response.status).toBe(400);
+      expect(mocks.reportTemplateCollection.findOneAndUpdate).not.toHaveBeenCalled();
     });
 
     it("PUT /:id?projectId scopes both the existence check and the update to { projectId, id }", async () => {

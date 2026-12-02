@@ -7,6 +7,7 @@ import {
   REPORT_SYSTEM_PROMPT,
   ReportTemplateResponseSchema,
   ReportTemplateStore,
+  isTemplateCollision,
   ReportTemplateVersionResponseSchema,
   UpdateReportTemplateInputSchema,
   type ReportTrigger,
@@ -23,6 +24,20 @@ function store(ctx: RouteContext): ReportTemplateStore {
     templates: ctx.reportTemplateCollection,
     versions: ctx.reportTemplateVersionCollection,
   });
+}
+
+async function availableModelIds(ctx: RouteContext): Promise<string[]> {
+  const models = await ctx.modelCollection
+    .find({ provider: "github-copilot", disappearedAt: { $exists: false } })
+    .toArray();
+  return models.map((model) => model._id.split(":").slice(1).join(":")).sort();
+}
+
+/** Unchanged historical models need not still be offered by the provider. */
+async function invalidModel(ctx: RouteContext, model?: string | null) {
+  if (model == null) return;
+  const validModels = await availableModelIds(ctx);
+  if (!validModels.includes(model)) return { error: `Invalid report model '${model}'`, validModels };
 }
 
 async function validateLinkedRunTemplates(input: {
@@ -66,17 +81,7 @@ export function registerReportTemplatesRoutes(ctx: RouteContext): void {
     response: z.array(z.object({ modelId: z.string() })),
     handler: async (_req, res, next) => {
       try {
-        const models = await ctx.modelCollection
-          .find({
-            provider: "github-copilot",
-            disappearedAt: { $exists: false },
-          })
-          .toArray();
-        res.json(
-          models.map((model) => ({
-            modelId: model._id.split(":").slice(1).join(":"),
-          })),
-        );
+        res.json((await availableModelIds(ctx)).map((modelId) => ({ modelId })));
       } catch (error) {
         next(error);
       }
@@ -210,6 +215,11 @@ export function registerReportTemplatesRoutes(ctx: RouteContext): void {
     handler: async (req, res, next) => {
       try {
         const projectId = getQueryProjectId(req);
+        const modelError = await invalidModel(ctx, req.body.model);
+        if (modelError) {
+          res.status(400).json(modelError);
+          return;
+        }
         const invalidLinkedIds = await validateLinkedRunTemplates({
           ctx,
           projectId,
@@ -230,10 +240,10 @@ export function registerReportTemplatesRoutes(ctx: RouteContext): void {
         res.status(201).json(created);
       } catch (error) {
         if (
-          error instanceof Error &&
-          error.message.includes("already exists")
+          isTemplateCollision(error) || (error instanceof Error &&
+          error.message.includes("already exists"))
         ) {
-          res.status(409).json({ error: error.message });
+          res.status(409).json({ error: "Report template already exists or changed concurrently" });
           return;
         }
         next(error);
@@ -269,6 +279,23 @@ export function registerReportTemplatesRoutes(ctx: RouteContext): void {
           req.body.trigger === undefined
             ? existing.trigger
             : req.body.trigger;
+        const merged = CreateReportTemplateInputSchema.safeParse({
+          ...existing,
+          ...req.body,
+          trigger: nextTrigger ?? undefined,
+          model: req.body.model === null ? undefined : req.body.model ?? existing.model,
+          timeoutMs: req.body.timeoutMs === null ? undefined : req.body.timeoutMs ?? existing.timeoutMs,
+          systemPrompt: req.body.systemPrompt === null ? undefined : req.body.systemPrompt ?? existing.systemPrompt,
+        });
+        if (!merged.success) {
+          res.status(400).json({ error: merged.error.message });
+          return;
+        }
+        const modelError = await invalidModel(ctx, req.body.model);
+        if (modelError) {
+          res.status(400).json(modelError);
+          return;
+        }
         const invalidLinkedIds = await validateLinkedRunTemplates({
           ctx,
           projectId,
@@ -286,14 +313,15 @@ export function registerReportTemplatesRoutes(ctx: RouteContext): void {
           projectId,
           req.params.id,
           req.body,
+          existing.currentVersionId,
         );
         res.json(updated);
       } catch (error) {
         if (
-          error instanceof Error &&
-          error.message.includes("changed concurrently")
+          isTemplateCollision(error) || (error instanceof Error &&
+          error.message.includes("changed concurrently"))
         ) {
-          res.status(409).json({ error: error.message });
+          res.status(409).json({ error: "Report template changed concurrently" });
           return;
         }
         next(error);

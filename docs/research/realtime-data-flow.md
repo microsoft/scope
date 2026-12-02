@@ -13,7 +13,21 @@ The portal uses **two mechanisms** for real-time updates:
 GET /api/v1/requests/:id/logs?fromStart=true
 ```
 
-Defined in `apps/api/src/index.ts`. Accepts an optional `fromStart=true` query param to replay existing logs from MongoDB before switching to live streaming.
+The [request log route](../../apps/api/src/routes/requests/logs.ts) accepts
+`fromStart=true` to replay existing logs from blob storage before live streaming.
+
+The [Experiment log route](../../apps/api/src/routes/experiments.ts),
+`GET /api/v1/experiments/:id/executions/:experimentExecutionId/logs?projectId=…`,
+replays the exact execution’s blob. Historical and terminal executions close
+after replay. For active executions, the API filters Redis messages by the
+publisher’s private `routingRunId` **before** forwarding data or sending a
+completion event. An untagged message cannot close or write to that stream.
+The API strips the routing field from all SSE responses; live worker log
+events have the same shape as persisted events. An application-supplied
+`data.runId` (for example, a member run referenced by an Experiment worker)
+is preserved in both and is never used for routing. Update the API and worker
+publishers together: until a worker sends the private attempt tag, its logs
+are available by blob replay but not by exact-execution live streaming.
 
 ### Server-Side Flow
 

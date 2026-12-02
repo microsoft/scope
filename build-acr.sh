@@ -6,8 +6,11 @@ set -e
 # Examples:
 #   ./build-acr.sh                              # Build all images
 #   ./build-acr.sh api                          # Build only api image
+#   ./build-acr.sh readout                      # Build the Experiment readout worker
 #   ./build-acr.sh api judge                    # Build api and judge in parallel
 #   ./build-acr.sh coder-acp-copilot judge      # Build specific images in parallel
+
+ALL_IMAGES="api coder-acp-claude-code coder-acp-copilot coder-acp-copilot-windows judge portal token-manager model-scanner-copilot model-scanner-anthropic report-generator readout scheduler post-processor gateway"
 
 # Get ACR name from environment variable
 if [ -z "$ACR_NAME" ]; then
@@ -19,7 +22,7 @@ if [ -z "$ACR_NAME" ]; then
   echo "Usage: $0 [image-name...]"
   echo ""
   echo "Arguments:"
-  echo "  image-name  Optional: api, coder-acp-claude-code, coder-acp-copilot, judge, portal, or all (default)"
+  echo "  image-name  Optional: $ALL_IMAGES or all (default)"
   exit 1
 fi
 
@@ -27,16 +30,13 @@ IMAGE_ARGS=("${@:-all}")
 
 echo "Using ACR: ${ACR_NAME}"
 
-# Image list
-ALL_IMAGES="api coder-acp-claude-code coder-acp-copilot coder-acp-copilot-windows judge portal token-manager model-scanner-copilot model-scanner-anthropic report-generator scheduler post-processor gateway"
-
 get_dockerfile() {
   local name=$1
   case "$name" in
     api|judge|portal) echo "apps/${name}/Dockerfile" ;;
     coder-acp-copilot-windows) echo "apps/workers/${name}/Dockerfile.windows" ;;
     coder-acp-*) echo "apps/workers/${name}/Dockerfile" ;;
-    report-generator|post-processor) echo "apps/workers/${name}/Dockerfile" ;;
+    report-generator|post-processor|readout) echo "apps/workers/${name}/Dockerfile" ;;
     model-scanner-copilot) echo "apps/model-scanners/copilot/Dockerfile" ;;
     model-scanner-anthropic) echo "apps/model-scanners/anthropic/Dockerfile" ;;
     gateway) echo "apps/gateway/Dockerfile" ;;
