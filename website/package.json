@@ -11,7 +11,8 @@
     "test": "node --test src/plugins/*.test.mjs src/scripts/*.test.mjs src/lib/*.test.mjs",
     "test:a11y": "SITE=https://microsoft.github.io BASE_PATH=/scope pnpm build && playwright test",
     "astro": "astro",
-    "refresh:openapi": "cd .. && pnpm --filter api generate:openapi"
+    "refresh:openapi": "cd .. && pnpm --filter api generate:openapi",
+    "refresh:atif-scope": "cd ../packages/taxonomy-engine && node --conditions=source --import tsx scripts/export-atif-scope.ts"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.39.2",
