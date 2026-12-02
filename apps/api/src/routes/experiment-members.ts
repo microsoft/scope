@@ -42,7 +42,7 @@ export function executionProjection(root: boolean, page?: MemberPage): Document 
         "lifecycle.deleteCompletedAt": 1, "lifecycle.restoreRequestedAt": 1, "lifecycle.restoreCompletedAt": 1 }
     : {};
   for (const field of [
-    "experimentExecutionId", "attemptNumber", "blocking", "handlerSummary", "report", "reportTemplates", "taxonomy",
+    "experimentExecutionId", "attemptNumber", "blocking", "handlerSummary", "report", "reportTemplates", "reportTemplateOverflow", "taxonomy",
     "createdAt", "updatedAt", "startedAt", "finishedAt", "discardedAt", "discardReason",
     "supersededAt", "supersededByExperimentExecutionId", "supersededReason", "requests.entryCount", "requests.storage", "requests.bucketCount",
   ]) projection[prefix + field] = 1;

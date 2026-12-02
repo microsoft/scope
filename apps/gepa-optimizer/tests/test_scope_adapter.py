@@ -4,7 +4,7 @@
 import pytest
 
 from gepa_optimizer.scope_adapter import ScopeAdapter
-from gepa_optimizer.scope_client import RequestTimeout, SystemicScopeError
+from gepa_optimizer.scope_client import ExperimentRevision, RequestFailedError, SystemicScopeError
 
 
 class FakeClient:
@@ -15,6 +15,7 @@ class FakeClient:
         self.runs_by_task = runs_by_task
         self.fail = fail or {}
         self.timeout_seconds = 1.0
+        self.project_id = "project-1"
         self.submitted = []
         self.memberships = []
         self.revision_number = 1
@@ -24,7 +25,7 @@ class FakeClient:
         self.submitted.append({"task": task, "agents_md": agents_md})
         if task in self.fail:
             raise self.fail[task]
-        return {"_id": f"req-{task}"}
+        return {"id": f"req-{task}", "runId": f"run-{task}"}
 
     async def add_requests(
         self,
@@ -45,17 +46,32 @@ class FakeClient:
             }
         )
         return {
+            "attachedRequestIds": request_ids,
             "experiment": {
-                "revision": {"experimentRevisionId": revision_id},
+                "experimentId": experiment_id,
+                "projectId": self.project_id,
+                "revision": {
+                    "experimentRevisionId": revision_id,
+                    "revisionNumber": self.revision_number,
+                    "memberCount": sum(len(m["request_ids"]) for m in self.memberships),
+                },
                 "currentExecution": {
-                    "experimentExecutionId": execution_id
+                    "experimentExecutionId": execution_id, "attemptNumber": 1,
                 },
             }
         }
 
-    async def wait_for_completion(self, http, request_id, *, timeout_seconds, poll_interval_seconds):
+    async def get_execution(self, http, experiment_id, execution_id, *, request_offset):
+        requests = [
+            {"requestId": rid, "runId": rid.replace("req-", "run-")}
+            for membership in self.memberships for rid in membership["request_ids"]
+        ]
+        return {"experimentExecutionId": execution_id, "requestCount": len(requests),
+                "requestOffset": request_offset, "requests": requests[request_offset:]}
+
+    async def wait_for_completion(self, http, request_id, run_id, *, timeout_seconds, poll_interval_seconds):
         task = request_id.removeprefix("req-")
-        return {"_id": request_id, "run": self.runs_by_task[task]}
+        return self.runs_by_task[task]
 
     async def wait_for_execution(
         self,
@@ -103,7 +119,7 @@ def make_adapter(client):
         client,
         model="claude-haiku-4.5",
         experiment_id="exp-1",
-        experiment_revision_id="rev-1",
+        experiment_revision=ExperimentRevision("rev-1", 1, 0),
         max_iterations=3,
         max_concurrency=2,
         run_timeout_seconds=1,
@@ -144,11 +160,11 @@ def test_evaluate_advances_membership_revision_between_candidates():
         "rev-1",
         "rev-2",
     ]
-    assert adapter.experiment_revision_id == "rev-3"
+    assert adapter.experiment_revision.id == "rev-3"
 
 
-def test_per_example_timeout_scores_zero_without_raising():
-    client = FakeClient({"t1": _good_run(True)}, fail={"t2": RequestTimeout("nope")})
+def test_per_example_submission_rejection_scores_zero_without_raising():
+    client = FakeClient({"t1": _good_run(True)}, fail={"t2": RequestFailedError("nope")})
     adapter = make_adapter(client)
     batch = [{"task": "t1", "criteria": ["a"]}, {"task": "t2", "criteria": ["a"]}]
     result = adapter.evaluate(batch, {"AGENTS.md": "x"}, capture_traces=True)

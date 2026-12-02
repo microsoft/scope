@@ -202,6 +202,7 @@ export const RequestResponseSchema = z
     experimentInitialRunId: z.string().optional(),
     experimentFinalizedAt: z.coerce.date().optional(),
     experimentMembershipOperationId: z.string().optional(),
+    experimentClaimFence: z.number().int().positive().optional(),
     experimentMembershipRevisionId: z.string().optional(),
     taxonomyHandler: z.object({
       status: z.enum(["pending", "queued", "processing", "done", "failed"]),
@@ -209,6 +210,7 @@ export const RequestResponseSchema = z
       error: z.string().optional(),
       resultAvailable: z.boolean(),
     }).strict().optional(),
+    experimentMembershipRevisionNumber: z.number().int().positive().optional(),
     priority: z.number().int().default(0),
     gates: z.array(GateConfigSchema).optional(),
     gateSummaries: z.array(GateRunSummarySchema).optional(),

@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArchiveRestore,
@@ -418,7 +418,8 @@ export function ExperimentDetail() {
   const [selectedTemplateIds, setSelectedTemplateIds] = useState<Set<string>>(
     new Set(),
   );
-  const selectedExecutionId = searchParams.get("executionId") ?? undefined;
+  const selectedExecutionId =
+    (searchParams.get("executionId") ?? searchParams.get("execution")) || undefined;
   const selectedReportType = searchParams.get("reportType") ?? undefined;
   const selectedReportId =
     searchParams.get("reportId") ?? searchParams.get("report") ?? undefined;
@@ -480,6 +481,13 @@ export function ExperimentDetail() {
     Boolean(selectedExecutionId) &&
     selectedExecutionId !== currentExecutionId;
   const activeExecutionId = selectedExecutionId ?? currentExecutionId;
+  const runDetailUrl = useCallback((requestId: string, runId?: string) => {
+    const params = new URLSearchParams();
+    if (runId) params.set("runId", runId);
+    if (id) params.set("fromExperiment", id);
+    if (activeExecutionId) params.set("executionId", activeExecutionId);
+    return `/runs/${encodeURIComponent(requestId)}?${params}`;
+  }, [id, activeExecutionId]);
   const selectedExecutionQuery = useQuery({
     queryKey: ["experiment-execution", id, activeExecutionId, page, pageSize, Boolean(experimentQuery.data?.lifecycle)],
     queryFn: () => api.getExperimentExecution(id!, activeExecutionId!, {
@@ -728,27 +736,6 @@ export function ExperimentDetail() {
     [reportGroups, selectedReportId, selectedReportType],
   );
 
-  useEffect(() => {
-    if (
-      !selectedExecutionId ||
-      !(selectedExecutionQuery.error instanceof ApiError) ||
-      selectedExecutionQuery.error.status !== 404
-    ) {
-      return;
-    }
-    const next = new URLSearchParams(searchParams);
-    next.delete("executionId");
-    next.delete("reportType");
-    next.delete("reportId");
-    next.delete("report");
-    setSearchParams(next, { replace: true });
-  }, [
-    searchParams,
-    selectedExecutionId,
-    selectedExecutionQuery.error,
-    setSearchParams,
-  ]);
-
   const defaultTab: ExperimentDetailTab =
     reportSelection || reportsQuery.isError
     ? "reports"
@@ -765,45 +752,49 @@ export function ExperimentDetail() {
     : defaultTab;
 
   useEffect(() => {
-    if (
-      !reportsQuery.isSuccess ||
-      (selectedExecutionQuery.error instanceof ApiError &&
-        selectedExecutionQuery.error.status === 404)
-    ) {
-      return;
-    }
     const next = new URLSearchParams(searchParams);
-    let changed = false;
+
+    // Rewrite old bookmarks without another history entry. When both forms are
+    // present, the canonical value wins, even if it is later found to be stale.
+    if (next.has("execution")) {
+      next.delete("execution");
+      if (selectedExecutionId) next.set("executionId", selectedExecutionId);
+    }
+    if (next.has("report")) {
+      next.delete("report");
+      if (selectedReportId) next.set("reportId", selectedReportId);
+    }
+    for (const key of ["executionId", "reportId", "reportType", "tab"]) {
+      if (next.get(key) === "") next.delete(key);
+    }
 
     if (
-      selectedReportType &&
-      selectedReportType !== reportSelection?.group.key
+      selectedExecutionId &&
+      selectedExecutionQuery.error instanceof ApiError &&
+      selectedExecutionQuery.error.status === 404
     ) {
+      // Report selections cannot survive the loss of their owning execution.
+      next.delete("executionId");
       next.delete("reportType");
-      changed = true;
-    }
-    if (selectedReportId && selectedReportId !== reportSelection?.report._id) {
       next.delete("reportId");
-      next.delete("report");
-      changed = true;
-    } else if (searchParams.has("report") && reportSelection) {
-      next.delete("report");
-      next.set("reportId", reportSelection.report._id);
-      changed = true;
-    }
-    if (
-      requestedTab &&
-      !EXPERIMENT_DETAIL_TABS.includes(requestedTab as ExperimentDetailTab)
-    ) {
-      next.delete("tab");
-      changed = true;
+    } else if (reportsQuery.isSuccess) {
+      if (selectedReportType && selectedReportType !== reportSelection?.group.key) {
+        next.delete("reportType");
+      }
+      if (selectedReportId && selectedReportId !== reportSelection?.report._id) {
+        next.delete("reportId");
+      }
+      if (requestedTab && !EXPERIMENT_DETAIL_TABS.includes(requestedTab as ExperimentDetailTab)) {
+        next.delete("tab");
+      }
     }
 
-    if (changed) setSearchParams(next, { replace: true });
+    if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
   }, [
     reportSelection,
     reportsQuery.isSuccess,
     searchParams,
+    selectedExecutionId,
     selectedReportId,
     selectedReportType,
     selectedExecutionQuery.error,
@@ -1010,7 +1001,7 @@ export function ExperimentDetail() {
                 onClick={(event) => {
                   event.stopPropagation();
                   navigate(
-                    `/runs/${request.requestId}?runId=${encodeURIComponent(request.runId)}`,
+                    runDetailUrl(request.requestId, request.runId),
                     { state: returnState },
                   );
                 }}
@@ -1047,10 +1038,12 @@ export function ExperimentDetail() {
     location.pathname,
     location.search,
     navigate,
+    runDetailUrl,
   ]);
 
   const selectExecution = (executionId: string) => {
     const next = new URLSearchParams(searchParams);
+    next.delete("execution");
     if (executionId === currentExecutionId) {
       next.delete("executionId");
     } else {
@@ -1713,11 +1706,7 @@ export function ExperimentDetail() {
                     >
                       {blocking.requestId && (
                         <Link
-                          to={`/runs/${blocking.requestId}${
-                            blocking.runId
-                              ? `?runId=${encodeURIComponent(blocking.runId)}`
-                              : ""
-                          }`}
+                          to={runDetailUrl(blocking.requestId, blocking.runId)}
                           className="font-mono text-primary hover:underline"
                         >
                           {blocking.requestId.slice(0, 8)}

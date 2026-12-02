@@ -4,6 +4,7 @@
 import { useParams, Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { experimentDetailUrl } from "@/lib/experiments";
 import { RetryConfirmDialog } from "@/components/RetryConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -260,7 +261,21 @@ export function RunDetail() {
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const selectedRunId = searchParams.get("runId");
-  const runReturn = resolveRunReturnState(location.state);
+  const fromExperimentId = searchParams.get("fromExperiment");
+  const fromExperimentExecutionId = searchParams.get("executionId") ?? searchParams.get("experimentExecution");
+  const experimentHref = fromExperimentId
+    ? experimentDetailUrl(fromExperimentId, fromExperimentExecutionId)
+    : undefined;
+
+  const runReturn = resolveRunReturnState(location.state ?? (experimentHref ? { returnTo: experimentHref, returnLabel: "Back to experiment" } : undefined));
+
+  // Changing the run attempt must not lose the originating Experiment link.
+  const selectRunAttempt = (runId?: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (runId) next.set("runId", runId);
+    else next.delete("runId");
+    navigate({ pathname: `/runs/${id}/${tab ?? ""}`, search: next.toString() }, { replace: true, state: location.state });
+  };
   const [copied, setCopied] = useState(false);
   const [reportsView, setReportsView] = useState<"grid" | "list">("grid");
   const [reportsFilter, setReportsFilter] = useState<"latest" | "all">("latest");
@@ -739,7 +754,7 @@ export function RunDetail() {
                   label="Experiment"
                   value={(
                     <Link
-                      to={`/experiments/${run.experimentId}`}
+                      to={experimentDetailUrl(run.experimentId, fromExperimentId === run.experimentId ? fromExperimentExecutionId : undefined)}
                       className="font-mono text-primary hover:underline"
                     >
                       {run.experimentId.slice(0, 8)}
@@ -838,17 +853,7 @@ export function RunDetail() {
                             className={`flex w-full items-center gap-2 px-3 py-1.5 text-xs hover:bg-accent/50 transition-colors ${isSelected ? "bg-accent" : ""}`}
                             onClick={() => {
                               setShowAttempts(false);
-                              if (isCurrent) {
-                                navigate(`/runs/${id}/${tab ?? ""}`, {
-                                  replace: true,
-                                  state: location.state,
-                                });
-                              } else {
-                                navigate(
-                                  `/runs/${id}/${tab ?? ""}?runId=${attempt._id}`,
-                                  { replace: true, state: location.state },
-                                );
-                              }
+                              selectRunAttempt(isCurrent ? undefined : attempt._id);
                             }}
                           >
                             <span className="font-mono font-medium w-5 text-right">#{attempt.attemptNumber}</span>
@@ -979,12 +984,7 @@ export function RunDetail() {
             Viewing attempt #{activeRun?.attemptNumber} (historical).{" "}
             <button
               className="underline hover:no-underline font-medium"
-              onClick={() =>
-                navigate(`/runs/${id}/${tab ?? ""}`, {
-                  replace: true,
-                  state: location.state,
-                })
-              }
+              onClick={() => selectRunAttempt()}
             >
               View latest attempt
             </button>
@@ -995,7 +995,7 @@ export function RunDetail() {
       {/* Tabs */}
       <Tabs
         value={tab || (activeRun?.status === "done" && activeRun?.turns && activeRun.turns.length > 0 ? "turns" : "logs")}
-        onValueChange={(value) => navigate(`/runs/${id}/${value}${selectedRunId ? `?runId=${selectedRunId}` : ""}`, { state: location.state })}
+        onValueChange={(value) => navigate({ pathname: `/runs/${id}/${value}`, search: searchParams.toString() }, { state: location.state })}
       >
         <TabsList>
           <TabsTrigger value="turns">

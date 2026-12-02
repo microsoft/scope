@@ -6,6 +6,18 @@ import type { TaxonomyHandlerSummary } from "@/types";
 export const LEGACY_REQUEST_COMPOSITION_DEPRECATION =
   "legacy-request-composition" as const;
 
+/** Link back to an exact attempt and, when provided, its report version. */
+export function experimentDetailUrl(experimentId: string, executionId?: string | null, reportId?: string): string {
+  const path = `/experiments/${encodeURIComponent(experimentId)}`;
+  const params = new URLSearchParams();
+  if (executionId) params.set("executionId", executionId);
+  if (reportId) {
+    params.set("tab", "reports");
+    params.set("reportId", reportId);
+  }
+  return params.size ? `${path}?${params}` : path;
+}
+
 export interface ExperimentMetadataView {
   name: string;
   description?: string;

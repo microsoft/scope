@@ -260,15 +260,16 @@ describe("ExperimentMembershipCoordinator complete-set operations", () => {
       "abortMembershipReplacement",
     ).mockResolvedValue(experiment([request("request-1", "run-1")]));
     const updateMany = vi.fn().mockResolvedValue({ matchedCount: 1 });
+    vi.spyOn(ExperimentStore.prototype, "decideMembership").mockResolvedValue(true);
     const membership = new ExperimentMembershipCoordinator({
       requests: {
-        updateOne: vi.fn().mockResolvedValue({ matchedCount: 0 }),
+        bulkWrite: vi.fn().mockResolvedValue({ matchedCount: 0 }),
         updateMany,
-        findOne: vi.fn().mockResolvedValue({
+        find: vi.fn().mockReturnValue({ toArray: async () => [{
           _id: "request-2",
           projectId: "project-1",
           run: { _id: "run-new" },
-        }),
+        }] }),
       } as unknown as Collection<RequestDocument>,
       experiments: {} as Collection<ExperimentDocument>,
       executions: {} as Collection<ExperimentExecutionHistoryDocument>,
@@ -293,6 +294,6 @@ describe("ExperimentMembershipCoordinator complete-set operations", () => {
       },
       false,
     );
-    expect(updateMany).toHaveBeenCalledOnce();
+    expect(updateMany).toHaveBeenCalledTimes(2);
   });
 });

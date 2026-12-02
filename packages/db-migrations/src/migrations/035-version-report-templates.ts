@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import type { Db, Document } from "mongodb";
 import type { MigrationInterface } from "mongo-migrate-ts";
+import { provisionScopedVersions, SCOPED_VERSIONS } from "../report-template-identity.js";
 
 function canonicalTrigger(trigger: Document | undefined): Document | undefined {
   if (!trigger) return undefined;
@@ -60,7 +61,8 @@ function versionId(projectId: string, templateId: string): string {
 export class VersionReportTemplates implements MigrationInterface {
   async up(db: Db): Promise<void> {
     const templates = db.collection<Document>("report-templates");
-    const versions = db.collection<Document>("report-template-versions");
+    await provisionScopedVersions(db);
+    const versions = db.collection<Document>(SCOPED_VERSIONS);
     const cursor = templates.find({
       $or: [
         { subject: { $exists: false } },
@@ -83,6 +85,7 @@ export class VersionReportTemplates implements MigrationInterface {
             _id: currentVersionId,
             projectId,
             templateId,
+            templateRootId: String(template._id),
             version: 1,
             contentFingerprint,
             ...content,
@@ -113,15 +116,6 @@ export class VersionReportTemplates implements MigrationInterface {
       {
         collection: "report-templates",
         keys: { projectId: 1, subject: 1 },
-      },
-      {
-        collection: "report-template-versions",
-        keys: { projectId: 1 },
-      },
-      {
-        collection: "report-template-versions",
-        keys: { templateId: 1, version: -1 },
-        options: { unique: true },
       },
       {
         collection: "reports",

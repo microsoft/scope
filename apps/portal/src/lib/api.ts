@@ -636,11 +636,14 @@ export const api = {
   },
 
   /** Bulk soft-delete multiple runs */
-  bulkDeleteRuns: (ids: string[]): Promise<{
+  bulkDeleteRuns: async (ids: string[]): Promise<{
     deleted: number;
     notFound: string[];
     membershipRevision?: ExperimentRevisionIdentityView;
   }> => {
+    if (ids.length < 1 || ids.length > 100) {
+      throw new Error("Select between 1 and 100 requests to delete.");
+    }
     return request(`/requests/bulk`, {
       method: "DELETE",
       body: JSON.stringify({ ids }),

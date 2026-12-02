@@ -2,10 +2,14 @@
 // Licensed under the MIT License.
 
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { Collection, Document } from "mongodb";
 import {
   DependencyGraph,
   ExperimentStore,
+  ExperimentReportTemplatesSchema,
+  bsonSize,
+  PROCESSING_LEASE_MS,
   FixedPayloadStore,
   fingerprintExperimentPayload,
   type ExperimentBlocker,
@@ -129,6 +133,7 @@ export function currentReadiness(
 ): ExperimentReadiness {
   if (experiment.execution.requests.entryCount === 0) return "empty";
   if (experiment.execution.discardedAt) return "failed";
+  if (experiment.execution.reportTemplateOverflow) return "blocked";
   if (
     experiment.execution.blocking.some(
       (blocker) => blocker.reason === "dependency-failed",
@@ -214,6 +219,7 @@ export class ExperimentCoordinator {
     for (let attempt = 0; attempt < 4; attempt += 1) {
       let experiment = await this.store.get(projectId, experimentId);
       if (!experiment) return null;
+      if (experiment.membershipCleanup) experiment = (await this.membership.repair(projectId, experimentId)).experiment;
       if (experiment.execution.rollover) {
         if (experiment.execution.rollover.reason === "membership") {
           experiment = (
@@ -490,12 +496,25 @@ export class ExperimentCoordinator {
       const retryDroppedNotice =
         existing?.status === "queued" &&
         Date.now() - existing.updatedAt.getTime() >= 30_000;
-      if (!allReady || (existing && !retryDroppedNotice)) continue;
-
-      const claimToken = existing?.claimToken ?? randomUUID();
       const now = new Date();
+      const deadline = existing?.leaseExpiresAt?.getTime() ??
+        (existing && service._id === "pp-readout" ? existing.updatedAt.getTime() + PROCESSING_LEASE_MS : Infinity);
+      const expired = existing?.status === "processing" && deadline <= now.getTime();
+      if (!allReady || (existing && !retryDroppedNotice && !expired)) continue;
+
+      const claimToken = expired ? randomUUID() : existing?.claimToken ?? randomUUID();
       let current = experiment;
-      if (!existing) {
+      if (expired) {
+        const recovered = await this.store.requeueExpiredHandler({
+          projectId: experiment.projectId, experimentId: experiment.experimentId,
+          experimentExecutionId: experiment.execution.experimentExecutionId,
+          expectedExecutionVersion: experiment.execution.version,
+          handlerId: service._id, handlerVersion: existing.version,
+          claimToken: existing.claimToken, nextClaimToken: claimToken, now,
+        });
+        if (!recovered) continue;
+        current = recovered;
+      } else if (!existing) {
         const path = `execution.handlerSummary.${service._id}`;
         const queued = await this.collections.experiments.findOneAndUpdate(
           {
@@ -504,6 +523,8 @@ export class ExperimentCoordinator {
             "execution.experimentExecutionId":
               experiment.execution.experimentExecutionId,
             "execution.version": experiment.execution.version,
+            "execution.frozenAt": { $exists: false },
+            "execution.rollover": { $exists: false },
             [`${path}.status`]: { $exists: false },
           } as Document,
           {
@@ -531,7 +552,7 @@ export class ExperimentCoordinator {
         experimentExecutionId:
           current.execution.experimentExecutionId,
         handlerId: service._id,
-        handlerVersion: service.version,
+        handlerVersion: existing?.version ?? service.version,
         claimToken,
         executionVersion: current.execution.version,
       });
@@ -581,24 +602,54 @@ export class ExperimentCoordinator {
       [...activeAutomatic, ...selected].map((template) => [template.id, template]),
     );
     const summaries = { ...experiment.execution.reportTemplates };
+    const candidateCount = new Set([...Object.keys(summaries), ...selectedIds, ...candidates.keys()]).size;
+    const overflow = candidateCount > 64 ? candidateCount : undefined;
+    // Do not silently run an arbitrary first 64. Existing slots keep making
+    // progress; no new slot or report is admitted until the catalog fits.
+    const admitted = (id: string) => !overflow || Object.hasOwn(summaries, id);
+    const pendingReports: ReportDocument[] = [];
     const newlyQueued = new Set<string>();
     const now = new Date();
 
     for (const templateId of selectedIds) {
-      if (candidates.has(templateId)) continue;
+      if (candidates.has(templateId) || !admitted(templateId) || summaries[templateId]?.report) continue;
       summaries[templateId] = {
         templateId,
         source: "selected",
         status: "unavailable",
         matchingRunCount: 0,
+        blockerCount: 1,
         blockers: [{ reason: "template-unavailable" }],
         updatedAt: now,
       };
     }
 
+    const linkedIds = new Set([...candidates.values()].flatMap(template =>
+      admitted(template.id) && template.trigger?.type === "run-report-templates" &&
+      (!summaries[template.id] || ["waiting", "failed"].includes(summaries[template.id].status))
+        ? template.trigger.reportTemplateIds : []));
+    const memberIds = requests.filter(r => requestById.get(r.requestId)?.run?.reportTemplateIds?.some(id => linkedIds.has(id)))
+      .map(r => r.requestId);
+    const latest = new Map<string, ReportDocument>();
+    // Only read metadata. Native sorting by two fields would require another
+    // Cosmos composite index; compare version, creation time, then ID locally.
+    if (memberIds.length) {
+      const reports = this.collections.reports.find({
+        projectId: experiment.projectId, requestId: { $in: memberIds }, templateId: { $in: [...linkedIds] },
+      }, { projection: { requestId: 1, runId: 1, templateId: 1, status: 1, reportVersion: 1, createdAt: 1, error: 1 } });
+      for await (const report of reports) {
+        const key = JSON.stringify([report.requestId, report.runId, report.templateId]);
+        const prior = latest.get(key);
+        if (!prior || ((report.reportVersion ?? 0) - (prior.reportVersion ?? 0) ||
+            report.createdAt.getTime() - prior.createdAt.getTime() || report._id.localeCompare(prior._id)) > 0) {
+          latest.set(key, report);
+        }
+      }
+    }
     for (const template of [...candidates.values()].sort((left, right) =>
       left.id.localeCompare(right.id)
     )) {
+      if (!admitted(template.id)) continue;
       const source = template.trigger?.type === "always"
         ? "always"
         : template.trigger?.type === "run-report-templates"
@@ -626,6 +677,7 @@ export class ExperimentCoordinator {
           source,
           status: "unavailable",
           matchingRunCount: 0,
+          blockerCount: 1,
           blockers: [{ reason: "template-unavailable" }],
           updatedAt: now,
         };
@@ -633,16 +685,28 @@ export class ExperimentCoordinator {
       }
 
       const blockers: ExperimentTemplateReportSummary["blockers"] = [];
+      const reasons = new Set<ExperimentTemplateReportSummary["blockers"][number]["reason"]>();
+      let blockerCount = 0;
+      let sampleBytes = 0;
+      const block = (blocker: ExperimentTemplateReportSummary["blockers"][number]) => {
+        blockerCount++;
+        reasons.add(blocker.reason);
+        // Keep a stable prefix and a byte budget even for multi-byte IDs.
+        if (blockers.length < 16 && sampleBytes < 8192) {
+          sampleBytes += bsonSize(blocker) + 8;
+          if (sampleBytes <= 8192) blockers.push(blocker);
+        }
+      };
       let matchingRunCount = 0;
       if (template.trigger?.type === "run-report-templates") {
-        for (const runTemplateId of template.trigger.reportTemplateIds) {
+        for (const runTemplateId of [...template.trigger.reportTemplateIds].sort()) {
           const matching = requests.filter((request) =>
             requestById
               .get(request.requestId)
               ?.run?.reportTemplateIds?.includes(runTemplateId)
           );
           if (matching.length === 0) {
-            blockers.push({
+            block({
               runTemplateId,
               reason: "run-template-unused",
             });
@@ -650,56 +714,40 @@ export class ExperimentCoordinator {
           }
           matchingRunCount += matching.length;
           for (const request of matching) {
-            const report = await this.collections.reports.findOne(
-              {
-                projectId: experiment.projectId,
-                requestId: request.requestId,
-                runId: request.runId,
-                templateId: runTemplateId,
-              } as Document,
-              { sort: { reportVersion: -1, createdAt: -1 } },
-            );
+            const report = latest.get(JSON.stringify([request.requestId, request.runId, runTemplateId]));
             if (!report || report.status === "pending" || report.status === "generating") {
-              blockers.push({
+              block({
                 requestId: request.requestId,
                 runId: request.runId,
                 runTemplateId,
                 reason: "run-report-pending",
               });
             } else if (report.status === "failed") {
-              blockers.push({
+              block({
                 requestId: request.requestId,
                 runId: request.runId,
                 runTemplateId,
                 reason: "run-report-failed",
-                ...(report.error ? { error: report.error } : {}),
+                ...(report.error ? { error: report.error.slice(0, 256) } : {}),
               });
             }
           }
         }
       }
-      const unused = blockers.some(
-        (blocker) => blocker.reason === "run-template-unused",
-      );
-      const failed = blockers.some(
-        (blocker) => blocker.reason === "run-report-failed",
-      );
-      const waiting = blockers.some(
-        (blocker) => blocker.reason === "run-report-pending",
-      );
-      if (unused || failed || waiting) {
+      if (blockerCount) {
         summaries[template.id] = {
           templateId: template.id,
           templateVersionId: template.currentVersionId,
           templateVersion: template.currentVersion,
           templateContentFingerprint: template.contentFingerprint,
           source,
-          status: unused
+          status: reasons.has("run-template-unused")
             ? "not-applicable"
-            : failed
+            : reasons.has("run-report-failed")
               ? "failed"
               : "waiting",
           matchingRunCount,
+          blockerCount,
           blockers,
           updatedAt: now,
         };
@@ -728,16 +776,7 @@ export class ExperimentCoordinator {
         createdAt: now,
         updatedAt: now,
       };
-      try {
-        await this.collections.reports.insertOne(report);
-      } catch (error) {
-        if (
-          !(error instanceof Error) ||
-          !error.message.includes("duplicate")
-        ) {
-          throw error;
-        }
-      }
+      pendingReports.push(report);
       summaries[template.id] = {
         templateId: template.id,
         templateVersionId: template.currentVersionId,
@@ -747,6 +786,7 @@ export class ExperimentCoordinator {
         status: "queued",
         claimToken,
         matchingRunCount,
+        blockerCount: 0,
         blockers: [],
         report: {
           reportId,
@@ -758,9 +798,22 @@ export class ExperimentCoordinator {
       newlyQueued.add(template.id);
     }
 
+    ExperimentReportTemplatesSchema.parse(summaries);
+    for (const [id, summary] of Object.entries(summaries)) {
+      const previous = experiment.execution.reportTemplates[id];
+      if (previous && isDeepStrictEqual({ ...summary, updatedAt: previous.updatedAt }, previous)) {
+        summaries[id] = previous;
+      }
+    }
+    for (const report of pendingReports) {
+      try {
+        await this.collections.reports.insertOne(report);
+      } catch (error) {
+        if (!(typeof error === "object" && error !== null && "code" in error && error.code === 11000)) throw error;
+      }
+    }
     if (
-      fingerprintExperimentPayload(summaries) !==
-      fingerprintExperimentPayload(experiment.execution.reportTemplates)
+      overflow !== experiment.execution.reportTemplateOverflow || !isDeepStrictEqual(summaries, experiment.execution.reportTemplates)
     ) {
       const updated = await this.store.updateReportTemplateSummaries({
         projectId: experiment.projectId,
@@ -769,6 +822,8 @@ export class ExperimentCoordinator {
           experiment.execution.experimentExecutionId,
         expectedExecutionVersion: experiment.execution.version,
         summaries,
+        previousSummaries: experiment.execution.reportTemplates,
+        overflow: overflow ?? null,
         now,
       });
       if (!updated) {
@@ -809,7 +864,22 @@ export class ExperimentCoordinator {
     }
 
     let dispatched = false;
-    for (const summary of Object.values(experiment.execution.reportTemplates)) {
+    for (let summary of Object.values(experiment.execution.reportTemplates)) {
+      const expiry = summary.leaseExpiresAt?.getTime() ?? summary.updatedAt.getTime() + PROCESSING_LEASE_MS;
+      if (summary.status === "processing" && expiry <= now.getTime() &&
+          summary.claimToken && summary.templateVersionId && summary.report) {
+        const recovered = await this.store.requeueExpiredReportTemplate({
+          projectId: experiment.projectId, experimentId: experiment.experimentId,
+          experimentExecutionId: experiment.execution.experimentExecutionId,
+          expectedExecutionVersion: experiment.execution.version, templateId: summary.templateId,
+          templateVersionId: summary.templateVersionId, reportId: summary.report.reportId,
+          claimToken: summary.claimToken, nextClaimToken: randomUUID(), leaseExpiresAt: summary.leaseExpiresAt, now,
+        });
+        if (!recovered) continue;
+        experiment = recovered;
+        summary = recovered.execution.reportTemplates[summary.templateId];
+        newlyQueued.add(summary.templateId);
+      }
       if (
         summary.status !== "queued" ||
         !summary.claimToken ||

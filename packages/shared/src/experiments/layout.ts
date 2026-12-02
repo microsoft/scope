@@ -21,6 +21,9 @@ export interface FixedPayloadLayout {
   bsonBytes: number[];
 }
 
+/** A deterministic storage-budget failure; retrying the same immutable vector cannot fix it. */
+export class ExperimentLayoutError extends Error {}
+
 export function bsonSize(value: object): number {
   return BSON.calculateObjectSize(value);
 }
@@ -41,7 +44,7 @@ export function assertExperimentRequestEntryBudget(
     state: entry,
   });
   if (bytes > EXPERIMENT_STORAGE_PROFILE.maxRequestEntryBytes) {
-    throw new Error(
+    throw new ExperimentLayoutError(
       `Experiment request ${entry.requestId} is ${bytes} bytes; maximum is ${EXPERIMENT_STORAGE_PROFILE.maxRequestEntryBytes}`,
     );
   }
@@ -60,7 +63,7 @@ export function selectFixedPayloadLayout(input: {
   const ids = new Set<string>();
   for (const entry of entries) {
     if (ids.has(entry.requestId)) {
-      throw new Error(`Duplicate experiment requestId '${entry.requestId}'`);
+      throw new ExperimentLayoutError(`Duplicate experiment requestId '${entry.requestId}'`);
     }
     ids.add(entry.requestId);
     assertExperimentRequestEntryBudget(entry);
@@ -79,7 +82,7 @@ export function selectFixedPayloadLayout(input: {
     };
   }
   if (entries.length === 0) {
-    throw new Error("An empty fixed payload must be stored inline");
+    throw new ExperimentLayoutError("An empty fixed payload must be stored inline");
   }
 
   const budget = experimentPayloadBudgetBytes();
@@ -123,7 +126,7 @@ export function selectFixedPayloadLayout(input: {
       return { storage: "chunked", bucketCount, buckets, bsonBytes };
     }
   }
-  throw new Error(
+  throw new ExperimentLayoutError(
     `No safe experiment request layout found within ${EXPERIMENT_STORAGE_PROFILE.maxBucketSearch} buckets`,
   );
 }

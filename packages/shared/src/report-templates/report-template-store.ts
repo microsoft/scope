@@ -78,6 +78,10 @@ export function fingerprintReportTemplateContent(
     .digest("base64url");
 }
 
+export function isTemplateCollision(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === 11000;
+}
+
 export class ReportTemplateStore {
   constructor(private readonly collections: ReportTemplateCollections) {}
 
@@ -150,28 +154,32 @@ export class ReportTemplateStore {
     if (!input.userPrompt.trim()) {
       throw new Error("Report template userPrompt is required");
     }
-    const duplicate = await this.collections.templates.findOne({
+    const previous = await this.collections.templates.findOne({
       projectId: input.projectId,
       id: input.id,
-      deletedAt: { $exists: false },
     } as Document);
-    if (duplicate) {
+    if (previous && !previous.deletedAt) {
       throw new Error(`Report template '${input.id}' already exists`);
     }
 
     const now = new Date();
+    // The primary key also serializes first creates where secondary unique
+    // indexes are unavailable. Existing roots keep their original identity.
+    const rootId = previous?._id ?? `rt_${createHash("sha256")
+      .update(JSON.stringify([input.projectId, input.id])).digest("base64url")}`;
     const content = canonicalReportTemplateContent(input);
     const version: ReportTemplateVersionDocument = {
       _id: randomUUID(),
       projectId: input.projectId,
       templateId: input.id,
-      version: 1,
+      templateRootId: String(rootId),
+      version: (previous?.currentVersion ?? 0) + 1,
       contentFingerprint: fingerprintReportTemplateContent(content),
       ...content,
       createdAt: now,
     };
     const template: ReportTemplateDocument = {
-      _id: randomUUID(),
+      _id: rootId,
       projectId: input.projectId,
       id: input.id,
       subject: input.subject,
@@ -184,13 +192,24 @@ export class ReportTemplateStore {
       currentVersionId: version._id,
       currentVersion: version.version,
       contentFingerprint: version.contentFingerprint,
-      createdAt: now,
+      createdAt: previous?.createdAt ?? now,
+      ...(previous ? { updatedAt: now } : {}),
     };
     await this.collections.versions.insertOne(version);
     try {
-      await this.collections.templates.insertOne(template);
+      if (previous) {
+        const restored = await this.collections.templates.replaceOne(
+          { _id: rootId, projectId: input.projectId, deletedAt: previous.deletedAt,
+            currentVersionId: previous.currentVersionId }, template);
+        if (!restored.matchedCount) throw new Error(`Report template '${input.id}' already exists`);
+      } else {
+        await this.collections.templates.insertOne(template);
+      }
     } catch (error) {
-      await this.collections.versions.deleteOne({ _id: version._id });
+      // Only a definitive collision proves the pointer wasn't published.
+      if (isTemplateCollision(error) || (error instanceof Error && error.message.includes("already exists"))) {
+        await this.collections.versions.deleteOne({ _id: version._id });
+      }
       throw error;
     }
     return template;
@@ -209,9 +228,16 @@ export class ReportTemplateStore {
       model?: string | null;
       timeoutMs?: number | null;
     },
+    validatedVersionId?: string,
   ): Promise<ReportTemplateDocument> {
     const existing = await this.get(projectId, id);
-    if (!existing) throw new Error(`Report template '${id}' not found`);
+    if (!existing) {
+      throw new Error(validatedVersionId === undefined
+        ? `Report template '${id}' not found` : `Report template '${id}' changed concurrently`);
+    }
+    if (validatedVersionId !== undefined && existing.currentVersionId !== validatedVersionId) {
+      throw new Error(`Report template '${id}' changed concurrently`);
+    }
     if (patch.name !== undefined && !patch.name.trim()) {
       throw new Error("Report template name cannot be empty");
     }
@@ -242,6 +268,7 @@ export class ReportTemplateStore {
         _id: randomUUID(),
         projectId,
         templateId: id,
+        templateRootId: String(existing._id),
         version: existing.currentVersion + 1,
         contentFingerprint: nextFingerprint,
         ...nextContent,
@@ -277,6 +304,7 @@ export class ReportTemplateStore {
         _id: existing._id,
         projectId,
         currentVersionId: existing.currentVersionId,
+        deletedAt: { $exists: false },
       } as Document,
       update,
       { returnDocument: "after" },
@@ -285,6 +313,7 @@ export class ReportTemplateStore {
       if (version) await this.collections.versions.deleteOne({ _id: version._id });
       throw new Error(`Report template '${id}' changed concurrently`);
     }
+
     return updated;
   }
 

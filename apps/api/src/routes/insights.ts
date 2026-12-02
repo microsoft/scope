@@ -410,7 +410,7 @@ apiRoute(ctx.app, ctx.registry, {
         .sort({ createdAt: -1 })
         .toArray();
 
-      res.json(reports.map((r) => ({ ...r, id: r._id })));
+      res.json(reports.map(({ experimentGeneration: _internal, ...report }) => ({ ...report, id: report._id })));
     } catch (error) {
       next(error);
     }

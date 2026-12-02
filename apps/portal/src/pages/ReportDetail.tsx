@@ -4,6 +4,7 @@
 import { useParams, Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { experimentDetailUrl } from "@/lib/experiments";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -162,7 +163,7 @@ export function ReportDetail() {
               )}
               {report.experimentId && report.experimentExecutionId ? (
                 <Link
-                  to={`/experiments/${report.experimentId}?execution=${encodeURIComponent(report.experimentExecutionId)}&report=${encodeURIComponent(report._id)}`}
+                  to={experimentDetailUrl(report.experimentId, report.experimentExecutionId, report._id)}
                   className="flex items-center gap-1 hover:text-foreground transition-colors"
                 >
                   <span className="font-mono">
@@ -366,7 +367,7 @@ export function ReportDetail() {
                   </span>{" "}
                   {report.experimentId && report.experimentExecutionId ? (
                     <Link
-                      to={`/experiments/${report.experimentId}?execution=${encodeURIComponent(report.experimentExecutionId)}&report=${encodeURIComponent(report._id)}`}
+                      to={experimentDetailUrl(report.experimentId, report.experimentExecutionId, report._id)}
                       className="font-mono text-primary hover:underline"
                     >
                       {report.experimentExecutionId}
