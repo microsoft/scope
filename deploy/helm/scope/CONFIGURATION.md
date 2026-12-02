@@ -1,7 +1,7 @@
 # Configuration reference
 
-Details on values.yaml conventions and image registries. For the install
-steps, see the [README](./README.md).
+Details on values.yaml conventions, ports, and image registries. For the
+install steps, see the [README](./README.md).
 
 ## Bring your own secrets
 
@@ -10,6 +10,7 @@ Port-forward the Portal if it isn't already running (see README "Verify"):
 ```bash
 # Use global.namespace from your values file (scope unless customized).
 NAMESPACE=scope
+# 80 is the default portal.port; see "Ports" below.
 kubectl -n "$NAMESPACE" port-forward svc/scope-portal 5100:80
 ```
 
@@ -54,6 +55,35 @@ workers use this (they pull from ACR, not GHCR), as does `jobs.dbMigrate`
 and `global.imageTag`. The MCP sidecars use this to pin the verified
 `0.4.7-stdio` multi-architecture image. To change their release, update the
 digest too; changing only `image.tag` leaves the pinned image unchanged.
+
+## Ports
+
+The portal image's nginx
+([`apps/portal/nginx.conf`](../../../apps/portal/nginx.conf)) listens on
+port 80 and proxies API routes to `http://api:80`. The chart keeps both
+fixed, so each port value only moves the other side of its Service:
+
+- `api.port` is the port the API container listens on (its `PORT`). The
+  `api` Service always listens on 80 and forwards to it. In-cluster clients
+  (`SCOPE_MT_API_URL`, the judge), the API ingress, and
+  `kubectl port-forward svc/api <local-port>:80` all go through the
+  Service.
+- `portal.port` is the portal Service's port, which its ingress and
+  `kubectl port-forward svc/scope-portal <local-port>:<portal.port>` use.
+  The container always listens on 80.
+
+A browser request reaches the API through these ports:
+
+```mermaid
+flowchart LR
+    Client[Browser, ingress, or port-forward] -->|portal.port| PortalService[Portal Service]
+    PortalService -->|80| Nginx[Portal container: nginx]
+    Nginx -->|http://api:80| ApiService[api Service]
+    ApiService -->|api.port| Api[API container]
+```
+
+`helm install` and `helm upgrade` print the port-forward commands for your
+values.
 
 ## Namespace and workload identity
 

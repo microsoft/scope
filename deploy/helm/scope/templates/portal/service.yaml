@@ -11,6 +11,8 @@ spec:
   selector:
     {{- include "scope.selectorLabels" (dict "component" "portal" "context" .) | nindent 4 }}
   ports:
+    # portal.port only sets this Service's port; targetPort forwards it to
+    # nginx's fixed container port (see portal/deployment.yaml).
     - name: http
       port: {{ .Values.portal.port }}
       targetPort: http

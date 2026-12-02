@@ -112,7 +112,8 @@ for precedence and caveats.
 ```bash
 kubectl get pods -n "$NAMESPACE"
 
-# No ingress yet — reach services via port-forward.
+# No ingress yet — reach services via port-forward. svc/api always listens
+# on 80; svc/scope-portal listens on portal.port (default 80).
 kubectl -n "$NAMESPACE" port-forward svc/api 18080:80 &
 kubectl -n "$NAMESPACE" port-forward svc/scope-portal 5100:80 &
 
@@ -137,7 +138,7 @@ Helm is not installed.
 ## Learn more
 
 - [Configuration reference](./CONFIGURATION.md) — values.yaml conventions,
-  image registry strategy, secrets options
+  ports, image registry strategy, secrets options
 - [Workers](./WORKERS.md) — bootstrapping the ACP coding-agent workers
 - [Run a sample scenario](./SAMPLE-SCENARIO.md) — seed criteria and submit
   a run
