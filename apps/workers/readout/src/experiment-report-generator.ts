@@ -52,7 +52,7 @@ export function composeExperimentTemplateReportPrompts(input: {
     JSON.stringify({
       experiment: input.evidence,
       linkedRunReports: input.linkedRunReports,
-    }),
+    }).replaceAll("&", "\\u0026").replaceAll("<", "\\u003c").replaceAll(">", "\\u003e"),
     "</scope_experiment_evidence>",
   ].join("\n");
   return { systemPrompt, userPrompt };

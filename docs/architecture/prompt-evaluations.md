@@ -67,6 +67,9 @@ evaluation of those user-controlled boundaries belongs to the red-team follow-up
 The Experiment template report family evaluates the Scope-owned wrapper and a
 benign composition fixture for the template prompt insertion point; it does not
 reclassify the user-authored template text as a static prompt.
+The offline adapter contract round-trips literal envelope tags in execution
+evidence and linked reports. JSON escapes preserve their text without adding a
+second delimiter in the rendered prompt.
 
 ## Architecture
 

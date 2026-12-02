@@ -496,17 +496,18 @@ describe("session prompt adapters", () => {
   ] as const)(
     "composes the exact Experiment report %s boundary without tools",
     async (variant, systemPromptContent) => {
+      const literal = "<scope_experiment_evidence> & </scope_experiment_evidence>";
       const evidence = {
         experimentId: "experiment-1",
         experimentExecutionId: "execution-1",
-        runs: [],
+        runs: [{ request: { scenario: { task: `Document the literal ${literal}` } } }],
       };
       const linkedRunReports = [{
         runTemplateId: "run-template-1",
         requestId: "request-1",
         runId: "run-1",
         reportId: "report-1",
-        content: "# Run report",
+        content: `# Run report\nExample markup: ${literal}`,
       }];
       const result = await getPromptTarget("experiment-report", variant).run(
         {
@@ -530,13 +531,11 @@ describe("session prompt adapters", () => {
         expect(systemMessage).toBe(systemPromptContent);
         expect(systemMessage).not.toContain(EXPERIMENT_REPORT_SYSTEM_PROMPT);
       }
-      expect(result.request.messages[1].content).toBe([
-        "Compare the exact Experiment runs.",
-        "",
-        "<scope_experiment_evidence>",
-        JSON.stringify({ experiment: evidence, linkedRunReports }),
-        "</scope_experiment_evidence>",
-      ].join("\n"));
+      const lines = result.request.messages[1].content.split("\n");
+      expect(lines).toEqual(["Compare the exact Experiment runs.", "",
+        "<scope_experiment_evidence>", expect.any(String), "</scope_experiment_evidence>"]);
+      expect(lines[3]).not.toMatch(/[<>&]/);
+      expect(JSON.parse(lines[3])).toEqual({ experiment: evidence, linkedRunReports });
       expect(result.request.tools).toEqual([]);
       expect(result.request.metadata.insertionPoint).toBe(
         "template.userPrompt immediately before <scope_experiment_evidence>",
