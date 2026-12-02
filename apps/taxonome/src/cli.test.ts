@@ -893,8 +893,30 @@ describe("YAML/archive/plugin CLI process contract", () => {
     }
   });
 
-  it("rejects invalid element selectors and splits before resolving inputs", async () => {
-    const base = [
+  it.each([
+    {
+      invalid: "an unknown element",
+      args: ["--element", "beh-unknown"],
+      message: "Unknown element 'beh-unknown'",
+    },
+    {
+      invalid: "repeated element selectors",
+      args: ["--element", "beh-timeout", "--element", "beh-discovered"],
+      message: "--element may be supplied only once",
+    },
+    {
+      invalid: "an invalid split",
+      args: ["--split", "unit"],
+      message: "Invalid split",
+    },
+    {
+      invalid: "out-of-range concurrency",
+      args: ["--concurrency", "17"],
+      message: "--concurrency must be 1..16",
+    },
+  ])("rejects $invalid before resolving eval inputs", async ({ args, message }) => {
+    // Missing files expose any attempt to resolve inputs before validating options.
+    await expect(runCli([
       "eval",
       "--taxonomy",
       "packages/ax-taxonomy/taxonomy/taxonomy.yaml",
@@ -902,36 +924,9 @@ describe("YAML/archive/plugin CLI process contract", () => {
       "missing-inputs.jsonl",
       "--ground-truth",
       "missing-ground-truth.json",
-    ];
-    await expect(runCli([
-      ...base,
-      "--element",
-      "beh-unknown",
+      ...args,
     ])).rejects.toMatchObject({
-      stderr: expect.stringContaining("Unknown element 'beh-unknown'"),
-    });
-    await expect(runCli([
-      ...base,
-      "--element",
-      "beh-timeout",
-      "--element",
-      "beh-discovered",
-    ])).rejects.toMatchObject({
-      stderr: expect.stringContaining("--element may be supplied only once"),
-    });
-    await expect(runCli([
-      ...base,
-      "--split",
-      "unit",
-    ])).rejects.toMatchObject({
-      stderr: expect.stringContaining("Invalid split"),
-    });
-    await expect(runCli([
-      ...base,
-      "--concurrency",
-      "17",
-    ])).rejects.toMatchObject({
-      stderr: expect.stringContaining("--concurrency must be 1..16"),
+      stderr: expect.stringContaining(message),
     });
   });
 
@@ -1638,7 +1633,7 @@ output:
     expect(stderr).toContain("--json");
   });
 
-  it("keeps redirected help/errors plain and accessible", async () => {
+  it("writes plain run help and supported options to redirected stderr", async () => {
     const help = await runCli(["run", "--help"]);
     expect(help.stdout).toBe("");
     expect(help.stderr).toContain("Usage:");
@@ -1650,11 +1645,15 @@ output:
     expect(help.stderr).toContain("--force");
     expect(help.stderr).not.toContain("--context");
     expect(help.stderr).not.toMatch(ANSI_PATTERN);
+  });
 
+  it("lists taxonomy and input options in redirected readout help", async () => {
     const readoutHelp = await runCli(["readout", "--help"]);
     expect(readoutHelp.stderr).toContain("--taxonomy <path>");
     expect(readoutHelp.stderr).toContain("--inputs <pattern>");
+  });
 
+  it("honors NO_COLOR over FORCE_COLOR for redirected run errors", async () => {
     const error = runCli(
       ["run", "missing.json", "--taxonomy", "missing.yaml"],
       root,
