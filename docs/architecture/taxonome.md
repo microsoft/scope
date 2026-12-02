@@ -567,6 +567,12 @@ live under `extra.scope`; static policies and handler configuration live in
 YAML. Plain ATIF defaults to `complete` unless it explicitly declares
 `partial` or `unknown`.
 
+The [generated field reference](../../website/src/content/docs/reference/taxonome-atif-scope.mdx)
+documents the three input schemas. After changing one of the validators or
+its imported schemas, run `pnpm refresh:atif-scope` in `website/` with root
+workspace dependencies installed. The engine's schema drift test compares
+the published input schemas with the live validators, including defaults.
+
 The extension version is `scope.atif-extension.v1`:
 
 - trajectory-level state, task, run/scenario/profile identity, available

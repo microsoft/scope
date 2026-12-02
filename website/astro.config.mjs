@@ -204,6 +204,7 @@ export default defineConfig({
 							items: [
 								{ label: 'CLI commands', slug: 'reference/taxonome-cli' },
 								{ label: 'Taxonomy and result format', slug: 'reference/taxonome-taxonomy' },
+								{ label: 'ATIF Scope extension schemas', slug: 'reference/taxonome-atif-scope' },
 								{ label: 'Default taxonomy and elements', slug: 'reference/taxonome-elements' },
 								{ label: 'Default handlers and plugin contract', slug: 'reference/taxonome-handlers' },
 							],
