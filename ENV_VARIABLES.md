@@ -1551,7 +1551,9 @@ Worker and model used to evaluate each candidate.
 **Default:** `10`
 **Type:** integer
 
-Maximum number of candidate runs kept in flight concurrently.
+Maximum number of nonterminal coding attempts admitted by one GEPA invocation
+(at least `1`). Each slot covers submission through terminal state or confirmed
+exact-attempt cancellation, not worker-process shutdown or Experiment readout.
 
 ### SCOPE_RUN_TIMEOUT_SECONDS / SCOPE_POLL_INTERVAL_SECONDS
 **Defaults:** `1800` / `15`

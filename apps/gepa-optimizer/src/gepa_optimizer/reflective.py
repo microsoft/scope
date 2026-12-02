@@ -53,7 +53,7 @@ def build_reflective_record(
     output_parts: list[str] = []
     feedback_parts: list[str] = [f"Overall score: {overall_score:.3f}"]
     if trajectory.get("runOutcome") and trajectory["runOutcome"] != "succeeded":
-        feedback_parts.append(f"Run outcome: {trajectory['runOutcome']} (scored 0).")
+        feedback_parts.append(f"Run outcome: {trajectory['runOutcome']}.")
     if error:
         feedback_parts.append(f"Evaluation error: {error}")
 

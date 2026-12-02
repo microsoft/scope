@@ -1,7 +1,6 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { pipeline } from "stream/promises";
 import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
 import {
@@ -16,7 +15,6 @@ import {
   ReportStatusSchema,
   TriggerReportsInputSchema,
   evaluateTrigger,
-  withRetry,
 } from "shared";
 import type { TaskPromptDocument } from "shared";
 import { apiRoute } from "../openapi/api-route.js";
@@ -29,6 +27,7 @@ import { subscribeClient, unsubscribeClient } from "../utils/sse.js";
 import type { SSEClient } from "../utils/sse.js";
 import { getQueryProjectId } from "../utils/project-scope.js";
 import { publishRunReport, createVersionedRunReport, ReportTriggerError, triggerReports } from "./report-trigger.js";
+import { sendStructuredReport } from "./structured-report.js";
 
 export function registerReportsRoutes(ctx: RouteContext): void {
 
@@ -168,7 +167,7 @@ apiRoute(ctx.app, ctx.registry, {
         : [];
       const taskByRequestId = new Map(runs.map(r => [r._id, r.scenario?.task]));
 
-      res.json(reports.map((report) => ({
+      res.json(reports.map(({ experimentGeneration: _internal, ...report }) => ({
         ...report,
         id: report._id,
         ...(report.requestId
@@ -257,20 +256,14 @@ apiRoute(ctx.app, ctx.registry, {
   },
   handler: async (req, res, next) => {
     try {
-      const report = await ctx.reportCollection.findOne({ _id: req.params.id });
+      const report = await ctx.reportCollection.findOne({
+        _id: req.params.id, deletedAt: { $exists: false },
+      }, { projection: { structuredArtifact: 1 } });
       if (!report?.structuredArtifact) {
         res.status(404).json({ error: "Structured report artifact not found" });
         return;
       }
-      const structured = await withRetry(() =>
-        ctx.blobStorage.downloadJson(report.structuredArtifact!.url)
-      );
-      res.setHeader("Content-Type", "application/json");
-      res.setHeader(
-        "Content-Disposition",
-        `attachment; filename="${req.params.id}.structured.json"`,
-      );
-      res.json(structured);
+      await sendStructuredReport(res, ctx.blobStorage, req.params.id, report.structuredArtifact.url);
     } catch (error) {
       next(error);
     }
@@ -406,7 +399,8 @@ apiRoute(ctx.app, ctx.registry, {
         return;
       }
 
-      res.json({ ...report, id: report._id });
+      const { experimentGeneration: _internal, ...visible } = report;
+      res.json({ ...visible, id: report._id });
     } catch (error) {
       next(error);
     }

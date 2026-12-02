@@ -347,8 +347,12 @@ export interface RequestDocument {
   experimentFinalizedAt?: Date;
   /** Recoverable membership mutation that owns this denormalized assignment. */
   experimentMembershipOperationId?: string;
+  /** Last existing-create claim reservation consumed; never reset when a request becomes standalone. */
+  experimentClaimFence?: number;
   /** Experiment revision that most recently claimed this request. */
   experimentMembershipRevisionId?: string;
+  /** Revision number of the last attachment, used to fence a delayed detach in the same Experiment. */
+  experimentMembershipRevisionNumber?: number;
   /** Scheduling priority. Higher = processed first. Default: 0. */
   priority: number;
   /**
@@ -841,6 +845,8 @@ export interface ReportDocument {
   enqueueLease?: { claimId: string; expiresAt: Date };
   /** Renewable execution claim. Only this owner may publish the report result. */
   generationLease?: { claimId: string; expiresAt: Date };
+  /** Experiment template result fence; version is the monotonic successful claim CAS version. */
+  experimentGeneration?: { claimToken: string; version: number };
   /** Written only after the queue acknowledges the send for this logical report. */
   enqueuedAt?: Date;
   error?: string;
@@ -913,7 +919,7 @@ export interface ReportTemplateSystemPrompt {
 
 /** Report template document stored in MongoDB */
 export interface ReportTemplateDocument {
-  _id: string;                           // Auto-generated UUID
+  _id: string;                           // Stable root identity across edits, deletion and restoration
   projectId: string;                     // FK → ProjectDocument._id (immutable scope)
   id: string;                            // Human-readable slug (e.g. "default", "failure-analysis")
   subject: ReportTemplateSubject;
@@ -936,6 +942,7 @@ export interface ReportTemplateDocument {
 /** Immutable prompt/config revision for a stable report-template identity. */
 export interface ReportTemplateVersionDocument {
   _id: string;
+  templateRootId: string;
   projectId: string;
   templateId: string;
   version: number;

@@ -211,25 +211,25 @@ async def test_wait_for_completion_polls_until_done():
 
     def handler(request: httpx.Request) -> httpx.Response:
         s = statuses.pop(0) if statuses else "done"
-        return httpx.Response(200, json={"_id": "r", "run": {"status": s}})
+        return httpx.Response(200, json={"_id": "run-1", "status": s})
 
     client, http = make_client_and_http(handler)
     async with http:
         doc = await client.wait_for_completion(
-            http, "r", timeout_seconds=10, poll_interval_seconds=0
+            http, "r", "run-1", timeout_seconds=10, poll_interval_seconds=0
         )
-    assert doc["run"]["status"] == "done"
+    assert doc["status"] == "done"
 
 
 async def test_wait_for_completion_times_out():
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"_id": "r", "run": {"status": "processing"}})
+        return httpx.Response(200, json={"_id": "run-1", "status": "processing"})
 
     client, http = make_client_and_http(handler)
     async with http:
         with pytest.raises(RequestTimeout):
             await client.wait_for_completion(
-                http, "r", timeout_seconds=0, poll_interval_seconds=0
+                http, "r", "run-1", timeout_seconds=0, poll_interval_seconds=0
             )
 
 

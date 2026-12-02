@@ -2,99 +2,39 @@
 // Licensed under the MIT License.
 
 import { describe, expect, it } from "vitest";
-import type { ExperimentEvidence } from "./readout-builder.js";
-import {
-  composeReadoutPromptEvidence,
-  composeReadoutUserPrompt,
-  READOUT_SYSTEM_PROMPT,
-} from "./prompt.js";
-
-function largeEvidence(): ExperimentEvidence {
-  return {
-    experimentId: "experiment-1",
-    experimentExecutionId: "execution-1",
-    runs: Array.from({ length: 9 }, (_, index) => ({
-      request: {
-        _id: `request-${index}`,
-        projectId: "project-1",
-        scenario: {
-          task: "task".repeat(10_000),
-          criteria: [`criterion-${index}`],
-        },
-        workerType: "coder-acp-copilot",
-        model: "claude-opus-5.5",
-        profileId: `profile-${index % 3}@1`,
-        createdAt: new Date(),
-        priority: 0,
-      },
-      run: {
-        _id: `run-${index}`,
-        attemptNumber: 1,
-        status: "done",
-        outcome: "succeeded",
-        result: "result".repeat(20_000),
-        turns: [{
-          iteration: 1,
-          codingAgentResponse: "response".repeat(20_000),
-          judgeFeedback: "feedback".repeat(20_000),
-          criteriaResults: [{
-            criterionId: `criterion-${index}`,
-            evaluated: true,
-            passed: true,
-            feedback: "All checks passed.",
-          }],
-          passed: true,
-          snapshotUrl: "https://storage.invalid/snapshot.tar.gz",
-          timestamp: new Date(),
-        }],
-      },
-      criteria: [{
-        _id: `criterion-document-${index}`,
-        id: `criterion-${index}`,
-        projectId: "project-1",
-        name: `Criterion ${index}`,
-        prompt: "criterion prompt".repeat(10_000),
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      }],
-      trajectories: [{
-        iteration: 1,
-        trajectory: { events: ["trajectory".repeat(100_000)] },
-      }],
-    })),
-  };
-}
+import { type RequestDocument } from "shared";
+import { loadReadoutEvidence } from "./readout-evidence.js";
+import { ReadoutManifest } from "./readout-manifest.js";
+import { READOUT_LIMITS } from "./readout-limits.js";
+import { prepareReadoutPrompt, READOUT_SYSTEM_PROMPT } from "./prompt.js";
 
 describe("Experiment readout prompt composition", () => {
-  it("preserves every exact identity while bounding large evidence bodies", () => {
-    const evidence = largeEvidence();
-    const projected = composeReadoutPromptEvidence(evidence);
-    const prompt = composeReadoutUserPrompt(evidence);
-
-    expect(projected.runs).toHaveLength(9);
-    expect(projected.runs.map(({ request }) => request._id)).toEqual(
-      Array.from({ length: 9 }, (_, index) => `request-${index}`),
-    );
-    expect(projected.runs.map(({ run }) => run._id)).toEqual(
-      Array.from({ length: 9 }, (_, index) => `run-${index}`),
-    );
-    expect(prompt.length).toBeLessThan(250_000);
-    expect(
-      Math.ceil((READOUT_SYSTEM_PROMPT.length + prompt.length) / 3),
-    ).toBeLessThan(100_000);
-    expect(prompt).toContain("... [truncated]");
-    expect(projected.runs[0]?.run.turns[0]?.criteriaResults).toEqual(
-      evidence.runs[0]?.run.turns?.[0]?.criteriaResults,
-    );
+  it("keeps exact configuration refs for sampled runs without expanding the prompt to the population", async () => {
+    const ids = Array.from({ length: 9 }, (_, i) => `request-${i}`);
+    const execution = { experimentId: "experiment", experimentExecutionId: "execution" };
+    const packet = await ReadoutManifest.use(async manifest => prepareReadoutPrompt(await loadReadoutEvidence(execution, {
+      vector: async function* (size) {
+        for (let i = 0; i < ids.length; i += size) yield ids.slice(i, i + size).map(id => ({ requestId: id, runId: `run:${id}` }));
+      },
+      requests: async (page, projection) => page.map((id): RequestDocument => {
+        if (id === ids[0]) expect(projection).toHaveProperty("skillRevisions", 1);
+        return { _id: id, projectId: "project", workerType: "copilot", createdAt: new Date(0), priority: 0,
+          scenario: { task: "task".repeat(10_000), criteria: [] }, profileId: "p", reasoningEffort: "high",
+          agentVersion: "copilot-version", skillRevisions: ["skill@revision"], extensions: ["ext@version"], mcpServers: ["tools"],
+          run: { _id: `run:${id}`, attemptNumber: 1, status: "done", outcome: "succeeded", turns: [] } };
+      }),
+      history: async () => [], criteria: async () => [], trajectory: async () => null,
+    }, manifest)));
+    expect(packet.modelEvidence).toMatchObject({ totals: { totalRuns: 9, succeededRuns: 9 },
+      sampling: { sampledRuns: 8, truncated: true } });
+    expect(packet.modelEvidence.samples.map(s => [s.request._id, s.run._id])).toEqual(ids.slice(0, 8).map(id => [id, `run:${id}`]));
+    expect(packet.modelEvidence.samples[0].request).toMatchObject({ reasoningEffort: "high",
+      agentVersion: "copilot-version", skillRevisions: ["skill@revision"], extensions: ["ext@version"], mcpServers: ["tools"] });
+    expect(Buffer.byteLength(READOUT_SYSTEM_PROMPT + packet.prompt)).toBeLessThanOrEqual(READOUT_LIMITS.promptBytes);
   });
 
-  it("keeps the empty exact-execution envelope stable", () => {
-    const evidence: ExperimentEvidence = {
-      experimentId: "experiment-1",
-      experimentExecutionId: "execution-1",
-      runs: [],
-    };
-
-    expect(composeReadoutPromptEvidence(evidence)).toEqual(evidence);
+  it("does not synthesize a readout for an empty exact vector", () => {
+    expect(() => prepareReadoutPrompt({ experimentId: "e", experimentExecutionId: "x", manifest: [],
+      runs: [], truncated: false, oversizedTrajectories: 0 })).toThrow("Missing readout members");
   });
 });

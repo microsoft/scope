@@ -215,8 +215,8 @@ extensions, criteria, and prompt-features (whose resolvers now take a required `
 **`report-templates`** by-id `GET/PUT/DELETE /:id` were switched from a global `{ id }` filter to
 the scoped `{ projectId, id }` and now require `?projectId=`; the report-generation path
 (`POST /api/v1/reports`) resolves its `templateId` within the **run's** `projectId` (context) rather
-than globally. `report-templates` keeps a globally-unique `id` (it is not part of the migration-026
-slug-reuse set), so scoping is a guardrail: a caller must know the project to touch the row, and a
+than globally. Report-template slugs are also project-scoped (migration 041).
+A caller must know the project to touch the row, and a
 wrong-project id returns 404. Create-vs-upsert consistency across catalogs is tracked separately in
 issue #1266.
 
@@ -620,6 +620,19 @@ is computed, so it can't be sorted/indexed directly. It is stamped on write at e
 completion site (the queue processors' terminal writes via `durationSetFields`, plus
 `cancel.ts` and the stuck-run reaper) and **backfilled** for existing finished runs by
 migration 022. Unfinished runs leave it unset.
+
+### Cancelling an exact coding attempt
+
+Single-request `POST /api/v1/requests` receipts include both `id` (request)
+and `runId` (initial attempt). Clients that own an attempt can poll
+`GET /api/v1/requests/:id/runs/:runId` and cancel it via
+`POST /api/v1/requests/:id/runs/:runId/cancel`. Cancellation compares the
+current run ID and observed nonterminal status in the terminal write. A
+concurrent retry or status change returns `409` without signalling a replacement.
+Success confirms durable `done`/`failed` for the named attempt, not physical
+worker exit. A lost receipt can be checked with the exact attempt GET, including
+after a retry has moved it to history. The existing request-level and bulk
+cancel routes remain available to clients intending to cancel the current run.
 
 ### Facets
 
