@@ -290,24 +290,18 @@ export function selectCriteriaDependencyPool(
       );
 }
 
-async function chat(
-  request: CriteriaPromptRequest,
-  explicitModel?: string,
-): Promise<string> {
-  return completePortalLlm(request, explicitModel);
-}
-
 /**
  * The "write the criterion" call: prompt + id only. Failure throws — the prompt
  * is the one indispensable result of generation.
  */
 async function author(
+  complete: typeof completePortalLlm,
   model: string,
   behavior: string,
   gates?: GateId[],
   explicitModel?: string,
 ): Promise<{ prompt: string; suggestedId: string }> {
-  const content = await chat(
+  const content = await complete(
     buildCriteriaAuthoringRequest(behavior, gates, model),
     explicitModel,
   );
@@ -340,6 +334,7 @@ function buildSuggestMessage(
  * suggestion hiccup never blocks criterion creation.
  */
 async function suggestDeps(
+  complete: typeof completePortalLlm,
   direction: SuggestDirection,
   model: string,
   behavior: string,
@@ -348,7 +343,7 @@ async function suggestDeps(
 ): Promise<string[]> {
   if (pool.length === 0) return [];
   try {
-    const content = await chat(
+    const content = await complete(
       buildCriteriaDependencySuggestionRequest(
         direction,
         behavior,
@@ -377,12 +372,16 @@ async function suggestDeps(
  * over the new criterion's gates, and a child must have the new criterion as a
  * compatible parent. When `newGates` is omitted both pools are the full list
  * (backward compatible).
+ *
+ * @param complete Defaults to Portal provider selection. Evals can supply
+ * their own transport without replacing the production authoring logic.
  */
 export async function generateCriteriaPrompt(
   behavior: string,
   existingCriteria: ExistingCriterion[] = [],
   newGates?: GateId[],
   model?: string,
+  complete = completePortalLlm,
 ): Promise<GenerateResult> {
   const modelName = model || process.env.LLM_MODEL || "gpt-4.1";
 
@@ -398,8 +397,9 @@ export async function generateCriteriaPrompt(
   );
 
   const [authored, suggestedParents, suggestedChildrenRaw] = await Promise.all([
-    author(modelName, behavior, newGates, model),
+    author(complete, modelName, behavior, newGates, model),
     suggestDeps(
+      complete,
       "parents",
       modelName,
       behavior,
@@ -407,6 +407,7 @@ export async function generateCriteriaPrompt(
       model,
     ),
     suggestDeps(
+      complete,
       "children",
       modelName,
       behavior,
