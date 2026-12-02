@@ -797,7 +797,7 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
           "--output",
           "--project",
           "--url",
-          "--version",
+          "--version-id",
         ],
       },
     },
