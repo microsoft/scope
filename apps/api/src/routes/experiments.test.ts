@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import express from "express";
+import { Readable } from "node:stream";
 import request from "supertest";
 import {
   OpenAPIRegistry,
@@ -524,15 +525,20 @@ describe("Experiment API contract", () => {
         },
         createdAt: new Date(),
       });
-      const downloadJson = vi.fn().mockResolvedValue({
+      const readout = {
         meta: {
           experimentId: "experiment-1",
           experimentExecutionId: "execution-2",
         },
+        runs: [{ runId: "historical-run" }],
+        profiles: [{ profileId: "profile-1" }],
+      };
+      const openBlobReadStream = vi.fn().mockResolvedValue({
+        body: Readable.from([JSON.stringify(readout)]),
       });
       const { app } = harness({
         reportCollection: { findOne },
-        blobStorage: { downloadJson },
+        blobStorage: { openBlobReadStream },
       } as unknown as Partial<RouteContext>);
 
       const response = await request(app).get(
@@ -545,13 +551,12 @@ describe("Experiment API contract", () => {
         projectId: "project-1",
         experimentId: "experiment-1",
         experimentExecutionId: "execution-2",
-      });
-      expect(downloadJson).toHaveBeenCalledWith(
+        deletedAt: { $exists: false },
+      }, { projection: { structuredArtifact: 1 } });
+      expect(openBlobReadStream).toHaveBeenCalledWith(
         "https://storage.invalid/readout.json",
+        expect.any(AbortSignal),
       );
-      expect(response.body.meta).toEqual({
-        experimentId: "experiment-1",
-        experimentExecutionId: "execution-2",
-      });
+      expect(response.body).toEqual(readout);
   });
 });

@@ -379,6 +379,15 @@ scopes all three tabs:
 - **Processing** owns handler progress, blockers, errors, execution metadata,
   and processing retry/recovery. Retry remains current-attempt-only.
 
+Both structured download routes (global report ID and exact project/Experiment/
+execution/report ID) return the same `application/json` attachment: one complete
+v1 readout with exhaustive `runs` and `profiles` arrays. The API streams the
+stored JSON, not a storage redirect, manifest, or page. Existing JSON readers
+and Portal links work unchanged. `scope report get --structured` and
+`scope experiment reports --structured` pretty-print small artifacts and stream
+larger ones to stdout as published. When redirecting output to a file, check
+the command's exit status: an interrupted download can leave a partial file.
+
 Browser history preserves the selected attempt, tab, report type, and report
 version through `executionId`, `tab`, `reportType`, and `reportId` query
 parameters. Missing parameters retain backward-compatible defaults. Stale

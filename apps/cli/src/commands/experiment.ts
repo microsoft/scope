@@ -20,6 +20,7 @@ import {
   withProjectOption,
 } from "../utils/shared.js";
 import { errorText, label, successText, value } from "../utils/style.js";
+import { printStructuredReport } from "../utils/structured-report.js";
 import type { DisplayField, OutputFormat } from "../utils/types.js";
 
 interface ExperimentMetadata {
@@ -890,10 +891,10 @@ export function registerExperimentCommands(program: Command): void {
         const structuredResponse = await apiFetch(
           options.url,
           `${path}/${encodeURIComponent(reportId)}/structured`,
-          { projectId },
+          { projectId, sensitiveBody: true },
         );
         if (!structuredResponse.ok) await throwApiError(structuredResponse);
-        console.log(JSON.stringify(await json(structuredResponse), null, 2));
+        await printStructuredReport(structuredResponse);
         return;
       }
       const format = (options.output ?? "table") as OutputFormat;
