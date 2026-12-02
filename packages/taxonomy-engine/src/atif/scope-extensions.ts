@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import { z } from "zod";
-import { toolCallLifecycleSchema } from "shared/types";
+import { toolCallLifecycleSchema } from "shared/schemas/tool-call-observation";
 import { canonicalJsonStringify } from "../canonical-json.js";
 import { originalAtifPath } from "./source-map.js";
 import type {

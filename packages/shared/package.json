@@ -59,6 +59,11 @@
       "source": "./src/schemas/request.ts",
       "types": "./dist/schemas/request.d.ts",
       "import": "./dist/schemas/request.js"
+    },
+    "./schemas/tool-call-observation": {
+      "source": "./src/types/tool-call-observation.ts",
+      "types": "./dist/types/tool-call-observation.d.ts",
+      "import": "./dist/types/tool-call-observation.js"
     }
   },
   "scripts": {
