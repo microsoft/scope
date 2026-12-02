@@ -177,6 +177,7 @@ export class ExperimentCoordinator {
     for (let attempt = 0; attempt < 4; attempt += 1) {
       let experiment = await this.store.get(projectId, experimentId);
       if (!experiment) return null;
+      if (experiment.membershipCleanup) experiment = (await this.membership.repair(projectId, experimentId)).experiment;
       if (experiment.execution.rollover) {
         if (experiment.execution.rollover.reason === "membership") {
           experiment = (

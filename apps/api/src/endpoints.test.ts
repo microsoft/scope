@@ -1161,6 +1161,20 @@ describe("API Endpoints", () => {
   });
 
   describe("DELETE /api/v1/requests/bulk", () => {
+    it("accepts 100 IDs and rejects 101 before reading or writing any requests", async () => {
+      const ids = Array.from({ length: 101 }, (_, index) => `request-${index}`);
+      const server = testServer();
+      await request(server).delete("/api/v1/requests/bulk").send({ ids }).expect(400);
+      expect(mocks.collection.find).not.toHaveBeenCalled();
+      expect(mocks.collection.updateMany).not.toHaveBeenCalled();
+
+      vi.mocked(mocks.collection.find).mockReturnValueOnce({ toArray: async () => [] });
+      vi.mocked(mocks.collection.updateMany).mockResolvedValueOnce({ matchedCount: 0, modifiedCount: 0 });
+      const atLimit = ids.slice(1);
+      const result = await request(server).delete("/api/v1/requests/bulk").send({ ids: atLimit }).expect(200);
+      expect(result.body.notFound).toEqual(atLimit);
+    });
+
     it("cascades only to reports for requests that were actually deleted", async () => {
       (mocks.collection.find as any).mockReturnValue({
         toArray: vi.fn().mockResolvedValue([{ _id: "r1" }, { _id: "r3" }]),

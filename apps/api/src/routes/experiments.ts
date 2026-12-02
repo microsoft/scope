@@ -575,6 +575,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
       if (req.body.mode === "existing") {
         try {
           const result = await membership(ctx).createFromExisting({
+            intents: creationIntents(ctx.db),
             projectId,
             experimentId,
             experimentExecutionId,

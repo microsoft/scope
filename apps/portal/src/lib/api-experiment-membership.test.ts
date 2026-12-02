@@ -70,6 +70,15 @@ describe("Experiment membership API", () => {
     });
   });
 
+  it("does not split oversized bulk deletes into partial revisions", async () => {
+    const ids = Array.from({ length: 101 }, (_, i) => `request-${i}`);
+    await expect(api.bulkDeleteRuns(ids)).rejects.toThrow("100");
+    expect(apiClientMock).not.toHaveBeenCalled();
+    apiClientMock.mockResolvedValue(Response.json({ deleted: 100, notFound: [] }));
+    await expect(api.bulkDeleteRuns(ids.slice(1))).resolves.toMatchObject({ deleted: 100 });
+    expect(apiClientMock).toHaveBeenCalledOnce();
+  });
+
   it("sends one revision-guarded removal request and parses its result", async () => {
     apiClientMock.mockResolvedValue(
       new Response(

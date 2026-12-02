@@ -71,6 +71,7 @@ export interface ReplaceExperimentMembershipInput {
   nextExperimentExecutionId: string;
   requests: readonly ExperimentRequestState[];
   deferPublication?: boolean;
+  membershipFence?: number;
   now?: Date;
 }
 
@@ -203,12 +204,15 @@ export class ExperimentStore {
     projectId: string;
     experimentId: string;
     expectedExperimentExecutionId: string;
+    expectedExperimentRevisionId?: string;
     expectedStateVersion: number;
     now?: Date;
   }): Promise<ExperimentDocument | null> {
     const current = await this.getRaw(input.projectId, input.experimentId);
     if (
       !current ||
+      (input.expectedExperimentRevisionId !== undefined &&
+        current.revision.experimentRevisionId !== input.expectedExperimentRevisionId) ||
       current.execution.experimentExecutionId !==
         input.expectedExperimentExecutionId
     ) {
@@ -226,6 +230,8 @@ export class ExperimentStore {
         _id: input.experimentId,
         projectId: input.projectId,
         stateVersion: input.expectedStateVersion,
+        ...(input.expectedExperimentRevisionId !== undefined
+          ? { "revision.experimentRevisionId": input.expectedExperimentRevisionId } : {}),
         "execution.experimentExecutionId":
           input.expectedExperimentExecutionId,
         finalizedAt: { $exists: false },
@@ -238,7 +244,9 @@ export class ExperimentStore {
     );
     if (updated) return parseExperiment(updated);
     const raced = await this.getRaw(input.projectId, input.experimentId);
-    return raced?.finalizedAt ? raced : null;
+    return raced?.finalizedAt && raced.execution.experimentExecutionId === input.expectedExperimentExecutionId &&
+      (!input.expectedExperimentRevisionId || raced.revision.experimentRevisionId === input.expectedExperimentRevisionId)
+      ? raced : null;
   }
 
   async get(
@@ -812,7 +820,10 @@ export class ExperimentStore {
   /** Only a definitive lost CAS is eligible for cleanup, never an ambiguous write failure.
    * A concurrent replay can prepare the same operation's chunks: prove the source
    * moved on without naming this successor before deleting anything. */
-  private async discardLosingRollover(input: RolloverExperimentInput, payload: FixedPayload<ExperimentRequestState>): Promise<void> {
+  private async discardLosingRollover(
+    input: Pick<RolloverExperimentInput, "projectId" | "experimentId" | "expectedExperimentExecutionId" | "expectedExecutionVersion" | "nextExperimentExecutionId">,
+    payload: FixedPayload<ExperimentRequestState>,
+  ): Promise<void> {
     const projection = { _id: 1 };
     const supersededVersion = await this.collections.experiments.findOne({
       _id: input.experimentId, projectId: input.projectId,
@@ -848,7 +859,7 @@ export class ExperimentStore {
     input: ReplaceExperimentMembershipInput,
   ): Promise<ExperimentDocument | null> {
     const experiment = await this.getRaw(input.projectId, input.experimentId);
-    if (!experiment) return null;
+    if (!experiment || experiment.membershipCleanup) return null;
     const canonicalRequests = input.requests
       .map((request) => ExperimentRequestStateSchema.parse(request))
       .sort((left, right) =>
@@ -929,6 +940,7 @@ export class ExperimentStore {
         "revision.experimentRevisionId":
           input.expectedExperimentRevisionId,
         "revision.revisionNumber": input.expectedRevisionNumber,
+        membershipCleanup: { $exists: false },
         "execution.experimentExecutionId":
           input.expectedExperimentExecutionId,
         "execution.version": input.expectedExecutionVersion,
@@ -941,6 +953,7 @@ export class ExperimentStore {
             nextExecution,
             nextRevision,
             reason: "membership",
+            ...(input.membershipFence !== undefined ? { membershipFence: input.membershipFence } : {}),
             claimedAt: now,
           },
           "execution.updatedAt": now,
@@ -951,12 +964,28 @@ export class ExperimentStore {
       { returnDocument: "after" },
     );
     if (!claimed) {
-      await this.payloads.discardUnpublished(payload);
+      if (payload.storage === "chunked") await this.discardLosingRollover(input, payload);
       return null;
     }
     return input.deferPublication
       ? parseExperiment(claimed)
       : this.repairRollover(input.projectId, input.experimentId);
+  }
+
+  /** Select exactly one external-claim outcome before starting its multi-document effects. */
+  async decideMembership(input: {
+    projectId: string; experimentId: string; expectedExperimentExecutionId: string; expectedExecutionVersion: number;
+    nextExperimentExecutionId: string; decision: "publish" | "abort";
+  }): Promise<boolean> {
+    const result = await this.collections.experiments.updateOne({
+      _id: input.experimentId, projectId: input.projectId,
+      "execution.experimentExecutionId": input.expectedExperimentExecutionId,
+      "execution.version": input.expectedExecutionVersion,
+      "execution.rollover.reason": "membership",
+      "execution.rollover.nextExecution.experimentExecutionId": input.nextExperimentExecutionId,
+      "execution.rollover.membershipDecision": { $exists: false },
+    }, { $set: { "execution.rollover.membershipDecision": input.decision }, $inc: { stateVersion: 1 } });
+    return result.modifiedCount === 1;
   }
 
   async abortMembershipReplacement(input: {
@@ -965,6 +994,7 @@ export class ExperimentStore {
     expectedExperimentExecutionId: string;
     nextExperimentExecutionId: string;
     nextExperimentRevisionId: string;
+    expectedExecutionVersion?: number;
     now?: Date;
   }): Promise<ExperimentDocument | null> {
     const experiment = await this.getRaw(input.projectId, input.experimentId);
@@ -972,6 +1002,7 @@ export class ExperimentStore {
     if (
       !experiment ||
       rollover?.reason !== "membership" ||
+      rollover.membershipDecision === "publish" ||
       rollover.nextRevision?.experimentRevisionId !==
         input.nextExperimentRevisionId ||
       rollover.nextExecution.experimentExecutionId !==
@@ -990,6 +1021,8 @@ export class ExperimentStore {
         "execution.experimentExecutionId":
           input.expectedExperimentExecutionId,
         "execution.rollover.reason": "membership",
+        "execution.rollover.membershipDecision": rollover.membershipDecision ?? { $exists: false },
+        ...(input.expectedExecutionVersion !== undefined ? { "execution.version": input.expectedExecutionVersion } : {}),
         "execution.rollover.nextRevision.experimentRevisionId":
           input.nextExperimentRevisionId,
         "execution.rollover.nextExecution.experimentExecutionId":
@@ -1051,10 +1084,15 @@ export class ExperimentStore {
   async repairRollover(
     projectId: string,
     experimentId: string,
+    expectedNextExecutionId?: string,
   ): Promise<ExperimentDocument | null> {
     const experiment = await this.getRaw(projectId, experimentId);
     const rollover = experiment?.execution.rollover;
     if (!experiment || !rollover) return experiment;
+    if (rollover.membershipDecision === "abort" ||
+        (rollover.membershipFence !== undefined && rollover.membershipDecision !== "publish") ||
+        (expectedNextExecutionId !== undefined && (rollover.nextExecution.experimentExecutionId !== expectedNextExecutionId ||
+          rollover.membershipDecision !== "publish"))) return experiment;
     const next = parseExecution(rollover.nextExecution);
     const nextRevision = rollover.nextRevision
       ? (ExperimentRevisionSchema.parse(
@@ -1085,6 +1123,12 @@ export class ExperimentStore {
         $set: {
           execution: next,
           ...(nextRevision ? { revision: nextRevision } : {}),
+          ...(nextRevision && rollover.membershipDecision === "publish" ? {
+            membershipCleanup: {
+              previousExecutionId: experiment.execution.experimentExecutionId,
+              operationId: rollover.membershipFence === undefined ? nextRevision.experimentRevisionId : next.experimentExecutionId,
+            },
+          } : {}),
           updatedAt: now,
         },
         $inc: { stateVersion: 1 },

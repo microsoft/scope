@@ -206,6 +206,18 @@ The scheduler does not claim an unmarked native child. See
 [migration 039](db-migrations.md#migration-039-experiment-publication-recovery)
 for backoff and handling old or incomplete writes without inventing configuration.
 
+Existing-run creation uses that same journal and index, but never inserts or
+deletes a user's request. Before each batch of up to 100 claims, the writer
+reserves its IDs and observed request fences by journal version. A due,
+interrupted `claiming` intent can be cancelled: repair first consumes the
+reserved predicates so that delayed writes cannot reattach a run, then releases
+only that operation's provisional ownership. Once all claims are acknowledged,
+`building` repair can reconstruct the exact initial vector from their positions
+and run IDs and resume chunk/root creation. A verified root advances the journal
+to `publishing`. A missed finalization acknowledgement is not proof of failure:
+repair checks the exact published execution (including its archive after rollover)
+and finishes marking its remaining claims before retiring the intent.
+
 Before rollover, the current execution is frozen. Archival writes an immutable
 history document keyed by `experimentExecutionId` with `$setOnInsert`, then
 reads it back and requires exact equality. The history record includes the
@@ -223,15 +235,24 @@ Inspect it rather than clearing it automatically: it could belong to a different
 lifecycle operation.
 
 Membership repair runs before generic rollover repair because denormalized
-request ownership must be claimed before publication. Claims use the exact
-project, request, and current run IDs. A run retry between planning and claim
+request ownership must be claimed before publication. Only additions are read
+from requests, using a membership-only projection. Retained entries come from
+the current execution, even if a member is now a tombstone; a newly selected
+tombstone or foreign-project request is still rejected. Conditional claim
+batches of up to 100 use the exact project, request, run and reservation.
+A run retry between planning and claim
 aborts the unpublished successor, discards its unpublished chunks, and replans
 once from current run identities. Other ownership conflicts abort without
 partial publication and report the exact request IDs and current owners.
 Replaying a completed mutation returns its deterministic successor revision.
 
-After publication, removed requests have `experimentId` cleared and retained
-requests carry the published membership revision. The Experiment revision and
+An abort/publish decision is recorded on the rollover before releasing claims
+or archiving. On abort, advancing the request fence prevents an already-issued
+batch from reclaiming a released member. On publication, a compact cleanup
+receipt pins the prior execution until the denormalized delta is applied.
+Removed requests have `experimentId` cleared; each attachment records its
+revision number so a delayed detach cannot clear a later reattachment. Retained
+requests keep their last attachment revision. The Experiment revision and
 archived exact vectors remain authoritative; `request.experimentId` is only a
 denormalized lookup field. An empty membership revision remains visible and
 non-dispatchable, and a later add can resume it with another revision.
@@ -307,6 +328,10 @@ creates six members: two base, two first variation, two second variation.
 Variation entries omit profile-controlled fields. The API expands all entries in
 order and enforces the 250,000-member limit on their combined expanded vector.
 Existing mode requires one or more standalone request IDs; empty mode requires no configurations or request IDs.
+
+Bulk request deletion (`DELETE /api/v1/requests/bulk`) accepts 1–100 unique
+IDs. The Portal rejects a larger selection rather than splitting it into
+several membership revisions. The CLI's `run delete --id` deletes one request.
 
 The API uses the request submit resolver to pin an active `agentVersion`,
 validate the registered target and model, and apply each profile's own tools,

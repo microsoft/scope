@@ -157,6 +157,8 @@ export const ExperimentExecutionSchema: z.ZodType = ExperimentExecutionBaseSchem
       .object({
         nextExecution: ExperimentExecutionBaseSchema,
         nextRevision: ExperimentRevisionSchema.optional(),
+        membershipFence: z.number().int().positive().optional(),
+        membershipDecision: z.enum(["publish", "abort"]).optional(),
         reason: z.enum(["rollover", "retry", "membership"]),
         claimedAt: z.coerce.date(),
       })
@@ -178,6 +180,7 @@ export const ExperimentDocumentSchema = z
     createdAt: z.coerce.date(),
     updatedAt: z.coerce.date(),
     finalizedAt: z.coerce.date().optional(),
+    membershipCleanup: z.object({ previousExecutionId: IdSchema, operationId: IdSchema }).strict().optional(),
   })
   .strict();
 
