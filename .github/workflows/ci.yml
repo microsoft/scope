@@ -190,13 +190,9 @@ jobs:
       - name: Run LLM evals
         run: npx vitest run --config vitest.eval.config.ts --silent=false
         env:
-          # A real GitHub PAT is required here: the generator calls the legacy
-          # GitHub Models endpoint (models.inference.ai.azure.com), which the
-          # ephemeral Actions GITHUB_TOKEN is NOT valid against (that only works
-          # with the newer models.github.ai/inference endpoint). COPILOT_GITHUB_TOKEN
-          # is an existing PAT secret. If it lacks model access, add a dedicated
-          # GITHUB_MODELS_API_KEY secret (a PAT with models scope) and read it here.
-          GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+          # Both generator and grader use the legacy GitHub Models REST endpoint.
+          # Exposing this PAT as GITHUB_TOKEN would select Copilot for generation.
+          GITHUB_MODELS_API_KEY: ${{ secrets.COPILOT_GITHUB_TOKEN }}
           CRITERIA_EVAL_SAMPLES: "3"
 
       - name: Generate GitHub test summary from CTRF
