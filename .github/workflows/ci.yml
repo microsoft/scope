@@ -149,8 +149,8 @@ jobs:
   # a majority of N samples (non-deterministic, quota-costing). The criteria-prompt
   # orientation eval (origin: #1225) lives here today; adding more *.eval.test.ts
   # files makes them run in this same job. Path-filtered to eval files + prompt-gen
-  # source and required via CI Summary (success-or-skipped). Self-skips when no LLM
-  # token is present.
+  # source and required via CI Summary (success-or-skipped). A selected run
+  # must have the Copilot credential; missing credentials are not a pass.
   # ---------------------------------------------------------------------------
   llm-evals:
     name: LLM Evals
@@ -161,7 +161,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      models: read
 
     steps:
       - name: Checkout repository
@@ -188,11 +187,11 @@ jobs:
         run: pnpm --filter shared build
 
       - name: Run LLM evals
-        run: npx vitest run --config vitest.eval.config.ts --silent=false
+        run: |
+          : "${GITHUB_TOKEN:?LLM evals require COPILOT_GITHUB_TOKEN}"
+          npx vitest run --config vitest.eval.config.ts --silent=false
         env:
-          # Both generator and grader use the legacy GitHub Models REST endpoint.
-          # Exposing this PAT as GITHUB_TOKEN would select Copilot for generation.
-          GITHUB_MODELS_API_KEY: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
           CRITERIA_EVAL_SAMPLES: "3"
 
       - name: Generate GitHub test summary from CTRF
@@ -859,6 +858,8 @@ jobs:
               - 'vitest.integration.config.ts'
             evals:
               - '**/*.eval.test.ts'
+              - 'apps/api/src/criteria-prompt-*.eval.ts'
+              - 'apps/api/src/copilot-client-pool.ts'
               - 'apps/api/src/llm.ts'
               - 'apps/api/src/llm-token.ts'
               - 'vitest.eval.config.ts'

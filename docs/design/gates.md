@@ -223,7 +223,7 @@ i.e. a parent must be compatible with at least every gate its child is compatibl
     > **Regression guard — prompt-orientation eval.** Because the orientation is
     > LLM-produced, it is protected by an **eval** (not a unit test):
     > `apps/api/src/llm.eval.test.ts`, run via `pnpm eval:criteria-prompts`. It calls
-    > the real `generateCriteriaPrompt` against GitHub Models for the five prod
+    > the real `generateCriteriaPrompt` through the Copilot SDK for the five prod
     > `rayfin_` criteria and asserts a **majority of N samples** steer each to the
     > correct source (agent-action → tool-call history; structural → codebase;
     > build-gated → command output). Each generated prompt is graded by a
@@ -236,18 +236,21 @@ i.e. a parent must be compatible with at least every gate its child is compatibl
     > (`packages/llm-eval`). The evidence-source grader is specific to this eval,
     > so it lives beside it in `apps/api/src/criteria-prompt-eval-grader.eval.ts`; this
     > eval supplies the five cases, that grader, and a `ChatComplete` adapter
-    > around the api's inference client.
+    > around the API's bounded Copilot SDK pool. The pool owns transient retries.
     > Evals are a distinct category from unit/integration tests — non-deterministic,
     > sample-based, and quota-costing — so they have their own `vitest.eval.config.ts`
     > (`*.eval.test.ts`), are excluded from `pnpm test`, and self-skip when no LLM
-    > token is present. In CI the path-filtered `llm-evals` job runs every
+    > Copilot `GITHUB_TOKEN` is present locally. In CI the path-filtered `llm-evals` job runs every
     > `*.eval.test.ts` when eval or prompt-gen code changes and is **required via CI
     > Summary** (success-or-skipped).
     > Add a case to `CRITERIA_PROMPT_EVAL_CASES` when a new behavior class needs a
     > guard. Note: each sample makes **two** LLM calls (generate + grade), and the job
-    > supplies the same PAT to both calls via `GITHUB_MODELS_API_KEY`. Setting
-    > `GITHUB_TOKEN` would select Copilot for generation; the legacy Models endpoint
-    > does not accept the ephemeral Actions token.
+    > supplies the same required `COPILOT_GITHUB_TOKEN` PAT via `GITHUB_TOKEN`.
+    > Generation and grading use separate tool-free sessions; the pool drains
+    > after each case, including on failure. `CRITERIA_EVAL_MODEL` and
+    > `CRITERIA_EVAL_GRADER_MODEL` override each stage independently. Without an
+    > override the stage uses `PORTAL_COPILOT_MODEL`, then `LLM_MODEL`, then the
+    > credential's catalog default. There is no REST fallback in this eval.
   2. **suggest parents** → the parent pool, pre-filtered to `gatesSatisfyInvariant(candidate.gates, newGates)`.
   3. **suggest children** → the child pool, pre-filtered to `gatesSatisfyInvariant(newGates, candidate.gates)`.
   Both directions use `suggestDeps(direction, pool)`. Without `gates`, the API skips gate-list filtering but still enforces project scope. Without `projectId`, authoring still works but both pools are empty. No gate/invariant wording is sent to the model.
