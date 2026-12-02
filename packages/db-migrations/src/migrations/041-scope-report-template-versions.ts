@@ -33,7 +33,8 @@ export class ScopeReportTemplateVersions implements MigrationInterface {
       if (root.subject !== "run") continue;
       await db.collection("reports").updateMany({
         projectId: root.projectId, templateId: root.id, requestId: { $exists: true },
-        experimentExecutionId: { $exists: false }, status: { $in: ["pending", "generating"] },
+        experimentExecutionId: { $exists: false }, deletedAt: { $exists: false },
+        status: { $in: ["pending", "generating"] },
         templateVersionId: { $exists: false },
       }, { $set: { templateVersionId: pin._id, templateVersion: pin.version,
         templateContentFingerprint: pin.contentFingerprint } });

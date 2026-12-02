@@ -2,18 +2,24 @@
 // Licensed under the MIT License.
 
 import { randomUUID } from "node:crypto";
+import { OpenAPIRegistry } from "@asteasolutions/zod-to-openapi";
+import express from "express";
+import request from "supertest";
 import { MongoClient, type Db } from "mongodb";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { VersionReportTemplates } from "../../../packages/db-migrations/src/migrations/035-version-report-templates.js";
 import { ScopeReportTemplateVersions } from "../../../packages/db-migrations/src/migrations/041-scope-report-template-versions.js";
 import { SCOPED_VERSIONS } from "../../../packages/db-migrations/src/report-template-identity.js";
-import { ReportTemplateStore } from "shared";
+import { ReportTemplateStore, type ReportTemplateDocument, type ReportTemplateVersionDocument } from "shared";
+import { registerReportTemplatesRoutes } from "./routes/report-templates.js";
+import type { RouteContext } from "./route-context.js";
 
-describe("scoped template history (disposable native MongoDB)", () => {
+const uri = process.env.EXPERIMENT_TEST_MONGO_URI;
+describe.runIf(uri)("scoped template history (disposable native MongoDB)", () => {
   let client: MongoClient;
   let db: Db;
   beforeEach(async () => {
-    client = await MongoClient.connect(process.env.TEST_MONGODB_URI ?? "mongodb://127.0.0.1:27117");
+    client = await MongoClient.connect(uri!);
     db = client.db(`test_041_${randomUUID().replaceAll("-", "")}`);
   });
   afterEach(async () => {
@@ -71,5 +77,33 @@ describe("scoped template history (disposable native MongoDB)", () => {
   it("refuses a silently missing or downgraded target uniqueness policy", async () => {
     await db.collection(SCOPED_VERSIONS).createIndex({ templateRootId: 1, version: -1 });
     await expect(new ScopeReportTemplateVersions().up(db)).rejects.toThrow("lacks the full unique");
+  });
+
+  it("distinguishes an omitted trigger/model from explicit clearing and rejects invalid changes atomically", async () => {
+    await new VersionReportTemplates().up(db);
+    const templates = db.collection<ReportTemplateDocument>("report-templates");
+    const versions = db.collection<ReportTemplateVersionDocument>(SCOPED_VERSIONS);
+    const models = db.collection<{ _id: string; provider: string; disappearedAt?: Date }>("models");
+    await models.insertOne({ _id: "github-copilot:fixture", provider: "github-copilot" });
+    const app = express();
+    app.use(express.json());
+    registerReportTemplatesRoutes({ app, registry: new OpenAPIRegistry(), reportTemplateCollection: templates,
+      reportTemplateVersionCollection: versions, modelCollection: models } as RouteContext);
+    const path = "/api/v1/report-templates";
+    const input = { id: "summary", name: "Summary", subject: "experiment", userPrompt: "Summarize",
+      model: "fixture", trigger: { type: "always" } };
+    const create = () => request(app).post(path).query({ projectId: "p" }).send(input);
+    const put = (patch: object) => request(app).put(`${path}/summary`).query({ projectId: "p" }).send(patch);
+    expect((await Promise.all([create(), create()])).map(r => r.status).sort()).toEqual([201, 409]);
+    await models.updateOne({ _id: "github-copilot:fixture" }, { $set: { disappearedAt: new Date() } });
+    // Historical model is allowed to remain, but can't be newly selected.
+    expect((await put({ name: "Rename" }).expect(200)).body).toMatchObject({ model: "fixture", trigger: input.trigger, currentVersion: 1 });
+    await put({ model: "fixture" }).expect(400);
+    await put({ trigger: { type: "criteria", criteriaIds: ["c"] } }).expect(400);
+    expect(await versions.countDocuments()).toBe(1);
+    const cleared = await put({ model: null, trigger: null }).expect(200);
+    expect(cleared.body.currentVersion).toBe(2);
+    expect(cleared.body).not.toHaveProperty("model");
+    expect(cleared.body).not.toHaveProperty("trigger");
   });
 });

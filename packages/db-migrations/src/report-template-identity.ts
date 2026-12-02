@@ -28,6 +28,10 @@ export async function provisionScopedVersions(db: Db): Promise<void> {
     }
   }
   const indexes = await versions.listIndexes().toArray();
+  if (indexes.some(index => index.unique && JSON.stringify(index.key) !== '{"_id":1}' &&
+      JSON.stringify(index.key) !== JSON.stringify(rootOrdinal))) {
+    throw new Error(`${SCOPED_VERSIONS} has an unexpected unique constraint; repair the target collection before resuming`);
+  }
   if (!indexes.some(index => JSON.stringify(index.key) === JSON.stringify(rootOrdinal) &&
       index.unique === true && !index.sparse && !index.partialFilterExpression &&
       (!index.collation || index.collation.locale === "simple"))) {

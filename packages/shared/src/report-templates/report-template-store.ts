@@ -231,7 +231,10 @@ export class ReportTemplateStore {
     validatedVersionId?: string,
   ): Promise<ReportTemplateDocument> {
     const existing = await this.get(projectId, id);
-    if (!existing) throw new Error(`Report template '${id}' not found`);
+    if (!existing) {
+      throw new Error(validatedVersionId === undefined
+        ? `Report template '${id}' not found` : `Report template '${id}' changed concurrently`);
+    }
     if (validatedVersionId !== undefined && existing.currentVersionId !== validatedVersionId) {
       throw new Error(`Report template '${id}' changed concurrently`);
     }
