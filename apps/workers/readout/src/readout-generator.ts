@@ -3,7 +3,7 @@
 
 import { CopilotClient, type PermissionHandler } from "@github/copilot-sdk";
 import type { LogEvent } from "shared";
-import { composeExperimentReadout, parseReadoutOutput, ReadoutOutputError } from "./readout-builder.js";
+import { composeReadoutNarrative, parseReadoutOutput, ReadoutOutputError } from "./readout-builder.js";
 import type { ExperimentEvidence } from "./readout-evidence.js";
 import { composeCorrectionPrompt, prepareReadoutPrompt, READOUT_SYSTEM_PROMPT } from "./prompt.js";
 
@@ -22,7 +22,7 @@ export async function synthesizeReadout(
     await log("info", `Generating Experiment readout (${attempt}/3)`);
     const text = await send(prompt);
     try {
-      return composeExperimentReadout(evidence, parseReadoutOutput(text), new Date(), packet);
+      return composeReadoutNarrative(evidence, parseReadoutOutput(text), new Date(), packet);
     } catch (error) {
       if (!(error instanceof ReadoutOutputError) || attempt === 3) throw error;
       // Only trusted, bounded diagnostics; never echo model/evidence strings as instructions.
@@ -31,7 +31,7 @@ export async function synthesizeReadout(
   }
 }
 
-export async function generateExperimentReadout(input: {
+export async function generateReadoutNarrative(input: {
   evidence: ExperimentEvidence;
   model: string;
   githubToken: string;

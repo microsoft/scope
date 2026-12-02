@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { REPORT_SYSTEM_PROMPT } from "../../../packages/shared/src/index.js";
 import { composeReadoutUserPrompt, READOUT_CORRECTION_PREFIX, READOUT_SYSTEM_PROMPT } from "../../../apps/workers/readout/src/prompt.js";
 import {
-  composeExperimentReadout,
+  composeReadoutNarrative,
   readoutSynthesisSchema,
   type ExperimentEvidence,
 } from "../../../apps/workers/readout/src/readout-builder.js";
@@ -471,7 +471,7 @@ describe("session prompt adapters", () => {
     // The reference report must validate and cite the ATIF result delivered
     // to the model, not an external evaluator or a different attempt.
     const synthesis = readoutSynthesisSchema.parse(JSON.parse(result.rawResponse));
-    const report = composeExperimentReadout(evidence, synthesis);
+    const report = composeReadoutNarrative(evidence, synthesis);
     expect(report.summary).toMatchObject({ totalRuns: 2, sampling: { sampledRuns: 1, truncated: true } });
     const citation = report.findings[0].evidence[0];
     expect(citation).toMatchObject({ runId: "run-1", iteration: 1, excerpt: "Deprecated call in client.ts" });

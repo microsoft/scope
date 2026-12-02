@@ -13,7 +13,6 @@ import {
   EXPERIMENT_STORAGE_PROFILE,
   bsonSize,
   type ExperimentDocument,
-  type ExperimentReadout,
   type ExperimentExecutionHistoryDocument,
   type ExperimentQueueMessagePayload,
   ExperimentStore,
@@ -31,8 +30,9 @@ import {
   renderExperimentReadoutMarkdown,
   type ExperimentEvidence,
 } from "./readout-builder.js";
-import { generateExperimentReadout } from "./readout-generator.js";
+import { generateReadoutNarrative } from "./readout-generator.js";
 import { loadReadoutEvidence } from "./readout-evidence.js";
+import { ReadoutManifest, type ReadoutNarrative } from "./readout-manifest.js";
 
 const HANDLER_ID = "pp-readout";
 const HANDLER_VERSION = 1;
@@ -128,7 +128,7 @@ export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument
       } else {
         stopRenewing = startClaimRenewal(`${payload.handlerId}/${payload.claimToken}`,
           (expiresAt) => store.renewHandlerLease(payload, expiresAt));
-        await this.processOwned(payload, store, log);
+        await ReadoutManifest.use((manifest) => this.processOwned(payload, store, manifest, log));
       }
     } finally {
       stopRenewing?.();
@@ -138,17 +138,17 @@ export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument
   }
 
   /** After a claim, normal generation failures are terminal only if the owned CAS succeeds. */
-  private async processOwned(payload: ReadoutQueueMessage, store: ExperimentStore, log: (
+  private async processOwned(payload: ReadoutQueueMessage, store: ExperimentStore, manifest: ReadoutManifest, log: (
     level: LogEvent["level"], message: string, data?: Record<string, unknown>,
   ) => Promise<void>): Promise<void> {
-    let readout: ExperimentReadout;
+    let readout: ReadoutNarrative;
     let markdown: string;
     try {
-      const evidence = await this.loadEvidence(payload);
+      const evidence = await this.loadEvidence(payload, manifest);
       await this.currentClaimVersion(payload);
       const githubToken = await this.tokenClient.acquireToken("copilot-sdk");
       await this.currentClaimVersion(payload);
-      readout = await generateExperimentReadout({
+      readout = await generateReadoutNarrative({
         evidence, model: this.readoutConfig.model, githubToken, timeoutMs: this.readoutConfig.sessionTimeoutMs, log,
       });
       markdown = renderExperimentReadoutMarkdown(readout);
@@ -162,7 +162,9 @@ export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument
 
     await this.currentClaimVersion(payload);
     const reportId = randomUUID();
-    const structuredUrl = await this.blobStorage.uploadJson(`reports/${reportId}/structured.json`, readout);
+    const structuredUrl = await this.blobStorage.uploadJsonStream(
+      `reports/${reportId}/structured.json`, manifest.structuredJson(readout),
+    );
     await this.currentClaimVersion(payload);
     const now = new Date();
     const report: ReportDocument = {
@@ -269,14 +271,14 @@ export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument
 
   private async loadEvidence(
     payload: ReadoutQueueMessage,
+    manifest: ReadoutManifest,
   ): Promise<ExperimentEvidence> {
     return loadReadoutEvidence(payload, {
-      vector: async (maxEntries) => (await this.experimentStore().readExecutionRequests({
+      vector: (pageSize) => this.experimentStore().iterateExecutionRequestPages({
         projectId: payload.projectId,
         experimentId: payload.experimentId,
         experimentExecutionId: payload.experimentExecutionId,
-        maxEntries,
-      }))?.map(({ requestId, runId }) => ({ requestId, runId })) ?? null,
+      }, pageSize),
       requests: (ids, projection) => this.db.collection<RequestDocument>("requests").find(
         { projectId: payload.projectId, _id: { $in: ids } }, { projection, limit: ids.length },
       ).toArray(),
@@ -288,6 +290,6 @@ export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument
         { projectId: payload.projectId, id: { $in: ids } }, { projection: { id: 1, prompt: 1 }, limit: ids.length },
       ).toArray(),
       trajectory: (url, maxBytes) => this.blobStorage.downloadJson(url, maxBytes),
-    });
+    }, manifest);
   }
 }

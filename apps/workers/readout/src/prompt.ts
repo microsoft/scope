@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 import type { ReadoutSampling } from "shared";
-import { emptyCounts, type ExperimentEvidence, type ExactRunEvidence } from "./readout-evidence.js";
+import type { ExperimentEvidence, ExactRunEvidence } from "./readout-evidence.js";
+import { inlinePopulation, type Population } from "./readout-manifest.js";
 import { READOUT_LIMITS } from "./readout-limits.js";
 
 export const READOUT_SYSTEM_PROMPT = `You synthesize an Experiment benchmark readout from an exact immutable execution vector of Scope runs.
@@ -64,11 +65,19 @@ export const READOUT_CORRECTION_PREFIX = "Return the complete corrected synthesi
 const correctionReserveBytes = 512;
 const initialUserBudget = READOUT_LIMITS.promptBytes - Buffer.byteLength(READOUT_SYSTEM_PROMPT) - correctionReserveBytes;
 
-/** Counts are computed from the exact manifest; only the narrative evidence can be sampled. */
+/** Plain bounded DTO for tool-free synthesis and template consumers; no manifest cursor, blob or writer. */
+export interface ReadoutModelEvidence {
+  experimentId: string;
+  experimentExecutionId: string;
+  totals: Population["totals"];
+  profiles: Array<{ profileId?: string } & Population["profiles"][number]["rollup"]>;
+  sampling: ReadoutSampling;
+  samples: ExactRunEvidence[];
+}
+
+/** Counts come from the complete vector; only the narrative evidence can be sampled. */
 export function prepareReadoutPrompt(evidence: ExperimentEvidence) {
-  if (!evidence.manifest.length || evidence.manifest.length > READOUT_LIMITS.vectorMembers) {
-    throw new Error("Missing or oversized readout manifest");
-  }
+  if (!evidence.manifest.length) throw new Error("Missing readout members");
   const members = new Map(evidence.manifest.map((member) => [member.requestId, member]));
   if (members.size !== evidence.manifest.length) throw new Error("Duplicate readout manifest member");
   const candidates = evidence.runs.slice(0, READOUT_LIMITS.sampledMembers);
@@ -79,38 +88,23 @@ export function prepareReadoutPrompt(evidence: ExperimentEvidence) {
       seen.has(member.requestId)) throw new Error("Readout sample does not match exact manifest membership");
     seen.add(member.requestId);
   }
-  const counts = emptyCounts();
-  const profileTotals = new Map<string, { totalRuns: number; succeededRuns: number; failedRuns: number; finishedRuns: number }>();
-  for (const member of evidence.manifest) {
-    for (const key of Object.keys(counts) as (keyof typeof counts)[]) counts[key] += member.counts[key];
-    const key = member.profileId ?? "";
-    const rollup = profileTotals.get(key) ?? { totalRuns: 0, succeededRuns: 0, failedRuns: 0, finishedRuns: 0 };
-    rollup.totalRuns++;
-    if (member.outcome === "failed") rollup.failedRuns++;
-    if (member.outcome === "succeeded") rollup.succeededRuns++;
-    if (member.outcome === "finished") rollup.finishedRuns++;
-    profileTotals.set(key, rollup);
-  }
-  const totals = {
-    totalRuns: evidence.manifest.length,
-    succeededRuns: evidence.manifest.filter((run) => run.outcome === "succeeded").length,
-    failedRuns: evidence.manifest.filter((run) => run.outcome === "failed").length,
-    finishedRuns: evidence.manifest.filter((run) => run.outcome === "finished").length,
-    counts,
-  };
+  const { totals, profiles } = evidence.population ?? inlinePopulation(evidence.manifest);
+  const profileTotals = new Map(profiles.map(({ profileId, rollup }) => [profileId ?? "", rollup]));
   const samples: ExactRunEvidence[] = [];
   let reduced = false;
-  function packet() {
+  function packet(): ReadoutModelEvidence {
     const sampling: ReadoutSampling = {
       sampledRuns: samples.length,
       sampledTurns: samples.reduce((n, sample) => n + sample.run.turns.length, 0),
       sampledTrajectories: samples.reduce((n, sample) => n + sample.trajectories.length, 0),
       oversizedTrajectories: evidence.oversizedTrajectories,
-      truncated: reduced || evidence.truncated || samples.length < evidence.manifest.length,
+      truncated: reduced || evidence.truncated || samples.length < totals.totalRuns,
     };
-    const profiles = [...new Set(samples.map((sample) => sample.request.profileId))].map((profileId) => ({
-      profileId, ...profileTotals.get(profileId ?? ""),
-    }));
+    const profiles = [...new Set(samples.map((sample) => sample.request.profileId))].map((profileId) => {
+      const rollup = profileTotals.get(profileId ?? "");
+      if (!rollup) throw new Error("Missing sampled profile rollup");
+      return { profileId, ...rollup };
+    });
     return { experimentId: evidence.experimentId, experimentExecutionId: evidence.experimentExecutionId, totals, profiles, sampling, samples };
   }
   // Measure the actual serialized UTF-8 envelope, including escapes. Never cut JSON mid-field.
@@ -132,7 +126,7 @@ export function prepareReadoutPrompt(evidence: ExperimentEvidence) {
   const data = packet();
   const prompt = evidencePrefix + JSON.stringify(data);
   if (Buffer.byteLength(prompt) > initialUserBudget) throw new Error("Readout evidence envelope exceeds prompt limit");
-  return { prompt, ...data, profileTotals };
+  return { prompt, ...data, profileTotals, modelEvidence: data };
 }
 
 export function composeCorrectionPrompt(prompt: string, diagnostic: string): string {

@@ -3,7 +3,7 @@
 
 /** Operational limits are independent: a large manifest is not a large model message. */
 export const READOUT_LIMITS = {
-  vectorMembers: 4096,
+  previewMembers: 32,
   pageMembers: 8,
   sampledMembers: 8,
   turnsPerMember: 4,
@@ -13,7 +13,7 @@ export const READOUT_LIMITS = {
   trajectoryBytes: 4 * 1024,
   promptBytes: 64 * 1024,
   modelOutputBytes: 64 * 1024,
-  artifactBytes: 8 * 1024 * 1024,
+  streamBytes: 64 * 1024,
   markdownBytes: 256 * 1024,
 } as const;
 

@@ -3,13 +3,13 @@
 
 import {
   BlobSizeLimitError, withRetry, type ConversationTurn, type CriteriaDocument,
-  type ExperimentRequestState, type ReadoutCounts, type ReadoutRun,
+  type ExperimentRequestState, type ReadoutCounts,
   type RequestDocument, type RunHistoryDocument, type RunState,
 } from "shared";
 import { clipText, READOUT_LIMITS as L } from "./readout-limits.js";
+import { emptyCounts, type ManifestRun, type Population, type ReadoutManifest } from "./readout-manifest.js";
 
 type Member = Pick<ExperimentRequestState, "requestId" | "runId">;
-type ManifestRun = Omit<ReadoutRun, "trajectoryHighlights" | "counts"> & { counts: ReadoutCounts };
 
 /** Detailed evidence is deliberately distinct from the exhaustive, code-owned manifest. */
 export interface ExactRunEvidence {
@@ -24,8 +24,10 @@ export interface ExactRunEvidence {
 export interface ExperimentEvidence {
   experimentId: string;
   experimentExecutionId: string;
-  /** Exactly one entry per fixed vector position, in stored order. */
+  /** Bounded prefix for the model/Markdown; legacy evaluation fixtures provide a complete inline manifest. */
   manifest: ManifestRun[];
+  /** Exact totals across all pages; present for every runtime execution. */
+  population?: Population;
   /** Only compact, sampled attempt details; never used to count vector members. */
   runs: ExactRunEvidence[];
   truncated: boolean;
@@ -33,7 +35,7 @@ export interface ExperimentEvidence {
 }
 
 interface EvidenceReader {
-  vector(maxEntries: number): Promise<Member[] | null>;
+  vector(pageSize: number): AsyncIterable<readonly Member[]>;
   requests(ids: string[], projection: Record<string, 1>): Promise<RequestDocument[]>;
   history(refs: Member[], projection: Record<string, 1>): Promise<RunHistoryDocument[]>;
   criteria(ids: string[]): Promise<CriteriaDocument[]>;
@@ -55,10 +57,6 @@ function projection(archive: boolean, detailed: boolean): Record<string, 1> {
   ];
   fields.push(...runFields.map((field) => archive ? field : `run.${field}`));
   return Object.fromEntries(fields.map((field) => [field, 1]));
-}
-
-export function emptyCounts(): ReadoutCounts {
-  return { turns: 0, passedTurns: 0, recordedTrajectories: 0, criteriaPassed: 0, criteriaFailed: 0, criteriaSkipped: 0 };
 }
 
 /** Count all turns/results, never just the sample sent to the model. */
@@ -191,23 +189,19 @@ async function sampleAttempt(
   };
 }
 
-/** Consume one bounded DB page at a time; the only per-vector allocation retained is compact metadata. */
+/** Ingest every verified vector position; only the narrative prefix and one member page stay on the heap. */
 export async function loadReadoutEvidence(
   { experimentId, experimentExecutionId }: Pick<ExperimentEvidence, "experimentId" | "experimentExecutionId">,
   reader: EvidenceReader,
+  manifest: ReadoutManifest,
 ): Promise<ExperimentEvidence> {
-  const refs = await withRetry(() => reader.vector(L.vectorMembers));
-  if (!refs?.length) throw new Error(`Missing or empty Experiment vector ${experimentId}/${experimentExecutionId}`);
-  if (refs.length > L.vectorMembers) throw new Error("Experiment vector exceeds readout limit");
-  if (new Set(refs.map((ref) => ref.requestId)).size !== refs.length) throw new Error("Duplicate request in Experiment vector");
   const evidence: ExperimentEvidence = {
-    experimentId, experimentExecutionId, manifest: [], runs: [],
-    truncated: refs.length > L.sampledMembers, oversizedTrajectories: 0,
+    experimentId, experimentExecutionId, manifest: manifest.preview, runs: [],
+    truncated: false, oversizedTrajectories: 0,
   };
-  let manifestBytes = 2;
-  for (let offset = 0; offset < refs.length; offset += L.pageMembers) {
-    const page = refs.slice(offset, offset + L.pageMembers);
-    const detailed = offset < L.sampledMembers;
+  for await (const page of reader.vector(L.pageMembers)) {
+    if (!page.length || page.length > L.pageMembers) throw new Error("Invalid readout member page size");
+    const detailed = evidence.runs.length < L.sampledMembers;
     const requests = await withRetry(() => reader.requests(page.map((ref) => ref.requestId), projection(false, detailed)));
     const byId = new Map(requests.map((request) => [request._id, request]));
     const archived = page.filter((ref) => byId.get(ref.requestId)?.run?._id !== ref.runId);
@@ -226,13 +220,14 @@ export async function loadReadoutEvidence(
         model: request.model && validateId(request.model),
         status: run.status, outcome: run.outcome, counts: countAttempt(run),
       };
-      manifestBytes += Buffer.byteLength(JSON.stringify(member)) + 1;
-      if (manifestBytes > L.artifactBytes) throw new Error("Exact manifest exceeds structured artifact size limit");
-      evidence.manifest.push(member);
+      manifest.append(member);
       if (evidence.runs.length < L.sampledMembers) {
         evidence.runs.push(await sampleAttempt(reader, evidence, member, request, run));
       }
     }
   }
+  evidence.population = manifest.finish();
+  if (!evidence.population.totals.totalRuns) throw new Error(`Missing or empty Experiment vector ${experimentId}/${experimentExecutionId}`);
+  if (evidence.runs.length < evidence.population.totals.totalRuns) evidence.truncated = true;
   return evidence;
 }

@@ -3,7 +3,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import {
-  composeExperimentReadout,
+  composeReadoutNarrative,
   renderExperimentReadoutMarkdown,
   type ExperimentEvidence,
   type ReadoutSynthesis,
@@ -57,7 +57,7 @@ function evidence(): ExperimentEvidence {
 
 describe("experiment readout composition", () => {
   it("preserves failed outcomes, profiles and exact gate evidence without a trajectory", () => {
-    const readout = composeExperimentReadout(evidence(), {
+    const readout = composeReadoutNarrative(evidence(), {
       title: "Experiment readout",
       executiveSummary: "The run failed the API check.",
       profiles: [{
@@ -97,7 +97,7 @@ describe("experiment readout composition", () => {
       requestId: "request-1",
       runId: "run-1",
     });
-    expect(readout.profiles).toEqual([{
+    expect(readout.profilePreview).toEqual([{
       profileId: "profile-1",
       requestIds: ["request-1"],
       summary: "One profiled run.",
@@ -135,7 +135,7 @@ describe("experiment readout composition", () => {
           .mockResolvedValueOnce(JSON.stringify({ ...valid, ...invalid }))
           .mockResolvedValueOnce(JSON.stringify(valid));
         const artifact = await synthesizeReadout(vector, send, vi.fn());
-        expect(artifact.runs[0].runId).toBe("run-1");
+        expect(artifact.runPreview[0].runId).toBe("run-1");
         expect(send).toHaveBeenCalledTimes(2);
         const [initial, correction] = send.mock.calls.map(([prompt]) => prompt);
         expect(correction).toContain(initial);
@@ -164,21 +164,10 @@ describe("experiment readout composition", () => {
         }
       });
 
-      it("refuses an oversized exact artifact without dropping members or requesting model repairs", async () => {
-        const vector = evidence();
-        const member = vector.manifest[0];
-        // Escaped metadata fits the per-field source budget but produces an oversized JSON manifest.
-        vector.manifest = Array.from({ length: L.vectorMembers }, (_, index) => ({
-          ...member, requestId: `request-${index}`, runId: `run-${index}`, task: "\u0001".repeat(384),
-        }));
-        const send = vi.fn().mockResolvedValue(JSON.stringify(valid));
-        await expect(synthesizeReadout(vector, send, vi.fn())).rejects.toThrow("artifact size limit");
-        expect(send).toHaveBeenCalledTimes(1);
-      });
   });
 
   it("rejects evidence outside the exact vector", () => {
-    expect(() => composeExperimentReadout(evidence(), {
+    expect(() => composeReadoutNarrative(evidence(), {
       title: "Experiment readout",
       executiveSummary: "Invalid evidence.",
       profiles: [{ requestIds: ["request-1"], summary: "One run." }],
@@ -203,7 +192,7 @@ describe("experiment readout composition", () => {
   });
 
   it("rejects findings that cite a missing iteration", () => {
-    expect(() => composeExperimentReadout(evidence(), {
+    expect(() => composeReadoutNarrative(evidence(), {
       title: "Experiment readout",
       executiveSummary: "Invalid iteration evidence.",
       profiles: [],
@@ -235,7 +224,7 @@ describe("experiment readout composition", () => {
     });
     vector.manifest.push({ ...vector.manifest[0], requestId: "other-request", runId: "other-run" });
 
-    expect(() => composeExperimentReadout(vector, {
+    expect(() => composeReadoutNarrative(vector, {
       title: "Mixed provenance",
       executiveSummary: "Mismatched criterion.",
       profiles: [], runs: [], actions: [],
@@ -249,7 +238,7 @@ describe("experiment readout composition", () => {
   });
 
   it("canonically retains every exact-vector profile when synthesis omits it", () => {
-    const readout = composeExperimentReadout(evidence(), {
+    const readout = composeReadoutNarrative(evidence(), {
       title: "Experiment readout",
       executiveSummary: "Profile synthesis was omitted.",
       profiles: [],
@@ -258,7 +247,7 @@ describe("experiment readout composition", () => {
       actions: [],
     });
 
-    expect(readout.profiles).toEqual([{
+    expect(readout.profilePreview).toEqual([{
       profileId: "profile-1",
       requestIds: ["request-1"],
       summary: "1 exact-vector run.",

@@ -17,11 +17,13 @@ import {
 
 const generate = vi.hoisted(() => vi.fn());
 vi.mock("./readout-generator.js", () => ({
-  generateExperimentReadout: generate,
+  generateReadoutNarrative: generate,
 }));
 
 import { ReadoutQueueProcessor } from "./readout-queue-processor.js";
 import type { ExperimentEvidence } from "./readout-builder.js";
+import { emptyCounts, ReadoutManifest } from "./readout-manifest.js";
+import type { Readable } from "node:stream";
 
 const now = new Date("2026-10-13T12:00:00.000Z");
 const experiment: ExperimentDocument = {
@@ -125,15 +127,19 @@ function processor() {
         name === "reports" ? { updateOne } : {}
       ),
     },
-    loadEvidence: vi.fn().mockResolvedValue({
-      experimentId: experiment.experimentId,
-      experimentExecutionId: experiment.execution.experimentExecutionId,
-      runs: [],
+    loadEvidence: vi.fn(async (_payload, manifest: ReadoutManifest) => {
+      manifest.append({ requestId: "request-1", runId: "run-1", workerType: "worker", task: "task", status: "done", counts: emptyCounts() });
+      manifest.finish();
+      return { experimentId: experiment.experimentId, experimentExecutionId: experiment.execution.experimentExecutionId, runs: [] };
     }),
     tokenClient: {
       acquireToken: vi.fn().mockResolvedValue("token"),
     },
-    blobStorage: { uploadJson, downloadJson },
+    blobStorage: { uploadJson, downloadJson, uploadJsonStream: async (_path: string, stream: Readable) => {
+      // Consume the staged artifact while its temporary manifest is still alive.
+      for await (const _chunk of stream) { /* drain */ }
+      return "https://storage.example/reports/report/structured.json";
+    } },
     safeDeleteMessage, safeDeferMessage,
   });
   return { instance, updateOne, uploadJson, downloadJson, safeDeleteMessage, safeDeferMessage, updateRoot };
@@ -170,8 +176,8 @@ describe("readout queue orchestration", () => {
         succeededRuns: 0,
         failedRuns: 1,
       },
-      profiles: [],
-      runs: [],
+      profilePreview: [],
+      runPreview: [],
       findings: [],
       actions: [],
     });
@@ -306,10 +312,13 @@ describe("readout queue orchestration", () => {
       const renew = vi.spyOn(ExperimentStore.prototype, "renewHandlerLease").mockResolvedValue(true);
       const complete = vi.spyOn(ExperimentStore.prototype, "completeHandler").mockResolvedValue(experiment);
       let rejectGeneration!: (error: Error) => void;
-      generate.mockImplementation(() => new Promise((_resolve, reject) => { rejectGeneration = reject; }));
+      const started = new Promise<void>((ready) => {
+        generate.mockImplementation(() => new Promise((_resolve, reject) => { rejectGeneration = reject; ready(); }));
+      });
       const { instance, safeDeleteMessage } = processor();
 
       const work = handle(instance);
+      await started;
       await vi.advanceTimersByTimeAsync(PROCESSING_LEASE_MS / 3);
       expect(renew).toHaveBeenCalledWith(payload, new Date(Date.now() + PROCESSING_LEASE_MS));
       rejectGeneration(new Error("invalid synthesis"));
@@ -328,13 +337,8 @@ describe("readout queue orchestration", () => {
   it("loads the archived run's gate evidence and ATIF, not the current attempt", async () => {
     const { instance } = processor();
     delete (instance as unknown as Record<string, unknown>).loadEvidence;
-    vi.spyOn(ExperimentStore.prototype, "readExecutionRequests")
-      .mockResolvedValue([{
-        requestId: "request-1",
-        runId: "run-1",
-        dependencies: [{ handlerId: "pp-atif", state: "ready" }],
-        blockers: [],
-      }]);
+    vi.spyOn(ExperimentStore.prototype, "iterateExecutionRequestPages")
+      .mockImplementation(async function* () { yield [{ requestId: "request-1", runId: "run-1" }]; });
     const request = {
       _id: "request-1",
       projectId: "project-1",
@@ -411,9 +415,9 @@ describe("readout queue orchestration", () => {
       },
     });
 
-    const evidence = await (instance as unknown as {
-      loadEvidence(value: typeof payload): Promise<ExperimentEvidence>;
-    }).loadEvidence(payload);
+    const evidence = await ReadoutManifest.use((manifest) => (instance as unknown as {
+      loadEvidence(value: typeof payload, manifest: ReadoutManifest): Promise<ExperimentEvidence>;
+    }).loadEvidence(payload, manifest));
 
     expect(historyFind).toHaveBeenCalledWith({
       $or: [{ _id: "run-1", requestId: "request-1" }],

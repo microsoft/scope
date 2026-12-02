@@ -2,9 +2,11 @@
 // Licensed under the MIT License.
 
 import { describe, expect, it, vi } from "vitest";
-import { BlobSizeLimitError, type ConversationTurn, type RequestDocument } from "shared";
+import { json } from "node:stream/consumers";
+import { BlobSizeLimitError, experimentReadoutSchema, type ConversationTurn, type RequestDocument } from "shared";
 import { loadReadoutEvidence } from "./readout-evidence.js";
-import { composeExperimentReadout, renderExperimentReadoutMarkdown } from "./readout-builder.js";
+import { composeReadoutNarrative, renderExperimentReadoutMarkdown } from "./readout-builder.js";
+import { ReadoutManifest } from "./readout-manifest.js";
 import { READOUT_LIMITS as L } from "./readout-limits.js";
 import { prepareReadoutPrompt, READOUT_SYSTEM_PROMPT } from "./prompt.js";
 
@@ -37,11 +39,18 @@ describe("bounded exact readout evidence", () => {
       if (url.endsWith("-1")) throw new BlobSizeLimitError(budget);
       return { steps: Array.from({ length: 40 }, () => ({ observation: { results: [{ content: "界".repeat(4096) }] } })) };
     });
-    const vector = vi.fn(async (_max: number) => refs);
+    const vector = vi.fn(async function* (pageSize: number) {
+      for (let i = 0; i < refs.length; i += pageSize) yield refs.slice(i, i + pageSize);
+    });
     const history = vi.fn();
-    const evidence = await loadReadoutEvidence(execution, { vector, requests, history, criteria: async () => [], trajectory });
+    const { evidence, artifact } = await ReadoutManifest.use(async (manifest) => {
+      const evidence = await loadReadoutEvidence(execution, { vector, requests, history, criteria: async () => [], trajectory }, manifest);
+      const narrative = composeReadoutNarrative(evidence, minimal);
+      // The unmodified v1 reader consumes every member, not the Markdown preview.
+      return { evidence, artifact: experimentReadoutSchema.parse(await json(manifest.structuredJson(narrative))) };
+    });
 
-    expect(vector).toHaveBeenCalledWith(L.vectorMembers);
+    expect(vector).toHaveBeenCalledWith(L.pageMembers);
     expect(requests.mock.calls.every(([ids]) => ids.length <= L.pageMembers)).toBe(true);
     expect(requests.mock.lastCall?.[1]).not.toHaveProperty("run.turns.judgeFeedback");
     expect(history).not.toHaveBeenCalled();
@@ -54,7 +63,6 @@ describe("bounded exact readout evidence", () => {
     expect(Buffer.byteLength(READOUT_SYSTEM_PROMPT + packet.prompt)).toBeLessThanOrEqual(L.promptBytes);
     expect(packet.sampling.sampledRuns).toBeGreaterThan(0);
     expect(packet.sampling.sampledRuns).toBeLessThan(refs.length);
-    const artifact = composeExperimentReadout(evidence, minimal);
     expect(artifact.runs.map(({ runId }) => runId)).toEqual(refs.map((ref) => ref.runId));
     expect(artifact.runs.at(-1)).toMatchObject({ evidenceSampled: false, counts: { turns: 7, criteriaSkipped: 7 } });
     expect(artifact.summary).toMatchObject({
@@ -73,10 +81,24 @@ describe("bounded exact readout evidence", () => {
     const turn: ConversationTurn = {
       iteration: 1, timestamp: new Date(0), snapshotUrl: "", passed: true, judgeFeedback: "", atifUrl: "missing",
     };
-    await expect(loadReadoutEvidence(execution, {
-      vector: async () => [{ requestId: "1", runId: "run:1" }],
+    await expect(ReadoutManifest.use((manifest) => loadReadoutEvidence(execution, {
+      vector: async function* () { yield [{ requestId: "1", runId: "run:1" }]; },
       requests: async () => [request("1", [turn])], history: vi.fn(), criteria: async () => [],
       trajectory: async () => { throw failed; },
-    })).rejects.toBe(failed);
+    }, manifest))).rejects.toBe(failed);
+  });
+
+  it("keeps exact request and profile strings when replaying the disk indexes", async () => {
+    const ids = ["id\u0000a", "id\u0000b", "id\"\\β"];
+    await ReadoutManifest.use(async (manifest) => {
+      const evidence = await loadReadoutEvidence(execution, {
+        vector: async function* () { yield ids.map((id) => ({ requestId: id, runId: `run:${id}` })); },
+        requests: async (page) => page.map((id) => ({ ...request(id, []), profileId: id })),
+        history: async () => [], criteria: async () => [], trajectory: vi.fn(),
+      }, manifest);
+      const artifact = experimentReadoutSchema.parse(await json(manifest.structuredJson(composeReadoutNarrative(evidence, minimal))));
+      expect(artifact.profiles.map(({ profileId, requestIds }) => [profileId, ...requestIds])).toEqual(ids.map((id) => [id, id]));
+      expect(artifact.runs.map(({ requestId, evidenceSampled }) => [requestId, evidenceSampled])).toEqual(ids.map((id) => [id, true]));
+    });
   });
 });

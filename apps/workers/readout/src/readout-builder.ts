@@ -11,6 +11,7 @@ import {
 import type { ExperimentEvidence, ExactRunEvidence } from "./readout-evidence.js";
 import { prepareReadoutPrompt } from "./prompt.js";
 import { READOUT_LIMITS as L, clipText } from "./readout-limits.js";
+import { defaultProfileSummary, type ReadoutNarrative } from "./readout-manifest.js";
 
 export type { ExperimentEvidence, ExactRunEvidence } from "./readout-evidence.js";
 
@@ -93,13 +94,18 @@ function validateCitation(sample: ExactRunEvidence, ref: z.infer<typeof evidence
   if (!containsExcerpt(source, ref.excerpt)) throw new ReadoutOutputError("Copy the excerpt verbatim from the cited evidence.");
 }
 
-/** Enrich model prose with exact code-owned membership and aggregate facts. */
-export function composeExperimentReadout(
+const narrativeSchema = experimentReadoutSchema.omit({ runs: true, profiles: true }).extend({
+  runPreview: experimentReadoutSchema.shape.runs,
+  profilePreview: experimentReadoutSchema.shape.profiles,
+});
+
+/** Validate bounded model prose against the actual sample. The manifest writer owns the exhaustive arrays. */
+export function composeReadoutNarrative(
   evidence: ExperimentEvidence,
   synthesis: ReadoutSynthesis,
   generatedAt = new Date(),
   packet = prepareReadoutPrompt(evidence),
-): ExperimentReadout {
+): ReadoutNarrative {
   const samples = new Map(packet.samples.map((entry) => [entry.request._id, entry]));
   unique(synthesis.runs.map((entry) => entry.requestId), "Duplicate run highlights.");
   unique(synthesis.findings.map((entry) => entry.id), "Duplicate finding ID.");
@@ -120,7 +126,7 @@ export function composeExperimentReadout(
     }
   }
 
-  const runs = evidence.manifest.map((member) => ({
+  const runs = evidence.manifest.slice(0, L.previewMembers).map((member) => ({
     ...member,
     evidenceSampled: samples.has(member.requestId),
     trajectoryHighlights: highlights.get(member.requestId) ?? [],
@@ -137,7 +143,7 @@ export function composeExperimentReadout(
     synthesis.profiles.map((profile) => [profile.profileId ?? "", profile]),
   );
   const requestIdsByProfile = new Map<string, string[]>();
-  for (const member of evidence.manifest) {
+  for (const member of runs) {
     const key = member.profileId ?? "";
     const group = requestIdsByProfile.get(key);
     if (group) group.push(member.requestId);
@@ -149,7 +155,7 @@ export function composeExperimentReadout(
     rollup: packet.profileTotals.get(profileId),
     summary:
       synthesisProfiles.get(profileId)?.summary ??
-      `${requestIds.length} exact-vector run${requestIds.length === 1 ? "" : "s"}.`,
+      defaultProfileSummary(packet.profileTotals.get(profileId)!.totalRuns),
   }));
   const findingIds = new Set(synthesis.findings.map((finding) => finding.id));
   for (const action of synthesis.actions) {
@@ -157,7 +163,7 @@ export function composeExperimentReadout(
     if (action.relatedFindingIds.some((id) => !findingIds.has(id))) throw new ReadoutOutputError("Action referenced an unknown finding.");
   }
 
-  const artifact = experimentReadoutSchema.parse({
+  return narrativeSchema.parse({
     meta: {
       schemaId: EXPERIMENT_READOUT_SCHEMA_ID,
       schemaVersion: EXPERIMENT_READOUT_SCHEMA_VERSION,
@@ -171,8 +177,8 @@ export function composeExperimentReadout(
       ...packet.totals,
       sampling: packet.sampling,
     },
-    profiles,
-    runs,
+    profilePreview: profiles,
+    runPreview: runs,
     findings: synthesis.findings.map((finding) => ({
       ...finding,
       evidence: finding.evidence.map((reference) => ({
@@ -182,8 +188,6 @@ export function composeExperimentReadout(
     })),
     actions: synthesis.actions,
   });
-  if (Buffer.byteLength(JSON.stringify(artifact)) > L.artifactBytes) throw new Error("Exact readout exceeds structured artifact size limit");
-  return artifact;
 }
 
 /** Limit raw bytes before trimming, parsing, or allocating schema diagnostics. */
@@ -206,7 +210,7 @@ export function parseReadoutOutput(text: string): ReadoutSynthesis {
   return synthesis.data;
 }
 
-export function renderExperimentReadoutMarkdown(readout: ExperimentReadout): string {
+export function renderExperimentReadoutMarkdown(readout: ExperimentReadout | ReadoutNarrative): string {
   const lines = [
     `# ${readout.summary.title}`,
     "",
@@ -228,9 +232,9 @@ export function renderExperimentReadoutMarkdown(readout: ExperimentReadout): str
     );
   }
   lines.push("## Runs", "");
-  const displayed = readout.runs.slice(0, 32);
-  if (displayed.length < readout.runs.length) {
-    lines.push(`Showing ${displayed.length} of ${readout.runs.length} runs. The structured artifact contains the complete manifest.`, "");
+  const displayed = "runPreview" in readout ? readout.runPreview : readout.runs.slice(0, L.previewMembers);
+  if (displayed.length < readout.summary.totalRuns) {
+    lines.push(`Showing ${displayed.length} of ${readout.summary.totalRuns} runs. The structured artifact contains the complete manifest.`, "");
   }
   for (const run of displayed) {
     lines.push(
