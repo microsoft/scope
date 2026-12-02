@@ -48,6 +48,22 @@ The exact turn stores its stable `atifUrl`. The handler supports both HTTP/SSE
 and WebSocket HAR captures. Its focused unit tests mock conversion, while the
 WebSocket fixture test exercises the real parser.
 
+For Copilot ACP captures, the worker timestamps each `tool_call` announcement
+and terminal update on receipt. It writes the resulting `timing` on the matching
+call in the existing per-attempt, per-iteration `tool-calls.jsonl` blob. Before
+upload, `pp-atif` joins unique provider call IDs from that turn's HAR and sidecar
+and saves `started_at`, `ended_at`, `duration_ms`, `outcome`, and (when known)
+`progress_interrupted` under `steps[].tool_calls[].extra.scope`. The HAR
+`timestamp` is an HTTP request time, **not** a tool start.
+
+A completed call is not a timeout just because it ran for 30 seconds. A failed
+call with a structured `rawOutput.error.code` of `ETIMEDOUT` is explicit timeout
+evidence; an ordinary failure is not. Cancellation or the worker's session
+deadline marks still-open calls as abandoned, not individually timed out. A
+missing terminal on a normal return or unexpected exit supplies no end or
+duration. Ambiguous IDs, missing sidecars and historical HAR-only captures
+remain unenriched. Existing artifacts are not backfilled.
+
 ## Taxonome evaluation (`pp-taxonomy`)
 
 `pp-taxonomy` runs after ATIF and evaluates the exact Experiment-pinned taxonomy

@@ -1,0 +1,150 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { runACPSession } from "../apps/workers/coder-acp-copilot/src/acp-client.js";
+import { AtifHandler } from "../apps/workers/post-processor/src/handlers/atif-handler.js";
+import type { HandlerContext } from "../apps/workers/post-processor/src/types.js";
+import { loadAgentBehaviorTaxonomy } from "../packages/ax-taxonomy/src/index.js";
+import { makeEntry, makeHar } from "../packages/shared/src/har/test-helpers.js";
+import { runMultiTurnLoop } from "../packages/shared/src/judge/multi-turn-loop.js";
+import type { BlobStorage, ConversationTurn, ToolCall } from "../packages/shared/src/index.js";
+import { evaluate, parseScopeAtif } from "../packages/taxonomy-engine/src/index.js";
+
+// An offline JSON-RPC peer exercises the actual ACP connection and worker callbacks.
+// Five calls have the same title; they finish out of order or the prompt is cancelled.
+const peer = `
+  const send = msg => console.log(JSON.stringify({jsonrpc: "2.0", ...msg}));
+  const notify = update => send({method: "session/update", params: {sessionId: "s", update}});
+  require("node:readline").createInterface({input: process.stdin}).on("line", line => {
+    const {id, method} = JSON.parse(line);
+    if (method === "initialize") send({id, result: {protocolVersion: 1, agentCapabilities: {}, authMethods: []}});
+    if (method === "session/new") send({id, result: {sessionId: "s"}});
+    if (method === "session/prompt") {
+      for (const toolCallId of ["a", "b", "c", "d", "e"]) notify({sessionUpdate: "tool_call", toolCallId, title: "query"});
+      notify({sessionUpdate: "agent_thought_chunk", content: {type: "text", text: "advance fixture clock"}});
+      for (const toolCallId of ["e", "b", "c", "d"]) notify({sessionUpdate: "tool_call_update", toolCallId, status: "completed"});
+      if (process.argv[1] === "timeout") notify({sessionUpdate: "tool_call_update", toolCallId: "a", status: "failed", rawOutput: {error: {code: "ETIMEDOUT"}}});
+      if (process.argv[1] === "end_turn") notify({sessionUpdate: "tool_call_update", toolCallId: "a", status: "completed"});
+      send({id, result: {stopReason: process.argv[1] === "cancelled" ? "cancelled" : "end_turn"}});
+    }
+  });`;
+
+const start = "2026-01-01T00:00:00.000Z";
+const requestId = "fixture-request", runId = "fixture-run", iteration = 3;
+const prefix = `${requestId}/runs/${runId}/iteration-${iteration}`;
+const baseUrl = "https://fixture.invalid/snapshots/";
+const log = async () => {};
+afterEach(() => vi.useRealTimers());
+
+it.each([
+  ["cancelled", "current", true],
+  ["end_turn", "current", false],
+  ["timeout", "current", true],
+  ["cancelled", "other-run", undefined],
+  ["cancelled", "duplicate-rows", undefined],
+  ["cancelled", "unreadable", undefined],
+  ["end_turn", "har-only", undefined],
+] as const)("saves and evaluates %s / %s lifecycle evidence", async (stop, sidecar, observed) => {
+  const dir = await mkdtemp(join(tmpdir(), "atif-timing-test-"));
+  const harFilePath = join(dir, "capture.har");
+  const duration = stop === "timeout" ? 5 : 30_000;
+  const end = new Date(Date.parse(start) + duration).toISOString();
+  try {
+    // The HAR's HTTP timestamp deliberately predates execution. Call names and ordering
+    // are not unique correlation keys either.
+    const ids = ["b", "e", "a", "d", "c"];
+    const tool_calls = ids.map((id, index) => ({
+      id, index, function: { name: "query", arguments: "{}" },
+    }));
+    await writeFile(harFilePath, JSON.stringify(makeHar([makeEntry({
+      requestBody: { model: "fixture", messages: [{ role: "user", content: "query" }] },
+      responseBody: `data: ${JSON.stringify({ choices: [{ delta: { tool_calls } }] })}\n`,
+    })])));
+
+    // Only the blob/database boundaries are replaced. Keep the serialized uploaded
+    // bytes, not references to the original trajectory or worker data structures.
+    let rows = "", saved = "";
+    const getToolCalls = vi.fn(async () => {
+      if (sidecar === "unreadable") throw new Error("unreadable fixture");
+      const calls = rows.split("\n").map((line): ToolCall => JSON.parse(line));
+      return sidecar === "duplicate-rows" ? [...calls, ...calls] : calls;
+    });
+    const storage: Pick<BlobStorage, "uploadFile" | "uploadWorkspaceSnapshot" | "writeToolCalls" |
+      "getToolCallsBlobUrl" | "downloadBlobToBuffer" | "getToolCalls" | "uploadJson"> = {
+      uploadFile: async (_: string, name: string) => baseUrl + name,
+      uploadWorkspaceSnapshot: async () => baseUrl + "snapshot",
+      writeToolCalls: async (req: string, run: string, iter: number, calls: ToolCall[]) => {
+        expect([req, run, iter]).toEqual([requestId, runId, iteration]);
+        rows = calls.map(call => JSON.stringify(call)).join("\n");
+      },
+      getToolCallsBlobUrl: () => `${baseUrl}${prefix}/tool-calls.jsonl`,
+      downloadBlobToBuffer: async () => readFile(harFilePath),
+      getToolCalls,
+      uploadJson: async (name: string, value: unknown) => {
+        expect(name).toBe(`${prefix}/owner/atif.trajectory.json`);
+        saved = JSON.stringify(value);
+        return baseUrl + name;
+      },
+    };
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(start);
+    const { turns } = await runMultiTurnLoop({
+      requestId, runId, iterationOffset: iteration - 1, log, workspacePath: dir,
+      blobStorage: storage as BlobStorage, maxIterations: 1, task: "query",
+      processor: {
+        workerName: "fixture",
+        async processMessage(prompt, _, options) {
+          await runACPSession(prompt, {
+            command: process.execPath, args: ["-e", peer, stop], cwd: dir,
+            onToolCallTimings: options?.onToolCallTimings,
+            onLog: msg => { if (msg.startsWith("[Thinking] advance fixture clock")) vi.setSystemTime(end); },
+          });
+          return { harFilePath };
+        },
+      },
+    });
+    expect(turns[0].toolCallsUrl).toBe(`${baseUrl}${prefix}/tool-calls.jsonl`);
+    const turn: ConversationTurn = { ...turns[0] };
+    if (sidecar === "other-run") turn.toolCallsUrl = turn.toolCallsUrl!.replace(runId, "earlier-run");
+    if (sidecar === "har-only") delete turn.toolCallsUrl;
+    const collection: Pick<HandlerContext["collection"], "findOne" | "updateOne"> = {
+      findOne: vi.fn().mockResolvedValue({ _id: requestId, run: { _id: runId, turns: [turn] } }),
+      updateOne: vi.fn().mockResolvedValue({ matchedCount: 1 }),
+    };
+    await new AtifHandler().process({ type: "atif", requestId, runId, iteration }, {
+      blobStorage: storage as HandlerContext["blobStorage"], collection: collection as HandlerContext["collection"],
+      claimId: "owner", ownerFilter: { _id: requestId, "run._id": runId }, log,
+    });
+
+    const atif = parseScopeAtif(JSON.parse(saved));
+    const calls = atif.steps.flatMap(step => step.tool_calls ?? []);
+    expect(calls.map(call => call.tool_call_id)).toEqual(ids);
+    if (sidecar === "current") {
+      expect(getToolCalls).toHaveBeenCalledWith(requestId, runId, iteration);
+      for (const call of calls) {
+        const interrupted = stop !== "end_turn" && call.tool_call_id === "a";
+        const outcome = !interrupted ? "completed" : stop === "timeout" ? "timeout" : "abandoned";
+        expect(call.extra?.scope).toEqual({
+          started_at: start, ended_at: end, duration_ms: duration,
+          outcome, progress_interrupted: interrupted,
+        });
+      }
+    } else {
+      if (sidecar === "har-only" || sidecar === "other-run") expect(getToolCalls).not.toHaveBeenCalled();
+      expect(calls.every(call => !call.extra?.scope)).toBe(true);
+    }
+
+    // Evaluate the saved artifact with the shipped YAML policy, not a local scoring shortcut.
+    const taxonomy = await loadAgentBehaviorTaxonomy();
+    const [result] = await evaluate({ atif, taxonomy }, ["beh-timeout"]);
+    expect(result).toMatchObject({ status: "succeeded", result: observed === undefined
+      ? { state: "indeterminate" } : { state: "completed", observed } });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -503,6 +503,7 @@ class CopilotProcessor implements WorkerProcessor {
         args,
         env: buildSubprocessEnv(githubToken, !!devProxy, process.env.NODE_OPTIONS, process.env.MCP_GATEWAY_URL, devProxy?.proxyUrl, caCertBundlePath, this.resourceEnv, this.concealedNames),
         cwd: this.workspacePath!,
+        onToolCallTimings: options?.onToolCallTimings,
         onLog: async (msg) => {
           lastProtocolEventTime = Date.now();
           // Track first AI call timing

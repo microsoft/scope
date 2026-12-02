@@ -1,6 +1,18 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+import { z } from "zod";
+
+/** Worker-observed lifecycle evidence allowed across the JSONL -> ATIF boundary. */
+export const toolCallTimingSchema = z.strictObject({
+  started_at: z.iso.datetime().optional(),
+  ended_at: z.iso.datetime().optional(),
+  duration_ms: z.number().nonnegative().optional(),
+  outcome: z.enum(["completed", "error", "timeout", "abandoned"]).optional(),
+  progress_interrupted: z.boolean().optional(),
+});
+export type ToolCallTiming = z.infer<typeof toolCallTimingSchema>;
+
 /**
  * Tool call extracted from a HAR file.
  * Represents a single tool invocation captured during a coding agent session.
@@ -16,6 +28,8 @@ export interface ToolCall {
   response?: string;
   /** ISO timestamp of the HTTP request */
   timestamp?: string;
+  /** Optional execution evidence; never derived from the HAR timestamp. */
+  timing?: ToolCallTiming;
 }
 
 /**

@@ -16,6 +16,7 @@ import type { SkillConfig } from "../types/skill.js";
 import type { ExtensionConfig } from "../types/extension.js";
 import { BlobStorage, BlobStorageConfig } from "../storage/blob-storage.js";
 import { sanitizeHarFile, extractToolCalls } from "../har/har-parser.js";
+import type { HarFile, ToolCallTiming } from "../har/types.js";
 import { JudgeClient, JudgeInfrastructureError } from "./judge-client.js";
 
 export interface MultiTurnConfig {
@@ -174,8 +175,38 @@ export async function runMultiTurnLoop(
     let turnChatResultUrl: string | undefined;
     let turnChatResultFormat: string | undefined;
     const turnVideoUrls: string[] = [];
+    let timings: ReadonlyMap<string, ToolCallTiming> | undefined;
+
+    // Both successful and interrupted prompts can leave a HAR. Keep their evidence
+    // in the existing attempt/iteration JSONL, not an unbounded array in Mongo.
+    const persistToolCalls = async (har: HarFile, harUrl: string) => {
+      try {
+        const extracted = extractToolCalls(har);
+        if (!extracted.length) {
+          await iterLog("warn", "HAR captured but 0 tool calls extracted — possible unsupported API format; judge will have no tool-call evidence", { harUrl });
+          return;
+        }
+        for (const call of extracted) {
+          const timing = timings?.get(call.id);
+          if (timing) call.timing = timing;
+        }
+        await blobStorage.writeToolCalls(requestId, runId, iteration, extracted);
+        turnToolCallsUrl = blobStorage.getToolCallsBlobUrl(requestId, runId, iteration);
+        turnToolCallCount = extracted.length;
+        await iterLog("info", `Extracted ${extracted.length} tool call(s) from HAR`, {
+          toolCallsUrl: turnToolCallsUrl, toolCallCount: turnToolCallCount,
+        });
+      } catch (extractError) {
+        const msg = extractError instanceof Error ? extractError.message : String(extractError);
+        await iterLog("warn", `Failed to extract or persist tool calls from HAR: ${msg}`);
+      }
+    };
+
     try {
-      const workerResult = await processor.processMessage(nextPrompt, iterLog, { model, reasoningEffort, mcpServerConfigs, skillConfigs, extensionConfigs, iteration });
+      const workerResult = await processor.processMessage(nextPrompt, iterLog, {
+        model, reasoningEffort, mcpServerConfigs, skillConfigs, extensionConfigs, iteration,
+        onToolCallTimings: (observed) => { timings = observed; },
+      });
       codingResponse = workerResult.response;
       turnTokenUsage = workerResult.tokenUsage;
       turnAiCallCount = workerResult.aiCallCount;
@@ -192,34 +223,7 @@ export async function runMultiTurnLoop(
           );
           await iterLog("info", "HAR file uploaded", { harUrl: turnHarUrl });
 
-          // Extract tool calls from the sanitized HAR and write them to a
-          // per-iteration JSONL blob alongside the HAR. Storing tool calls
-          // out-of-band keeps unbounded lists out of the request document
-          // (which is bounded to 2 MB on CosmosDB).
-          try {
-            const extracted = extractToolCalls(sanitizedHar);
-            if (extracted.length > 0) {
-              await blobStorage.writeToolCalls(requestId, runId, iteration, extracted);
-              turnToolCallsUrl = blobStorage.getToolCallsBlobUrl(requestId, runId, iteration);
-              turnToolCallCount = extracted.length;
-              await iterLog("info", `Extracted ${extracted.length} tool call(s) from HAR`, {
-                toolCallsUrl: turnToolCallsUrl,
-                toolCallCount: turnToolCallCount,
-              });
-            } else {
-              // A HAR was captured but yielded zero tool calls. This is almost
-              // always an unsupported wire format (e.g. a new API shape the
-              // parser doesn't recognize) rather than a genuinely tool-less
-              // session — surface it loudly so the judge isn't silently starved
-              // of tool-call evidence.
-              await iterLog("warn", "HAR captured but 0 tool calls extracted — possible unsupported API format; judge will have no tool-call evidence", {
-                harUrl: turnHarUrl,
-              });
-            }
-          } catch (extractError) {
-            const msg = extractError instanceof Error ? extractError.message : String(extractError);
-            await iterLog("warn", `Failed to extract or persist tool calls from HAR: ${msg}`);
-          }
+          await persistToolCalls(sanitizedHar, turnHarUrl);
         } catch (uploadError) {
           const msg = uploadError instanceof Error ? uploadError.message : String(uploadError);
           await iterLog("warn", `Failed to upload HAR file: ${msg}`);
@@ -289,7 +293,7 @@ export async function runMultiTurnLoop(
       let errorHarUrl: string | undefined;
       if (errorHarFilePath) {
         try {
-          await sanitizeHarFile(errorHarFilePath, errorHarFilePath);
+          const sanitizedHar = await sanitizeHarFile(errorHarFilePath, errorHarFilePath);
           const harBlobName = `${requestId}/runs/${runId}/iteration-${iteration}/devproxy.har`;
           errorHarUrl = await blobStorage.uploadFile(
             errorHarFilePath,
@@ -297,6 +301,7 @@ export async function runMultiTurnLoop(
             "application/json"
           );
           await iterLog("info", "HAR file uploaded from failed iteration", { harUrl: errorHarUrl });
+          if (timings?.size) await persistToolCalls(sanitizedHar, errorHarUrl);
         } catch (uploadError) {
           const msg = uploadError instanceof Error ? uploadError.message : String(uploadError);
           await iterLog("warn", `Failed to upload HAR file from failed iteration: ${msg}`);
@@ -339,6 +344,7 @@ export async function runMultiTurnLoop(
         startedAt: iterationStartedAt,
         durationMs: Date.now() - iterationStartedAt.getTime(),
         ...(errorHarUrl && { harUrl: errorHarUrl }),
+        ...(turnToolCallsUrl && { toolCallsUrl: turnToolCallsUrl, toolCallCount: turnToolCallCount }),
         ...(errorVideoUrls.length > 0 && { videoUrls: errorVideoUrls }),
         ...(errorAiCallCount !== undefined && { aiCallCount: errorAiCallCount }),
       };
@@ -385,6 +391,7 @@ export async function runMultiTurnLoop(
         startedAt: iterationStartedAt,
         durationMs: Date.now() - iterationStartedAt.getTime(),
         ...(turnHarUrl && { harUrl: turnHarUrl }),
+        ...(turnToolCallsUrl && { toolCallsUrl: turnToolCallsUrl, toolCallCount: turnToolCallCount }),
         ...(turnVideoUrls.length > 0 && { videoUrls: turnVideoUrls }),
         ...(turnRawChatUrl && { rawChatUrl: turnRawChatUrl }),
         ...(turnRawChatFormat && { rawChatFormat: turnRawChatFormat }),

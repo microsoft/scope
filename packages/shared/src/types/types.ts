@@ -5,7 +5,7 @@ import type { McpServerConfig } from './mcp.js';
 import type { SkillConfig } from './skill.js';
 import type { ExtensionConfig } from './extension.js';
 import type { ResourceBinding, ResourceConfig, ResourceRunOutcome } from './resource.js';
-import type { ToolCall } from '../har/types.js';
+import type { ToolCall, ToolCallTiming } from '../har/types.js';
 
 // Re-export ToolCall so consumers can import from types
 export type { ToolCall } from '../har/types.js';
@@ -615,6 +615,8 @@ export interface WorkerProcessorOptions {
   /** Current iteration number (1-based) for multi-turn runs. Used by the
    *  proxy HAR rotation logic so each iteration gets its own HAR file. */
   iteration?: number;
+  /** Receives this iteration's execution evidence by provider call ID, including on failure. */
+  onToolCallTimings?: (timings: ReadonlyMap<string, ToolCallTiming>) => void;
 }
 
 // Result returned by a worker processor

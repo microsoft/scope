@@ -18,6 +18,41 @@ import {
 } from "./acp-client.js";
 import type * as acp from "@agentclientprotocol/sdk";
 import os from "node:os";
+import { ToolCallTimings } from "./tool-call-timings.js";
+
+describe("ACP tool call timing evidence", () => {
+  it("distinguishes a structured timeout error from generic failure and output prose", () => {
+    const calls = new ToolCallTimings("s");
+    for (const [id, rawOutput] of [
+      ["explicit", { error: { code: "ETIMEDOUT" } }],
+      ["generic", { error: { message: "timeout" } }],
+    ] as const) {
+      calls.record({ sessionId: "s", update: { sessionUpdate: "tool_call", toolCallId: id, title: "query" } });
+      calls.record({ sessionId: "s", update: { sessionUpdate: "tool_call_update", toolCallId: id, status: "failed", rawOutput } });
+    }
+    expect(calls.evidence().get("explicit")).toMatchObject({ outcome: "timeout", progress_interrupted: true });
+    expect(calls.evidence().get("generic")?.outcome).toBe("error");
+    expect(calls.evidence().get("generic")).not.toHaveProperty("progress_interrupted");
+  });
+
+  it("never fills a missing endpoint from another session or a contradictory/reused ID", () => {
+    const calls = new ToolCallTimings("s");
+    const start = (id: string) => calls.record({
+      sessionId: "s", update: { sessionUpdate: "tool_call", toolCallId: id, title: "query" },
+    });
+    const end = (id: string, sessionId = "s", status: acp.ToolCallStatus = "completed") =>
+      calls.record({ sessionId, update: { sessionUpdate: "tool_call_update", toolCallId: id, status } });
+
+    start("open"); end("open", "other-session"); end("orphan");
+    start("reused"); start("reused"); end("reused");
+    start("conflict"); end("conflict"); end("conflict", "s", "failed");
+
+    const evidence = calls.evidence();
+    expect([...evidence.keys()]).toEqual(["open", "orphan"]);
+    expect(evidence.get("open")).toEqual({ started_at: expect.any(String) });
+    expect(evidence.get("orphan")).toEqual({ ended_at: expect.any(String), outcome: "completed", progress_interrupted: false });
+  });
+});
 
 describe("formatToolContent", () => {
   it("returns an empty string for non-array or empty input", () => {
