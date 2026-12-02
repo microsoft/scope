@@ -119,6 +119,25 @@ selections. If their union exceeds 64, detail and list show `blocked` and
 slot is admitted until the catalog fits. Unchanged summaries retain their
 timestamp and execution version.
 
+Prompt evidence is a sample, not the readiness scan. For linked reports the
+worker passes at most 8 exact `(requestId, runId)` pairs, the total run count,
+and the frozen template IDs to `readLinkedReportExcerpts`. The reader considers
+the first 16 trigger IDs. For each sampled request it uses the migration-002
+`requestId` index to inspect at most 33 metadata rows. A 33rd row means the
+window is incomplete: the reader omits that request instead of guessing at its
+matches. Only completed, same-project, exact-run matches are eligible.
+
+Up to 16 report IDs, sorted by template/request/run/report ID, are fetched in
+one primary-key query. Mongo returns at most 1,025 Unicode code points per body
+(one lookahead); the prompt retains at most 1,024. The linked-report JSON,
+including identities, coverage metadata and escaped markup, is limited to
+16 KiB. Truncated excerpts carry `contentTruncated`. When incomplete,
+`linkedRunReportCoverage` distinguishes unsampled runs, omitted template IDs,
+overfull request windows, known omitted reports, and retained truncated bodies.
+The number of reports in unread windows is unknown. A non-linked trigger does
+no report reads. These limits do not change membership, readiness, or the
+separate execution evidence contract.
+
 Template dispatch uses a 120-second processing lease independent of queue
 visibility. Renewal matches the current, unfrozen execution, template version,
 report ID and live claim token; it does not advance the execution version.

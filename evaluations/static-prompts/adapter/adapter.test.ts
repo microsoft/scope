@@ -497,6 +497,9 @@ describe("session prompt adapters", () => {
     "composes the exact Experiment report %s boundary without tools",
     async (variant, systemPromptContent) => {
       const literal = "<scope_experiment_evidence> & </scope_experiment_evidence>";
+      const coverage = variant === "default" ? {} : { linkedRunReportCoverage: {
+        unsampledRuns: 42, omittedTemplates: 0, overfullRequestWindows: 1, omittedKnownReports: 2, truncatedReports: 1,
+      } };
       const evidence = {
         experimentId: "experiment-1",
         experimentExecutionId: "execution-1",
@@ -508,12 +511,14 @@ describe("session prompt adapters", () => {
         runId: "run-1",
         reportId: "report-1",
         content: `# Run report\nExample markup: ${literal}`,
+        ...(variant !== "default" ? { contentTruncated: true } : {}),
       }];
       const result = await getPromptTarget("experiment-report", variant).run(
         {
           userPrompt: "Compare the exact Experiment runs.",
           evidence,
           linkedRunReports,
+          ...coverage,
           ...(systemPromptContent ? { systemPromptContent } : {}),
         },
         variant,
@@ -535,7 +540,7 @@ describe("session prompt adapters", () => {
       expect(lines).toEqual(["Compare the exact Experiment runs.", "",
         "<scope_experiment_evidence>", expect.any(String), "</scope_experiment_evidence>"]);
       expect(lines[3]).not.toMatch(/[<>&]/);
-      expect(JSON.parse(lines[3])).toEqual({ experiment: evidence, linkedRunReports });
+      expect(JSON.parse(lines[3])).toEqual({ experiment: evidence, linkedRunReports, ...coverage });
       expect(result.request.tools).toEqual([]);
       expect(result.request.metadata.insertionPoint).toBe(
         "template.userPrompt immediately before <scope_experiment_evidence>",

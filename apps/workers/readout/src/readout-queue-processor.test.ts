@@ -19,6 +19,7 @@ vi.mock("./readout-generator.js", () => ({
 }));
 
 import { ReadoutQueueProcessor } from "./readout-queue-processor.js";
+import * as templateGenerator from "./experiment-report-generator.js";
 import type { ExperimentEvidence } from "./readout-builder.js";
 
 const now = new Date("2026-10-13T12:00:00.000Z");
@@ -178,6 +179,29 @@ describe("readout queue orchestration", () => {
     expect(generate).not.toHaveBeenCalled();
     expect(insertOne).not.toHaveBeenCalled();
     expect(safeDeleteMessage).toHaveBeenCalledOnce();
+  });
+
+  it("uses only the first eight exact evidence pairs for linked-report reads without reopening membership", async () => {
+    const { instance } = processor();
+    const runs = Array.from({ length: 4097 }, (_, i) => ({ request: { _id: `request-${i}` }, run: { _id: `run-${i}` } }));
+    const aggregate = vi.fn((_pipeline: { $match?: { requestId?: string } }[]) => ({ toArray: async () => [] }));
+    const template = { trigger: { type: "run-report-templates", reportTemplateIds: ["linked"] } };
+    const generateTemplate = vi.spyOn(templateGenerator, "generateExperimentTemplateReport").mockResolvedValue("# fixture");
+    const readMembership = vi.spyOn(ExperimentStore.prototype, "readExecutionRequests");
+    Object.assign(instance, {
+      loadEvidence: async () => ({ experimentId: "e", experimentExecutionId: "x", runs }),
+      db: { collection: (name: string) => name === "reports" ? { aggregate }
+        : { findOne: async () => name === "report-templates" ? { _id: "root" } : template } },
+    });
+
+    await instance["generateTemplateOutcome"]({ ...payload, type: "experiment-report",
+      templateId: "template", templateVersionId: "v1", reportId: "report" }, vi.fn());
+    expect(aggregate.mock.calls.map(([pipeline]) => pipeline[0].$match?.requestId))
+      .toEqual(Array.from({ length: 8 }, (_, i) => `request-${i}`));
+    expect(readMembership).not.toHaveBeenCalled();
+    expect(generateTemplate).toHaveBeenCalledWith(expect.objectContaining({
+      linkedRunReports: [], linkedRunReportCoverage: expect.objectContaining({ unsampledRuns: 4089 }),
+    }));
   });
 
   it("preserves a template delivery if processing fails before it can read the durable claim", async () => {

@@ -15,6 +15,8 @@ import {
   type ExperimentQueueMessagePayload,
   ExperimentStore,
   startClaimRenewal,
+  MAX_LINKED_REPORT_PAIRS,
+  readLinkedReportExcerpts,
   type LogEvent,
   type Reporter,
   type ReportDocument,
@@ -419,79 +421,19 @@ export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument
     });
     if (!template) throw new Error(`Frozen template version ${job.templateVersionId} was not found`);
     const evidence = await this.loadEvidence(job);
-    const linkedRunReports = await this.loadLinkedRunReports(job, template);
+    const linked = await readLinkedReportExcerpts(this.db.collection<ReportDocument>("reports"), {
+      projectId: job.projectId, totalRuns: evidence.runs.length,
+      samples: evidence.runs.slice(0, MAX_LINKED_REPORT_PAIRS).map(({ request, run }) => ({ requestId: request._id, runId: run._id })),
+      templateIds: template.trigger?.type === "run-report-templates" ? template.trigger.reportTemplateIds : [],
+    });
     const model = template.model ?? this.readoutConfig.model;
-    const content = await generateExperimentTemplateReport({ template, evidence, linkedRunReports, model, log,
+    const content = await generateExperimentTemplateReport({ template, evidence, ...linked, model, log,
       githubToken: await this.tokenClient.acquireToken("copilot-sdk"),
       timeoutMs: template.timeoutMs ?? this.readoutConfig.sessionTimeoutMs });
     return { status: "done", content, reporter: {
       id: "experiment-report-generator", name: "Experiment Report Generator", gitHash: process.env.GIT_COMMIT || "unknown",
       model, agentId: "copilot-sdk", agentVersion: process.env.COPILOT_SDK_VERSION || "unknown",
     } };
-  }
-
-  private async loadLinkedRunReports(
-    payload: ExperimentReportQueueMessage,
-    template: ReportTemplateVersionDocument,
-  ): Promise<Array<{
-    runTemplateId: string;
-    requestId: string;
-    runId: string;
-    reportId: string;
-    content: string;
-  }>> {
-    const trigger = template.trigger;
-    if (trigger?.type !== "run-report-templates") return [];
-    const linkedTemplateIds = trigger.reportTemplateIds;
-    const refs = await withRetry(() =>
-      this.experimentStore().readExecutionRequests({
-        projectId: payload.projectId,
-        experimentId: payload.experimentId,
-        experimentExecutionId: payload.experimentExecutionId,
-      })
-    );
-    if (!refs) return [];
-    const reports = await withRetry(() =>
-      this.db.collection<ReportDocument>("reports").find({
-        projectId: payload.projectId,
-        status: "completed",
-        requestId: { $in: refs.map(({ requestId }) => requestId) },
-        runId: { $in: refs.map(({ runId }) => runId) },
-        templateId: { $in: linkedTemplateIds },
-        content: { $exists: true },
-      }).toArray()
-    );
-    const exactPairs = new Set(
-      refs.map(({ requestId, runId }) => `${requestId}\0${runId}`),
-    );
-    return reports
-      .filter(
-        (report): report is ReportDocument & {
-          requestId: string;
-          runId: string;
-          templateId: string;
-          content: string;
-        } =>
-          Boolean(
-            report.requestId &&
-            report.runId &&
-            report.templateId &&
-            report.content &&
-            exactPairs.has(`${report.requestId}\0${report.runId}`),
-          ),
-      )
-      .sort((left, right) =>
-        left.templateId.localeCompare(right.templateId) ||
-        left.requestId.localeCompare(right.requestId) ||
-        left.runId.localeCompare(right.runId)
-      )
-      .map((report) => ({
-        runTemplateId: report.templateId,
-        requestId: report.requestId,
-        runId: report.runId,
-        reportId: report._id,
-        content: report.content,
-      }));
   }
 
   private async loadEvidence(

@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import type { ReportTemplateSystemPrompt } from "../../../../packages/shared/src/index.js";
+import type { LinkedRunReportEvidence, ReportTemplateSystemPrompt } from "../../../../packages/shared/src/index.js";
 import { createReportTools } from "../../../../apps/workers/report-generator/src/tools.js";
 import { resolveReportPrompts } from "../../../../apps/workers/report-generator/src/report-queue-processor.js";
 import {
@@ -16,7 +16,7 @@ import type {
   ComposedPromptRequest,
   PromptTargetAdapter,
 } from "../protocol.js";
-import { optionalString, record, requiredString } from "../validation.js";
+import { optionalBoolean, optionalString, record, requiredString } from "../validation.js";
 import { normalizeTools } from "./common.js";
 
 interface ReportInput {
@@ -282,18 +282,26 @@ export const reportAdapter: PromptTargetAdapter<string> = {
   },
 };
 
-interface ExperimentReportInput {
+interface ExperimentReportInput extends LinkedRunReportEvidence {
   userPrompt: string;
   systemPrompt?: ReportTemplateSystemPrompt;
   evidence: Record<string, unknown>;
-  linkedRunReports: Array<{
-    runTemplateId: string;
-    requestId: string;
-    runId: string;
-    reportId: string;
-    content: string;
-  }>;
   model?: string;
+}
+
+function linkedReportCoverage(value: unknown): LinkedRunReportEvidence["linkedRunReportCoverage"] {
+  if (value === undefined) return;
+  const counts = record(value, "input.linkedRunReportCoverage");
+  function count(key: string): number {
+    const n = counts[key];
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) {
+      throw new Error(`input.linkedRunReportCoverage.${key} must be a nonnegative integer`);
+    }
+    return n;
+  }
+  return { unsampledRuns: count("unsampledRuns"), omittedTemplates: count("omittedTemplates"),
+    overfullRequestWindows: count("overfullRequestWindows"), omittedKnownReports: count("omittedKnownReports"),
+    truncatedReports: count("truncatedReports") };
 }
 
 function parseExperimentReportInput(
@@ -352,12 +360,15 @@ function parseExperimentReportInput(
         report.content,
         `input.linkedRunReports[${index}].content`,
       ),
+      ...(optionalBoolean(report.contentTruncated, `input.linkedRunReports[${index}].contentTruncated`)
+        ? { contentTruncated: true as const } : {}),
     };
   });
   return {
     userPrompt: requiredString(value.userPrompt, "input.userPrompt"),
     evidence: record(value.evidence, "input.evidence"),
     linkedRunReports,
+    linkedRunReportCoverage: linkedReportCoverage(value.linkedRunReportCoverage),
     ...(mode && systemPromptContent
       ? { systemPrompt: { mode, content: systemPromptContent } }
       : {}),
@@ -381,6 +392,7 @@ export const experimentReportAdapter: PromptTargetAdapter<string> = {
         typeof composeExperimentTemplateReportPrompts
       >[0]["evidence"],
       linkedRunReports: parsed.linkedRunReports,
+      linkedRunReportCoverage: parsed.linkedRunReportCoverage,
     });
     const request: ComposedPromptRequest = {
       messages: [

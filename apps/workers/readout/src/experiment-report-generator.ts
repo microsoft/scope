@@ -6,9 +6,11 @@ import {
   type PermissionHandler,
   SessionEvent,
 } from "@github/copilot-sdk";
-import type {
-  LogEvent,
-  ReportTemplateVersionDocument,
+import {
+  stringifyExperimentEvidence,
+  type LinkedRunReportEvidence,
+  type LogEvent,
+  type ReportTemplateVersionDocument,
 } from "shared";
 import type { ExperimentEvidence } from "./readout-builder.js";
 
@@ -30,14 +32,7 @@ type ReportLog = (
 export function composeExperimentTemplateReportPrompts(input: {
   template: Pick<ReportTemplateVersionDocument, "userPrompt" | "systemPrompt">;
   evidence: ExperimentEvidence;
-  linkedRunReports: Array<{
-    runTemplateId: string;
-    requestId: string;
-    runId: string;
-    reportId: string;
-    content: string;
-  }>;
-}): { systemPrompt: string; userPrompt: string } {
+} & LinkedRunReportEvidence): { systemPrompt: string; userPrompt: string } {
   const configuredSystemPrompt = input.template.systemPrompt;
   const systemPrompt = configuredSystemPrompt?.mode === "override"
     ? configuredSystemPrompt.content
@@ -49,10 +44,11 @@ export function composeExperimentTemplateReportPrompts(input: {
     input.template.userPrompt,
     "",
     "<scope_experiment_evidence>",
-    JSON.stringify({
+    stringifyExperimentEvidence({
       experiment: input.evidence,
       linkedRunReports: input.linkedRunReports,
-    }).replaceAll("&", "\\u0026").replaceAll("<", "\\u003c").replaceAll(">", "\\u003e"),
+      ...(input.linkedRunReportCoverage ? { linkedRunReportCoverage: input.linkedRunReportCoverage } : {}),
+    }),
     "</scope_experiment_evidence>",
   ].join("\n");
   return { systemPrompt, userPrompt };
@@ -61,18 +57,11 @@ export function composeExperimentTemplateReportPrompts(input: {
 export async function generateExperimentTemplateReport(input: {
   template: ReportTemplateVersionDocument;
   evidence: ExperimentEvidence;
-  linkedRunReports: Array<{
-    runTemplateId: string;
-    requestId: string;
-    runId: string;
-    reportId: string;
-    content: string;
-  }>;
   model: string;
   githubToken: string;
   timeoutMs: number;
   log: ReportLog;
-}): Promise<string> {
+} & LinkedRunReportEvidence): Promise<string> {
   const prompts = composeExperimentTemplateReportPrompts(input);
   const client = new CopilotClient({ gitHubToken: input.githubToken });
   let latestMessage = "";

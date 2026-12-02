@@ -70,6 +70,9 @@ reclassify the user-authored template text as a static prompt.
 The offline adapter contract round-trips literal envelope tags in execution
 evidence and linked reports. JSON escapes preserve their text without adding a
 second delimiter in the rendered prompt.
+The adapter also preserves linked-report truncation and omission metadata
+inside that envelope. The byte limit applies to the escaped UTF-8 linked-report
+payload, not the size of the source strings or the complete execution artifact.
 
 ## Architecture
 
