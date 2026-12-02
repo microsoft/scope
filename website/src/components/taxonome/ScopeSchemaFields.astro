@@ -1,0 +1,32 @@
+---
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+import schemas from '../../data/atif-scope-schemas.json';
+import { scopeFieldTables } from '../../lib/atif-scope-fields.mjs';
+
+interface Props { location: keyof typeof schemas }
+const { location } = Astro.props;
+const schema = schemas[location];
+---
+
+{scopeFieldTables(schema).map(({ path, condition, rows }) => (
+	<>
+		{path && <h3><code>{path}</code>{condition && <> when <code>{condition}</code></>}</h3>}
+		<table tabindex="0">
+			<thead><tr><th scope="col">Field</th><th scope="col">Accepted input</th><th scope="col">Presence</th><th scope="col">Default</th></tr></thead>
+			<tbody>{rows.map(row => (
+				<tr>
+					<th scope="row"><code>{row.field}</code></th>
+					<td>{row.type}</td>
+					<td>{row.required ? 'Required' : 'Optional'}</td>
+					<td>{row.defaultValue === undefined ? 'None' : <code>{row.defaultValue}</code>}</td>
+				</tr>
+			))}</tbody>
+		</table>
+	</>
+))}
+<details>
+	<summary>Exact input JSON Schema</summary>
+	<pre tabindex="0"><code>{JSON.stringify(schema, null, 2)}</code></pre>
+</details>
