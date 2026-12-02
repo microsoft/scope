@@ -350,7 +350,10 @@ writes at most 500 requests and 500 reports per pass. The scoped lifecycle
 progress endpoint also returns the normal resource when completion has removed
 the operation, allowing concurrent pollers to converge without a transient
 `restored` phase. Target payloads are never discarded while referenced by an
-operation. This undeployed contract requires no migration or compatibility state.
+operation. The previous writer persisted a `restored` lifecycle after completion.
+[Migration 042](db-migrations.md#migration-042-completed-experiment-restores)
+removes that bookkeeping before strict readers and lifecycle repair start.
+It does not replay the restore or change any still-active operation.
 
 The dispatcher polls lifecycle operations alongside publication repair so
 partial cascades, dropped notifications, and process restarts converge. Queue
