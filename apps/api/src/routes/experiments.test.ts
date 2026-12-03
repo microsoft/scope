@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import express from "express";
+import { Readable } from "node:stream";
 import request from "supertest";
 import {
   OpenAPIRegistry,
@@ -11,8 +12,9 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { RouteContext } from "../route-context.js";
-import type { ExperimentDocument } from "shared";
+import { EXPERIMENT_STORAGE_PROFILE_VERSION, ExperimentStore, type ExperimentDocument } from "shared";
 import { registerExperimentsRoutes } from "./experiments.js";
+import * as sse from "../utils/sse.js";
 
 extendZodWithOpenApi(z);
 
@@ -146,6 +148,59 @@ describe("Experiment API contract", () => {
 
     expect(emptyWithMembers.status).toBe(400);
     expect(composeWithoutMembers.status).toBe(400);
+  });
+
+  it("replays and forwards identical public events only for the selected execution", async ({ onTestFinished }) => {
+    const now = new Date();
+    const experiment: ExperimentDocument = {
+      _id: "exp", projectId: "p", experimentId: "exp", metadata: { name: "test" },
+      storageProfileVersion: EXPERIMENT_STORAGE_PROFILE_VERSION, stateVersion: 1, createdAt: now, updatedAt: now, finalizedAt: now,
+      revision: {
+        experimentRevisionId: "rev", revisionNumber: 1, memberCount: 1,
+        membershipFingerprint: "members", definitionFingerprint: "definition", createdAt: now,
+      },
+      execution: {
+        experimentExecutionId: "attempt", attemptNumber: 1, version: 1, vectorFingerprint: "vector",
+        requests: {
+          storage: "inline", entryCount: 1, payloadVersion: 1, payloadFingerprint: "payload",
+          entries: [{ requestId: "member", runId: "member-run", dependencies: [], blockers: [] }],
+        },
+        blocking: [], handlerSummary: {}, createdAt: now, updatedAt: now,
+      },
+    };
+    const log = {
+      timestamp: "2026-10-16T10:00:00Z", level: "info", message: "member completed",
+      data: { runId: "member-run", final: true },
+    };
+    const getLogEvents = vi.fn().mockResolvedValue([log]);
+    const { app } = harness({
+      experimentCollection: {
+        findOne: vi.fn().mockResolvedValue(experiment),
+        watch: () => ({ on: vi.fn(), close: vi.fn().mockResolvedValue(undefined) }),
+      },
+      blobStorage: { getLogEvents, getLogsBlobUrl: (path: string) => `https://fixture.invalid/logs/${path}` },
+    } as unknown as Partial<RouteContext>);
+
+    // Replace only the subscription; use the production Redis fan-out and real SSE response.
+    vi.stubEnv("REDIS_HOST", "fixture");
+    const subscribe = vi.spyOn(sse, "subscribeClient").mockImplementation(async (_id, client) => {
+      setImmediate(() => {
+        // Even a final event claiming this attempt in application data must not close it.
+        const unrelated = { ...log, data: { runId: "attempt", final: true }, message: "wrong attempt" };
+        sse.forwardRedisLog([client], JSON.stringify({ ...unrelated, routingRunId: "other" }));
+        sse.forwardRedisLog([client], JSON.stringify(unrelated));
+        sse.forwardRedisLog([client], JSON.stringify({ ...log, routingRunId: "attempt" }));
+      });
+    });
+    onTestFinished(() => { subscribe.mockRestore(); vi.unstubAllEnvs(); });
+
+    const response = await request(app)
+      .get("/api/v1/experiments/exp/executions/attempt/logs?projectId=p&fromStart=true")
+      .buffer(true).timeout({ deadline: 3000 }).expect(200);
+    expect(getLogEvents).toHaveBeenCalledWith("https://fixture.invalid/logs/exp/runs/attempt/run.jsonl");
+    expect(subscribe).toHaveBeenCalledWith("exp", expect.objectContaining({ routingRunId: "attempt" }));
+    const line = `data: ${JSON.stringify(log)}\n\n`;
+    expect(response.text).toBe(`${line}${line}event: done\ndata: {"status":"done"}\n\n`);
   });
 
   it("rejects a Judge Observations field rather than silently dropping it from a composition", async () => {
@@ -362,6 +417,9 @@ describe("Experiment API contract", () => {
       "/api/v1/experiments/{id}",
       "/api/v1/experiments/{id}/executions",
       "/api/v1/experiments/{id}/executions/{experimentExecutionId}",
+      "/api/v1/experiments/{id}/executions/{experimentExecutionId}/logs",
+      "/api/v1/experiments/{id}/executions/{experimentExecutionId}/reports",
+      "/api/v1/experiments/{id}/executions/{experimentExecutionId}/reports/{reportId}/structured",
       "/api/v1/experiments/{id}/retry",
     ]);
     expect(document.paths).not.toHaveProperty("/api/v1/submissions");
@@ -381,11 +439,124 @@ describe("Experiment API contract", () => {
         readiness: expect.any(Object),
         blockers: expect.any(Object),
         progress: expect.any(Object),
+        report: expect.any(Object),
         supersededByExperimentExecutionId: { type: "string" },
       },
     });
     expect(JSON.stringify(executionSchema)).not.toMatch(
       /claimToken|stateVersion|vectorFingerprint|storageProfile/,
     );
+  });
+
+  it("lists reports for one exact current or archived execution", async () => {
+      const execution = {
+        experimentExecutionId: "execution-2",
+        attemptNumber: 2,
+        version: 4,
+        requests: {
+          storage: "inline" as const,
+          entryCount: 0,
+          payloadFingerprint: "payload",
+          payloadVersion: 1,
+          entries: [],
+        },
+        vectorFingerprint: "vector",
+        handlerSummary: {},
+        blocking: [],
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      const getExecution = vi
+        .spyOn(ExperimentStore.prototype, "getExecution")
+        .mockResolvedValue(execution);
+      const toArray = vi.fn().mockResolvedValue([{
+        _id: "report-1",
+        projectId: "project-1",
+        experimentId: "experiment-1",
+        experimentExecutionId: "execution-2",
+        status: "completed",
+        createdAt: new Date(),
+      }]);
+      const find = vi.fn(() => ({
+        sort: vi.fn(() => ({ toArray })),
+      }));
+      const { app } = harness({
+        experimentCollection: {},
+        experimentExecutionsCollection: {},
+        experimentChunksCollection: {},
+        reportCollection: { find },
+      } as unknown as Partial<RouteContext>);
+
+      const response = await request(app).get(
+        "/api/v1/experiments/experiment-1/executions/execution-2/reports?projectId=project-1",
+      );
+
+      expect(response.status).toBe(200);
+      expect(getExecution).toHaveBeenCalledWith({
+        projectId: "project-1",
+        experimentId: "experiment-1",
+        experimentExecutionId: "execution-2",
+      });
+      expect(find).toHaveBeenCalledWith({
+        projectId: "project-1",
+        experimentId: "experiment-1",
+        experimentExecutionId: "execution-2",
+      });
+      expect(response.body).toEqual([
+        expect.objectContaining({
+          id: "report-1",
+          experimentExecutionId: "execution-2",
+        }),
+      ]);
+  });
+
+  it("retrieves structured JSON only through the exact execution identity", async () => {
+      const findOne = vi.fn().mockResolvedValue({
+        _id: "report-1",
+        projectId: "project-1",
+        experimentId: "experiment-1",
+        experimentExecutionId: "execution-2",
+        status: "completed",
+        structuredArtifact: {
+          schemaId: "scope.experiment-readout",
+          schemaVersion: "1.0",
+          contentType: "application/json",
+          url: "https://storage.invalid/readout.json",
+        },
+        createdAt: new Date(),
+      });
+      const readout = {
+        meta: {
+          experimentId: "experiment-1",
+          experimentExecutionId: "execution-2",
+        },
+        runs: [{ runId: "historical-run" }],
+        profiles: [{ profileId: "profile-1" }],
+      };
+      const openBlobReadStream = vi.fn().mockResolvedValue({
+        body: Readable.from([JSON.stringify(readout)]),
+      });
+      const { app } = harness({
+        reportCollection: { findOne },
+        blobStorage: { openBlobReadStream },
+      } as unknown as Partial<RouteContext>);
+
+      const response = await request(app).get(
+        "/api/v1/experiments/experiment-1/executions/execution-2/reports/report-1/structured?projectId=project-1",
+      );
+
+      expect(response.status).toBe(200);
+      expect(findOne).toHaveBeenCalledWith({
+        _id: "report-1",
+        projectId: "project-1",
+        experimentId: "experiment-1",
+        experimentExecutionId: "execution-2",
+        deletedAt: { $exists: false },
+      }, { projection: { structuredArtifact: 1 } });
+      expect(openBlobReadStream).toHaveBeenCalledWith(
+        "https://storage.invalid/readout.json",
+        expect.any(AbortSignal),
+      );
+      expect(response.body).toEqual(readout);
   });
 });

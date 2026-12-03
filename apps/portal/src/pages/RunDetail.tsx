@@ -4,6 +4,7 @@
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { experimentDetailUrl } from "@/lib/experiments";
 import { RetryConfirmDialog } from "@/components/RetryConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -256,6 +257,19 @@ export function RunDetail() {
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const selectedRunId = searchParams.get("runId");
+  const fromExperimentId = searchParams.get("fromExperiment");
+  const fromExperimentExecutionId = searchParams.get("executionId") ?? searchParams.get("experimentExecution");
+  const experimentHref = fromExperimentId
+    ? experimentDetailUrl(fromExperimentId, fromExperimentExecutionId)
+    : undefined;
+
+  // Changing the run attempt must not lose the originating Experiment link.
+  const selectRunAttempt = (runId?: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (runId) next.set("runId", runId);
+    else next.delete("runId");
+    navigate({ pathname: `/runs/${id}/${tab ?? ""}`, search: next.toString() }, { replace: true });
+  };
   const [copied, setCopied] = useState(false);
   const [reportsView, setReportsView] = useState<"grid" | "list">("grid");
   const [reportsFilter, setReportsFilter] = useState<"latest" | "all">("latest");
@@ -512,9 +526,10 @@ export function RunDetail() {
   if (error || !run) {
     return (
       <div className="space-y-4">
-        <Link to="/runs">
+        <Link to={experimentHref ?? "/runs"}>
           <Button variant="ghost" className="gap-1.5">
-            <ArrowLeft className="h-4 w-4" /> Back to runs
+            <ArrowLeft className="h-4 w-4" />{" "}
+            {experimentHref ? "Back to experiment" : "Back to runs"}
           </Button>
         </Link>
         <div className="text-center py-12 text-destructive">
@@ -611,9 +626,14 @@ export function RunDetail() {
     <div className="space-y-6">
       {/* Back link + header */}
       <div>
-        <Link to="/runs">
+        <Link
+          to={
+            experimentHref ?? "/runs"
+          }
+        >
           <Button variant="ghost" size="sm" className="gap-1.5 mb-2">
-            <ArrowLeft className="h-4 w-4" /> Back to runs
+            <ArrowLeft className="h-4 w-4" />{" "}
+            {experimentHref ? "Back to experiment" : "Back to runs"}
           </Button>
         </Link>
 
@@ -717,7 +737,7 @@ export function RunDetail() {
                   label="Experiment"
                   value={(
                     <Link
-                      to={`/experiments/${run.experimentId}`}
+                      to={experimentDetailUrl(run.experimentId, fromExperimentId === run.experimentId ? fromExperimentExecutionId : undefined)}
                       className="font-mono text-primary hover:underline"
                     >
                       {run.experimentId.slice(0, 8)}
@@ -816,11 +836,7 @@ export function RunDetail() {
                             className={`flex w-full items-center gap-2 px-3 py-1.5 text-xs hover:bg-accent/50 transition-colors ${isSelected ? "bg-accent" : ""}`}
                             onClick={() => {
                               setShowAttempts(false);
-                              if (isCurrent) {
-                                navigate(`/runs/${id}/${tab ?? ""}`, { replace: true });
-                              } else {
-                                navigate(`/runs/${id}/${tab ?? ""}?runId=${attempt._id}`, { replace: true });
-                              }
+                              selectRunAttempt(isCurrent ? undefined : attempt._id);
                             }}
                           >
                             <span className="font-mono font-medium w-5 text-right">#{attempt.attemptNumber}</span>
@@ -951,7 +967,7 @@ export function RunDetail() {
             Viewing attempt #{activeRun?.attemptNumber} (historical).{" "}
             <button
               className="underline hover:no-underline font-medium"
-              onClick={() => navigate(`/runs/${id}/${tab ?? ""}`, { replace: true })}
+              onClick={() => selectRunAttempt()}
             >
               View latest attempt
             </button>
@@ -962,7 +978,7 @@ export function RunDetail() {
       {/* Tabs */}
       <Tabs
         value={tab || (activeRun?.status === "done" && activeRun?.turns && activeRun.turns.length > 0 ? "turns" : "logs")}
-        onValueChange={(value) => navigate(`/runs/${id}/${value}${selectedRunId ? `?runId=${selectedRunId}` : ""}`)}
+        onValueChange={(value) => navigate({ pathname: `/runs/${id}/${value}`, search: searchParams.toString() })}
       >
         <TabsList>
           <TabsTrigger value="turns">

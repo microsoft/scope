@@ -4,6 +4,7 @@
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseHandlerDocument, registerHandlerFromYaml } from "./register-handler.js";
+import { readHandlerDocument } from "../handler-document.js";
 
 describe("parseHandlerDocument", () => {
   const valid = {
@@ -57,6 +58,19 @@ describe("parseHandlerDocument", () => {
 
   it("rejects a non-object input", () => {
     expect(() => parseHandlerDocument("nope")).toThrow(/mapping/);
+  });
+
+  it("registers the shipped readout against the shipped ATIF producer", async () => {
+    const workers = new URL("../../../../apps/workers/", import.meta.url);
+    const readHandler = (path: string) => readHandlerDocument(new URL(path, workers));
+    const atif = readHandler("post-processor/handler.yaml");
+    const readout = readHandler("readout/handler.yaml");
+    expect(readout).toMatchObject({
+      _id: "pp-readout",
+      type: "experiment-handler",
+      dependsOn: [atif._id],
+      dependencyMode: "all-runs",
+    });
   });
 });
 

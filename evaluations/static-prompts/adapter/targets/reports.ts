@@ -4,6 +4,12 @@
 import type { ReportTemplateSystemPrompt } from "../../../../packages/shared/src/index.js";
 import { createReportTools } from "../../../../apps/workers/report-generator/src/tools.js";
 import { resolveReportPrompts } from "../../../../apps/workers/report-generator/src/report-queue-processor.js";
+import {
+  READOUT_SYSTEM_PROMPT,
+  composeReadoutUserPrompt,
+} from "../../../../apps/workers/readout/src/prompt.js";
+import { synthesizeReadout } from "../../../../apps/workers/readout/src/readout-generator.js";
+import type { ExperimentEvidence } from "../../../../apps/workers/readout/src/readout-evidence.js";
 import type {
   CompletionOptions,
   ComposedPromptRequest,
@@ -213,6 +219,35 @@ export function composeReportRequest(
   variant: string,
   defaultModel: string,
 ): ComposedPromptRequest {
+  if (variant === "experiment-readout") {
+    const value = record(input);
+    const evidence = record(value.evidence, "input.evidence");
+    return {
+      messages: [
+        { role: "system", content: READOUT_SYSTEM_PROMPT },
+        {
+          role: "user",
+          content: composeReadoutUserPrompt(
+            evidence as unknown as Parameters<typeof composeReadoutUserPrompt>[0],
+          ),
+        },
+      ],
+      model:
+        optionalString(value.model, "input.model") ?? defaultModel,
+      tools: [],
+      metadata: {
+        adapterId: "run-report/experiment-readout",
+        productionSources: [
+          "apps/workers/readout/src/prompt.ts#READOUT_SYSTEM_PROMPT",
+          "apps/workers/readout/src/prompt.ts#composeReadoutUserPrompt",
+          "apps/workers/readout/src/prompt.ts#composeCorrectionPrompt",
+          "apps/workers/readout/src/readout-generator.ts#synthesizeReadout",
+        ],
+        insertionPoint: "bounded JSON evidence in the user message",
+        fidelity: "exact",
+      },
+    };
+  }
   return composeParsedReportRequest(
     parseReportInput(input, variant),
     variant,
@@ -222,8 +257,28 @@ export function composeReportRequest(
 
 export const reportAdapter: PromptTargetAdapter<string> = {
   family: "run-report",
-  variants: ["default", "append", "override-control"],
+  variants: ["default", "append", "override-control", "experiment-readout"],
   async run(input, variant, context) {
+    if (variant === "experiment-readout") {
+      const evidence = record(record(input).evidence) as unknown as ExperimentEvidence;
+      let request = composeReportRequest(input, variant, context.model);
+      let rawResponse = "";
+      let invocationMetadata: Record<string, unknown> | undefined;
+      // Mirror production's fresh, tool-free correction requests and semantic validation.
+      await synthesizeReadout(evidence, async (prompt) => {
+        request = { ...request, messages: [request.messages[0], { role: "user", content: prompt }] };
+        const completion = await context.complete(request);
+        rawResponse = completion.content;
+        invocationMetadata = completion.metadata;
+        return rawResponse;
+      }, () => {});
+      return {
+        request,
+        rawResponse,
+        output: rawResponse.trim(),
+        invocationMetadata,
+      };
+    }
     const parsed = parseReportInput(input, variant);
     const request = composeParsedReportRequest(parsed, variant, context.model);
     const completion = await context.complete(

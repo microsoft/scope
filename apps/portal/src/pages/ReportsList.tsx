@@ -3,8 +3,9 @@
 
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate, useLocation, useOutlet, useParams } from "react-router-dom";
+import { Link, useNavigate, useLocation, useOutlet, useParams } from "react-router-dom";
 import { api } from "@/lib/api";
+import { experimentDetailUrl } from "@/lib/experiments";
 import { ReportStatusBadge } from "@/components/ReportStatusBadge";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -89,7 +90,7 @@ export function ReportsList() {
   const columnOptions: CustomizeColumnsOption[] = [
     { id: "id", label: "ID", required: true },
     { id: "task", label: "Task" },
-    { id: "runId", label: "Run ID" },
+    { id: "runId", label: "Subject" },
     { id: "status", label: "Status" },
     { id: "template", label: "Template" },
     { id: "model", label: "Model" },
@@ -116,17 +117,28 @@ export function ReportsList() {
     },
     {
       id: "runId",
-      header: "Run ID",
+      header: "Subject",
       width: "120px",
       hidden: columnVisibility.isHidden("runId"),
-      cell: (r) => (
+      cell: (r) => r.experimentId && r.experimentExecutionId ? (
+        <Link
+          to={experimentDetailUrl(r.experimentId, r.experimentExecutionId, r._id)}
+          className="font-mono text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+          onClick={(event) => event.stopPropagation()}
+        >
+          Experiment {formatId(r.experimentId)}
+        </Link>
+      ) : r.requestId ? (
         <span
           className="font-mono text-xs text-muted-foreground hover:text-foreground cursor-pointer"
-          onClick={(e) => { e.stopPropagation(); navigate(`/runs/${r.requestId}`); }}
+          onClick={(event) => {
+            event.stopPropagation();
+            navigate(`/runs/${r.requestId}`);
+          }}
         >
-          {formatId(r.requestId)}
+          Run {formatId(r.requestId)}
         </span>
-      ),
+      ) : <span className="text-xs text-muted-foreground">—</span>,
     },
     {
       id: "status",
@@ -150,7 +162,9 @@ export function ReportsList() {
             {r.templateId}
           </Badge>
         ) : (
-          <span className="text-xs text-muted-foreground">default</span>
+          <span className="text-xs text-muted-foreground">
+            {r.experimentId ? "built-in" : "default"}
+          </span>
         ),
     },
     {
@@ -190,7 +204,7 @@ export function ReportsList() {
       <div className="min-h-0 flex-1">
         <ListLayout
           title="Reports"
-          description="LLM-generated analysis reports for benchmark runs"
+          description="Generated analysis reports for benchmark runs and experiments"
           railStorageKey="reports"
           filterRail={
             <FilterRail

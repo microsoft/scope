@@ -11,6 +11,7 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import { toast } from "sonner";
+import { ExperimentReportCard } from "@/components/ExperimentReportCard";
 import { ExperimentStatusCard } from "@/components/ExperimentStatusCard";
 import { ShortId } from "@/components/ShortId";
 import { Badge } from "@/components/ui/badge";
@@ -34,7 +35,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@/components/ui/tabs";
 import { ApiError, api } from "@/lib/api";
+import {
+  groupExperimentReports,
+  resolveExperimentReportSelection,
+} from "@/lib/experiment-reports";
 import type {
   ExperimentExecutionView,
   ExperimentRequestSummaryView,
@@ -57,6 +68,37 @@ const DEFAULT_PAGE_SIZE = 10;
 
 type RunSortColumn = (typeof RUN_COLUMN_IDS)[number];
 type SortDirection = "asc" | "desc";
+type ExperimentDetailTab = "runs" | "reports" | "processing";
+
+const EXPERIMENT_DETAIL_TABS: ExperimentDetailTab[] = [
+  "runs",
+  "reports",
+  "processing",
+];
+
+function handlerStatus(value: unknown): string | undefined {
+  if (
+    value &&
+    typeof value === "object" &&
+    "status" in value &&
+    typeof value.status === "string"
+  ) {
+    return value.status;
+  }
+  return undefined;
+}
+
+function handlerError(value: unknown): string | undefined {
+  if (
+    value &&
+    typeof value === "object" &&
+    "error" in value &&
+    typeof value.error === "string"
+  ) {
+    return value.error;
+  }
+  return undefined;
+}
 
 function requestSortValue(
   request: ExperimentRequestSummaryView,
@@ -121,6 +163,30 @@ function ExecutionSummary({
           <div className="text-muted-foreground">Created</div>
           <div className="font-medium">{formatDate(execution.createdAt)}</div>
         </div>
+        {execution.version !== undefined && (
+          <div>
+            <div className="text-muted-foreground">Version</div>
+            <div className="font-medium">{execution.version}</div>
+          </div>
+        )}
+        {execution.startedAt && (
+          <div>
+            <div className="text-muted-foreground">Started</div>
+            <div className="font-medium">{formatDate(execution.startedAt)}</div>
+          </div>
+        )}
+        {execution.finishedAt && (
+          <div>
+            <div className="text-muted-foreground">Finished</div>
+            <div className="font-medium">{formatDate(execution.finishedAt)}</div>
+          </div>
+        )}
+        {execution.supersededReason && (
+          <div>
+            <div className="text-muted-foreground">Superseded by</div>
+            <div className="font-medium">{execution.supersededReason}</div>
+          </div>
+        )}
       </CardContent>
     </Card>
   );
@@ -148,7 +214,12 @@ export function ExperimentDetail() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
-  const selectedExecutionId = searchParams.get("executionId") ?? undefined;
+  const selectedExecutionId =
+    (searchParams.get("executionId") ?? searchParams.get("execution")) || undefined;
+  const selectedReportType = searchParams.get("reportType") ?? undefined;
+  const selectedReportId =
+    searchParams.get("reportId") ?? searchParams.get("report") ?? undefined;
+  const requestedTab = searchParams.get("tab") ?? undefined;
   const [customizingColumns, setCustomizingColumns] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
@@ -186,6 +257,7 @@ export function ExperimentDetail() {
   });
   const currentExecutionId =
     experimentQuery.data?.execution.experimentExecutionId;
+  const reportExecutionId = selectedExecutionId ?? currentExecutionId;
   const isViewingHistorical =
     Boolean(selectedExecutionId) &&
     selectedExecutionId !== currentExecutionId;
@@ -198,6 +270,25 @@ export function ExperimentDetail() {
     enabled: Boolean(id && activeExecutionId && experimentQuery.isSuccess),
     refetchInterval: !isViewingHistorical && !["done", "failed", "blocked"].includes(experimentQuery.data?.readiness ?? "") ? 5_000 : false,
   });
+  const reportsQuery = useQuery({
+    queryKey: ["experiment-reports", id, reportExecutionId],
+    queryFn: () => api.listExperimentReports(id!, reportExecutionId!),
+    enabled: Boolean(id && reportExecutionId),
+    refetchInterval: (query) => {
+      const reports = query.state.data;
+      if (
+        reports &&
+        reports.length > 0 &&
+        reports.every(
+          (report) =>
+            report.status === "completed" || report.status === "failed",
+        )
+      ) {
+        return false;
+      }
+      return 5_000;
+    },
+  });
   const retry = useMutation({
     mutationFn: () =>
       api.retryExperiment(
@@ -209,6 +300,9 @@ export function ExperimentDetail() {
       void queryClient.invalidateQueries({ queryKey: ["experiment", id] });
       void queryClient.invalidateQueries({
         queryKey: ["experiment-executions", id],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["experiment-reports", id],
       });
     },
     onError: (error) => {
@@ -247,6 +341,85 @@ export function ExperimentDetail() {
     experimentQuery.data && activeExecution
       ? selectedExperimentView(experimentQuery.data, activeExecution)
       : undefined;
+  const reportGroups = useMemo(
+    () => groupExperimentReports(reportsQuery.data ?? []),
+    [reportsQuery.data],
+  );
+  const reportSelection = useMemo(
+    () =>
+      resolveExperimentReportSelection(
+        reportGroups,
+        selectedReportType,
+        selectedReportId,
+      ),
+    [reportGroups, selectedReportId, selectedReportType],
+  );
+
+  const defaultTab: ExperimentDetailTab =
+    reportSelection || reportsQuery.isError
+    ? "reports"
+    : activeExperiment &&
+        ["waiting", "processing", "blocked"].includes(
+          activeExperiment.readiness ?? "",
+        )
+      ? "processing"
+      : "runs";
+  const activeTab: ExperimentDetailTab = EXPERIMENT_DETAIL_TABS.includes(
+    requestedTab as ExperimentDetailTab,
+  )
+    ? (requestedTab as ExperimentDetailTab)
+    : defaultTab;
+
+  useEffect(() => {
+    const next = new URLSearchParams(searchParams);
+
+    // Rewrite old bookmarks without another history entry. When both forms are
+    // present, the canonical value wins, even if it is later found to be stale.
+    if (next.has("execution")) {
+      next.delete("execution");
+      if (selectedExecutionId) next.set("executionId", selectedExecutionId);
+    }
+    if (next.has("report")) {
+      next.delete("report");
+      if (selectedReportId) next.set("reportId", selectedReportId);
+    }
+    for (const key of ["executionId", "reportId", "reportType", "tab"]) {
+      if (next.get(key) === "") next.delete(key);
+    }
+
+    if (
+      selectedExecutionId &&
+      selectedExecutionQuery.error instanceof ApiError &&
+      selectedExecutionQuery.error.status === 404
+    ) {
+      // Report selections cannot survive the loss of their owning execution.
+      next.delete("executionId");
+      next.delete("reportType");
+      next.delete("reportId");
+    } else if (reportsQuery.isSuccess) {
+      if (selectedReportType && selectedReportType !== reportSelection?.group.key) {
+        next.delete("reportType");
+      }
+      if (selectedReportId && selectedReportId !== reportSelection?.report._id) {
+        next.delete("reportId");
+      }
+      if (requestedTab && !EXPERIMENT_DETAIL_TABS.includes(requestedTab as ExperimentDetailTab)) {
+        next.delete("tab");
+      }
+    }
+
+    if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
+  }, [
+    reportSelection,
+    reportsQuery.isSuccess,
+    searchParams,
+    selectedExecutionId,
+    selectedReportId,
+    selectedReportType,
+    selectedExecutionQuery.error,
+    requestedTab,
+    setSearchParams,
+  ]);
 
   const sortedRequests = useMemo(() => {
     if (!activeExecution) return [];
@@ -372,11 +545,41 @@ export function ExperimentDetail() {
 
   const selectExecution = (executionId: string) => {
     const next = new URLSearchParams(searchParams);
+    next.delete("execution");
     if (executionId === currentExecutionId) {
       next.delete("executionId");
     } else {
       next.set("executionId", executionId);
     }
+    next.delete("reportType");
+    next.delete("reportId");
+    next.delete("report");
+    setSearchParams(next, { replace: true });
+  };
+
+  const selectReportType = (typeKey: string) => {
+    const group = reportGroups.find((candidate) => candidate.key === typeKey);
+    if (!group) return;
+    const next = new URLSearchParams(searchParams);
+    next.set("reportType", group.key);
+    next.set("reportId", group.reports[0]._id);
+    next.delete("report");
+    setSearchParams(next, { replace: true });
+  };
+
+  const selectReportVersion = (reportId: string) => {
+    if (!reportSelection) return;
+    const next = new URLSearchParams(searchParams);
+    next.set("reportType", reportSelection.group.key);
+    next.set("reportId", reportId);
+    next.delete("report");
+    setSearchParams(next, { replace: true });
+  };
+
+  const selectTab = (value: string) => {
+    if (!EXPERIMENT_DETAIL_TABS.includes(value as ExperimentDetailTab)) return;
+    const next = new URLSearchParams(searchParams);
+    next.set("tab", value);
     setSearchParams(next, { replace: true });
   };
 
@@ -453,11 +656,23 @@ export function ExperimentDetail() {
     selectedExecutionId ??
     experiment.execution.experimentExecutionId;
 
+  // Carry the originating attempt separately from the request's own run ID.
+  const runDetailUrl = (requestId: string, runId?: string) => {
+    const params = new URLSearchParams();
+    if (runId) params.set("runId", runId);
+    params.set("fromExperiment", experiment.experimentId);
+    params.set("executionId", selectedValue);
+    return `/runs/${encodeURIComponent(requestId)}?${params}`;
+  };
+
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6 p-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
+    <div className="mx-auto w-full max-w-6xl space-y-4 p-6">
+      <header
+        className="flex flex-wrap items-start justify-between gap-4"
+        data-slot="experiment-detail-header"
+      >
         <div>
-          <Button variant="ghost" size="sm" asChild className="-ml-3 mb-2">
+          <Button variant="ghost" size="sm" asChild className="-ml-3 mb-1">
             <Link to="/experiments">
               <ArrowLeft className="mr-2 h-4 w-4" />
               Experiments
@@ -468,10 +683,25 @@ export function ExperimentDetail() {
               {experiment.metadata.name}
             </h1>
             <ShortId id={experiment.experimentId} label="experiment ID" />
+            <Badge
+              variant={
+                experiment.readiness === "failed" ||
+                experiment.readiness === "blocked"
+                  ? "destructive"
+                  : "secondary"
+              }
+            >
+              {experiment.readiness ?? "unknown"}
+            </Badge>
+            {isViewingHistorical && (
+              <Badge variant="outline">Historical attempt</Badge>
+            )}
           </div>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Created {formatDate(experiment.createdAt)}
-          </p>
+          {experiment.metadata.description && (
+            <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
+              {experiment.metadata.description}
+            </p>
+          )}
         </div>
         <div className="flex flex-wrap items-end gap-2">
           <div className="space-y-1">
@@ -507,44 +737,8 @@ export function ExperimentDetail() {
               </SelectContent>
             </Select>
           </div>
-          <Button
-            variant="outline"
-            onClick={() => retry.mutate()}
-            disabled={retry.isPending || !canRetry || isViewingHistorical}
-            title={
-              isViewingHistorical
-                ? "Return to the current attempt to retry processing"
-                : undefined
-            }
-          >
-            <RotateCcw className="mr-2 h-4 w-4" />
-            Retry processing
-          </Button>
         </div>
-      </div>
-
-      {experiment.metadata.description && (
-        <p className="text-sm text-muted-foreground">
-          {experiment.metadata.description}
-        </p>
-      )}
-
-      {isViewingHistorical && (
-        <div className="flex items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm text-amber-700 dark:text-amber-400">
-          <Clock className="h-4 w-4 shrink-0" />
-          <span>
-            Viewing processing attempt #{activeExecution?.attemptNumber ?? "…"}{" "}
-            (historical).{" "}
-            <button
-              type="button"
-              className="font-medium underline hover:no-underline"
-              onClick={() => selectExecution(currentExecutionId!)}
-            >
-              View current attempt
-            </button>
-          </span>
-        </div>
-      )}
+      </header>
 
       {selectedExecutionQuery.isLoading && (
         <p className="text-sm text-muted-foreground">
@@ -562,116 +756,206 @@ export function ExperimentDetail() {
       )}
 
       {activeExperiment && activeExecution && (
-        <>
-          <ExperimentStatusCard experiment={activeExperiment} />
-          <ExecutionSummary
-            execution={activeExecution}
-            current={!isViewingHistorical}
-          />
+        <Tabs value={activeTab} onValueChange={selectTab}>
+          <TabsList aria-label="Experiment detail sections">
+            <TabsTrigger value="runs">Runs</TabsTrigger>
+            <TabsTrigger value="reports">Reports</TabsTrigger>
+            <TabsTrigger value="processing">Processing</TabsTrigger>
+          </TabsList>
 
-          {activeExperiment.blocking.length > 0 && (
-            <Card className="border-destructive/40">
-              <CardHeader>
-                <CardTitle className="text-base">
-                  Blocking dependencies
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-2">
-                {activeExperiment.blocking.map((blocking, index) => (
-                  <div
-                    key={`${blocking.handlerId}:${blocking.requestId ?? index}`}
-                    className="flex flex-wrap items-center gap-2 text-sm"
-                  >
-                    {blocking.requestId && (
-                      <Link
-                        to={`/runs/${blocking.requestId}${
-                          blocking.runId
-                            ? `?runId=${encodeURIComponent(blocking.runId)}`
-                            : ""
-                        }`}
-                        className="font-mono text-primary hover:underline"
-                      >
-                        {blocking.requestId.slice(0, 8)}
-                      </Link>
-                    )}
-                    <Badge variant="destructive">{blocking.reason}</Badge>
-                    <span className="font-mono text-xs text-muted-foreground">
-                      {blocking.handlerId}
-                    </span>
-                    {blocking.error && <span>{blocking.error}</span>}
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-          )}
-
-          <Card>
-            <CardContent className="p-6">
-              <EmbeddedTableBlock
-                title={`Runs in attempt ${activeExecution.attemptNumber}`}
-                description="Runs are paged in execution order. Sort this page or open a row to inspect the exact request/run pair."
-                actions={
-                  <CustomizeColumnsLink
-                    onClick={() => setCustomizingColumns((open) => !open)}
-                  />
-                }
-              >
-                <div className="flex min-h-0 items-start gap-3">
-                  {customizingColumns && (
-                    <CustomizeColumnsPanel
-                      columns={RUN_COLUMN_OPTIONS}
-                      hidden={columnVisibility.hidden}
-                      onToggle={columnVisibility.toggle}
-                      onSetHidden={columnVisibility.setHidden}
-                      onReset={() => {
-                        columnVisibility.reset();
-                        columnOrder.reset();
-                      }}
-                      onClose={() => setCustomizingColumns(false)}
-                      order={columnOrder.order}
-                      onReorder={columnOrder.setOrder}
+          <TabsContent value="runs" className="mt-4">
+            <Card>
+              <CardContent className="p-6">
+                <EmbeddedTableBlock
+                  title={`Runs in attempt ${activeExecution.attemptNumber}`}
+                  description="Open a row to inspect the exact request/run pair captured by this processing attempt."
+                  actions={
+                    <CustomizeColumnsLink
+                      onClick={() => setCustomizingColumns((open) => !open)}
                     />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <DataTable
-                      items={sortedRequests}
-                      columns={columns}
-                      getRowId={(request) => request.requestId}
-                      onRowClick={(request) =>
-                        navigate(
-                          `/runs/${request.requestId}?runId=${encodeURIComponent(request.runId)}`,
-                        )
-                      }
-                      sort={sortColumn}
-                      sortDir={sortDirection}
-                      onSortChange={changeSort}
-                      density="compact"
-                      emptyState={
-                        <div className="py-6 text-sm text-muted-foreground">
-                          {activeExecution.requestCount === 0
-                            ? "This processing attempt has no runs."
-                            : `${activeExecution.requestCount} linked runs are stored outside the resolved response.`}
-                        </div>
-                      }
-                    />
-                    {activeExecution.requestCount > 0 && (
-                      <Pagination
-                        page={page}
-                        pageSize={pageSize}
-                        total={activeExecution.requestCount}
-                        pageSizeOptions={[10, 25, 50]}
-                        onPageChange={setPage}
-                        onPageSizeChange={setPageSize}
-                        itemLabel="runs"
-                        className="px-1 pt-2"
+                  }
+                >
+                  <div className="flex min-h-0 items-start gap-3">
+                    {customizingColumns && (
+                      <CustomizeColumnsPanel
+                        columns={RUN_COLUMN_OPTIONS}
+                        hidden={columnVisibility.hidden}
+                        onToggle={columnVisibility.toggle}
+                        onSetHidden={columnVisibility.setHidden}
+                        onReset={() => {
+                          columnVisibility.reset();
+                          columnOrder.reset();
+                        }}
+                        onClose={() => setCustomizingColumns(false)}
+                        order={columnOrder.order}
+                        onReorder={columnOrder.setOrder}
                       />
                     )}
+                    <div className="min-w-0 flex-1">
+                      <DataTable
+                        items={sortedRequests}
+                        columns={columns}
+                        getRowId={(request) => request.requestId}
+                        onRowClick={(request) =>
+                          navigate(runDetailUrl(request.requestId, request.runId))
+                        }
+                        sort={sortColumn}
+                        sortDir={sortDirection}
+                        onSortChange={changeSort}
+                        density="compact"
+                        emptyState={
+                          <div className="py-6 text-sm text-muted-foreground">
+                            {activeExecution.requestCount === 0
+                              ? "This processing attempt has no runs."
+                              : `${activeExecution.requestCount} linked runs are stored outside the resolved response.`}
+                          </div>
+                        }
+                      />
+                      {activeExecution.requestCount > 0 && (
+                        <Pagination
+                          page={page}
+                          pageSize={pageSize}
+                          total={activeExecution.requestCount}
+                          pageSizeOptions={[10, 25, 50]}
+                          onPageChange={setPage}
+                          onPageSizeChange={setPageSize}
+                          itemLabel="runs"
+                          className="px-1 pt-2"
+                        />
+                      )}
+                    </div>
                   </div>
-                </div>
-              </EmbeddedTableBlock>
-            </CardContent>
-          </Card>
-        </>
+                </EmbeddedTableBlock>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="reports" className="mt-4">
+            <ExperimentReportCard
+              experimentId={experiment.experimentId}
+              experimentExecutionId={activeExecution.experimentExecutionId}
+              attemptNumber={activeExecution.attemptNumber}
+              groups={reportGroups}
+              selection={reportSelection}
+              structuredUrl={
+                reportSelection?.report.structuredArtifact
+                  ? api.experimentReportStructuredUrl(
+                      experiment.experimentId,
+                      activeExecution.experimentExecutionId,
+                      reportSelection.report._id,
+                    )
+                  : undefined
+              }
+              isLoading={reportsQuery.isLoading}
+              error={
+                reportsQuery.isError
+                  ? reportsQuery.error instanceof Error
+                    ? reportsQuery.error.message
+                    : "Report could not be loaded."
+                  : undefined
+              }
+              isProcessing={
+                ["queued", "processing"].includes(
+                  handlerStatus(
+                    activeExecution.handlerProgress["pp-readout"],
+                  ) ?? "",
+                ) &&
+                activeExecution.readiness !== "failed" &&
+                activeExecution.readiness !== "blocked"
+              }
+              isBlocked={activeExecution.readiness === "blocked"}
+              onReportTypeChange={selectReportType}
+              onReportVersionChange={selectReportVersion}
+              onRetry={() => void reportsQuery.refetch()}
+            />
+          </TabsContent>
+
+          <TabsContent value="processing" className="mt-4 space-y-4">
+            <div className="flex justify-end">
+              <Button
+                variant="outline"
+                onClick={() => retry.mutate()}
+                disabled={retry.isPending || !canRetry || isViewingHistorical}
+                title={
+                  isViewingHistorical
+                    ? "Return to the current attempt to retry processing"
+                    : undefined
+                }
+              >
+                <RotateCcw className="mr-2 h-4 w-4" />
+                Retry processing
+              </Button>
+            </div>
+            <ExperimentStatusCard experiment={activeExperiment} />
+            <ExecutionSummary
+              execution={activeExecution}
+              current={!isViewingHistorical}
+            />
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Handler progress</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                {Object.entries(activeExecution.handlerProgress).length ===
+                0 ? (
+                  <p className="text-sm text-muted-foreground">
+                    No handlers are registered for this attempt.
+                  </p>
+                ) : (
+                  Object.entries(activeExecution.handlerProgress).map(
+                    ([handlerId, progress]) => (
+                      <div
+                        key={handlerId}
+                        className="flex flex-wrap items-center gap-2 text-sm"
+                      >
+                        <span className="font-mono text-xs">{handlerId}</span>
+                        <Badge variant="outline">
+                          {handlerStatus(progress) ?? "unknown"}
+                        </Badge>
+                        {handlerError(progress) && (
+                          <span className="text-destructive">
+                            {handlerError(progress)}
+                          </span>
+                        )}
+                      </div>
+                    ),
+                  )
+                )}
+              </CardContent>
+            </Card>
+            {activeExperiment.blocking.length > 0 && (
+              <Card className="border-destructive/40">
+                <CardHeader>
+                  <CardTitle className="text-base">
+                    Blocking dependencies
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-2">
+                  {activeExperiment.blocking.map((blocking, index) => (
+                    <div
+                      key={`${blocking.handlerId}:${blocking.requestId ?? index}`}
+                      className="flex flex-wrap items-center gap-2 text-sm"
+                    >
+                      {blocking.requestId && (
+                        <Link
+                          to={runDetailUrl(blocking.requestId, blocking.runId)}
+                          className="font-mono text-primary hover:underline"
+                        >
+                          {blocking.requestId.slice(0, 8)}
+                        </Link>
+                      )}
+                      <Badge variant="destructive">{blocking.reason}</Badge>
+                      <span className="font-mono text-xs text-muted-foreground">
+                        {blocking.handlerId}
+                      </span>
+                      {blocking.error && <span>{blocking.error}</span>}
+                    </div>
+                  ))}
+                </CardContent>
+              </Card>
+            )}
+          </TabsContent>
+        </Tabs>
       )}
     </div>
   );

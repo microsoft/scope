@@ -205,12 +205,19 @@ describe("ExperimentCoordinator", () => {
               _id: "run-1",
               attemptNumber: 1,
               status: "done",
+              outcome: "failed",
               logsUrl: "https://logs",
               handlerStatus: {
                 "pp-atif": {
                   status: "done",
                   version: 3,
                   updatedAt: now,
+                },
+                "unrelated-handler": {
+                  status: "failed",
+                  version: 1,
+                  updatedAt: now,
+                  error: "Unrelated failure",
                 },
               },
             },
@@ -330,6 +337,152 @@ describe("ExperimentCoordinator", () => {
     ).toHaveLength(40);
   });
 
+  it.each([
+    {
+      name: "trajectory generation failed",
+      services: [
+        {
+          _id: "pp-atif",
+          type: "post-process-handler" as const,
+          version: 1,
+          queue: "post-processor-queue",
+          selector: "atif",
+          autoBackfill: false,
+          dependsOn: [],
+        },
+      ],
+      handlerStatus: {
+        "pp-atif": {
+          status: "failed" as const,
+          version: 1,
+          updatedAt: now,
+          error: "Trajectory generation failed",
+        },
+      },
+      expectedState: "failed",
+      expectedReason: "dependency-failed",
+    },
+    {
+      name: "a trajectory prerequisite failed",
+      services: [
+        {
+          _id: "trajectory-prerequisite",
+          type: "post-process-handler" as const,
+          version: 1,
+          queue: "queue-trajectory-prerequisite",
+          selector: "trajectory-prerequisite",
+          autoBackfill: false,
+          dependsOn: [],
+        },
+        {
+          _id: "pp-atif",
+          type: "post-process-handler" as const,
+          version: 1,
+          queue: "post-processor-queue",
+          selector: "atif",
+          autoBackfill: false,
+          dependsOn: ["trajectory-prerequisite"],
+        },
+      ],
+      handlerStatus: {
+        "trajectory-prerequisite": {
+          status: "failed" as const,
+          version: 1,
+          updatedAt: now,
+          error: "Prerequisite failed",
+        },
+      },
+      expectedState: "blocked",
+      expectedReason: "dependency-blocked",
+    },
+  ])("does not dispatch when $name", async ({
+    services,
+    handlerStatus,
+    expectedState,
+    expectedReason,
+  }) => {
+    const initialRequest: ExperimentRequestState = {
+      requestId: "request-1",
+      runId: "run-1",
+      dependencies: [],
+      blockers: [],
+    };
+    const projectedRequest: ExperimentRequestState = {
+      ...initialRequest,
+      dependencies: [{
+        handlerId: "pp-atif",
+        state: expectedState as "failed" | "blocked",
+      }],
+      blockers: [{
+        requestId: "request-1",
+        runId: "run-1",
+        handlerId: "pp-atif",
+        reason: expectedReason as "dependency-failed" | "dependency-blocked",
+        ...(expectedReason === "dependency-failed"
+          ? { error: "Trajectory generation failed" }
+          : {}),
+      }],
+    };
+    const initial = experiment([initialRequest]);
+    const projected = experiment([projectedRequest], {
+      version: 2,
+      blocking: projectedRequest.blockers,
+    });
+    vi.spyOn(ExperimentStore.prototype, "get").mockResolvedValue(initial);
+    vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockResolvedValue([
+      initialRequest,
+    ]);
+    vi.spyOn(
+      ExperimentStore.prototype,
+      "casUpdateRequestStates",
+    ).mockImplementation(async ({ requests }) => {
+      // An absent or unrelated dependency could also prevent dispatch. Check
+      // that the coordinator identified the real blocker before persisting it.
+      expect(requests[0].blockers).toEqual(projectedRequest.blockers);
+      return { status: "applied", experiment: projected, requests };
+    });
+    const enqueue = vi.fn().mockResolvedValue(undefined);
+    const coordinator = new ExperimentCoordinator(
+      collections({
+        requests: [{
+          _id: "request-1",
+          projectId: "project-1",
+          scenario: { task: "task", criteria: [] },
+          workerType: "worker",
+          createdAt: now,
+          taskPromptId: "prompt-1",
+          priority: 0,
+          run: {
+            _id: "run-1",
+            attemptNumber: 1,
+            status: "done",
+            logsUrl: "https://logs",
+            handlerStatus,
+          },
+        }],
+        services: [
+          ...services,
+          {
+            _id: "pp-readout",
+            type: "experiment-handler",
+            version: 1,
+            queue: "queue-pp-readout",
+            selector: "readout",
+            autoBackfill: false,
+            dependsOn: ["pp-atif"],
+            dependencyMode: "all-runs",
+          },
+        ],
+      }),
+      enqueue,
+    );
+
+    const result = await coordinator.reconcile("project-1", "experiment-1");
+
+    expect(result?.dispatched).toBe(false);
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
   it("re-enqueues a dropped notice without changing its exact identity", async () => {
     const requestState: ExperimentRequestState = {
       requestId: "request-1",
@@ -355,6 +508,7 @@ describe("ExperimentCoordinator", () => {
         },
       },
     });
+
     vi.spyOn(ExperimentStore.prototype, "get").mockResolvedValue(current);
     vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockResolvedValue([
       requestState,
@@ -401,6 +555,42 @@ describe("ExperimentCoordinator", () => {
         claimToken: "claim-original",
       }),
     );
+  });
+
+  it("re-enqueues a crashed readout only after rotating its expired generation durably", async () => {
+    const member: ExperimentRequestState = {
+      requestId: "request-1", runId: "run-1",
+      dependencies: [{ handlerId: "pp-atif", state: "ready", updatedAt: now }],
+      blockers: [],
+    };
+    const expired = experiment([member], {
+      version: 7, handlerSummary: {
+        "pp-readout": { status: "processing", claimToken: "old", version: 1, updatedAt: now, leaseExpiresAt: new Date(0) },
+      },
+    });
+    vi.spyOn(ExperimentStore.prototype, "get").mockResolvedValue(expired);
+    vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockResolvedValue([member]);
+    const recover = vi.spyOn(ExperimentStore.prototype, "requeueExpiredHandler")
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(experiment([member], { version: 8 }));
+    const enqueue = vi.fn().mockResolvedValue(undefined);
+    const coordinator = new ExperimentCoordinator(collections({
+      services: [atif, { ...consumer, _id: "pp-readout", selector: "readout", version: 1 }],
+      requests: [{
+        _id: member.requestId, projectId: expired.projectId, scenario: { task: "task", criteria: [] },
+        workerType: "worker", priority: 0, createdAt: now,
+        run: { _id: member.runId, attemptNumber: 1, status: "done", handlerStatus: { "pp-atif": { status: "done", updatedAt: now } } },
+      }],
+    }), enqueue);
+    // The failed CAS represents another worker's last-moment renewal.
+    await coordinator.reconcile(expired.projectId, expired.experimentId);
+    expect(enqueue).not.toHaveBeenCalled();
+    await coordinator.reconcile(expired.projectId, expired.experimentId);
+    const replacement = recover.mock.calls[1][0].nextClaimToken;
+    expect(replacement).not.toBe("old");
+    expect(enqueue).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      claimToken: replacement, handlerId: "pp-readout", executionVersion: 8,
+    }));
   });
 
   it("finalizes an interrupted pending creation before marking its requests", async () => {

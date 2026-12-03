@@ -36,7 +36,7 @@
       "prompt-feature-extraction": 30,
       "judge-instructions": 30,
       "developer-feedback": 25,
-      "run-report": 30
+      "run-report": 32
     }
   },
   "files": [
@@ -86,6 +86,14 @@
       "path": "v1/reports.jsonl",
       "sha256": "a049fa4a33054c1e5caa5f44bdab996c016979109024f6c752bde6d8e44d9df6",
       "rows": 30,
+      "families": [
+        "run-report"
+      ]
+    },
+    {
+      "path": "v1/readouts.jsonl",
+      "sha256": "1088f974ba3b842734b193bd490b6a7e94f0393bda10c5bb1e52f9037afddb1d",
+      "rows": 2,
       "families": [
         "run-report"
       ]

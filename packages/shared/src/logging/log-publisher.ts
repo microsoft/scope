@@ -16,6 +16,11 @@ export interface RedisConfig {
 
 export type LogPublisherConfig = RedisConfig;
 
+/** Redis-only attempt identity. Never persist it or merge it into application data. */
+export interface RedisLogEvent extends LogEvent {
+  routingRunId?: string;
+}
+
 export class LogPublisher {
   private redis: InstanceType<typeof Redis>;
   private blobStorage: BlobStorage;
@@ -87,9 +92,10 @@ export class LogPublisher {
     // The Redis channel is keyed on requestId so SSE listeners receive logs
     // for whichever attempt is currently running.
     const channel = `logs:${requestId}`;
+    const redisLogEvent: RedisLogEvent = { ...logEvent, routingRunId: runId };
     try {
       await this.redisBreaker.execute(() =>
-        this.redis.publish(channel, JSON.stringify(logEvent))
+        this.redis.publish(channel, JSON.stringify(redisLogEvent))
       );
     } catch (error) {
       // Silently ignore - circuit breaker handles logging state changes

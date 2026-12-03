@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import type { Collection, Document } from "mongodb";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FixedPayloadStore } from "./fixed-payload-store.js";
 import type { ExperimentRequestState } from "./types.js";
 
@@ -105,10 +105,15 @@ describe("FixedPayloadStore", () => {
       }),
     });
     expect(chunked.storage).toBe("chunked");
+    // Readout's cap must apply to the descriptor, not after collecting every chunk.
+    const read = vi.spyOn(collection, "findOne");
+    await expect(store.readRequests(identity, chunked, entries.length - 1)).rejects.toThrow("read limit");
+    expect(read).not.toHaveBeenCalled();
     expect(
       await store.readRequests(
         { ...identity, ownerId: "execution-2", generation: 2 },
         chunked,
+        entries.length,
       ),
     ).toEqual(entries);
   });

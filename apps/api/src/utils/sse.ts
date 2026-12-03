@@ -3,6 +3,7 @@
 
 import { createRequire } from "module";
 import type { Response } from "express";
+import type { RedisLogEvent } from "shared";
 import type { LogEvent } from "../route-context.js";
 
 const require = createRequire(import.meta.url);
@@ -13,6 +14,8 @@ export type SSEClient = {
   res: Response;
   cleanup: () => void;
   onActivity?: () => void;
+  /** When set, only positively identified messages from this attempt are delivered. */
+  routingRunId?: string;
 };
 
 const sseClients: Map<string, Set<SSEClient>> = new Map();
@@ -29,6 +32,36 @@ const useRedisTls = redisPassword && redisPort !== 6379;
 
 // Track if Redis error has been logged to avoid spam
 let redisErrorLogged = false;
+
+/** Filter on private Redis metadata before emitting the same LogEvent as blob replay. */
+export function forwardRedisLog(clients: Iterable<SSEClient>, message: string): void {
+  let routingRunId: string | undefined;
+  let event: LogEvent | undefined;
+  let publicMessage = message;
+  try {
+    const parsed: RedisLogEvent = JSON.parse(message);
+    if (parsed && typeof parsed === "object") {
+      const { routingRunId: attempt, ...log } = parsed;
+      event = log;
+      if (attempt !== undefined) {
+        routingRunId = attempt;
+        publicMessage = JSON.stringify(log);
+      }
+    }
+  } catch {
+    // Unfiltered clients have historically received non-JSON messages unchanged.
+  }
+
+  for (const client of clients) {
+    if (client.routingRunId !== undefined && client.routingRunId !== routingRunId) continue;
+    client.res.write(`data: ${publicMessage}\n\n`);
+    client.onActivity?.();
+    if (event?.data?.final === true) {
+      client.res.write(`event: done\ndata: {"status":"done"}\n\n`);
+      client.cleanup();
+    }
+  }
+}
 
 function getOrCreateSubscriber(): InstanceType<typeof Redis> {
   if (!sharedSubscriber && redisHost) {
@@ -50,23 +83,7 @@ function getOrCreateSubscriber(): InstanceType<typeof Redis> {
     sharedSubscriber.on("message", (channel: string, message: string) => {
       const requestId = channel.replace("logs:", "");
       const clients = sseClients.get(requestId);
-      if (clients) {
-        for (const client of clients) {
-          client.res.write(`data: ${message}\n\n`);
-          client.onActivity?.();
-
-          // Check for completion
-          try {
-            const logEvent = JSON.parse(message) as LogEvent;
-            if (logEvent.data?.final === true) {
-              client.res.write(`event: done\ndata: {"status":"done"}\n\n`);
-              client.cleanup();
-            }
-          } catch {
-            // Ignore parse errors
-          }
-        }
-      }
+      if (clients) forwardRedisLog(clients, message);
     });
 
     sharedSubscriber.on("error", (err: Error) => {

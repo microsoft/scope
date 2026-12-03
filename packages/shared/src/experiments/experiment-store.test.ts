@@ -1,9 +1,12 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import { join } from "node:path";
 import type { Collection, Document } from "mongodb";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ExperimentStore } from "./experiment-store.js";
+import { PROCESSING_LEASE_MS } from "../queue/claim-renewal.js";
 import { FixedPayloadStore } from "./fixed-payload-store.js";
 import {
   fingerprintExperimentPayload,
@@ -53,6 +56,9 @@ function unsetPath(target: object, path: string): void {
 function matches(document: object, filter: Document): boolean {
   return Object.entries(filter).every(([path, expected]) => {
     const actual = getPath(document, path);
+    if (path === "$or") return (expected as Document[]).some((term) => matches(document, term));
+    if (expected?.$lte instanceof Date) return actual instanceof Date && actual <= expected.$lte;
+    if (expected?.$gt instanceof Date) return actual instanceof Date && actual > expected.$gt;
     if (
       typeof expected === "object" &&
       expected !== null &&
@@ -84,6 +90,7 @@ function atomicCollection(initial: ExperimentDocument) {
       update: {
         $set?: Record<string, unknown>;
         $inc?: Record<string, number>;
+        $max?: Record<string, Date>;
         $unset?: Record<string, unknown>;
       },
     ) {
@@ -100,6 +107,10 @@ function atomicCollection(initial: ExperimentDocument) {
         const value = getPath(next, path);
         if (typeof value !== "number") throw new Error(`Non-number ${path}`);
         setPath(next, path, value + increment);
+      }
+      for (const [path, date] of Object.entries(update.$max ?? {})) {
+        const current = getPath(next, path);
+        if (!(current instanceof Date) || current < date) setPath(next, path, date);
       }
       for (const path of Object.keys(update.$unset ?? {})) {
         unsetPath(next, path);
@@ -217,7 +228,217 @@ function chunkCollection() {
   };
 }
 
+describe("ExperimentStore exact vector pages", () => {
+  const input = {
+    projectId: "project-1", experimentId: "experiment-1", experimentExecutionId: "execution-1",
+  };
+  let scratch: string;
+
+  function iterator(store: ExperimentStore, pageSize: number, execution = input) {
+    return store.iterateExecutionRequestPages(execution, pageSize)[Symbol.asyncIterator]();
+  }
+
+  beforeEach(async () => {
+    scratch = await mkdtemp(join(process.cwd(), ".vector-pages-test-"));
+    for (const key of ["TMPDIR", "TMP", "TEMP"]) vi.stubEnv(key, scratch);
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    try {
+      expect(await readdir(scratch)).toEqual([]);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  /** Use the real writer's hash assignment, canonical JSON and deterministic chunk IDs. */
+  async function fixture(storage: "inline" | "chunked", count = 97) {
+    const root = experiment();
+    const entries: ExperimentRequestState[] = Array.from({ length: count }, (_, i) => ({
+      requestId: `req\0-${i}`, runId: `run"é-${i}`,
+      dependencies: [{ handlerId: "obs", state: "ready", updatedAt: root.createdAt }],
+      blockers: [],
+    }));
+    const chunks = chunkCollection();
+    const payload = await new FixedPayloadStore(chunks as unknown as Collection).prepareRequests({
+      identity: {
+        projectId: input.projectId, experimentId: input.experimentId,
+        ownerId: input.experimentExecutionId, generation: 1,
+      },
+      entries,
+      inlineDocument: (value) => ({ value, padding: storage === "chunked" ? "x".repeat(256 * 1024) : "" }),
+    });
+    expect(payload.storage).toBe(storage);
+    root.revision.memberCount = count;
+    root.execution.requests = payload;
+    root.execution.vectorFingerprint = fingerprintExperimentRequestVector(entries);
+
+    // Archive and current lookups must both be project-scoped to this exact execution.
+    function store(archived = false) {
+      const history = {
+        ...root.execution, _id: input.experimentExecutionId, experimentId: root._id,
+        projectId: root.projectId, revision: root.revision, archivedAt: root.updatedAt,
+        storageProfileVersion: root.storageProfileVersion,
+      };
+      return new ExperimentStore({
+        experiments: atomicCollection(archived
+          ? { ...root, execution: { ...root.execution, experimentExecutionId: "successor" } }
+          : root) as unknown as Collection<ExperimentDocument>,
+        executions: {
+          findOne: async (filter: Document) => archived && matches(history, filter) ? history : null,
+        } as unknown as Collection<ExperimentExecutionHistoryDocument>,
+        chunks: chunks as unknown as Collection,
+      });
+    }
+    return { entries, root, payload, chunks, store };
+  }
+
+  it.each(["inline", "chunked"] as const)("replays %s members in canonical pages", async (storage) => {
+    const { entries, payload, chunks, store } = await fixture(storage);
+    if (payload.storage === "chunked") {
+      const bucket = await chunks.findOne({ _id: payload.chunkIds[0] });
+      const positions = (bucket?.entries as { position: number }[]).map((entry) => entry.position);
+      expect(positions.some((position, i) => position !== i)).toBe(true);
+    }
+
+    const sizes = [];
+    let offset = 0;
+    for await (const page of store(storage === "chunked").iterateExecutionRequestPages(input, 17)) {
+      const expected = entries.slice(offset, offset + 17).map(({ requestId, runId }) => ({ requestId, runId }));
+      expect(page).toEqual(expected);
+      sizes.push(page.length);
+      offset += page.length;
+    }
+    expect(sizes).toEqual([17, 17, 17, 17, 17, 12]);
+  });
+
+  it("distinguishes verified empty vectors from missing executions and invalid page sizes", async () => {
+    const { store } = await fixture("inline", 0);
+    const source = store();
+    await expect(iterator(source, 10).next()).resolves.toMatchObject({ done: true });
+    await expect(iterator(source, 10, { ...input, projectId: "other" }).next()).rejects.toThrow("not found");
+    await expect(iterator(source, 0).next()).rejects.toThrow("pageSize");
+  });
+
+  it.each([
+    ["hole", /expected 97 entries/],
+    ["position", /Duplicate/],
+    ["out-of-range", /position out of range/],
+    ["chunk index", /chunk index mismatch/],
+    ["requestId", /Duplicate/],
+    ["version", /identity mismatch/],
+    ["projection", /payload fingerprint mismatch/],
+    ["vector", /vector fingerprint mismatch/],
+  ] as const)("rejects a late %s inconsistency before the first page", async (fault, error) => {
+    const { root, chunks, payload, store } = await fixture("chunked");
+    if (payload.storage !== "chunked") throw new Error("expected chunked fixture");
+    const last = await chunks.findOne({ _id: payload.chunkIds.at(-1) });
+    if (!last) throw new Error("missing chunk");
+    const rows = last.entries as { position: number; state: ExperimentRequestState }[];
+
+    // Corrupt the final bucket, leaving the metadata and early positions plausible.
+    switch (fault) {
+      case "hole": rows.pop(); break;
+      case "position": rows[1]!.position = rows[0]!.position; break;
+      case "out-of-range": rows[1]!.position = payload.entryCount; break;
+      case "chunk index": payload.chunkIds.reverse(); break;
+      case "requestId": rows[1]!.state.requestId = rows[0]!.state.requestId; break;
+      case "version": last.version++; break;
+      case "projection": rows[0]!.state.dependencies = []; break;
+      case "vector": root.execution.vectorFingerprint = "incorrect"; break;
+    }
+    await expect(iterator(store(), 1).next()).rejects.toThrow(error);
+  });
+
+  it("rejects inline duplicate IDs even with matching payload and vector fingerprints", async () => {
+    const { root, payload, store } = await fixture("inline", 3);
+    if (payload.storage !== "inline") throw new Error("expected inline fixture");
+    payload.entries[2]!.requestId = payload.entries[0]!.requestId;
+    payload.payloadFingerprint = fingerprintExperimentPayload(payload.entries);
+    root.execution.vectorFingerprint = fingerprintExperimentRequestVector(payload.entries);
+    await expect(iterator(store(), 1).next()).rejects.toThrow("Duplicate");
+  });
+
+  it("cleans up private independent snapshots on early return and break", async () => {
+    const { store } = await fixture("chunked");
+    const source = store();
+    const first = iterator(source, 1);
+    try {
+      await first.next();
+      for await (const _page of source.iterateExecutionRequestPages(input, 1)) {
+        const directories = await readdir(scratch);
+        expect(directories).toHaveLength(2);
+        if (process.platform !== "win32") {
+          for (const directory of directories) {
+            expect((await stat(join(scratch, directory))).mode & 0o077).toBe(0);
+          }
+        }
+        break;
+      }
+      expect(await readdir(scratch)).toHaveLength(1);
+    } finally {
+      await first.return?.();
+    }
+  });
+});
+
 describe("ExperimentStore CAS contracts", () => {
+  it("renews A, recovers only after expiry, and fences late A from B's writes", async () => {
+    const root = experiment();
+    const db = atomicCollection(root);
+    const store = new ExperimentStore({
+      experiments: db as unknown as Collection<ExperimentDocument>,
+      executions: {} as Collection<ExperimentExecutionHistoryDocument>, chunks: {} as Collection,
+    });
+    const a = {
+      projectId: root.projectId, experimentId: root._id, experimentExecutionId: "execution-1",
+      handlerId: "report", handlerVersion: 1, claimToken: "claim-1",
+    };
+    const t = root.createdAt.getTime();
+    const renewedUntil = new Date(t + PROCESSING_LEASE_MS * 1.5);
+    const recover = { ...a, nextClaimToken: "claim-2", expectedExecutionVersion: 2 };
+    await store.claimHandler({ ...a, renewable: true, expectedExecutionVersion: 1, now: root.createdAt });
+    expect(await store.renewHandlerLease(a, renewedUntil, new Date(t + PROCESSING_LEASE_MS / 2))).toBe(true);
+    expect(await store.requeueExpiredHandler({ ...recover, now: new Date(t + PROCESSING_LEASE_MS) })).toBeNull();
+
+    // At the deadline the old generation cannot resurrect itself, even before B's CAS wins.
+    const lateRenewal = new Date(renewedUntil.getTime() + PROCESSING_LEASE_MS);
+    expect(await store.renewHandlerLease(a, lateRenewal, renewedUntil)).toBe(false);
+    expect(await store.completeHandler({ ...a, expectedExecutionVersion: 2, status: "done", now: renewedUntil })).toBeNull();
+    const queued = await store.requeueExpiredHandler({ ...recover, now: renewedUntil });
+    expect(queued?.execution.handlerSummary.report).toMatchObject({ status: "queued", claimToken: "claim-2" });
+    const b = { ...a, claimToken: "claim-2" };
+    const owned = await store.claimHandler({ ...b, expectedExecutionVersion: 3, renewable: true, now: renewedUntil });
+    expect(owned?.execution.version).toBe(4);
+
+    // Even learning the latest execution version cannot authorize late A's failure or report pointer.
+    const report = { reportId: "winner", url: "/reports/winner", updatedAt: renewedUntil };
+    const current = { expectedExecutionVersion: 4, now: renewedUntil };
+    expect(await store.renewHandlerLease(a, lateRenewal, renewedUntil)).toBe(false);
+    expect(await store.completeHandler({ ...a, ...current, status: "failed" })).toBeNull();
+    expect(await store.completeHandler({ ...a, ...current, status: "done", report })).toBeNull();
+    expect((await store.completeHandler({ ...b, ...current, status: "done", report }))?.execution.report).toEqual(report);
+  });
+
+  it("recovers old processing rows without lease only for readout after a full lease interval", async () => {
+    const root = experiment();
+    const started = root.createdAt;
+    root.execution.handlerSummary = Object.fromEntries(["pp-readout", "unrelated"].map((id) =>
+      [id, { status: "processing", version: 1, claimToken: "legacy", updatedAt: started }]));
+    const store = new ExperimentStore({
+      experiments: atomicCollection(root) as unknown as Collection<ExperimentDocument>,
+      executions: {} as Collection<ExperimentExecutionHistoryDocument>, chunks: {} as Collection,
+    });
+    const recover = {
+      projectId: root.projectId, experimentId: root._id, experimentExecutionId: "execution-1",
+      expectedExecutionVersion: 1, claimToken: "legacy", nextClaimToken: "new", handlerVersion: 1,
+    };
+    const expired = new Date(started.getTime() + PROCESSING_LEASE_MS);
+    expect(await store.requeueExpiredHandler({ ...recover, handlerId: "pp-readout", now: started })).toBeNull();
+    expect(await store.requeueExpiredHandler({ ...recover, handlerId: "unrelated", now: expired })).toBeNull();
+    expect((await store.requeueExpiredHandler({ ...recover, handlerId: "pp-readout", now: expired }))
+      ?.execution.handlerSummary["pp-readout"].claimToken).toBe("new");
+  });
   it("resumes the journalled successor after a crash without stealing a later freeze", async () => {
     const experiments = atomicCollection(experiment());
     const history = chunkCollection();
@@ -364,11 +585,34 @@ describe("ExperimentStore CAS contracts", () => {
       handlerVersion: 1,
       claimToken: "claim-1",
       status: "done",
+      report: {
+        reportId: "report-1",
+        url: "/api/v1/reports/report-1",
+        updatedAt: new Date("2026-01-01T00:01:00.000Z"),
+      },
     });
     expect(completed?.execution.handlerSummary.report).toMatchObject({
       status: "done",
       version: 1,
       claimToken: "claim-1",
+    });
+    expect(completed?.execution.report).toEqual({
+      reportId: "report-1",
+      url: "/api/v1/reports/report-1",
+      updatedAt: new Date("2026-01-01T00:01:00.000Z"),
+    });
+    expect(experiments.current().execution).toMatchObject({
+      handlerSummary: {
+        report: {
+          status: "done",
+          version: 1,
+          claimToken: "claim-1",
+        },
+      },
+      report: {
+        reportId: "report-1",
+        url: "/api/v1/reports/report-1",
+      },
     });
   });
 

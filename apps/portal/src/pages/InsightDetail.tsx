@@ -4,6 +4,7 @@
 import { useParams, Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { experimentDetailUrl } from "@/lib/experiments";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -215,12 +216,21 @@ export function InsightDetail() {
                       </Link>
                     </TableCell>
                     <TableCell>
-                      <Link
-                        to={`/runs/${report.requestId}`}
-                        className="font-mono text-xs text-muted-foreground hover:text-foreground hover:underline"
-                      >
-                        {formatId(report.requestId)}
-                      </Link>
+                      {report.experimentId && report.experimentExecutionId ? (
+                        <Link
+                          to={experimentDetailUrl(report.experimentId, report.experimentExecutionId, report._id)}
+                          className="font-mono text-xs text-muted-foreground hover:text-foreground hover:underline"
+                        >
+                          {formatId(report.experimentId)}
+                        </Link>
+                      ) : report.requestId ? (
+                        <Link
+                          to={`/runs/${report.requestId}`}
+                          className="font-mono text-xs text-muted-foreground hover:text-foreground hover:underline"
+                        >
+                          {formatId(report.requestId)}
+                        </Link>
+                      ) : "–"}
                     </TableCell>
                     <TableCell>
                       <ReportStatusBadge status={report.status} />

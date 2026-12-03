@@ -977,6 +977,33 @@ Time between API reconciliation polls for interrupted Experiment publication,
 readiness changes, and dropped dispatch notices. An unset value uses the default;
 an invalid configured value logs a warning and uses the same default.
 
+## Experiment Readout Handler Configuration
+
+### AZURE_STORAGE_QUEUE_READOUT
+**Default:** `pp-readout-queue`
+**Type:** string
+
+Azure Storage Queue name for Experiment readout jobs. The coordinator enqueues
+an exact execution message containing `projectId`, `experimentId`,
+`experimentExecutionId`, handler identity/version, claim token, and execution
+version only after `pp-atif` is done for every exact request/run pair.
+
+### READOUT_MODEL
+**Default:** `gpt-5.4`
+**Type:** string
+
+The Copilot SDK model used by the dedicated `pp-readout` worker to synthesize a
+schema-validated structured Experiment readout. Markdown is derived from the
+validated structured object.
+
+### READOUT_SESSION_TIMEOUT_MS
+**Default:** `300000` (5 minutes)
+**Type:** integer (milliseconds)
+
+Timeout for one readout-generation attempt. Exhausted generation or schema
+validation marks the exact current Experiment execution's `pp-readout` handler
+as failed; historical and superseded executions remain immutable.
+
 ## Scheduler Configuration
 
 ### SCHEDULER_POLL_INTERVAL_MS

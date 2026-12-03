@@ -39,9 +39,25 @@ Experiment-specific status, revision, attempt, and run-count columns. After
 creation, the Portal opens Experiment Detail, where you can inspect one
 processing attempt at a time. The current attempt is selected by default; use
 the header selector to open a historical attempt, whose URL can be shared
-directly. Each selected attempt shows its blockers, handler progress, and a
-sortable, customizable, paginated table of exact linked runs. Empty Experiments
-remain useful as durable placeholders.
+directly. The compact header is followed by three tabs:
+
+- **Runs** shows the selected attempt's exact linked runs in a sortable,
+  customizable, paginated table.
+- **Reports** shows one report at a time. The latest report is the default.
+  When retries have created previous versions, use the compact version selector
+  to open one historical version. A report-type selector appears only when the
+  Experiment has more than one report type. Structured JSON and the report
+  detail link remain scoped to the selected attempt and version.
+- **Processing** shows handler progress, blockers, errors, execution metadata,
+  and retry controls. Processing retry is available only for the current
+  attempt.
+
+Following an Experiment link from a report opens the **Reports** tab at that
+report's execution and version, even if a newer attempt or report exists.
+The URL uses `executionId`, `tab`, `reportType`, and `reportId`. Bookmarks
+using `execution` or `report` still work: the Portal rewrites those keys
+without adding a browser history entry. Missing values use the defaults, and
+stale selections fall back to available data.
 
 ## Create from the CLI
 

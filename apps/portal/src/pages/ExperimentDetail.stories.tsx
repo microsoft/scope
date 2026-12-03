@@ -2,11 +2,13 @@
 // Licensed under the MIT License.
 
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { expect, screen, userEvent } from "storybook/test";
 import { HttpResponse, http } from "msw";
-import { MemoryRouter, Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes } from "react-router-dom";
+import { getSelectedProjectId, setSelectedProjectIdHolder } from "@/lib/project-scope";
 import { ExperimentDetail } from "./ExperimentDetail";
+import { ReportPreviewPanel } from "./ReportPreviewPanel";
 
 const currentExecution = {
   experimentExecutionId: "execution-current",
@@ -72,22 +74,91 @@ const experiment = {
   createdAt: "2026-10-16T09:00:00.000Z",
 };
 
-function ExperimentDetailStory() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+const currentReports = [
+  {
+    _id: "report-current",
+    id: "report-current",
+    experimentId: "experiment-demo",
+    experimentExecutionId: "execution-current",
+    status: "completed",
+    content: "# Current readout\n\nThe latest exact-vector analysis.",
+    reporter: {
+      id: "pp-readout",
+      name: "Experiment Readout",
+      gitHash: "abc",
+      model: "gpt-5.4",
+      agentId: "copilot-sdk",
+      agentVersion: "1.0.0",
+    },
+    structuredArtifact: {
+      schemaId: "scope.experiment-readout",
+      schemaVersion: "1.0",
+      contentType: "application/json",
+      url: "reports/report-current/structured.json",
+    },
+    createdAt: "2026-10-16T10:30:00.000Z",
+  },
+  {
+    _id: "report-previous",
+    id: "report-previous",
+    experimentId: "experiment-demo",
+    experimentExecutionId: "execution-current",
+    status: "completed",
+    content: "# Previous readout\n\nThe first report version.",
+    reporter: {
+      id: "pp-readout",
+      name: "Experiment Readout",
+      gitHash: "abc",
+      model: "gpt-5.4",
+      agentId: "copilot-sdk",
+      agentVersion: "1.0.0",
+    },
+    createdAt: "2026-10-16T10:15:00.000Z",
+  },
+  {
+    _id: "report-quality",
+    id: "report-quality",
+    experimentId: "experiment-demo",
+    experimentExecutionId: "execution-current",
+    templateId: "quality-summary",
+    status: "completed",
+    content: "# Quality summary\n\nAn additional attached report.",
+    reporter: {
+      id: "quality-summary",
+      name: "Quality Summary",
+      gitHash: "def",
+      model: "gpt-5.4",
+      agentId: "copilot-sdk",
+      agentVersion: "1.0.0",
+    },
+    createdAt: "2026-10-16T10:20:00.000Z",
+  },
+];
+
+const historicalReport = {
+  ...currentReports[0],
+  _id: "report-history",
+  id: "report-history",
+  experimentExecutionId: "execution-history",
+  content: "# Historical readout\n\nEvidence from attempt one.",
+};
+
+function ExperimentDetailStory({ start = "/experiments/experiment-demo" }: { start?: string }) {
+  const [scopeReady, setScopeReady] = useState(false);
+  useEffect(() => {
+    const previous = getSelectedProjectId();
+    setSelectedProjectIdHolder("demo-project");
+    setScopeReady(true);
+    return () => setSelectedProjectIdHolder(previous);
+  }, []);
+
+  if (!scopeReady) return null;
   return (
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter>
-        <Routes>
-          <Route
-            path="/"
-            element={<Navigate to="/experiments/experiment-demo" replace />}
-          />
-          <Route path="/experiments/:id" element={<ExperimentDetail />} />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>
+    <Routes>
+      <Route path="/" element={<Navigate to={start} replace />} />
+      <Route path="/experiments/:id" element={<ExperimentDetail />} />
+      <Route path="/reports/:id/preview" element={<ReportPreviewPanel />} />
+    </Routes>
   );
 }
 
@@ -97,6 +168,7 @@ const meta = {
     layout: "fullscreen",
     msw: {
       handlers: [
+        http.get("/api/v1/reports/report-history", () => HttpResponse.json(historicalReport)),
         http.get("/api/v1/experiments/experiment-demo", () =>
           HttpResponse.json({ ...experiment, execution: { ...currentExecution, requests: [] } }),
         ),
@@ -115,6 +187,15 @@ const meta = {
           "/api/v1/experiments/experiment-demo/executions/execution-history",
           () => HttpResponse.json(historicalExecution),
         ),
+        http.get(
+          "/api/v1/experiments/experiment-demo/executions/:executionId/reports",
+          ({ params }) =>
+            HttpResponse.json(
+              params.executionId === "execution-current"
+                ? currentReports
+                : [historicalReport],
+            ),
+        ),
       ],
     },
   },
@@ -124,8 +205,35 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+export const HistoricalReportNavigation = {
+  tags: ["ai-generated", "needs-work"],
+  render: () => <ExperimentDetailStory start="/reports/report-history/preview" />,
+  play: async ({ canvas }) => {
+    const link = await canvas.findByRole("link", { name: "Open experiment" });
+    await expect(link).toHaveAttribute(
+      "href", "/experiments/experiment-demo?executionId=execution-history&tab=reports&reportId=report-history",
+    );
+    await userEvent.click(link);
+    await expect(await canvas.findByText("Historical attempt")).toBeVisible();
+    await expect(await canvas.findByRole("heading", { name: "Historical readout" })).toBeVisible();
+  },
+} satisfies Story;
+
 export const AttemptSelectionAndRunsTable: Story = {
   play: async ({ canvas, canvasElement }) => {
+    await expect(
+      await screen.findByRole("heading", { name: "Current readout" }),
+    ).toBeVisible();
+    const tabList = canvas.getByRole("tablist", {
+      name: "Experiment detail sections",
+    });
+    const header = canvasElement.querySelector(
+      '[data-slot="experiment-detail-header"]',
+    );
+    if (!header) throw new Error("Compact Experiment header is missing");
+    await expect(header.nextElementSibling).toBe(tabList.parentElement);
+
+    await userEvent.click(canvas.getByRole("tab", { name: "Runs" }));
     await expect(
       await screen.findByText("Runs in attempt 2"),
     ).toBeVisible();
@@ -149,10 +257,10 @@ export const AttemptSelectionAndRunsTable: Story = {
     );
 
     await expect(
-      await screen.findByText(/Viewing processing attempt #1 \(historical\)/),
+      await screen.findByText("Historical attempt"),
     ).toBeVisible();
     await expect(
-      screen.getAllByText("Inspect the historical benchmark task")[0],
+      (await screen.findAllByText("Inspect the historical benchmark task"))[0],
     ).toBeVisible();
     await expect(screen.queryAllByText("Implement the current benchmark task"))
       .toHaveLength(0);
