@@ -338,20 +338,6 @@ pre-asserts no composite duplicates, reuses 025's Cosmos-safe helpers (composite
 non-unique on Cosmos, unique on real MongoDB), and its `down()` unsets `slug`/`ref` (index changes
 log-only). The dead `prompt-feature-extractions` drop is guarded against a missing namespace.
 
-### GEPA optimization
-
-The Python optimizer in `apps/gepa-optimizer` is a client of the canonical
-Experiment API described in [experiments.md](experiments.md). One optimization
-creates or targets one Experiment. Each candidate batch first creates
-standalone requests, then publishes those exact request IDs through the
-membership API, producing a new immutable revision and execution. The optimizer
-records those identities and reads reports through the exact execution route.
-
-**GEPA scoring is not persisted.** Its metric (fraction of criteria passed,
-aggregated across turns) is derived from `run.turns[].criteriaResults` and
-remains algorithm-specific. Candidate lineage is reconstructed from GEPA's
-public parent indices in the optimizer result artifact.
-
 ## Judge Pipeline
 
 The judge evaluates coding agent output against criteria. Two strategies are supported:
@@ -620,19 +606,6 @@ is computed, so it can't be sorted/indexed directly. It is stamped on write at e
 completion site (the queue processors' terminal writes via `durationSetFields`, plus
 `cancel.ts` and the stuck-run reaper) and **backfilled** for existing finished runs by
 migration 022. Unfinished runs leave it unset.
-
-### Cancelling an exact coding attempt
-
-Single-request `POST /api/v1/requests` receipts include both `id` (request)
-and `runId` (initial attempt). Clients that own an attempt can poll
-`GET /api/v1/requests/:id/runs/:runId` and cancel it via
-`POST /api/v1/requests/:id/runs/:runId/cancel`. Cancellation compares the
-current run ID and observed nonterminal status in the terminal write. A
-concurrent retry or status change returns `409` without signalling a replacement.
-Success confirms durable `done`/`failed` for the named attempt, not physical
-worker exit. A lost receipt can be checked with the exact attempt GET, including
-after a retry has moved it to history. The existing request-level and bulk
-cancel routes remain available to clients intending to cancel the current run.
 
 ### Facets
 

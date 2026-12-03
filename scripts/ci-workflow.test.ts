@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 // Reuse shared's existing YAML dependency, as the worker Dockerfiles do.
@@ -160,6 +160,34 @@ describe("GitHub Action pinning", () => {
   });
 });
 
+describe("Integration branch CI", () => {
+  it.each(["ci", "gitleaks", "pin-actions", "static"])("%s checks pushes and PR bases for a single initiative", (name) => {
+    const { on } = parse(readFileSync(`.github/workflows/${name}.yml`, "utf8")) as {
+      on: Record<"push" | "pull_request", { branches: string[] }>;
+    };
+
+    // Both events filter the destination branch, not the contributor's topic branch.
+    for (const event of ["push", "pull_request"] as const) {
+      const matches = (branch: string) => on[event].branches.some((pattern) => posix.matchesGlob(branch, pattern));
+      expect(matches("main"), event).toBe(true);
+      expect(matches("integration/taxonomy"), event).toBe(true);
+      expect(matches("integration/cli-refresh"), event).toBe(true);
+      expect(matches("feature/taxonomy"), event).toBe(false);
+      expect(matches("integration/taxonomy/part-one"), event).toBe(false);
+    }
+  });
+
+  it("builds the site on integration branches without uploading or deploying Pages", () => {
+    const { jobs } = parse(readFileSync(".github/workflows/static.yml", "utf8")) as { jobs: Record<string, Job> };
+    expect(jobs.build.if).toBeUndefined();
+    for (const action of ["actions/configure-pages", "actions/upload-pages-artifact"]) {
+      const step = jobs.build.steps.find(({ uses }) => uses?.startsWith(`${action}@`));
+      expect(step?.if, action).toBe("github.ref == 'refs/heads/main'");
+    }
+    expect(jobs.deploy.if).toBe("github.ref == 'refs/heads/main'");
+  });
+});
+
 describe("CI execution prerequisites", () => {
   it("selects integration checks for workflow changes through a dedicated filter", () => {
     const filtersStep = jobs["detect-changes"].steps.find((candidate) => candidate.uses?.startsWith("dorny/paths-filter@"));
@@ -191,18 +219,6 @@ describe("CI execution prerequisites", () => {
       expect(readdirSync(join(worker.test_pattern, "src")).some((file) => file.endsWith(".integration.test.ts"))).toBe(true);
     }
     expect(step("integration-test", "Pre-build Docker test images").run).toContain("${{ matrix.worker.images }}");
-  });
-
-  it("runs GEPA tests when the optimizer changes and includes them in the summary", () => {
-    const filtersStep = jobs["detect-changes"].steps.find((candidate) => candidate.uses?.startsWith("dorny/paths-filter@"));
-    const filters = parse(filtersStep!.with!.filters) as Record<string, string[]>;
-    expect(filters.gepa).toContain("apps/gepa-optimizer/**");
-    expect(jobs["detect-changes"].outputs?.gepa).toBe("${{ steps.changes.outputs.gepa }}");
-    expect(jobs.gepa.if).toContain("needs.detect-changes.outputs.gepa == 'true'");
-    expect(step("gepa", "Install locked dependencies").run).toBe("uv sync --locked");
-    expect(step("gepa", "Run tests").run).toBe("uv run pytest");
-    expect(jobs["ci-summary"].needs).toContain("gepa");
-    expect(step("ci-summary", "Check overall status").run).toContain("needs.gepa.result");
   });
 
   it("parses the remaining inline shell scripts", () => {
