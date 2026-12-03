@@ -13,9 +13,9 @@ name: Secret Scan
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "integration/*"]
   push:
-    branches: [main]
+    branches: [main, "integration/*"]
   schedule:
     # Weekly full-history sweep (Mondays 07:00 UTC): catches anything reachable
     # only from history and re-scans as gitleaks' default rules evolve.
