@@ -22,12 +22,13 @@ import { startMongo, type StartedMongo } from "../src/testing/integration-infra.
 class TestWorker extends PostProcessor {
   readonly ack = vi.fn();
   readonly defer = vi.fn();
-  constructor(requests: Collection<RequestDocument>) {
+  constructor(db: Db) {
     super({ mongoUri: "mongodb://localhost", mongoDatabase: "unused", mongoCollection: "requests",
       storageAccountName: "devstoreaccount1", storageConnectionString: "UseDevelopmentStorage=true",
       queueName: "post-processor-queue", batchSize: 1, pollIntervalMs: 1000, redisHost: "localhost",
       redisPort: 6379, redisPassword: "" });
-    this.collection = requests;
+    this.db = db;
+    this.collection = db.collection<RequestDocument>("requests");
   }
   protected override safeDeleteMessage = async () => { this.ack(); };
   protected override safeDeferMessage = async () => { this.defer(); };
@@ -129,7 +130,7 @@ describe("handler DAG delivery with a disposable store", () => {
     await dispatcher.onRunTerminal("new", "run-new");
     const [delivery] = messages;
     expect(delivery).toMatchObject({ type: "atif", handlerVersion: 2 });
-    const worker = new TestWorker(requests);
+    const worker = new TestWorker(db);
     worker.registerHandler(oldImage);
     await worker.deliver(delivery);
     expect(worker.defer).toHaveBeenCalledOnce();
@@ -155,7 +156,7 @@ describe("handler DAG delivery with a disposable store", () => {
       await requests.updateOne({ _id: "new", "run.handlerStatus.pp-atif.claimId": owner.claimId },
         { $set: { "run.handlerStatus.pp-atif.leaseExpiresAt": new Date(0), "run.handlerStatus.pp-atif.version": 2 } });
 
-      const successor = new TestWorker(requests);
+      const successor = new TestWorker(db);
       successor.registerHandler(new AtifHandler());
       await dispatcher.onRunTerminal("new", "run-new");
       await successor.deliver(messages[1]);
@@ -267,7 +268,8 @@ describe("handler DAG delivery with a disposable store", () => {
     const payloads: string[] = [];
     const attempt = { projectId: "project", requestId: "leaf", runId: "run-leaf" };
     await requests.insertOne(request("leaf", new Date()));
-    await templates.insertOne({ projectId: "project", id: "summary" });
+    await templates.insertOne({ projectId: "project", id: "summary", subject: "run", enabled: true,
+      currentVersionId: "summary:v1", currentVersion: 1, contentFingerprint: "summary-fingerprint" });
     const api = {
       requestCollection: requests, reportCollection: reports, reportTemplateCollection: templates,
       taskPromptCollection: isolated.collection("task-prompts"), reportQueueClient: {

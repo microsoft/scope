@@ -63,11 +63,15 @@ function collection(rows: Row[] = []) {
 function fixture(templateIds: string[] = ["default"]) {
   const app = express();
   app.use(express.json());
-  const run = { _id: attempt.runId, status: "done", reportTriggerTemplateIds: undefined as string[] | undefined };
+  const run = { _id: attempt.runId, status: "done", reportTriggerTemplateIds: undefined as string[] | undefined,
+    reportTriggerTemplatePins: undefined as { id: string; currentVersionId: string; currentVersion: number; contentFingerprint: string }[] | undefined };
   const parent = { _id: attempt.requestId, projectId: attempt.projectId, run, taskPromptId: "prompt", scenario: { criteria: [] } };
   const requestCollection = collection([parent]);
   const reportCollection = collection();
-  const reportTemplateCollection = collection(templateIds.map(id => ({ id, projectId: attempt.projectId })));
+  const reportTemplateCollection = collection(templateIds.map(id => ({
+    id, projectId: attempt.projectId, subject: "run", enabled: true,
+    currentVersionId: `${id}:v1`, currentVersion: 1, contentFingerprint: `${id}-v1`,
+  })));
   const taskPromptCollection = collection();
   const send = vi.fn(async (_base64: string) => {});
   registerReportsRoutes({
@@ -137,6 +141,7 @@ describe("POST /api/v1/reports/trigger", () => {
     const f = fixture();
     f.templates.find.mockReturnValueOnce({ toArray: async () => {
       f.run.reportTriggerTemplateIds = ["winner"];
+      f.run.reportTriggerTemplatePins = [{ id: "winner", currentVersionId: "winner:v1", currentVersion: 1, contentFingerprint: "winner-v1" }];
       return [{ id: "speculative" }];
     } });
     await f.post().expect(201);
@@ -170,6 +175,7 @@ describe("POST /api/v1/reports/trigger", () => {
     await f.post().expect(201, complete.body);
     expect(f.templates.find).toHaveBeenCalledTimes(1);
     expect(f.reports.rows.map(row => row.templateId)).toEqual(["first", "second", "third"]);
+    expect(f.reports.rows.map(row => row.templateVersionId)).toEqual(["first:v1", "second:v1", "third:v1"]);
     expect(f.reports.rows.every(row => row.runId === attempt.runId && row.enqueuedAt instanceof Date)).toBe(true);
     // Physical messages still carry only reportId, as required by the existing consumer.
     expect(f.send.mock.calls.map(([message]) => JSON.parse(Buffer.from(message, "base64").toString())))
@@ -232,11 +238,11 @@ describe("POST /api/v1/reports/trigger", () => {
   it("does not collapse a new attempt or a manual requestId-only re-trigger into the old report", async () => {
     const f = fixture();
     await f.post().expect(201);
-    f.parent.run = { ...f.run, _id: "new", reportTriggerTemplateIds: undefined };
+    f.parent.run = { ...f.run, _id: "new", reportTriggerTemplateIds: undefined, reportTriggerTemplatePins: undefined };
     await f.post({ ...attempt, runId: "new" }).expect(201);
     await f.post({ requestId: attempt.requestId }).expect(201);
     await f.post({ requestId: attempt.requestId }).expect(201);
-    expect(f.reports.rows.map(row => row.runId)).toEqual([attempt.runId, "new", undefined, undefined]);
+    expect(f.reports.rows.map(row => row.runId)).toEqual([attempt.runId, "new", "new", "new"]);
     expect(new Set(f.reports.rows.map(row => row._id)).size).toBe(4);
     expect(f.send).toHaveBeenCalledTimes(4);
   });

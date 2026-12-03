@@ -71,7 +71,7 @@ function persistNativeVector(db: FixtureDatabase): string {
     metadata: { name: "Native-size vector" }, stateVersion: 1, storageProfileVersion,
     revision: {
       experimentRevisionId: "r", revisionNumber: 1, memberCount, membershipFingerprint: "m",
-      definitionFingerprint: "d", createdAt: now,
+      definitionFingerprint: "d", reportTemplateIds: [], createdAt: now,
     },
     execution: {
       experimentExecutionId: input.experimentExecutionId, attemptNumber: 1, version: 1,
@@ -79,7 +79,7 @@ function persistNativeVector(db: FixtureDatabase): string {
         storage: "chunked", entryCount: memberCount, payloadFingerprint, payloadVersion: 1,
         assignmentVersion, bucketCount, chunkIds,
       },
-      vectorFingerprint, handlerSummary: {}, blocking: [], createdAt: now, updatedAt: now,
+      vectorFingerprint, handlerSummary: {}, reportTemplates: {}, blocking: [], createdAt: now, updatedAt: now,
     },
     createdAt: now, updatedAt: now, finalizedAt: now,
   };

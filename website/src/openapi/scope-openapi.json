@@ -717,6 +717,15 @@
             ],
             "type": "string"
           },
+          "reportTemplateIds": {
+            "default": [],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "type": "array"
+          },
           "requestIds": {
             "default": [],
             "items": {
@@ -804,6 +813,13 @@
                 },
                 "reasoningEffort": {
                   "type": "string"
+                },
+                "reportTemplateIds": {
+                  "items": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "resources": {
                   "items": {
@@ -1040,6 +1056,10 @@
           "description": {
             "type": "string"
           },
+          "enabled": {
+            "default": true,
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -1048,6 +1068,9 @@
           },
           "name": {
             "type": "string"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/ReportTemplateSubject"
           },
           "systemPrompt": {
             "$ref": "#/components/schemas/ReportTemplateSystemPrompt"
@@ -1132,6 +1155,13 @@
           },
           "reasoningEffort": {
             "type": "string"
+          },
+          "reportTemplateIds": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
           },
           "resources": {
             "items": {
@@ -1586,6 +1616,132 @@
             ],
             "type": "object"
           },
+          "reportTemplateOverflow": {
+            "minimum": 65,
+            "type": "integer"
+          },
+          "reportTemplates": {
+            "additionalProperties": {
+              "properties": {
+                "blockerCount": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "blockers": {
+                  "items": {
+                    "properties": {
+                      "error": {
+                        "type": "string"
+                      },
+                      "reason": {
+                        "enum": [
+                          "run-template-unused",
+                          "run-report-pending",
+                          "run-report-failed",
+                          "template-unavailable"
+                        ],
+                        "type": "string"
+                      },
+                      "requestId": {
+                        "type": "string"
+                      },
+                      "runId": {
+                        "type": "string"
+                      },
+                      "runTemplateId": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "reason"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "error": {
+                  "type": "string"
+                },
+                "matchingRunCount": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "report": {
+                  "properties": {
+                    "reportId": {
+                      "type": "string"
+                    },
+                    "updatedAt": {
+                      "format": "date-time",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "url": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "reportId",
+                    "url",
+                    "updatedAt"
+                  ],
+                  "type": "object"
+                },
+                "source": {
+                  "enum": [
+                    "always",
+                    "linked",
+                    "selected"
+                  ],
+                  "type": "string"
+                },
+                "status": {
+                  "enum": [
+                    "waiting",
+                    "not-applicable",
+                    "unavailable",
+                    "queued",
+                    "processing",
+                    "done",
+                    "failed"
+                  ],
+                  "type": "string"
+                },
+                "templateContentFingerprint": {
+                  "type": "string"
+                },
+                "templateId": {
+                  "type": "string"
+                },
+                "templateVersion": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                "templateVersionId": {
+                  "type": "string"
+                },
+                "updatedAt": {
+                  "format": "date-time",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "templateId",
+                "source",
+                "status",
+                "matchingRunCount",
+                "blockers",
+                "updatedAt"
+              ],
+              "type": "object"
+            },
+            "type": "object"
+          },
           "requestCount": {
             "minimum": 0,
             "type": "integer"
@@ -1653,7 +1809,9 @@
           "supersededReason": {
             "enum": [
               "rollover",
-              "retry"
+              "retry",
+              "membership",
+              "templates"
             ],
             "type": "string"
           },
@@ -1672,6 +1830,7 @@
           "readiness",
           "blockers",
           "progress",
+          "reportTemplates",
           "createdAt",
           "updatedAt"
         ],
@@ -1739,6 +1898,28 @@
           "experiment",
           "attachedRequestIds",
           "detachedRequestIds"
+        ],
+        "type": "object"
+      },
+      "ExperimentReportTemplateSelectionInput": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedExperimentRevisionId": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "reportTemplateIds": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "type": "array"
+          }
+        },
+        "required": [
+          "expectedExperimentRevisionId",
+          "reportTemplateIds"
         ],
         "type": "object"
       },
@@ -1876,6 +2057,132 @@
                 ],
                 "type": "object"
               },
+              "reportTemplateOverflow": {
+                "minimum": 65,
+                "type": "integer"
+              },
+              "reportTemplates": {
+                "additionalProperties": {
+                  "properties": {
+                    "blockerCount": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "blockers": {
+                      "items": {
+                        "properties": {
+                          "error": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "enum": [
+                              "run-template-unused",
+                              "run-report-pending",
+                              "run-report-failed",
+                              "template-unavailable"
+                            ],
+                            "type": "string"
+                          },
+                          "requestId": {
+                            "type": "string"
+                          },
+                          "runId": {
+                            "type": "string"
+                          },
+                          "runTemplateId": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "reason"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "matchingRunCount": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "report": {
+                      "properties": {
+                        "reportId": {
+                          "type": "string"
+                        },
+                        "updatedAt": {
+                          "format": "date-time",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "url": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "reportId",
+                        "url",
+                        "updatedAt"
+                      ],
+                      "type": "object"
+                    },
+                    "source": {
+                      "enum": [
+                        "always",
+                        "linked",
+                        "selected"
+                      ],
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "waiting",
+                        "not-applicable",
+                        "unavailable",
+                        "queued",
+                        "processing",
+                        "done",
+                        "failed"
+                      ],
+                      "type": "string"
+                    },
+                    "templateContentFingerprint": {
+                      "type": "string"
+                    },
+                    "templateId": {
+                      "type": "string"
+                    },
+                    "templateVersion": {
+                      "exclusiveMinimum": 0,
+                      "type": "integer"
+                    },
+                    "templateVersionId": {
+                      "type": "string"
+                    },
+                    "updatedAt": {
+                      "format": "date-time",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "templateId",
+                    "source",
+                    "status",
+                    "matchingRunCount",
+                    "blockers",
+                    "updatedAt"
+                  ],
+                  "type": "object"
+                },
+                "type": "object"
+              },
               "requestCount": {
                 "minimum": 0,
                 "type": "integer"
@@ -1945,6 +2252,7 @@
               "readiness",
               "blockers",
               "progress",
+              "reportTemplates",
               "createdAt",
               "updatedAt"
             ],
@@ -1992,6 +2300,12 @@
               "memberCount": {
                 "type": "integer"
               },
+              "reportTemplateIds": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "revisionNumber": {
                 "type": "integer"
               }
@@ -2000,6 +2314,7 @@
               "experimentRevisionId",
               "revisionNumber",
               "memberCount",
+              "reportTemplateIds",
               "createdAt"
             ],
             "type": "object"
@@ -3125,6 +3440,10 @@
           "projectId": {
             "type": "string"
           },
+          "reportVersion": {
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
           "reporter": {
             "$ref": "#/components/schemas/Reporter"
           },
@@ -3146,7 +3465,20 @@
           "structuredArtifact": {
             "$ref": "#/components/schemas/StructuredReportArtifact"
           },
+          "supersedesReportId": {
+            "type": "string"
+          },
+          "templateContentFingerprint": {
+            "type": "string"
+          },
           "templateId": {
+            "type": "string"
+          },
+          "templateVersion": {
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "templateVersionId": {
             "type": "string"
           },
           "updatedAt": {
@@ -3197,12 +3529,22 @@
           "_id": {
             "type": "string"
           },
+          "contentFingerprint": {
+            "type": "string"
+          },
           "createdAt": {
             "format": "date-time",
             "type": [
               "string",
               "null"
             ]
+          },
+          "currentVersion": {
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "currentVersionId": {
+            "type": "string"
           },
           "deletedAt": {
             "format": "date-time",
@@ -3213,6 +3555,9 @@
           },
           "description": {
             "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
           },
           "id": {
             "type": "string"
@@ -3225,6 +3570,9 @@
           },
           "projectId": {
             "type": "string"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/ReportTemplateSubject"
           },
           "systemPrompt": {
             "$ref": "#/components/schemas/ReportTemplateSystemPrompt"
@@ -3250,12 +3598,24 @@
         "required": [
           "_id",
           "id",
+          "subject",
           "name",
           "userPrompt",
+          "enabled",
+          "currentVersionId",
+          "currentVersion",
+          "contentFingerprint",
           "createdAt",
           "projectId"
         ],
         "type": "object"
+      },
+      "ReportTemplateSubject": {
+        "enum": [
+          "run",
+          "experiment"
+        ],
+        "type": "string"
       },
       "ReportTemplateSystemPrompt": {
         "properties": {
@@ -3273,6 +3633,63 @@
         "required": [
           "mode",
           "content"
+        ],
+        "type": "object"
+      },
+      "ReportTemplateVersionResponse": {
+        "properties": {
+          "_id": {
+            "type": "string"
+          },
+          "contentFingerprint": {
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "systemPrompt": {
+            "$ref": "#/components/schemas/ReportTemplateSystemPrompt"
+          },
+          "templateId": {
+            "type": "string"
+          },
+          "templateRootId": {
+            "type": "string"
+          },
+          "timeoutMs": {
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/ReportTrigger"
+          },
+          "userPrompt": {
+            "type": "string"
+          },
+          "version": {
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "_id",
+          "templateRootId",
+          "projectId",
+          "templateId",
+          "version",
+          "contentFingerprint",
+          "userPrompt",
+          "createdAt"
         ],
         "type": "object"
       },
@@ -3366,6 +3783,29 @@
             "required": [
               "type",
               "featureIds"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reportTemplateIds": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "type": {
+                "enum": [
+                  "run-report-templates"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "reportTemplateIds"
             ],
             "type": "object"
           }
@@ -4097,9 +4537,43 @@
           "rawChatUrl": {
             "type": "string"
           },
+          "reportTemplateIds": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
+          },
           "reportTriggerTemplateIds": {
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "reportTriggerTemplatePins": {
+            "items": {
+              "properties": {
+                "contentFingerprint": {
+                  "type": "string"
+                },
+                "currentVersion": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                "currentVersionId": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "currentVersionId",
+                "currentVersion",
+                "contentFingerprint"
+              ],
+              "type": "object"
             },
             "type": "array"
           },
@@ -4804,6 +5278,9 @@
           "description": {
             "type": "string"
           },
+          "enabled": {
+            "type": "boolean"
+          },
           "model": {
             "type": [
               "string",
@@ -4834,7 +5311,125 @@
             ]
           },
           "trigger": {
-            "$ref": "#/components/schemas/ReportTrigger"
+            "anyOf": [
+              {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "always"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "criteriaIds": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "match": {
+                    "enum": [
+                      "any",
+                      "all"
+                    ],
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": [
+                      "criteria"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "criteriaIds"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "taskPromptIds": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "type": {
+                    "enum": [
+                      "taskPrompt"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "taskPromptIds"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "featureIds": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "match": {
+                    "enum": [
+                      "any",
+                      "all"
+                    ],
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": [
+                      "promptFeature"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "featureIds"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "reportTemplateIds": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "type": {
+                    "enum": [
+                      "run-report-templates"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "reportTemplateIds"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "userPrompt": {
             "type": "string"
@@ -6879,6 +7474,136 @@
         "summary": "Download structured JSON for an exact Experiment report",
         "tags": [
           "Reports"
+        ]
+      }
+    },
+    "/api/v1/experiments/{id}/executions/{experimentExecutionId}/reports/{templateId}/retry": {
+      "post": {
+        "description": "Creates a new append-only report version in the same exact Experiment execution and preserves the frozen immutable template identity.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "experimentExecutionId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "templateId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+            "in": "query",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+              "example": "00000000-0000-0000-0000-000000000000",
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "404": {
+            "description": "Experiment template report not found"
+          },
+          "409": {
+            "description": "Execution is stale or report is already active"
+          }
+        },
+        "summary": "Retry one current Experiment template report",
+        "tags": [
+          "Reports"
+        ]
+      }
+    },
+    "/api/v1/experiments/{id}/report-templates": {
+      "put": {
+        "description": "Selection is an unordered set. A real change creates a new Experiment revision and execution; duplicate- or order-only changes are no-ops.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+            "in": "query",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+              "example": "00000000-0000-0000-0000-000000000000",
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExperimentReportTemplateSelectionInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "description": "One or more template IDs are not selectable"
+          },
+          "404": {
+            "description": "Experiment not found"
+          },
+          "409": {
+            "description": "Stale Experiment revision"
+          }
+        },
+        "summary": "Replace manually selected Experiment report templates",
+        "tags": [
+          "Experiments"
         ]
       }
     },
@@ -9545,14 +10270,6 @@
       "get": {
         "parameters": [
           {
-            "in": "query",
-            "name": "q",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
             "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
             "in": "query",
             "name": "projectId",
@@ -9562,6 +10279,38 @@
               "example": "00000000-0000-0000-0000-000000000000",
               "minLength": 1,
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "subject",
+            "required": false,
+            "schema": {
+              "enum": [
+                "run",
+                "experiment"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "includeDisabled",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": [
+                "boolean",
+                "null"
+              ]
             }
           }
         ],
@@ -9620,11 +10369,14 @@
             },
             "description": "Success"
           },
+          "400": {
+            "description": "Invalid template or linked run templates"
+          },
           "409": {
             "description": "Report template already exists"
           }
         },
-        "summary": "Create report template",
+        "summary": "Create a versioned report template",
         "tags": [
           "Report Templates"
         ]
@@ -9736,7 +10488,7 @@
             "description": "Report template not found"
           }
         },
-        "summary": "Delete report template",
+        "summary": "Soft-delete a report template",
         "tags": [
           "Report Templates"
         ]
@@ -9827,11 +10579,115 @@
             },
             "description": "Success"
           },
+          "400": {
+            "description": "Invalid template or linked run templates"
+          },
           "404": {
             "description": "Report template not found"
+          },
+          "409": {
+            "description": "Concurrent template update"
           }
         },
-        "summary": "Update report template",
+        "summary": "Update a report template and append immutable content versions",
+        "tags": [
+          "Report Templates"
+        ]
+      }
+    },
+    "/api/v1/report-templates/{id}/versions": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+            "in": "query",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+              "example": "00000000-0000-0000-0000-000000000000",
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ReportTemplateVersionResponse"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "List immutable report template versions",
+        "tags": [
+          "Report Templates"
+        ]
+      }
+    },
+    "/api/v1/report-templates/{id}/versions/{versionId}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "versionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+            "in": "query",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+              "example": "00000000-0000-0000-0000-000000000000",
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportTemplateVersionResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "404": {
+            "description": "Template version not found"
+          }
+        },
+        "summary": "Get an exact immutable report template version",
         "tags": [
           "Report Templates"
         ]

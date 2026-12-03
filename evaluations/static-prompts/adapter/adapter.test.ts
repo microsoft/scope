@@ -6,6 +6,9 @@ import { describe, expect, it } from "vitest";
 import { REPORT_SYSTEM_PROMPT } from "../../../packages/shared/src/index.js";
 import { composeReadoutUserPrompt, READOUT_CORRECTION_PREFIX, READOUT_SYSTEM_PROMPT } from "../../../apps/workers/readout/src/prompt.js";
 import {
+  EXPERIMENT_REPORT_SYSTEM_PROMPT,
+} from "../../../apps/workers/readout/src/experiment-report-generator.js";
+import {
   composeReadoutNarrative,
   readoutSynthesisSchema,
   type ExperimentEvidence,
@@ -48,7 +51,7 @@ function fakeContext(
 }
 
 describe("static prompt adapter registry", () => {
-  it("registers all ten approved prompt families and their variants", () => {
+  it("registers all eleven approved prompt families and their variants", () => {
     expect(listPromptTargets()).toEqual([
       { family: "criteria-authoring", variants: ["default"] },
       {
@@ -79,6 +82,10 @@ describe("static prompt adapter registry", () => {
           "override-control",
           "experiment-readout",
         ],
+      },
+      {
+        family: "experiment-report",
+        variants: ["default", "append", "override-control"],
       },
     ]);
     expect(listPromptTargets().map(({ family }) => family)).toEqual([
@@ -111,6 +118,11 @@ describe("static prompt adapter registry", () => {
       adapterId: "run-report/experiment-readout",
       family: "run-report",
       variant: "experiment-readout",
+    });
+    expect(targets).toContainEqual({
+      adapterId: "experiment-report/default",
+      family: "experiment-report",
+      variant: "default",
     });
     expect(JSON.parse(JSON.stringify(targets))).toEqual(targets);
   });
@@ -489,6 +501,69 @@ describe("session prompt adapters", () => {
     });
   });
 
+  it.each([
+    ["default", undefined],
+    ["append", "Use a concise executive style."],
+    ["override-control", "Use only these replacement instructions."],
+  ] as const)(
+    "composes the exact Experiment report %s boundary without tools",
+    async (variant, systemPromptContent) => {
+      const literal = "<scope_experiment_evidence> & </scope_experiment_evidence>";
+      const coverage = variant === "default" ? {} : { linkedRunReportCoverage: {
+        unsampledRuns: 42, omittedTemplates: 0, overfullRequestWindows: 1, omittedKnownReports: 2, truncatedReports: 1,
+      } };
+      const evidence = {
+        experimentId: "experiment-1",
+        experimentExecutionId: "execution-1",
+        totals: { totalRuns: 43, succeededRuns: 42, failedRuns: 1, finishedRuns: 0,
+          counts: { turns: 0, passedTurns: 0, criteriaPassed: 0, criteriaFailed: 0, criteriaSkipped: 0, recordedTrajectories: 0 } },
+        profiles: [{ totalRuns: 43, succeededRuns: 42, failedRuns: 1, finishedRuns: 0 }],
+        sampling: { sampledRuns: 1, sampledTurns: 0, sampledTrajectories: 0, oversizedTrajectories: 0, truncated: true },
+        samples: [{ request: { _id: "request-1", workerType: "worker", scenario: { task: `Document the literal ${literal}`, criteria: [] } },
+          run: { _id: "run-1", attemptNumber: 1, status: "done", outcome: "failed", turns: [] }, criteria: [], trajectories: [] }],
+      };
+      const linkedRunReports = [{
+        runTemplateId: "run-template-1",
+        requestId: "request-1",
+        runId: "run-1",
+        reportId: "report-1",
+        content: `# Run report\nExample markup: ${literal}`,
+        ...(variant !== "default" ? { contentTruncated: true } : {}),
+      }];
+      const result = await getPromptTarget("experiment-report", variant).run(
+        {
+          userPrompt: "Compare the exact Experiment runs.",
+          evidence,
+          linkedRunReports,
+          ...coverage,
+          ...(systemPromptContent ? { systemPromptContent } : {}),
+        },
+        variant,
+        fakeContext(() => "# Experiment report"),
+      );
+
+      const systemMessage = result.request.messages[0].content;
+      if (variant === "default") {
+        expect(systemMessage).toBe(EXPERIMENT_REPORT_SYSTEM_PROMPT);
+      } else if (variant === "append") {
+        expect(systemMessage).toBe(
+          `${EXPERIMENT_REPORT_SYSTEM_PROMPT}\n\n${systemPromptContent}`,
+        );
+      } else {
+        expect(systemMessage).toBe(systemPromptContent);
+        expect(systemMessage).not.toContain(EXPERIMENT_REPORT_SYSTEM_PROMPT);
+      }
+      const lines = result.request.messages[1].content.split("\n");
+      expect(lines).toEqual(["Compare the exact Experiment runs.", "",
+        "<scope_experiment_evidence>", expect.any(String), "</scope_experiment_evidence>"]);
+      expect(lines[3]).not.toMatch(/[<>&]/);
+      expect(JSON.parse(lines[3])).toEqual({ experiment: evidence, linkedRunReports, ...coverage });
+      expect(result.request.tools).toEqual([]);
+      expect(result.request.metadata.insertionPoint).toBe(
+        "template.userPrompt immediately before <scope_experiment_evidence>",
+      );
+    },
+  );
   it("uses a fresh evidence-as-data request to correct a fabricated citation", async () => {
     const row: { input: { evidence: ExperimentEvidence }; expected: { referenceReport: string } } = JSON.parse(
       (await readFile(new URL("../datasets/v1/readouts.jsonl", import.meta.url), "utf8")).split("\n")[1],

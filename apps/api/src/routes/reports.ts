@@ -26,7 +26,7 @@ import type {
 import { subscribeClient, unsubscribeClient } from "../utils/sse.js";
 import type { SSEClient } from "../utils/sse.js";
 import { getQueryProjectId } from "../utils/project-scope.js";
-import { ReportTriggerError, triggerReports } from "./report-trigger.js";
+import { createVersionedRunReport, ReportTriggerError, triggerReports } from "./report-trigger.js";
 import { sendStructuredReport } from "./structured-report.js";
 
 export function registerReportsRoutes(ctx: RouteContext): void {
@@ -63,25 +63,28 @@ apiRoute(ctx.app, ctx.registry, {
         return;
       }
 
-      // Verify the template exists (if specified) within the run's project
-      if (templateId) {
-        const template = await ctx.reportTemplateCollection.findOne({ projectId: run.projectId, id: templateId, deletedAt: { $exists: false } });
-        if (!template) {
-          res.status(404).json({ error: `Report template '${templateId}' not found` });
-          return;
-        }
-      }
-
       const reportId = uuidv4();
-
-      const reportDoc: ReportDocument = {
-        _id: reportId,
-        projectId: run.projectId,
-        requestId,
-        ...(templateId ? { templateId } : {}),
-        status: "pending",
-        createdAt: new Date(),
-      };
+      const reportDoc = templateId
+        ? await createVersionedRunReport({
+            ctx,
+            run,
+            templateId,
+            reportId,
+          })
+        : {
+            _id: reportId,
+            projectId: run.projectId,
+            requestId,
+            runId: run.run?._id,
+            status: "pending" as const,
+            createdAt: new Date(),
+          };
+      if (!reportDoc) {
+        res.status(404).json({
+          error: `Active run report template '${templateId}' not found`,
+        });
+        return;
+      }
 
       await ctx.reportCollection.insertOne(reportDoc);
 
@@ -159,7 +162,7 @@ apiRoute(ctx.app, ctx.registry, {
         : [];
       const taskByRequestId = new Map(runs.map(r => [r._id, r.scenario?.task]));
 
-      res.json(reports.map((report) => ({
+      res.json(reports.map(({ experimentGeneration: _internal, ...report }) => ({
         ...report,
         id: report._id,
         ...(report.requestId
@@ -388,7 +391,8 @@ apiRoute(ctx.app, ctx.registry, {
         return;
       }
 
-      res.json({ ...report, id: report._id });
+      const { experimentGeneration: _internal, ...visible } = report;
+      res.json({ ...visible, id: report._id });
     } catch (error) {
       next(error);
     }
@@ -586,14 +590,17 @@ apiRoute(ctx.app, ctx.registry, {
       const foundIds = new Set(runs.map(r => r._id));
       const notFound = requestIds.filter(id => !foundIds.has(id));
 
-      // Load all active templates
-      const templates = await ctx.reportTemplateCollection
-        .find({ deletedAt: { $exists: false } })
-        .toArray();
-
       const created: Array<{ reportId: string; requestId: string; templateId: string }> = [];
 
       for (const run of runs) {
+        const templates = await ctx.reportTemplateCollection
+          .find({
+            projectId: run.projectId,
+            subject: "run",
+            enabled: true,
+            deletedAt: { $exists: false },
+          })
+          .toArray();
         // Fetch task prompt for trigger evaluation
         let taskPrompt: TaskPromptDocument | null = null;
         if (run.taskPromptId) {
@@ -601,22 +608,23 @@ apiRoute(ctx.app, ctx.registry, {
         }
 
         for (const template of templates) {
-          const triggerResult = evaluateTrigger(
-            template.trigger as any,
-            run as any,
-            taskPrompt as any
-          );
+          const triggerResult =
+            run.run?.reportTemplateIds?.includes(template.id) === true ||
+            evaluateTrigger(
+              template.trigger as any,
+              run as any,
+              taskPrompt as any,
+            );
 
           if (triggerResult) {
             const reportId = uuidv4();
-            const reportDoc: ReportDocument = {
-              _id: reportId,
-              projectId: run.projectId,
-              requestId: run._id,
+            const reportDoc = await createVersionedRunReport({
+              ctx,
+              run,
               templateId: template.id,
-              status: "pending",
-              createdAt: new Date(),
-            };
+              reportId,
+            });
+            if (!reportDoc) continue;
             await ctx.reportCollection.insertOne(reportDoc);
             const messageContent = Buffer.from(JSON.stringify({ reportId })).toString("base64");
             await ctx.reportQueueClient.sendMessage(messageContent);

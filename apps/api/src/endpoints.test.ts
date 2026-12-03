@@ -1615,8 +1615,21 @@ describe("API Endpoints", () => {
 
   describe("GET /api/v1/report-templates", () => {
     it("returns 200 with array of report templates", async () => {
-      const templates = [{ id: "rt1", name: "Default", userPrompt: "Analyze", createdAt: new Date() }];
+      const templates = [{
+        _id: "rt1",
+        projectId: TEST_PROJECT_ID,
+        id: "rt1",
+        subject: "run",
+        name: "Default",
+        userPrompt: "Analyze",
+        enabled: true,
+        currentVersionId: "rt1:v1",
+        currentVersion: 1,
+        contentFingerprint: "fingerprint",
+        createdAt: new Date(),
+      }];
       (mocks.reportTemplateCollection.find as any).mockReturnValue({
+        sort: vi.fn().mockReturnThis(),
         toArray: vi.fn().mockResolvedValue(templates),
       });
 
@@ -1634,8 +1647,14 @@ describe("API Endpoints", () => {
     const seededTemplate = {
       projectId: TEST_PROJECT_ID,
       id: TID,
+      _id: TID,
+      subject: "run",
       name: "Seed",
       userPrompt: "Analyze",
+      enabled: true,
+      currentVersionId: `${TID}:v1`,
+      currentVersion: 1,
+      contentFingerprint: "fingerprint",
       createdAt: new Date(),
     };
 
@@ -1660,8 +1679,38 @@ describe("API Endpoints", () => {
       expect(mocks.reportTemplateCollection.updateOne).not.toHaveBeenCalled();
     });
 
+    it("rejects unavailable models on create or edit before publishing a version", async () => {
+      vi.mocked(mocks.modelCollection.find).mockReturnValue({
+        toArray: async () => [{ _id: "github-copilot:offered" }],
+      } as ReturnType<typeof mocks.modelCollection.find>);
+      vi.mocked(mocks.reportTemplateCollection.findOne).mockResolvedValue(seededTemplate);
+      const base = "/api/v1/report-templates";
+      for (const response of [
+        await request(testServer()).post(`${base}?projectId=${TEST_PROJECT_ID}`).send({ ...seededTemplate, model: "typo" }),
+        await request(testServer()).put(`${base}/${TID}?projectId=${TEST_PROJECT_ID}`).send({ model: "typo" }),
+      ]) {
+        expect(response.status).toBe(400);
+        expect(response.body.validModels).toEqual(["offered"]);
+      }
+      expect(mocks.reportTemplateCollection.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["experiment", { type: "criteria", criteriaIds: ["c"] }],
+      ["run", { type: "run-report-templates", reportTemplateIds: ["r"] }],
+    ])("validates the stored %s subject against the replacement trigger", async (subject, trigger) => {
+      vi.mocked(mocks.reportTemplateCollection.findOne).mockResolvedValue({ ...seededTemplate, subject });
+      const response = await request(testServer()).put(`/api/v1/report-templates/${TID}?projectId=${TEST_PROJECT_ID}`).send({ trigger });
+      expect(response.status).toBe(400);
+      expect(mocks.reportTemplateCollection.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
     it("PUT /:id?projectId scopes both the existence check and the update to { projectId, id }", async () => {
       (mocks.reportTemplateCollection.findOne as any).mockResolvedValue(seededTemplate);
+      (mocks.reportTemplateCollection.findOneAndUpdate as any).mockResolvedValue({
+        ...seededTemplate,
+        name: "Renamed",
+      });
       const res = await request(testServer())
         .put(`/api/v1/report-templates/${TID}?projectId=${TEST_PROJECT_ID}`)
         .send({ name: "Renamed" });
@@ -1669,9 +1718,10 @@ describe("API Endpoints", () => {
       expect(mocks.reportTemplateCollection.findOne).toHaveBeenCalledWith(
         expect.objectContaining({ projectId: TEST_PROJECT_ID, id: TID })
       );
-      expect(mocks.reportTemplateCollection.updateOne).toHaveBeenCalledWith(
-        expect.objectContaining({ projectId: TEST_PROJECT_ID, id: TID }),
-        expect.anything()
+      expect(mocks.reportTemplateCollection.findOneAndUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ projectId: TEST_PROJECT_ID }),
+        expect.anything(),
+        { returnDocument: "after" },
       );
     });
 

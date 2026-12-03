@@ -62,6 +62,8 @@ An **Experiment revision** describes the composition itself:
 - exact `memberCount`;
 - `membershipFingerprint` for the member set;
 - `definitionFingerprint` for the complete definition;
+- the canonical, deduplicated, sorted `reportTemplateIds` selected from active
+  manual Experiment templates;
 - immutable creation time.
 
 An **Experiment execution** is one processing attempt over that revision:
@@ -76,6 +78,84 @@ Retry creates a new execution attempt over the same stored request vector. It
 does not create a new revision or retry member runs. A membership replacement
 instead creates exactly one new revision and one new execution from the
 complete next request/run vector.
+
+Replacing `reportTemplateIds` is also revision-producing. Duplicate or
+order-only changes are no-ops; a real set change creates revision N+1 and
+attempt 1 even when the request/run vector is unchanged. The successor reuses
+the immutable built-in readout and completed configurable reports only when
+their exact frozen template-version identities are unchanged.
+
+### Configurable report templates
+
+The existing project-scoped report-template catalog serves both runs and
+Experiments. A root template has stable `id`, `subject: run | experiment`,
+name, description, enablement, and a pointer to immutable content versions.
+Every content edit appends a version containing the canonical prompt, optional
+system prompt, trigger, model, timeout, and SHA-256 content fingerprint.
+Metadata-only edits do not append a content version.
+An edit validates the effective subject and trigger together. Omit a field to
+preserve it, or send `null` to clear the trigger, model, timeout or system
+prompt. A supplied model must be currently available from GitHub Copilot.
+
+Experiment templates have three distinct modes:
+
+- no trigger: selectable and persisted in a revision's `reportTemplateIds`;
+- `trigger: { type: "always" }`: automatic for every completed exact
+  execution;
+- `trigger: { type: "run-report-templates", reportTemplateIds: [...] }`:
+  automatic after all required exact child run reports are ready.
+
+Linked IDs are a canonical non-empty set of active, nondeleted, same-project
+`subject: run` templates. Manual selection is atomic: any missing, inactive,
+deleted, cross-project, wrong-subject, or automatic ID rejects the full
+operation with the invalid IDs.
+
+Template readiness counts **all** linked-report blockers, retaining the first
+16 diagnostics (at most 8 KiB) in sorted linked-template and immutable member order. The
+latest report is chosen for each exact request/run/template. An execution has
+64 slots, including retained historical slots, automatic templates and manual
+selections. If their union exceeds 64, detail and list show `blocked` and
+`reportTemplateOverflow` (the total); existing slots continue, but no new
+slot is admitted until the catalog fits. Unchanged summaries retain their
+timestamp and execution version.
+
+Template prompts use the bounded readout model packet, not the exhaustive
+artifact. Total runs come from the full execution; sample size can be smaller.
+The system and user prompt together (including configured instructions) must
+fit 128 KiB. Prompt evidence is a sample, not the readiness scan. For linked reports the
+worker passes at most 8 exact `(requestId, runId)` pairs, the total run count,
+and the frozen template IDs to `readLinkedReportExcerpts`. The reader considers
+the first 16 trigger IDs. For each sampled request it uses the migration-002
+`requestId` index to inspect at most 33 metadata rows. A 33rd row means the
+window is incomplete: the reader omits that request instead of guessing at its
+matches. Only completed, same-project, exact-run matches are eligible.
+
+Up to 16 report IDs, sorted by template/request/run/report ID, are fetched in
+one primary-key query. Mongo returns at most 1,025 Unicode code points per body
+(one lookahead); the prompt retains at most 1,024. The linked-report JSON,
+including identities, coverage metadata and escaped markup, is limited to
+16 KiB. Truncated excerpts carry `contentTruncated`. When incomplete,
+`linkedRunReportCoverage` distinguishes unsampled runs, omitted template IDs,
+overfull request windows, known omitted reports, and retained truncated bodies.
+The number of reports in unread windows is unknown. A non-linked trigger does
+no report reads. These limits do not change membership, readiness, or the
+separate execution evidence contract.
+
+Template dispatch uses a 120-second processing lease independent of queue
+visibility. Renewal matches the current, unfrozen execution, template version,
+report ID and live claim token; it does not advance the execution version.
+After expiry the dispatcher rotates just that slot's token and queues the
+same report, not a new report version. A pre-lease `processing` slot receives
+the same grace period from its last update. A live duplicate defers.
+
+The worker stages its result privately in `experiment-template-report-results`
+under the dispatch token. Only a terminal CAS with a live lease commits the
+result. The public `reports` write matches the authorized generation on that
+exact report. If the worker stops between commit and copy, delivery replay
+reads the terminal summary (current or archived) and finishes the copy without
+calling the model. The projection is not a cross-document transaction: readers
+can briefly see a terminal summary while the report still says `generating`.
+Manual retry waits for publication and then appends a *new* report version.
 
 ### Exact request/run vector
 
@@ -337,6 +417,8 @@ All routes require `?projectId=`:
 | `POST` | `/api/v1/experiments/:id/retry` | Start a new processing attempt for the current exact vector |
 | `POST` | `/api/v1/experiments/:id/requests` | Add or move standalone requests in one complete-set revision |
 | `DELETE` | `/api/v1/experiments/:id/requests` | Remove members to standalone status in one complete-set revision |
+| `PUT` | `/api/v1/experiments/:id/report-templates` | Replace the complete selectable manual-template set and publish a revision |
+| `POST` | `/api/v1/experiments/:id/executions/:experimentExecutionId/reports/:templateId/retry` | Append a retry version using the execution's frozen template identity |
 
 Creation metadata requires `name` and accepts an optional `description`.
 Compose mode accepts one or more **unexpanded configurations**. Each entry
@@ -396,6 +478,8 @@ scope experiment list
 scope experiment get <experiment-id>
 scope experiment executions <experiment-id> [experiment-execution-id]
 scope experiment retry <experiment-id> --execution <current-execution-id>
+scope experiment reports set <experiment-id> --revision <revision-id> --template <template-id> [...]
+scope experiment report retry <experiment-id> --execution <execution-id> --template <template-id>
 ```
 
 Creation reuses run configuration flags, adds Experiment metadata, supports
@@ -458,8 +542,11 @@ values fall back safely to the current data and are removed from the URL.
 Detail defaults to **Reports** when a report document exists, **Processing**
 while an artifact-free attempt is active or blocked, and **Runs** otherwise.
 Public UI terminology remains generic **Reports**; `pp-readout` is only the
-internal handler identifier. This projection does not add Experiment report
-template attachment, selection, or triggering; those remain deferred to PR D.
+internal handler identifier. The Processing tab separates selectable manual,
+automatic-always, and automatic linked-run templates, shows matching-run
+counts and independent blockers, and warns that selection changes publish a
+revision. Configurable types coexist with `pp-readout` in the existing compact
+type selector and append-only version selector.
 Run list and detail views link `experimentId` back to the Experiment. A
 historical correlation that has no Experiment document is view-only and cannot
 trigger retry.
@@ -531,6 +618,7 @@ GEPA restacking is also excluded.
 | `packages/shared/src/experiments/fixed-payload-store.ts` | Deterministic chunk publication and verified reads |
 | `packages/shared/src/experiments/experiment-store.ts` | Creation, CAS processing, freeze, archive, rollover, retry, and repair |
 | `packages/db-migrations/src/migrations/034-create-experiment-storage-indexes.ts` | Collection index ownership |
+| `packages/db-migrations/src/migrations/035-version-report-templates.ts` | Existing-template backfill, immutable template versions, and report lookup indexes |
 | `apps/api/src/experiment-coordinator.ts` | API-owned workflow policy and repair |
 | `apps/api/src/experiment-membership.ts` | Complete-set membership validation, request ownership, publication, and repair |
 | `apps/api/src/experiment-dispatcher.ts` | Durable polling and queue delivery |

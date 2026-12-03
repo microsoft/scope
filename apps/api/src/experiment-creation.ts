@@ -322,6 +322,7 @@ export async function publishExperimentCreation(input: {
   experimentRevisionId: string;
   experimentExecutionId: string;
   metadata: ExperimentMetadata;
+  reportTemplateIds?: string[];
   definitionFingerprint: string;
   now: Date;
   requestDocs: RequestDocument[];
@@ -334,6 +335,7 @@ export async function publishExperimentCreation(input: {
     metadata: input.metadata, experimentExecutionId: input.experimentExecutionId,
     revision: {
       revisionNumber: 1, experimentRevisionId: input.experimentRevisionId,
+      reportTemplateIds: input.reportTemplateIds ?? [],
       definitionFingerprint: input.definitionFingerprint, memberCount: members.length,
       membershipFingerprint: fingerprintExperimentRequestVector(members), createdAt: input.now,
     },

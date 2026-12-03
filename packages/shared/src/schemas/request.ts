@@ -158,6 +158,7 @@ export const CreateRequestInputSchema = z
     // [i, j] = merge of two parents.
     agentsMdParentIds: z.array(z.string()).optional(),
     gates: z.array(GateConfigSchema).optional(),
+    reportTemplateIds: z.array(z.string().min(1)).optional(),
   })
   .openapi("CreateRequestInput");
 
@@ -263,7 +264,12 @@ export const RunStateSchema = z
     rawChatFormat: z.string().optional(),
     pausedAt: z.coerce.date().optional(),
     resumedAt: z.coerce.date().optional(),
+    /** Canonical run-scoped report-template IDs frozen for this exact attempt. */
+    reportTemplateIds: z.array(z.string().min(1)).optional(),
     reportTriggerTemplateIds: z.array(z.string()).optional(),
+    reportTriggerTemplatePins: z.array(z.object({
+      id: z.string(), currentVersionId: z.string(), currentVersion: z.number().int().positive(), contentFingerprint: z.string(),
+    })).optional(),
   })
   .openapi("RunState");
 

@@ -489,6 +489,8 @@ export interface RunState {
   aiCallCount?: number;
   rawChatUrl?: string;
   rawChatFormat?: string;
+  /** Canonical run-scoped report-template IDs frozen for this exact attempt. */
+  reportTemplateIds?: string[];
   /** Per-handler post-processing status. Keys are handler IDs (e.g. "pp-atif"). */
   handlerStatus?: Record<string, HandlerRunStatus>;
   /** Durable DAG-drain intent. Delivery can be retried after the current lease expires. */
@@ -497,6 +499,8 @@ export interface RunState {
   reportsTriggeredAt?: Date;
   /** First automatic trigger's project-scoped template slugs; [] is a decided empty match. */
   reportTriggerTemplateIds?: string[];
+  /** Immutable template revisions captured with the automatic report plan. */
+  reportTriggerTemplatePins?: Pick<ReportTemplateDocument, "id" | "currentVersionId" | "currentVersion" | "contentFingerprint">[];
   /** @deprecated Use handlerStatus["pp-atif"].version instead. Kept for migration compatibility. */
   postProcessorVersion?: number;
   /** @deprecated Use handlerStatus["pp-atif"].status instead. Kept for migration compatibility. */
@@ -799,12 +803,16 @@ export interface StructuredReportArtifact {
 export interface ReportDocument {
   _id: string;           // UUID
   requestId?: string;    // FK → RequestDocument._id for run reports
+  runId?: string;        // Exact immutable run attempt for run reports
   experimentId?: string; // FK → ExperimentDocument._id for Experiment reports
   experimentExecutionId?: string; // Exact immutable Experiment execution
-  /** Exact attempt that triggered an automatic report; absent on manual reports. */
-  runId?: string;
   projectId: string;     // FK → ProjectDocument._id (denormalized from request)
   templateId?: string;   // FK → ReportTemplateDocument.id (slug of template that generated this report)
+  templateVersionId?: string; // Exact immutable template version used
+  templateVersion?: number;
+  templateContentFingerprint?: string;
+  reportVersion?: number; // Append-only version within one logical exact-execution/template report
+  supersedesReportId?: string;
   reporter?: Reporter;   // Set by the worker when it picks up the job
   content?: string;      // Generated markdown report
   structuredArtifact?: StructuredReportArtifact;
@@ -813,6 +821,8 @@ export interface ReportDocument {
   enqueueLease?: { claimId: string; expiresAt: Date };
   /** Renewable execution claim. Only this owner may publish the report result. */
   generationLease?: { claimId: string; expiresAt: Date };
+  /** Experiment template result fence; version is the monotonic successful claim CAS version. */
+  experimentGeneration?: { claimToken: string; version: number };
   /** Written only after the queue acknowledges the send for this logical report. */
   enqueuedAt?: Date;
   error?: string;
@@ -854,12 +864,21 @@ export interface PromptFeatureTrigger {
   match?: "any" | "all";  // Default: "any"
 }
 
+/** Automatic Experiment trigger linked to exact run-template assignments. */
+export interface RunReportTemplatesTrigger {
+  type: "run-report-templates";
+  reportTemplateIds: string[];
+}
+
 /** Discriminated union of all report trigger types */
 export type ReportTrigger =
   | AlwaysTrigger
   | CriteriaTrigger
   | TaskPromptTrigger
-  | PromptFeatureTrigger;
+  | PromptFeatureTrigger
+  | RunReportTemplatesTrigger;
+
+export type ReportTemplateSubject = "run" | "experiment";
 
 /** System prompt customization for a report template */
 export interface ReportTemplateSystemPrompt {
@@ -869,9 +888,10 @@ export interface ReportTemplateSystemPrompt {
 
 /** Report template document stored in MongoDB */
 export interface ReportTemplateDocument {
-  _id: string;                           // Auto-generated UUID
+  _id: string;                           // Stable root identity across edits, deletion and restoration
   projectId: string;                     // FK → ProjectDocument._id (immutable scope)
   id: string;                            // Human-readable slug (e.g. "default", "failure-analysis")
+  subject: ReportTemplateSubject;
   name: string;                          // Display name
   description?: string;
   userPrompt: string;                    // REQUIRED — the instruction sent to the agent
@@ -879,9 +899,29 @@ export interface ReportTemplateDocument {
   trigger?: ReportTrigger;               // OPTIONAL — omit = always trigger
   model?: string;                        // OPTIONAL — LLM model override (falls back to REPORT_MODEL env var)
   timeoutMs?: number;                    // OPTIONAL — session timeout override in ms (falls back to SESSION_TIMEOUT_MS env var)
+  enabled: boolean;
+  currentVersionId: string;
+  currentVersion: number;
+  contentFingerprint: string;
   createdAt: Date;
   updatedAt?: Date;
   deletedAt?: Date;                      // Soft-delete timestamp
+}
+
+/** Immutable prompt/config revision for a stable report-template identity. */
+export interface ReportTemplateVersionDocument {
+  _id: string;
+  templateRootId: string;
+  projectId: string;
+  templateId: string;
+  version: number;
+  contentFingerprint: string;
+  userPrompt: string;
+  systemPrompt?: ReportTemplateSystemPrompt;
+  trigger?: ReportTrigger;
+  model?: string;
+  timeoutMs?: number;
+  createdAt: Date;
 }
 
 // --- Insights System types ---

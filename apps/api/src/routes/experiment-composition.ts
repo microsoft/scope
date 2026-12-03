@@ -16,7 +16,7 @@ export const ExperimentRequestInputSchema = SubmissionInputSchema.pick({
   personaInstructions: true, persona: true, mcpServers: true, skills: true,
   skillRevisions: true, codebase: true, codebaseRevisionId: true, resources: true,
   extensions: true, priority: true, agentsMd: true, agentsMdParentIds: true,
-  gates: true, agentVersion: true,
+  gates: true, agentVersion: true, reportTemplateIds: true,
 }).extend({
   workerType: z.string().trim().min(1).optional(),
   profileId: z.string().min(1).optional(),
@@ -50,19 +50,20 @@ export async function prepareExperimentRequests(
       configs.push(fields);
     }
     const materialize = await prepareSubmissionHarness(ctx, projectId, entry);
-    plans.push({ count: entry.count, configs, materialize });
+    plans.push({ count: entry.count, configs, materialize, reportTemplateIds: entry.reportTemplateIds });
   }
 
   // Only fully validated configurations get task/AGENTS.md records and exact request/run identities.
   const docs: RequestDocument[] = [];
   const expectedCount = expandedMemberCount(entries);
-  for (const { count, configs, materialize } of plans) {
+  for (const { count, configs, materialize, reportTemplateIds } of plans) {
     const shared = await materialize();
     for (const fields of configs) {
       for (let occurrence = 0; occurrence < count; occurrence++) {
         const doc = newPendingRequest(ctx, { ...shared, ...fields }, now);
         docs.push({
           ...doc,
+          run: { ...doc.run, ...(reportTemplateIds ? { reportTemplateIds: [...new Set(reportTemplateIds)].sort() } : {}) },
           experimentId,
           experimentExpectedRequestCount: expectedCount,
           experimentRequestIndex: docs.length,

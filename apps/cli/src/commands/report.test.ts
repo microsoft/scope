@@ -4,11 +4,27 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Command } from "commander";
 import { registerReportCommands } from "./report.js";
+import { registerReportTemplateCommands } from "./report-template.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   process.exitCode = undefined;
+});
+
+it("routes an exact template version through a root with a global version option", async () => {
+  const fetch = vi.fn(async (_request: Request) => ({
+    ok: true, status: 200, json: async () => ({ _id: "rtv/1" }),
+  }));
+  vi.stubGlobal("fetch", fetch);
+  vi.spyOn(console, "log").mockImplementation(() => undefined);
+  const program = new Command().version("1.2.3").exitOverride();
+  registerReportTemplateCommands(program);
+  await program.parseAsync(["report-template", "versions", "--id", "summary",
+    "--version-id", "rtv/1", "--project", "p", "-o", "json", "-u", "http://localhost:3100"], { from: "user" });
+  expect(fetch.mock.calls.map(([req]) => req.url)).toEqual([
+    "http://localhost:3100/api/v1/report-templates/summary/versions/rtv%2F1?projectId=p",
+  ]);
 });
 
 describe("report get", () => {

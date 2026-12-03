@@ -76,7 +76,7 @@ export interface ReadoutModelEvidence {
 }
 
 /** Counts come from the complete vector; only the narrative evidence can be sampled. */
-export function prepareReadoutPrompt(evidence: ExperimentEvidence) {
+export function prepareReadoutPrompt(evidence: ExperimentEvidence, serialize: (value: ReadoutModelEvidence) => string = JSON.stringify) {
   if (!evidence.manifest.length) throw new Error("Missing readout members");
   const members = new Map(evidence.manifest.map((member) => [member.requestId, member]));
   if (members.size !== evidence.manifest.length) throw new Error("Duplicate readout manifest member");
@@ -110,7 +110,7 @@ export function prepareReadoutPrompt(evidence: ExperimentEvidence) {
   // Measure the actual serialized UTF-8 envelope, including escapes. Never cut JSON mid-field.
   for (const sample of candidates) {
     samples.push(sample);
-    if (Buffer.byteLength(evidencePrefix + JSON.stringify(packet())) <= initialUserBudget) continue;
+    if (Buffer.byteLength(evidencePrefix + serialize(packet())) <= initialUserBudget) continue;
     samples.pop();
     reduced = true;
     if (samples.length === 0) {
@@ -124,7 +124,7 @@ export function prepareReadoutPrompt(evidence: ExperimentEvidence) {
     }
   }
   const data = packet();
-  const prompt = evidencePrefix + JSON.stringify(data);
+  const prompt = evidencePrefix + serialize(data);
   if (Buffer.byteLength(prompt) > initialUserBudget) throw new Error("Readout evidence envelope exceeds prompt limit");
   return { prompt, ...data, profileTotals, modelEvidence: data };
 }

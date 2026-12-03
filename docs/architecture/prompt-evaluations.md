@@ -16,9 +16,9 @@ added to CI without a separate design decision.
 
 ### Static prompt quality inventory
 
-The committed evaluation manifest covers ten Scope-owned runtime prompt
-families in the Azure-backed quality runner, plus one isolated SDK-only spike
-family in `standaloneFamilies`:
+The committed evaluation manifest covers eleven Scope-owned runtime prompt
+families in the Azure-backed quality runner, plus three isolated SDK-only
+Taxonome targets in `standaloneFamilies`:
 
 | Family | Variants and important coverage |
 |--------|---------------------------------|
@@ -32,6 +32,7 @@ family in `standaloneFamilies`:
 | Judge instructions | Bundled and independent strategies; file, tool-history, response, conflicting, missing, and prior-pass evidence |
 | Developer feedback | Default persona, custom persona, descendant guard on/off, and multiple root failures |
 | Run reports and Experiment readouts | Default and appended run-report system prompts; override control; tool-free Experiment readouts grounded in exact totals and bounded samples, with mixed outcomes, quoted directives as data, ATIF tool-result citations, oversized-trajectory omissions, and semantic correction |
+| Experiment template reports | Default and appended `EXPERIMENT_REPORT_SYSTEM_PROMPT`; override as a control; configurable template request immediately before the explicit exact-execution evidence envelope |
 | Taxonome prompt elements (standalone) | Skipped Invocation, Wrong Discovery, and Content Misused shared assessments with typed evidence-role JSONPaths, positive/negative/unknown inputs, preflights, untrusted evidence, and the bounded Ax initial/correction production compositions; actual Copilot SDK only |
 
 The three Taxonome targets are registered in `adapter/standalone.ts`, which
@@ -63,6 +64,15 @@ User-authored criteria, task/gate prompts, `AGENTS.md`, prompt-feature
 definitions, persona instructions, and report-template prompts are not static
 Scope prompt families. They are data supplied to production flows; adversarial
 evaluation of those user-controlled boundaries belongs to the red-team follow-up.
+The Experiment template report family evaluates the Scope-owned wrapper and a
+benign composition fixture for the template prompt insertion point; it does not
+reclassify the user-authored template text as a static prompt.
+The offline adapter contract round-trips literal envelope tags in execution
+evidence and linked reports. JSON escapes preserve their text without adding a
+second delimiter in the rendered prompt.
+The adapter also preserves linked-report truncation and omission metadata
+inside that envelope. The byte limit applies to the escaped UTF-8 linked-report
+payload, not the size of the source strings or the complete execution artifact.
 
 ## Architecture
 
@@ -166,6 +176,7 @@ The production compositions are:
 | Persona instructions | Feedback generation uses the persona text as the base system message in place of the default feedback instructions; when enabled, the trusted descendant guard and descendant criterion prompts are appended. The user message contains the selected root-failure feedback under `What needs work:` inside the fixed feedback request wrapper. |
 | Report user prompt | The resolved template `userPrompt` is the Copilot SDK user message after replacing `{requestId}` or `{{requestId}}` with the run ID. The real report tools and their schemas remain registered. |
 | Report system prompt | No custom value uses `REPORT_SYSTEM_PROMPT`; `append` uses `REPORT_SYSTEM_PROMPT + "\\n\\n" + content`; `override` uses only the user-controlled content. The result is installed with `systemMessage.mode = "replace"`, alongside the real report tools, before the resolved report user prompt is sent. |
+| Experiment template report | The default, `append` and `override` system modes are unchanged. The configured `template.userPrompt` precedes a blank line and `<scope_experiment_evidence>`. Its escaped JSON contains the plain `ReadoutModelEvidence` packet (exact totals and labeled samples), linked report excerpts for those sampled pairs and omission counts where applicable. The complete population stays in the downloadable artifact, not this prompt. The envelope ends with `</scope_experiment_evidence>`; the complete system and user request is limited to 128 KiB. No tools are available. |
 | Experiment readout | `READOUT_SYSTEM_PROMPT` replaces the system message. A single user message wraps the plain `ReadoutModelEvidence` DTO: exact totals across every vector page and a bounded sample of task, profile, gate and ATIF data. The exhaustive structured artifact is not model input. Even imperative text in the evidence is data. No tools are registered. The adapter accepts attributed paraphrases on the first attempt and checks exact sampled references, not excerpt text equality. For model-output/schema/semantic errors only, a fresh request prefixes a fixed diagnostic to the same evidence; prior model output is not replayed. |
 
 Every profile has a benign contract fixture comparing its adapter output with
@@ -559,7 +570,7 @@ The implementation loop is:
 
 Completion requires all of the following:
 
-- all ten static families are present in the
+- all eleven static families are present in the
   machine-checked manifest with no missing or orphaned adapter, dataset,
   assertion, or rubric;
 - the curated dataset is redacted, approved, reproducible, balanced, and

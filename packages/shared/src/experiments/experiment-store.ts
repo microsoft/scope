@@ -10,6 +10,7 @@ import {
   ExperimentExecutionSchema,
   ExperimentMetadataSchema,
   ExperimentRequestStateSchema,
+  ExperimentReportTemplatesSchema,
   ExperimentRevisionSchema,
 } from "./schemas.js";
 import {
@@ -25,6 +26,7 @@ import {
   type ExperimentMetadata,
   type ExperimentPage,
   type ExperimentReportReference,
+  type ExperimentTemplateReportSummary,
   type ExperimentRequestState,
   type ExperimentRequestStateUpdateResult,
   type ExperimentRevision,
@@ -35,6 +37,26 @@ export interface ExperimentCollections {
   experiments: Collection<ExperimentDocument>;
   executions: Collection<ExperimentExecutionHistoryDocument>;
   chunks: Collection;
+}
+
+export interface ExperimentTemplateClaim {
+  projectId: string;
+  experimentId: string;
+  experimentExecutionId: string;
+  templateId: string;
+  templateVersionId: string;
+  reportId: string;
+  claimToken: string;
+}
+
+function templateClaimFilter(input: ExperimentTemplateClaim, status: "queued" | "processing"): Document {
+  assertHandlerId(input.templateId);
+  const path = `execution.reportTemplates.${input.templateId}`;
+  return { _id: input.experimentId, projectId: input.projectId,
+    "execution.experimentExecutionId": input.experimentExecutionId,
+    "execution.frozenAt": { $exists: false }, "execution.rollover": { $exists: false },
+    [`${path}.status`]: status, [`${path}.templateVersionId`]: input.templateVersionId,
+    [`${path}.report.reportId`]: input.reportId, [`${path}.claimToken`]: input.claimToken };
 }
 
 interface HandlerGeneration {
@@ -98,6 +120,20 @@ export interface ReplaceExperimentMembershipInput {
   requests: readonly ExperimentRequestState[];
   deferPublication?: boolean;
   membershipFence?: number;
+  now?: Date;
+}
+
+export interface ReplaceExperimentReportTemplatesInput {
+  projectId: string;
+  experimentId: string;
+  expectedExperimentRevisionId: string;
+  expectedRevisionNumber: number;
+  expectedExperimentExecutionId: string;
+  expectedExecutionVersion: number;
+  nextExperimentRevisionId: string;
+  nextExperimentExecutionId: string;
+  reportTemplateIds: readonly string[];
+  reusableTemplateVersionIds?: Readonly<Record<string, string>>;
   now?: Date;
 }
 
@@ -520,6 +556,144 @@ export class ExperimentStore {
           ...(input.report ? { "execution.report": input.report } : {}),
           updatedAt: now,
         },
+        $inc: { "execution.version": 1, stateVersion: 1 },
+      } as Document,
+      { returnDocument: "after" },
+    );
+    return updated ? parseExperiment(updated) : null;
+  }
+
+  async updateReportTemplateSummaries(input: {
+    projectId: string;
+    experimentId: string;
+    experimentExecutionId: string;
+    expectedExecutionVersion: number;
+    summaries: Record<string, ExperimentTemplateReportSummary>;
+    previousSummaries: Record<string, ExperimentTemplateReportSummary>;
+    overflow?: number | null;
+    now?: Date;
+  }): Promise<ExperimentDocument | null> {
+    const now = input.now ?? new Date();
+    const summaries = ExperimentReportTemplatesSchema.parse(input.summaries);
+    if (input.overflow != null && (!Number.isSafeInteger(input.overflow) || input.overflow <= 64)) {
+      throw new Error("Report template overflow requires more than 64 candidates");
+    }
+    // Write only changed slots. In particular, never overwrite a heartbeat
+    // on a processing sibling: renewal does not advance execution.version.
+    const set: Document = { "execution.updatedAt": now, updatedAt: now };
+    const unset: Document = {};
+    for (const [id, summary] of Object.entries(summaries)) {
+      assertHandlerId(id);
+      if (fingerprintExperimentPayload(summary) !== fingerprintExperimentPayload(input.previousSummaries[id] ?? null)) {
+        set[`execution.reportTemplates.${id}`] = summary;
+      }
+    }
+    for (const id of Object.keys(input.previousSummaries)) {
+      if (!(id in summaries)) {
+        assertHandlerId(id);
+        unset[`execution.reportTemplates.${id}`] = "";
+      }
+    }
+    if (input.overflow === null) unset["execution.reportTemplateOverflow"] = "";
+    else if (input.overflow !== undefined) set["execution.reportTemplateOverflow"] = input.overflow;
+    const updated = await this.collections.experiments.findOneAndUpdate(
+      {
+        _id: input.experimentId,
+        projectId: input.projectId,
+        "execution.experimentExecutionId": input.experimentExecutionId,
+        "execution.version": input.expectedExecutionVersion,
+        "execution.frozenAt": { $exists: false },
+        "execution.rollover": { $exists: false },
+      } as Document,
+      {
+        $set: set,
+        ...(Object.keys(unset).length ? { $unset: unset } : {}),
+        $inc: { "execution.version": 1, stateVersion: 1 },
+      } as Document,
+      { returnDocument: "after" },
+    );
+    return updated ? parseExperiment(updated) : null;
+  }
+
+  async claimReportTemplate(input: ExperimentTemplateClaim & {
+    expectedExecutionVersion: number;
+    now?: Date;
+  }): Promise<ExperimentDocument | null> {
+    const now = input.now ?? new Date();
+    const path = `execution.reportTemplates.${input.templateId}`;
+    const updated = await this.collections.experiments.findOneAndUpdate(
+      {
+        ...templateClaimFilter(input, "queued"),
+        "execution.version": input.expectedExecutionVersion,
+      } as Document,
+      {
+        $set: {
+          [`${path}.status`]: "processing",
+          [`${path}.leaseExpiresAt`]: new Date(now.getTime() + PROCESSING_LEASE_MS),
+          [`${path}.updatedAt`]: now,
+          "execution.updatedAt": now,
+          updatedAt: now,
+        },
+        $inc: { "execution.version": 1, stateVersion: 1 },
+      } as Document,
+      { returnDocument: "after" },
+    );
+    return updated ? parseExperiment(updated) : null;
+  }
+
+  async renewReportTemplateLease(input: ExperimentTemplateClaim, expiresAt: Date, now = new Date()): Promise<boolean> {
+    const lease = `execution.reportTemplates.${input.templateId}.leaseExpiresAt`;
+    const result = await this.collections.experiments.updateOne(
+      { ...templateClaimFilter(input, "processing"), [lease]: { $gt: now } },
+      { $max: { [lease]: expiresAt } });
+    return result.matchedCount === 1;
+  }
+
+  /** A heartbeat can win without incrementing execution.version, so the CAS
+   * must match the observed expiry as well as the version and old generation. */
+  async requeueExpiredReportTemplate(input: ExperimentTemplateClaim & {
+    expectedExecutionVersion: number; nextClaimToken: string; leaseExpiresAt?: Date; now: Date;
+  }): Promise<ExperimentDocument | null> {
+    const path = `execution.reportTemplates.${input.templateId}`;
+    if (input.nextClaimToken === input.claimToken) throw new Error("Recovery requires a fresh template claim token");
+    if (input.leaseExpiresAt && input.leaseExpiresAt > input.now) return null;
+    const updated = await this.collections.experiments.findOneAndUpdate({
+      ...templateClaimFilter(input, "processing"), "execution.version": input.expectedExecutionVersion,
+      [`${path}.leaseExpiresAt`]: input.leaseExpiresAt ?? { $exists: false },
+      ...(!input.leaseExpiresAt ? { [`${path}.updatedAt`]: { $lte: new Date(input.now.getTime() - PROCESSING_LEASE_MS) } } : {}),
+    }, {
+      $set: { [`${path}.status`]: "queued", [`${path}.claimToken`]: input.nextClaimToken, [`${path}.updatedAt`]: input.now,
+        "execution.updatedAt": input.now, updatedAt: input.now },
+      $unset: { [`${path}.leaseExpiresAt`]: "" }, $inc: { "execution.version": 1, stateVersion: 1 },
+    }, { returnDocument: "after" });
+    return updated ? parseExperiment(updated) : null;
+  }
+
+  async completeReportTemplate(input: ExperimentTemplateClaim & {
+    expectedExecutionVersion: number;
+    status: "done" | "failed" | "unavailable";
+    error?: string;
+    now?: Date;
+  }): Promise<ExperimentDocument | null> {
+    assertHandlerId(input.templateId);
+    const now = input.now ?? new Date();
+    const path = `execution.reportTemplates.${input.templateId}`;
+    const updated = await this.collections.experiments.findOneAndUpdate(
+      {
+        ...templateClaimFilter(input, "processing"),
+        "execution.version": input.expectedExecutionVersion,
+        [`${path}.leaseExpiresAt`]: { $gt: now },
+      } as Document,
+      {
+        $set: {
+          [`${path}.status`]: input.status,
+          [`${path}.updatedAt`]: now,
+          [`${path}.report.updatedAt`]: now,
+          ...(input.error ? { [`${path}.error`]: input.error.slice(0, 2048) } : {}),
+          "execution.updatedAt": now,
+          updatedAt: now,
+        },
+        $unset: { [`${path}.leaseExpiresAt`]: "" },
         $inc: { "execution.version": 1, stateVersion: 1 },
       } as Document,
       { returnDocument: "after" },
@@ -953,9 +1127,11 @@ export class ExperimentStore {
       revisionNumber: input.expectedRevisionNumber + 1,
       memberCount: canonicalRequests.length,
       membershipFingerprint,
+      reportTemplateIds: experiment.revision.reportTemplateIds,
       definitionFingerprint: fingerprintExperimentPayload({
         metadata: experiment.metadata,
         requestIds: canonicalRequests.map(({ requestId }) => requestId),
+        reportTemplateIds: experiment.revision.reportTemplateIds,
       }),
       createdAt: input.now ?? new Date(),
     }) as ExperimentRevision;
@@ -972,6 +1148,7 @@ export class ExperimentStore {
       ) {
         return null;
       }
+
       return input.deferPublication
         ? experiment
         : this.repairRollover(input.projectId, input.experimentId);
@@ -1051,6 +1228,130 @@ export class ExperimentStore {
     return input.deferPublication
       ? parseExperiment(claimed)
       : this.repairRollover(input.projectId, input.experimentId);
+  }
+
+  async replaceReportTemplates(
+    input: ReplaceExperimentReportTemplatesInput,
+  ): Promise<ExperimentDocument | null> {
+    const experiment = await this.getRaw(input.projectId, input.experimentId);
+    if (!experiment) return null;
+    const reportTemplateIds = [...new Set(input.reportTemplateIds)].sort();
+    if (
+      comparable(reportTemplateIds) ===
+      comparable(experiment.revision.reportTemplateIds)
+    ) {
+      return experiment;
+    }
+    if (
+      experiment.revision.experimentRevisionId !==
+        input.expectedExperimentRevisionId ||
+      experiment.revision.revisionNumber !== input.expectedRevisionNumber ||
+      experiment.execution.experimentExecutionId !==
+        input.expectedExperimentExecutionId ||
+      experiment.execution.version !== input.expectedExecutionVersion ||
+      experiment.execution.rollover
+    ) {
+      return null;
+    }
+    const requests = await this.payloads.readRequests(
+      this.executionIdentity(experiment),
+      experiment.execution.requests,
+    );
+    const now = input.now ?? new Date();
+    const nextRevision = ExperimentRevisionSchema.parse({
+      experimentRevisionId: input.nextExperimentRevisionId,
+      revisionNumber: input.expectedRevisionNumber + 1,
+      memberCount: experiment.revision.memberCount,
+      membershipFingerprint: experiment.revision.membershipFingerprint,
+      reportTemplateIds,
+      definitionFingerprint: fingerprintExperimentPayload({
+        metadata: experiment.metadata,
+        requestIds: requests.map(({ requestId }) => requestId).sort(),
+        reportTemplateIds,
+      }),
+      createdAt: now,
+    }) as ExperimentRevision;
+    const reusableHandlerSummary: ExperimentExecution["handlerSummary"] =
+      experiment.execution.handlerSummary["pp-readout"]?.status === "done"
+        ? {
+            "pp-readout": experiment.execution.handlerSummary["pp-readout"],
+          }
+        : {};
+    const reusableReportTemplates = Object.fromEntries(
+      Object.entries(experiment.execution.reportTemplates).filter(
+        ([templateId, summary]) =>
+          summary.status === "done" &&
+          summary.templateVersionId !== undefined &&
+          input.reusableTemplateVersionIds?.[templateId] ===
+            summary.templateVersionId,
+      ),
+    );
+    const buildExecution = (
+      payload: FixedPayload<ExperimentRequestState>,
+    ): ExperimentExecution => ({
+      experimentExecutionId: input.nextExperimentExecutionId,
+      attemptNumber: 1,
+      version: 1,
+      requests: payload,
+      vectorFingerprint: experiment.execution.vectorFingerprint,
+      handlerSummary: reusableHandlerSummary,
+      reportTemplates: reusableReportTemplates,
+      blocking: [],
+      ...(experiment.execution.report
+        ? { report: experiment.execution.report }
+        : {}),
+      createdAt: now,
+      updatedAt: now,
+    });
+    const payload = await this.payloads.prepareRequests({
+      identity: {
+        projectId: input.projectId,
+        experimentId: input.experimentId,
+        ownerId: input.nextExperimentExecutionId,
+        generation: 1,
+      },
+      entries: requests,
+      inlineDocument: (candidate) => ({
+        ...experiment,
+        revision: nextRevision,
+        execution: buildExecution(candidate),
+      }),
+      now,
+    });
+    const nextExecution = buildExecution(payload);
+    const claimed = await this.collections.experiments.findOneAndUpdate(
+      {
+        _id: input.experimentId,
+        projectId: input.projectId,
+        "revision.experimentRevisionId":
+          input.expectedExperimentRevisionId,
+        "revision.revisionNumber": input.expectedRevisionNumber,
+        "execution.experimentExecutionId":
+          input.expectedExperimentExecutionId,
+        "execution.version": input.expectedExecutionVersion,
+        "execution.rollover": { $exists: false },
+      } as Document,
+      {
+        $set: {
+          "execution.frozenAt": now,
+          "execution.rollover": {
+            nextExecution,
+            nextRevision,
+            reason: "templates",
+            claimedAt: now,
+          },
+          "execution.updatedAt": now,
+          updatedAt: now,
+        },
+        $inc: { "execution.version": 1, stateVersion: 1 },
+      } as Document,
+      { returnDocument: "after" },
+    );
+    if (!claimed) {
+      await this.payloads.discardUnpublished(payload);
+      return null;
+    }
+    return this.repairRollover(input.projectId, input.experimentId);
   }
 
   /** Select exactly one external-claim outcome before starting its multi-document effects. */
@@ -1254,6 +1555,7 @@ export class ExperimentStore {
       requests,
       vectorFingerprint: fingerprintExperimentRequestVector(entries),
       handlerSummary: {},
+      reportTemplates: {},
       blocking: [],
       createdAt: now,
       updatedAt: now,
@@ -1273,6 +1575,7 @@ export class ExperimentStore {
       requests,
       vectorFingerprint: fingerprintExperimentRequestVector(entries),
       handlerSummary: {},
+      reportTemplates: {},
       blocking: [],
       createdAt: now,
       updatedAt: now,

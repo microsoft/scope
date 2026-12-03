@@ -215,8 +215,8 @@ extensions, criteria, and prompt-features (whose resolvers now take a required `
 **`report-templates`** by-id `GET/PUT/DELETE /:id` were switched from a global `{ id }` filter to
 the scoped `{ projectId, id }` and now require `?projectId=`; the report-generation path
 (`POST /api/v1/reports`) resolves its `templateId` within the **run's** `projectId` (context) rather
-than globally. `report-templates` keeps a globally-unique `id` (it is not part of the migration-026
-slug-reuse set), so scoping is a guardrail: a caller must know the project to touch the row, and a
+than globally. Report-template slugs are also project-scoped (migration 041).
+A caller must know the project to touch the row, and a
 wrong-project id returns 404. Create-vs-upsert consistency across catalogs is tracked separately in
 issue #1266.
 
@@ -387,6 +387,14 @@ adapter with runtime composition. Task/gate prompts are ACP text requests;
 feature definitions are inserted into their real judge/extraction user
 messages; persona text occupies the feedback system-instruction position; and
 report templates preserve default, append, and override system-prompt modes.
+
+Report templates are project-scoped roots with immutable content versions.
+`subject: run | experiment` determines where a template may be attached.
+Experiment templates support manual revision selection, automatic execution,
+or automatic linked-run dependencies. Lookup and mutation always include
+`projectId`; a slug alone is never sufficient. Generated reports persist the
+exact template version and content fingerprint so historical artifacts are
+never reinterpreted after a template edit.
 
 The package commits curated inputs and provenance, schemas, rubrics, profiles,
 attack configuration, and threshold policy. Per-run responses, SDK/cloud

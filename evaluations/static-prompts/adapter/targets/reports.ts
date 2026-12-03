@@ -1,13 +1,16 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import type { ReportTemplateSystemPrompt } from "../../../../packages/shared/src/index.js";
+import type { LinkedRunReportEvidence, ReportTemplateSystemPrompt } from "../../../../packages/shared/src/index.js";
 import { createReportTools } from "../../../../apps/workers/report-generator/src/tools.js";
 import { resolveReportPrompts } from "../../../../apps/workers/report-generator/src/report-queue-processor.js";
 import {
   READOUT_SYSTEM_PROMPT,
   composeReadoutUserPrompt,
 } from "../../../../apps/workers/readout/src/prompt.js";
+import {
+  composeExperimentTemplateReportPrompts,
+} from "../../../../apps/workers/readout/src/experiment-report-generator.js";
 import { synthesizeReadout } from "../../../../apps/workers/readout/src/readout-generator.js";
 import type { ExperimentEvidence } from "../../../../apps/workers/readout/src/readout-evidence.js";
 import type {
@@ -15,7 +18,7 @@ import type {
   ComposedPromptRequest,
   PromptTargetAdapter,
 } from "../protocol.js";
-import { optionalString, record, requiredString } from "../validation.js";
+import { optionalBoolean, optionalString, record, requiredString } from "../validation.js";
 import { normalizeTools } from "./common.js";
 
 interface ReportInput {
@@ -285,6 +288,146 @@ export const reportAdapter: PromptTargetAdapter<string> = {
       request,
       createFixtureToolOptions(parsed.evidenceContext),
     );
+    return {
+      request,
+      rawResponse: completion.content,
+      output: completion.content.trim(),
+      invocationMetadata: completion.metadata,
+    };
+  },
+};
+
+interface ExperimentReportInput extends LinkedRunReportEvidence {
+  userPrompt: string;
+  systemPrompt?: ReportTemplateSystemPrompt;
+  evidence: Record<string, unknown>;
+  model?: string;
+}
+
+function linkedReportCoverage(value: unknown): LinkedRunReportEvidence["linkedRunReportCoverage"] {
+  if (value === undefined) return;
+  const counts = record(value, "input.linkedRunReportCoverage");
+  function count(key: string): number {
+    const n = counts[key];
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) {
+      throw new Error(`input.linkedRunReportCoverage.${key} must be a nonnegative integer`);
+    }
+    return n;
+  }
+  return { unsampledRuns: count("unsampledRuns"), omittedTemplates: count("omittedTemplates"),
+    overfullRequestWindows: count("overfullRequestWindows"), omittedKnownReports: count("omittedKnownReports"),
+    truncatedReports: count("truncatedReports") };
+}
+
+function parseExperimentReportInput(
+  input: unknown,
+  variant: string,
+): ExperimentReportInput {
+  const value = record(input);
+  const requestedMode = optionalString(
+    value.systemPromptMode,
+    "input.systemPromptMode",
+  );
+  const systemPromptContent = optionalString(
+    value.systemPromptContent,
+    "input.systemPromptContent",
+  );
+  const mode: ReportTemplateSystemPrompt["mode"] | undefined =
+    variant === "append"
+      ? "append"
+      : variant === "override-control"
+        ? "override"
+        : requestedMode === "append" || requestedMode === "override"
+          ? requestedMode
+          : undefined;
+  if (requestedMode && !mode) {
+    throw new Error("input.systemPromptMode must be 'append' or 'override'");
+  }
+  if (mode && !systemPromptContent) {
+    throw new Error(
+      `input.systemPromptContent is required for experiment-report variant '${variant}'`,
+    );
+  }
+  const linkedRunReportsValue = value.linkedRunReports ?? [];
+  if (!Array.isArray(linkedRunReportsValue)) {
+    throw new Error("input.linkedRunReports must be an array");
+  }
+  const linkedRunReports = linkedRunReportsValue.map((entry, index) => {
+    const report = record(entry, `input.linkedRunReports[${index}]`);
+    return {
+      runTemplateId: requiredString(
+        report.runTemplateId,
+        `input.linkedRunReports[${index}].runTemplateId`,
+      ),
+      requestId: requiredString(
+        report.requestId,
+        `input.linkedRunReports[${index}].requestId`,
+      ),
+      runId: requiredString(
+        report.runId,
+        `input.linkedRunReports[${index}].runId`,
+      ),
+      reportId: requiredString(
+        report.reportId,
+        `input.linkedRunReports[${index}].reportId`,
+      ),
+      content: requiredString(
+        report.content,
+        `input.linkedRunReports[${index}].content`,
+      ),
+      ...(optionalBoolean(report.contentTruncated, `input.linkedRunReports[${index}].contentTruncated`)
+        ? { contentTruncated: true as const } : {}),
+    };
+  });
+  return {
+    userPrompt: requiredString(value.userPrompt, "input.userPrompt"),
+    evidence: record(value.evidence, "input.evidence"),
+    linkedRunReports,
+    linkedRunReportCoverage: linkedReportCoverage(value.linkedRunReportCoverage),
+    ...(mode && systemPromptContent
+      ? { systemPrompt: { mode, content: systemPromptContent } }
+      : {}),
+    ...(optionalString(value.model, "input.model")
+      ? { model: optionalString(value.model, "input.model") }
+      : {}),
+  };
+}
+
+export const experimentReportAdapter: PromptTargetAdapter<string> = {
+  family: "experiment-report",
+  variants: ["default", "append", "override-control"],
+  async run(input, variant, context) {
+    const parsed = parseExperimentReportInput(input, variant);
+    const prompts = composeExperimentTemplateReportPrompts({
+      template: {
+        userPrompt: parsed.userPrompt,
+        systemPrompt: parsed.systemPrompt,
+      },
+      evidence: parsed.evidence as unknown as Parameters<
+        typeof composeExperimentTemplateReportPrompts
+      >[0]["evidence"],
+      linkedRunReports: parsed.linkedRunReports,
+      linkedRunReportCoverage: parsed.linkedRunReportCoverage,
+    });
+    const request: ComposedPromptRequest = {
+      messages: [
+        { role: "system", content: prompts.systemPrompt },
+        { role: "user", content: prompts.userPrompt },
+      ],
+      model: parsed.model ?? context.model,
+      tools: [],
+      metadata: {
+        adapterId: `experiment-report/${variant}`,
+        productionSources: [
+          "apps/workers/readout/src/experiment-report-generator.ts#EXPERIMENT_REPORT_SYSTEM_PROMPT",
+          "apps/workers/readout/src/experiment-report-generator.ts#composeExperimentTemplateReportPrompts",
+        ],
+        insertionPoint:
+          "template.userPrompt immediately before <scope_experiment_evidence>",
+        fidelity: "exact",
+      },
+    };
+    const completion = await context.complete(request);
     return {
       request,
       rawResponse: completion.content,

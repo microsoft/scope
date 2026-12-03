@@ -21,6 +21,7 @@ vi.mock("./readout-generator.js", () => ({
 }));
 
 import { ReadoutQueueProcessor } from "./readout-queue-processor.js";
+import * as templateGenerator from "./experiment-report-generator.js";
 import type { ExperimentEvidence } from "./readout-builder.js";
 import { emptyCounts, ReadoutManifest } from "./readout-manifest.js";
 import type { Readable } from "node:stream";
@@ -38,6 +39,7 @@ const experiment: ExperimentDocument = {
     revisionNumber: 1,
     memberCount: 1,
     membershipFingerprint: "membership",
+    reportTemplateIds: [],
     definitionFingerprint: "definition",
     createdAt: now,
   },
@@ -67,6 +69,7 @@ const experiment: ExperimentDocument = {
         updatedAt: now,
       },
     },
+    reportTemplates: {},
     blocking: [],
     createdAt: now,
     updatedAt: now,
@@ -196,6 +199,55 @@ describe("readout queue orchestration", () => {
     expect(updateOne).not.toHaveBeenCalled();
     expect(safeDeleteMessage).toHaveBeenCalledOnce();
     expect(safeDeferMessage).toHaveBeenCalledOnce();
+  });
+
+  it("uses only the first eight exact evidence pairs for linked-report reads without reopening membership", async () => {
+    const { instance } = processor();
+    const sample = Array.from({ length: 8 }, (_, i) => ({
+      request: { _id: `request-${i}`, scenario: { task: "task", criteria: [] }, workerType: "worker" },
+      run: { _id: `run-${i}`, attemptNumber: 1, status: "done", outcome: "failed", turns: [] },
+      criteria: [], trajectories: [],
+    }));
+    const aggregate = vi.fn((_pipeline: { $match?: { requestId?: string } }[]) => ({ toArray: async () => [] }));
+    const template = { trigger: { type: "run-report-templates", reportTemplateIds: ["linked"] } };
+    const generateTemplate = vi.spyOn(templateGenerator, "generateExperimentTemplateReport").mockResolvedValue("# fixture");
+    const readMembership = vi.spyOn(ExperimentStore.prototype, "readExecutionRequests");
+    Object.assign(instance, {
+      loadEvidence: async (_job: unknown, manifest: ReadoutManifest) => {
+        for (let i = 0; i < 4097; i++) manifest.append({
+          requestId: `request-${i}`, runId: `run-${i}`, workerType: "worker", task: "task",
+          status: "done", outcome: "failed", counts: emptyCounts(),
+        });
+        return { experimentId: "e", experimentExecutionId: "x", runs: sample, manifest: manifest.preview,
+          population: manifest.finish(), truncated: true, oversizedTrajectories: 0 };
+      },
+      db: { collection: (name: string) => name === "reports" ? { aggregate }
+        : { findOne: async () => name === "report-templates" ? { _id: "root" } : template } },
+    });
+
+    await instance["generateTemplateOutcome"]({ ...payload, type: "experiment-report",
+      templateId: "template", templateVersionId: "v1", reportId: "report" }, vi.fn());
+    expect(aggregate.mock.calls.map(([pipeline]) => pipeline[0].$match?.requestId))
+      .toEqual(Array.from({ length: 8 }, (_, i) => `request-${i}`));
+    expect(readMembership).not.toHaveBeenCalled();
+    expect(generateTemplate).toHaveBeenCalledWith(expect.objectContaining({
+      evidence: expect.objectContaining({ totals: expect.objectContaining({ totalRuns: 4097 }),
+        sampling: expect.objectContaining({ sampledRuns: 8, truncated: true }), samples: sample }),
+      linkedRunReports: [], linkedRunReportCoverage: expect.objectContaining({ unsampledRuns: 4089 }),
+    }));
+  });
+
+  it("preserves a template delivery if processing fails before it can read the durable claim", async () => {
+    const { instance, safeDeleteMessage } = processor();
+    const safeDeferMessage = vi.fn();
+    const job = { ...payload, type: "experiment-report", templateId: "template", templateVersionId: "v1", reportId: "r" };
+    Object.assign(instance, { safeDeferMessage, extractDocumentId: () => { throw new Error("pre-claim failure"); } });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await (instance as unknown as { processMessage(message: DequeuedMessageItem): Promise<void> }).processMessage({
+      messageId: "m", popReceipt: "receipt", messageText: Buffer.from(JSON.stringify(job)).toString("base64"),
+    } as DequeuedMessageItem);
+    expect(safeDeferMessage).toHaveBeenCalledWith("m", "receipt", 30);
+    expect(safeDeleteMessage).not.toHaveBeenCalled();
   });
 
   it("publishes the report reference with final handler completion in one CAS", async () => {

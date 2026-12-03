@@ -44,7 +44,7 @@ export abstract class BaseQueueProcessor<TDocument extends { _id: string } = any
    *  for a run another worker has taken over). */
   protected readonly instanceId: string = randomUUID();
   /** Workers with their own fenced failure writer must never enter the legacy run failure path. */
-  protected readonly deferOnProcessingError: boolean = false;
+  protected readonly deferOnProcessingError: boolean | ((payload?: Record<string, unknown>) => boolean) = false;
   /** Kubernetes pod name (or whatever `process.env.HOSTNAME` is set to).
    *  Stamped on `run.worker.podName` for troubleshooting. Optional. */
   protected readonly podName: string | undefined = process.env.HOSTNAME || undefined;
@@ -318,7 +318,9 @@ export abstract class BaseQueueProcessor<TDocument extends { _id: string } = any
         heartbeat = undefined;
       }
 
-      if (this.deferOnProcessingError) {
+      if (typeof this.deferOnProcessingError === "function"
+        ? this.deferOnProcessingError(payload)
+        : this.deferOnProcessingError) {
         // This includes errors before the worker got its claim (e.g. a store
         // outage). Preserve a recovery delivery; the next claim decides its fate.
         await this.safeDeferMessage(message.messageId, currentPopReceipt, 30);

@@ -15,6 +15,7 @@ import { creationIntents } from "./experiment-creation.js";
 import {
   ExperimentCoordinator,
   type ExperimentDispatchMessage,
+  type ExperimentTemplateDispatchMessage,
 } from "./experiment-coordinator.js";
 
 const DEFAULT_POLL_INTERVAL_MS = 30_000;
@@ -55,6 +56,9 @@ export class ExperimentDispatcher {
         executions,
         chunks,
         services: db.collection<ServiceHandlerDocument>("services"),
+        reportTemplates: db.collection("report-templates"),
+        reportTemplateVersions: db.collection("report-template-versions-v2"),
+        reports: db.collection("reports"),
       },
       (service, message) => this.enqueue(service, message),
     );
@@ -174,7 +178,7 @@ export class ExperimentDispatcher {
 
   private async enqueue(
     service: ExperimentHandlerServiceDocument,
-    message: ExperimentDispatchMessage,
+    message: ExperimentDispatchMessage | ExperimentTemplateDispatchMessage,
   ): Promise<void> {
     let client = this.queueClients.get(service.queue);
     if (!client) {

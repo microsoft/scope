@@ -1,13 +1,16 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { Collection, Document } from "mongodb";
 import {
   DependencyGraph,
   ExperimentStore,
-  FixedPayloadStore,
+  ExperimentReportTemplatesSchema,
+  bsonSize,
   PROCESSING_LEASE_MS,
+  FixedPayloadStore,
   fingerprintExperimentPayload,
   type ExperimentBlocker,
   type ExperimentDocument,
@@ -15,8 +18,12 @@ import {
   type ExperimentHandlerServiceDocument,
   type ExperimentQueueMessagePayload,
   type ExperimentRequestState,
+  type ExperimentTemplateReportSummary,
   type HandlerRunStatus,
   type HandlerServiceDocument,
+  type ReportDocument,
+  type ReportTemplateDocument,
+  type ReportTemplateVersionDocument,
   type RequestDocument,
   type ServiceHandlerDocument,
 } from "shared";
@@ -30,6 +37,9 @@ export interface ExperimentCoordinatorCollections {
   executions: Collection<ExperimentExecutionHistoryDocument>;
   chunks: Collection;
   services: Collection<ServiceHandlerDocument>;
+  reportTemplates?: Collection<ReportTemplateDocument>;
+  reportTemplateVersions?: Collection<ReportTemplateVersionDocument>;
+  reports?: Collection<ReportDocument>;
 }
 
 export interface ExperimentDispatchMessage
@@ -41,9 +51,21 @@ export interface ExperimentDispatchMessage
   executionVersion: number;
 }
 
+export interface ExperimentTemplateDispatchMessage {
+  type: "experiment-report";
+  projectId: string;
+  experimentId: string;
+  experimentExecutionId: string;
+  templateId: string;
+  templateVersionId: string;
+  claimToken: string;
+  executionVersion: number;
+  reportId: string;
+}
+
 export type EnqueueExperiment = (
   service: ExperimentHandlerServiceDocument,
-  message: ExperimentDispatchMessage,
+  message: ExperimentDispatchMessage | ExperimentTemplateDispatchMessage,
 ) => Promise<void>;
 
 export type ExperimentReadiness =
@@ -110,6 +132,7 @@ function currentReadiness(
 ): ExperimentReadiness {
   if (experiment.execution.requests.entryCount === 0) return "empty";
   if (experiment.execution.discardedAt) return "failed";
+  if (experiment.execution.reportTemplateOverflow) return "blocked";
   if (
     experiment.execution.blocking.some(
       (blocker) => blocker.reason === "dependency-failed",
@@ -117,6 +140,7 @@ function currentReadiness(
   ) {
     return "failed";
   }
+
   if (
     experiment.execution.blocking.length > 0 &&
     experiment.execution.blocking.every(
@@ -143,6 +167,22 @@ function currentReadiness(
     return "done";
   }
   return statuses.length === 0 ? "ready" : "waiting";
+}
+
+function initialExperimentReportId(input: {
+  experimentExecutionId: string;
+  templateId: string;
+  templateVersionId: string;
+}): string {
+  return `experiment-report-${createHash("sha256")
+    .update(
+      JSON.stringify([
+        input.experimentExecutionId,
+        input.templateId,
+        input.templateVersionId,
+      ]),
+    )
+    .digest("base64url")}`;
 }
 
 function sameProjection(
@@ -315,14 +355,25 @@ export class ExperimentCoordinator {
         experiment = updated;
       }
 
-      const dispatch = await this.dispatchReadyHandlers(experiment, projected, consumers);
-      const latest =
+      const handlerDispatch = await this.dispatchReadyHandlers(
+        experiment,
+        projected,
+        consumers,
+      );
+      let latest =
         (await this.store.get(projectId, experimentId)) ?? experiment;
+      const templateDispatch = await this.dispatchReadyReportTemplates(
+        latest,
+        projected,
+        byId,
+        consumers,
+      );
+      latest = (await this.store.get(projectId, experimentId)) ?? latest;
       return {
         experiment: latest,
         readiness: currentReadiness(latest),
         rolled,
-        dispatched: dispatch,
+        dispatched: handlerDispatch || templateDispatch,
       };
     }
     throw new Error(
@@ -502,6 +553,323 @@ export class ExperimentCoordinator {
         handlerVersion: existing?.version ?? service.version,
         claimToken,
         executionVersion: current.execution.version,
+      });
+      dispatched = true;
+    }
+    return dispatched;
+  }
+
+  private async dispatchReadyReportTemplates(
+    experiment: ExperimentDocument,
+    requests: readonly ExperimentRequestState[],
+    requestById: ReadonlyMap<string, RequestDocument>,
+    services: readonly ExperimentHandlerServiceDocument[],
+  ): Promise<boolean> {
+    if (
+      !this.enqueue ||
+      !this.collections.reportTemplates ||
+      !this.collections.reportTemplateVersions ||
+      !this.collections.reports ||
+      experiment.execution.handlerSummary["pp-readout"]?.status !== "done" ||
+      !experiment.execution.report
+    ) {
+      return false;
+    }
+    const readoutService = services.find((service) => service._id === "pp-readout");
+    if (!readoutService) return false;
+
+    const selectedIds = experiment.revision.reportTemplateIds;
+    const activeAutomatic = await this.collections.reportTemplates
+      .find({
+        projectId: experiment.projectId,
+        subject: "experiment",
+        enabled: true,
+        deletedAt: { $exists: false },
+        "trigger.type": { $in: ["always", "run-report-templates"] },
+      } as Document)
+      .toArray();
+    const selected = selectedIds.length > 0
+      ? await this.collections.reportTemplates
+        .find({
+          projectId: experiment.projectId,
+          id: { $in: selectedIds },
+        } as Document)
+        .toArray()
+      : [];
+    const candidates = new Map(
+      [...activeAutomatic, ...selected].map((template) => [template.id, template]),
+    );
+    const summaries = { ...experiment.execution.reportTemplates };
+    const candidateCount = new Set([...Object.keys(summaries), ...selectedIds, ...candidates.keys()]).size;
+    const overflow = candidateCount > 64 ? candidateCount : undefined;
+    // Do not silently run an arbitrary first 64. Existing slots keep making
+    // progress; no new slot or report is admitted until the catalog fits.
+    const admitted = (id: string) => !overflow || Object.hasOwn(summaries, id);
+    const pendingReports: ReportDocument[] = [];
+    const newlyQueued = new Set<string>();
+    const now = new Date();
+
+    for (const templateId of selectedIds) {
+      if (candidates.has(templateId) || !admitted(templateId) || summaries[templateId]?.report) continue;
+      summaries[templateId] = {
+        templateId,
+        source: "selected",
+        status: "unavailable",
+        matchingRunCount: 0,
+        blockerCount: 1,
+        blockers: [{ reason: "template-unavailable" }],
+        updatedAt: now,
+      };
+    }
+
+    const linkedIds = new Set([...candidates.values()].flatMap(template =>
+      admitted(template.id) && template.trigger?.type === "run-report-templates" &&
+      (!summaries[template.id] || ["waiting", "failed"].includes(summaries[template.id].status))
+        ? template.trigger.reportTemplateIds : []));
+    const memberIds = requests.filter(r => requestById.get(r.requestId)?.run?.reportTemplateIds?.some(id => linkedIds.has(id)))
+      .map(r => r.requestId);
+    const latest = new Map<string, ReportDocument>();
+    // Only read metadata. Native sorting by two fields would require another
+    // Cosmos composite index; compare version, creation time, then ID locally.
+    if (memberIds.length) {
+      const reports = this.collections.reports.find({
+        projectId: experiment.projectId, requestId: { $in: memberIds }, templateId: { $in: [...linkedIds] },
+      }, { projection: { requestId: 1, runId: 1, templateId: 1, status: 1, reportVersion: 1, createdAt: 1, error: 1 } });
+      for await (const report of reports) {
+        const key = JSON.stringify([report.requestId, report.runId, report.templateId]);
+        const prior = latest.get(key);
+        if (!prior || ((report.reportVersion ?? 0) - (prior.reportVersion ?? 0) ||
+            report.createdAt.getTime() - prior.createdAt.getTime() || report._id.localeCompare(prior._id)) > 0) {
+          latest.set(key, report);
+        }
+      }
+    }
+    for (const template of [...candidates.values()].sort((left, right) =>
+      left.id.localeCompare(right.id)
+    )) {
+      if (!admitted(template.id)) continue;
+      const source = template.trigger?.type === "always"
+        ? "always"
+        : template.trigger?.type === "run-report-templates"
+          ? "linked"
+          : "selected";
+      const existing = summaries[template.id];
+      if (
+        existing &&
+        existing.status !== "waiting" &&
+        !(existing.status === "failed" && existing.blockers.length > 0)
+      ) {
+        continue;
+      }
+      const selectable =
+        template.subject === "experiment" &&
+        template.enabled &&
+        !template.deletedAt &&
+        (source !== "selected" || !template.trigger);
+      if (!selectable) {
+        summaries[template.id] = {
+          templateId: template.id,
+          templateVersionId: template.currentVersionId,
+          templateVersion: template.currentVersion,
+          templateContentFingerprint: template.contentFingerprint,
+          source,
+          status: "unavailable",
+          matchingRunCount: 0,
+          blockerCount: 1,
+          blockers: [{ reason: "template-unavailable" }],
+          updatedAt: now,
+        };
+        continue;
+      }
+
+      const blockers: ExperimentTemplateReportSummary["blockers"] = [];
+      const reasons = new Set<ExperimentTemplateReportSummary["blockers"][number]["reason"]>();
+      let blockerCount = 0;
+      let sampleBytes = 0;
+      const block = (blocker: ExperimentTemplateReportSummary["blockers"][number]) => {
+        blockerCount++;
+        reasons.add(blocker.reason);
+        // Keep a stable prefix and a byte budget even for multi-byte IDs.
+        if (blockers.length < 16 && sampleBytes < 8192) {
+          sampleBytes += bsonSize(blocker) + 8;
+          if (sampleBytes <= 8192) blockers.push(blocker);
+        }
+      };
+      let matchingRunCount = 0;
+      if (template.trigger?.type === "run-report-templates") {
+        for (const runTemplateId of [...template.trigger.reportTemplateIds].sort()) {
+          const matching = requests.filter((request) =>
+            requestById
+              .get(request.requestId)
+              ?.run?.reportTemplateIds?.includes(runTemplateId)
+          );
+          if (matching.length === 0) {
+            block({
+              runTemplateId,
+              reason: "run-template-unused",
+            });
+            continue;
+          }
+          matchingRunCount += matching.length;
+          for (const request of matching) {
+            const report = latest.get(JSON.stringify([request.requestId, request.runId, runTemplateId]));
+            if (!report || report.status === "pending" || report.status === "generating") {
+              block({
+                requestId: request.requestId,
+                runId: request.runId,
+                runTemplateId,
+                reason: "run-report-pending",
+              });
+            } else if (report.status === "failed") {
+              block({
+                requestId: request.requestId,
+                runId: request.runId,
+                runTemplateId,
+                reason: "run-report-failed",
+                ...(report.error ? { error: report.error.slice(0, 256) } : {}),
+              });
+            }
+          }
+        }
+      }
+      if (blockerCount) {
+        summaries[template.id] = {
+          templateId: template.id,
+          templateVersionId: template.currentVersionId,
+          templateVersion: template.currentVersion,
+          templateContentFingerprint: template.contentFingerprint,
+          source,
+          status: reasons.has("run-template-unused")
+            ? "not-applicable"
+            : reasons.has("run-report-failed")
+              ? "failed"
+              : "waiting",
+          matchingRunCount,
+          blockerCount,
+          blockers,
+          updatedAt: now,
+        };
+        continue;
+      }
+
+      const reportId = initialExperimentReportId({
+        experimentExecutionId:
+          experiment.execution.experimentExecutionId,
+        templateId: template.id,
+        templateVersionId: template.currentVersionId,
+      });
+      const claimToken = randomUUID();
+      const report: ReportDocument = {
+        _id: reportId,
+        projectId: experiment.projectId,
+        experimentId: experiment.experimentId,
+        experimentExecutionId:
+          experiment.execution.experimentExecutionId,
+        templateId: template.id,
+        templateVersionId: template.currentVersionId,
+        templateVersion: template.currentVersion,
+        templateContentFingerprint: template.contentFingerprint,
+        reportVersion: 1,
+        status: "pending",
+        createdAt: now,
+        updatedAt: now,
+      };
+      pendingReports.push(report);
+      summaries[template.id] = {
+        templateId: template.id,
+        templateVersionId: template.currentVersionId,
+        templateVersion: template.currentVersion,
+        templateContentFingerprint: template.contentFingerprint,
+        source,
+        status: "queued",
+        claimToken,
+        matchingRunCount,
+        blockerCount: 0,
+        blockers: [],
+        report: {
+          reportId,
+          url: `/api/v1/reports/${reportId}`,
+          updatedAt: now,
+        },
+        updatedAt: now,
+      };
+      newlyQueued.add(template.id);
+    }
+
+    ExperimentReportTemplatesSchema.parse(summaries);
+    for (const [id, summary] of Object.entries(summaries)) {
+      const previous = experiment.execution.reportTemplates[id];
+      if (previous && isDeepStrictEqual({ ...summary, updatedAt: previous.updatedAt }, previous)) {
+        summaries[id] = previous;
+      }
+    }
+    for (const report of pendingReports) {
+      try {
+        await this.collections.reports.insertOne(report);
+      } catch (error) {
+        if (!(typeof error === "object" && error !== null && "code" in error && error.code === 11000)) throw error;
+      }
+    }
+    if (
+      overflow !== experiment.execution.reportTemplateOverflow || !isDeepStrictEqual(summaries, experiment.execution.reportTemplates)
+    ) {
+      const updated = await this.store.updateReportTemplateSummaries({
+        projectId: experiment.projectId,
+        experimentId: experiment.experimentId,
+        experimentExecutionId:
+          experiment.execution.experimentExecutionId,
+        expectedExecutionVersion: experiment.execution.version,
+        summaries,
+        previousSummaries: experiment.execution.reportTemplates,
+        overflow: overflow ?? null,
+        now,
+      });
+      if (!updated) return false;
+      experiment = updated;
+    }
+
+    let dispatched = false;
+    for (let summary of Object.values(experiment.execution.reportTemplates)) {
+      const expiry = summary.leaseExpiresAt?.getTime() ?? summary.updatedAt.getTime() + PROCESSING_LEASE_MS;
+      if (summary.status === "processing" && expiry <= now.getTime() &&
+          summary.claimToken && summary.templateVersionId && summary.report) {
+        const recovered = await this.store.requeueExpiredReportTemplate({
+          projectId: experiment.projectId, experimentId: experiment.experimentId,
+          experimentExecutionId: experiment.execution.experimentExecutionId,
+          expectedExecutionVersion: experiment.execution.version, templateId: summary.templateId,
+          templateVersionId: summary.templateVersionId, reportId: summary.report.reportId,
+          claimToken: summary.claimToken, nextClaimToken: randomUUID(), leaseExpiresAt: summary.leaseExpiresAt, now,
+        });
+        if (!recovered) continue;
+        experiment = recovered;
+        summary = recovered.execution.reportTemplates[summary.templateId];
+        newlyQueued.add(summary.templateId);
+      }
+      if (
+        summary.status !== "queued" ||
+        !summary.claimToken ||
+        !summary.templateVersionId ||
+        !summary.report
+      ) {
+        continue;
+      }
+      if (
+        !newlyQueued.has(summary.templateId) &&
+        Date.now() - summary.updatedAt.getTime() < 30_000
+      ) {
+        continue;
+      }
+      await this.enqueue(readoutService, {
+        type: "experiment-report",
+        projectId: experiment.projectId,
+        experimentId: experiment.experimentId,
+        experimentExecutionId:
+          experiment.execution.experimentExecutionId,
+        templateId: summary.templateId,
+        templateVersionId: summary.templateVersionId,
+        claimToken: summary.claimToken,
+        executionVersion: experiment.execution.version,
+        reportId: summary.report.reportId,
       });
       dispatched = true;
     }

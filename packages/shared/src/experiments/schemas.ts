@@ -59,6 +59,7 @@ export const ExperimentRevisionSchema = z
     revisionNumber: z.number().int().min(1),
     memberCount: z.number().int().nonnegative(),
     membershipFingerprint: IdSchema,
+    reportTemplateIds: z.array(IdSchema).max(64).default([]),
     definitionFingerprint: IdSchema,
     createdAt: z.coerce.date(),
   })
@@ -122,6 +123,69 @@ const ExperimentExecutionBaseSchema = z
       .refine((value) => Object.keys(value).length <= 64, {
         message: "handlerSummary is limited to 64 handlers",
       }),
+    reportTemplateOverflow: z.number().int().min(65).optional(),
+    reportTemplates: z
+      .record(
+        IdSchema,
+        z
+          .object({
+            templateId: IdSchema,
+            templateVersionId: IdSchema.optional(),
+            templateVersion: z.number().int().positive().optional(),
+            templateContentFingerprint: IdSchema.optional(),
+            source: z.enum(["always", "linked", "selected"]),
+            status: z.enum([
+              "waiting",
+              "not-applicable",
+              "unavailable",
+              "queued",
+              "processing",
+              "done",
+              "failed",
+            ]),
+            claimToken: IdSchema.optional(),
+            leaseExpiresAt: z.coerce.date().optional(),
+            matchingRunCount: z.number().int().nonnegative(),
+            blockerCount: z.number().int().nonnegative().optional(),
+            blockers: z
+              .array(
+                z
+                  .object({
+                    requestId: IdSchema.optional(),
+                    runId: IdSchema.optional(),
+                    runTemplateId: IdSchema.optional(),
+                    reason: z.enum([
+                      "run-template-unused",
+                      "run-report-pending",
+                      "run-report-failed",
+                      "template-unavailable",
+                    ]),
+                    error: ErrorSchema.optional(),
+                  })
+                  .strict(),
+              )
+              .max(256),
+            report: z
+              .object({
+                reportId: IdSchema,
+                url: z.string().min(1).max(2_048),
+                updatedAt: z.coerce.date(),
+              })
+              .strict()
+              .optional(),
+            updatedAt: z.coerce.date(),
+            error: ErrorSchema.optional(),
+          })
+          .strict(),
+      )
+      .refine((value) => Object.keys(value).length <= 64, {
+        message: "reportTemplates is limited to 64 templates",
+      })
+      .refine(value => Object.entries(value).every(([id, summary]) =>
+        id === summary.templateId && !id.includes(".") && !id.startsWith("$")), {
+        message: "reportTemplates keys must match the template ID and be safe update paths",
+      })
+      .default({}),
     blocking: z.array(ExperimentBlockerSchema).max(32),
     report: z
       .object({
@@ -140,7 +204,9 @@ const ExperimentExecutionBaseSchema = z
     discardReason: z.string().max(2_048).optional(),
     supersededAt: z.coerce.date().optional(),
     supersededByExperimentExecutionId: IdSchema.optional(),
-    supersededReason: z.enum(["rollover", "retry", "membership"]).optional(),
+    supersededReason: z
+      .enum(["rollover", "retry", "membership", "templates"])
+      .optional(),
     requestStateUpdate: z
       .object({
         updateId: IdSchema,
@@ -153,6 +219,8 @@ const ExperimentExecutionBaseSchema = z
   })
   .strict();
 
+export const ExperimentReportTemplatesSchema = ExperimentExecutionBaseSchema.shape.reportTemplates;
+
 export const ExperimentExecutionSchema: z.ZodType = ExperimentExecutionBaseSchema
   .extend({
     rollover: z
@@ -161,7 +229,7 @@ export const ExperimentExecutionSchema: z.ZodType = ExperimentExecutionBaseSchem
         nextRevision: ExperimentRevisionSchema.optional(),
         membershipFence: z.number().int().positive().optional(),
         membershipDecision: z.enum(["publish", "abort"]).optional(),
-        reason: z.enum(["rollover", "retry", "membership"]),
+        reason: z.enum(["rollover", "retry", "membership", "templates"]),
         claimedAt: z.coerce.date(),
       })
       .strict()
