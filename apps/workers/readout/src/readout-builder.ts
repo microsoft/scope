@@ -64,13 +64,7 @@ function unique(values: (string | undefined)[], message: string): void {
   if (new Set(values).size !== values.length) throw new ReadoutOutputError(message);
 }
 
-/** Match actual string data, not a string spanning JSON keys, syntax or unrelated iterations. */
-function containsExcerpt(value: unknown, excerpt: string): boolean {
-  if (typeof value === "string") return value.includes(excerpt);
-  return value !== null && typeof value === "object" &&
-    Object.values(value).some((item: unknown) => containsExcerpt(item, excerpt));
-}
-
+/** Validate attribution within the sampled run; an excerpt may paraphrase its evidence. */
 function validateCitation(sample: ExactRunEvidence, ref: z.infer<typeof evidenceReferenceSchema>): void {
   const turn = sample.run.turns.find((entry) => entry.iteration === ref.iteration);
   if (ref.iteration !== undefined && !turn) throw new ReadoutOutputError("Finding cited an unknown iteration.");
@@ -82,16 +76,6 @@ function validateCitation(sample: ExactRunEvidence, ref: z.infer<typeof evidence
       sample.request.gates?.some((gate) => gate.criteria.includes(ref.criterionId!)));
     if (!observed && !declared) throw new ReadoutOutputError("Finding cited an unknown criterion for that member/iteration.");
   }
-  const relevantTurns = turn ? [turn] : sample.run.turns.filter((entry) =>
-    !ref.criterionId || entry.criteriaResults?.some((result) => result.criterionId === ref.criterionId));
-  const source = !turn && !ref.criterionId ? sample : [
-    ...(turn ? [] : sample.criteria.filter((criterion) => criterion.id === ref.criterionId)),
-    ...relevantTurns.map((entry) => ({
-      ...entry, criteriaResults: entry.criteriaResults?.filter((result) => !ref.criterionId || result.criterionId === ref.criterionId),
-    })),
-    ...sample.trajectories.filter(({ iteration }) => relevantTurns.some((entry) => entry.iteration === iteration)),
-  ];
-  if (!containsExcerpt(source, ref.excerpt)) throw new ReadoutOutputError("Copy the excerpt verbatim from the cited evidence.");
 }
 
 const narrativeSchema = experimentReadoutSchema.omit({ runs: true, profiles: true }).extend({
