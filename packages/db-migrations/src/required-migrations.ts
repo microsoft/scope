@@ -49,6 +49,7 @@ export const REQUIRED_MIGRATIONS: readonly string[] = [
   "033-backfill-handler-status.ts",
   "034-create-experiment-storage-indexes.ts",
   "035-version-report-templates.ts",
+  "036-add-experiment-lifecycle-indexes.ts",
   "038-establish-dag-report-cutover.ts",
   "039-experiment-creation-repair.ts",
   "041-scope-report-template-versions.ts",

@@ -95,19 +95,19 @@ export class ReportQueueProcessor extends BaseQueueProcessor<ReportDocument> {
     // Queue sends are at-least-once. Claim before model, filesystem or tool
     // work; a pending row or an expired generation is the only eligible state.
     const claimed = await this.collection.findOneAndUpdate({
-      _id: doc._id, projectId: doc.projectId, requestId: doc.requestId,
+      _id: doc._id, projectId: doc.projectId, requestId: doc.requestId, deletedAt: { $exists: false },
       $or: [{ status: "pending" }, { status: "generating", "generationLease.expiresAt": { $not: { $gt: now } } }],
     }, { $set: { status: "generating", updatedAt: now,
       generationLease: { claimId, expiresAt: new Date(now.getTime() + PROCESSING_LEASE_MS) } } },
     { returnDocument: "after" });
     if (!claimed) {
-      const live = await this.collection.findOne({ _id: doc._id, status: "generating" }, { projection: { _id: 1 } });
+      const live = await this.collection.findOne({ _id: doc._id, status: "generating", deletedAt: { $exists: false } }, { projection: { _id: 1 } });
       if (live) await this.safeDeferMessage(message.messageId, heartbeat.stop(), PROCESSING_LEASE_MS / 1000);
       else await this.safeDeleteMessage(message.messageId, heartbeat.stop());
       return;
     }
 
-    const owner = { _id: doc._id, status: "generating" as const, "generationLease.claimId": claimId };
+    const owner = { _id: doc._id, deletedAt: { $exists: false }, status: "generating" as const, "generationLease.claimId": claimId };
     const stopRenewing = startClaimRenewal(`report/${doc._id}/${claimId}`, expiresAt =>
       this.collection.updateOne(owner, { $max: { "generationLease.expiresAt": expiresAt } }));
     try {

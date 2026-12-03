@@ -422,7 +422,7 @@ describe("ReportQueueProcessor – handleRequest template validation", () => {
     (processor as any).collection.findOneAndUpdate.mockResolvedValue(doc);
     await (processor as any).handleRequest(doc, makeMessage(), { stop: () => "pop-1" }, log);
     expect(mockUpdateOne).toHaveBeenCalledWith(
-      { _id: doc._id, status: "generating", "generationLease.claimId": expect.any(String) },
+      { _id: doc._id, status: "generating", "generationLease.claimId": expect.any(String), deletedAt: { $exists: false } },
       expect.objectContaining({ $set: expect.objectContaining({ status: "failed", error: expect.stringContaining("has no templateId") }) }),
     );
   });
