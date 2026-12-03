@@ -33,6 +33,11 @@ flowchart LR
 | `test-utils` | Shared ACP worker integration-test harness and Docker helpers |
 | `static-prompt-evals` | Mixed TypeScript/Python developer tooling for static prompt quality and user-controlled prompt red teaming |
 
+The ACP integration harness emits one `TEST_RESULT:` JSON line on stdout. Its
+host runner reads non-TTY Docker logs by frame length and reassembles stdout
+before decoding UTF-8. Stderr is diagnostic only; a Docker frame boundary is
+not a line boundary.
+
 ## Data Model
 
 ### Application users and access resolution

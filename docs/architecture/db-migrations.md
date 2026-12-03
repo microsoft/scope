@@ -116,6 +116,17 @@ When you run a command:
 | `029-create-users-collection` | Creates the database-enforced unique identity index for authentication; uses Cosmos collection-creation extensions for continuous-backup accounts and preserves native MongoDB index creation (see below) |
 | `030-create-resource-indexes` | Creates lookup, sort, soft-delete, and project-scoping indexes for resources and resource revisions |
 | `031-add-reports-soft-delete-index` | Adds `{ deletedAt: 1 }` on `reports` so soft-deleted reports can be excluded efficiently |
+| `031-migrate-services-to-handler-dag` | Replaces the legacy single `post-processor` service row with per-handler service registrations and dependencies |
+| `032-add-handler-status-index` | Adds a handler-specific dispatch index for `pp-atif` polling |
+| `033-backfill-handler-status` | Backfills `run.handlerStatus.pp-atif` from deprecated `run.postProcessorStatus` / `run.postProcessorVersion` fields |
+| `038-establish-dag-report-cutover` | Records the first DAG report epoch (`services/dag-report-cutover.finishedAtFrom`) using `$setOnInsert`. No request or report is changed; rollback and reapplication retain this epoch so pending new runs are not lost. |
+
+For the first DAG rollout, drain legacy report-producing workers, apply 038, then
+enable DAG workers and the scheduler. Use synchronized clocks: eligibility compares
+the terminal writer's `run.finishedAt` to the migration's UTC epoch. Runs completed
+before it (or without a finish timestamp) do not generate automatic reports even
+when handlers backfill them. Do not reset the cutoff during a restart or rollback.
+Keep existing migration filenames, including the historic 031 numbering in the stack.
 
 ### Migration 029: users identity uniqueness
 

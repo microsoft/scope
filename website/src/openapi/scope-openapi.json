@@ -2366,6 +2366,9 @@
           "requestId": {
             "type": "string"
           },
+          "runId": {
+            "type": "string"
+          },
           "status": {
             "enum": [
               "pending",
@@ -3232,6 +3235,12 @@
           "rawChatUrl": {
             "type": "string"
           },
+          "reportTriggerTemplateIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "resources": {
             "items": {
               "$ref": "#/components/schemas/ResourceRunOutcome"
@@ -3663,15 +3672,44 @@
         "type": "object"
       },
       "TriggerReportsInput": {
-        "properties": {
-          "requestId": {
-            "type": "string"
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "requestId": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "requestId"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "projectId": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "requestId": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runId": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "requestId",
+              "runId",
+              "projectId"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "requestId"
-        ],
-        "type": "object"
+        ]
       },
       "UpdateAgentInput": {
         "properties": {
@@ -8446,7 +8484,33 @@
                   "properties": {
                     "reports": {
                       "items": {
-                        "$ref": "#/components/schemas/ReportResponse"
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "requestId": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "enum": [
+                              "pending",
+                              "generating",
+                              "completed",
+                              "failed"
+                            ],
+                            "type": "string"
+                          },
+                          "templateId": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "requestId",
+                          "templateId",
+                          "status"
+                        ],
+                        "type": "object"
                       },
                       "type": "array"
                     },
@@ -8468,7 +8532,10 @@
             "description": "Invalid input"
           },
           "404": {
-            "description": "Run not found"
+            "description": "Request or completed attempt not found in project"
+          },
+          "503": {
+            "description": "Report delivery in progress; retry the same attempt"
           }
         },
         "summary": "Trigger reports",

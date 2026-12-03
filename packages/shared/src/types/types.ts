@@ -370,6 +370,22 @@ export interface QueueMessagePayload {
   runId?: string;
 }
 
+/** Status of a single post-process handler for a specific run. */
+export interface HandlerRunStatus {
+  status: "queued" | "processing" | "done" | "failed";
+  /** Unique per acquisition, retained on completion to fence delayed notifications. */
+  claimId?: string;
+  /** Target requested by the queued or processing generation, not a completion stamp. */
+  targetVersion?: number;
+  /** Queue marker ID, used to withdraw only a delivery whose parent generations became stale. */
+  dispatchId?: string;
+  /** Renewable, handler-scoped ownership deadline; only meaningful while processing. */
+  leaseExpiresAt?: Date;
+  version?: number;
+  updatedAt?: Date;
+  error?: string;
+}
+
 /**
  * RunState — represents one execution attempt of a request.
  *
@@ -452,12 +468,17 @@ export interface RunState {
   aiCallCount?: number;
   rawChatUrl?: string;
   rawChatFormat?: string;
-  /** Version of the post-processor that last successfully processed this run.
-   *  Used by the scheduler to detect runs needing (re-)processing when the
-   *  post-processor version advances. */
+  /** Per-handler post-processing status. Keys are handler IDs (e.g. "pp-atif"). */
+  handlerStatus?: Record<string, HandlerRunStatus>;
+  /** Durable DAG-drain intent. Delivery can be retried after the current lease expires. */
+  reportTriggerClaim?: { claimId: string; leaseExpiresAt: Date };
+  /** Set only after the API confirms publication for all matching templates. */
+  reportsTriggeredAt?: Date;
+  /** First automatic trigger's project-scoped template slugs; [] is a decided empty match. */
+  reportTriggerTemplateIds?: string[];
+  /** @deprecated Use handlerStatus["pp-atif"].version instead. Kept for migration compatibility. */
   postProcessorVersion?: number;
-  /** Lifecycle status of post-processing for this run. Prevents duplicate
-   *  enqueuing and tracks processing progress. */
+  /** @deprecated Use handlerStatus["pp-atif"].status instead. Kept for migration compatibility. */
   postProcessorStatus?: "queued" | "processing" | "done" | "failed";
 }
 
@@ -468,6 +489,17 @@ export interface RunState {
 export interface RunHistoryDocument extends RunState {
   requestId: string;                        // FK → RequestDocument._id
   projectId: string;                        // FK → ProjectDocument._id (denormalized from request)
+}
+
+/** A post-process handler registered in the `services` collection. */
+export interface HandlerServiceDocument {
+  _id: string;
+  type: "post-process-handler";
+  version: number;
+  queue: string;
+  selector: string;
+  autoBackfill: boolean;
+  dependsOn: string[];
 }
 
 /**
@@ -709,11 +741,19 @@ export interface Reporter {
 export interface ReportDocument {
   _id: string;           // UUID
   requestId: string;     // FK → RequestDocument._id
+  /** Exact attempt that triggered an automatic report; absent on manual reports. */
+  runId?: string;
   projectId: string;     // FK → ProjectDocument._id (denormalized from request)
   templateId?: string;   // FK → ReportTemplateDocument.id (slug of template that generated this report)
   reporter?: Reporter;   // Set by the worker when it picks up the job
   content?: string;      // Generated markdown report
   status: ReportStatus;
+  /** API delivery claim; an expired claim is recoverable on the next trigger POST. */
+  enqueueLease?: { claimId: string; expiresAt: Date };
+  /** Renewable execution claim. Only this owner may publish the report result. */
+  generationLease?: { claimId: string; expiresAt: Date };
+  /** Written only after the queue acknowledges the send for this logical report. */
+  enqueuedAt?: Date;
   error?: string;
   insightReferences?: InsightReference[];  // Insights discovered/referenced by this report
   createdAt: Date;

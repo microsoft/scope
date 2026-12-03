@@ -2506,7 +2506,9 @@ async function finalizePendingRun(
     throw new ImportError(400, `Failed to parse run.yaml: ${parseErr}`);
   }
 
-  const ImportSchema = RequestResponseSchema.extend({ run: RunStateSchema });
+  // Publication plans belong to the target project. Never trust a source
+  // environment's template selection (including a decision to publish none).
+  const ImportSchema = RequestResponseSchema.extend({ run: RunStateSchema.omit({ reportTriggerTemplateIds: true }) });
   const parsed = ImportSchema.safeParse(runDocRaw);
   if (!parsed.success) {
     const issues = parsed.error.issues.map(i => ({

@@ -37,6 +37,7 @@ export const ReportResponseSchema = z
   .object({
     _id: z.string(),
     requestId: z.string(),
+    runId: z.string().optional(),
     templateId: z.string().optional(),
     reporter: ReporterSchema.optional(),
     content: z.string().optional(),
@@ -71,9 +72,16 @@ export const BulkReportStatusInputSchema = z
   .openapi("BulkReportStatusInput");
 
 export const TriggerReportsInputSchema = z
-  .object({
-    requestId: z.string(),
-  })
+  .union([
+    // The portal's explicit re-trigger creates new reports on each click.
+    z.strictObject({ requestId: z.string().min(1) }),
+    // Never strip a partial scheduler identity and fall back to manual creation.
+    z.strictObject({
+      requestId: z.string().min(1),
+      runId: z.string().min(1),
+      projectId: z.string().min(1),
+    }),
+  ])
   .openapi("TriggerReportsInput");
 
 export const BulkTriggerReportsInputSchema = z
