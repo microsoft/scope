@@ -102,7 +102,12 @@ export interface ExperimentHandlerSummary {
 
 export interface ExperimentRolloverClaim {
   nextExecution: ExperimentExecution;
-  reason: "rollover" | "retry";
+  nextRevision?: ExperimentRevision;
+  /** Request-side anti-replay generation for this membership reservation. */
+  membershipFence?: number;
+  /** Irreversible decision precedes archive or release of claimed requests. */
+  membershipDecision?: "publish" | "abort";
+  reason: "rollover" | "retry" | "membership";
   claimedAt: Date;
 }
 
@@ -137,7 +142,7 @@ export interface ExperimentExecution {
   discardReason?: string;
   supersededAt?: Date;
   supersededByExperimentExecutionId?: string;
-  supersededReason?: "rollover" | "retry";
+  supersededReason?: "rollover" | "retry" | "membership";
   requestStateUpdate?: ExperimentRequestStateUpdateClaim;
   rollover?: ExperimentRolloverClaim;
 }
@@ -154,6 +159,8 @@ export interface ExperimentDocument {
   createdAt: Date;
   updatedAt: Date;
   finalizedAt?: Date;
+  /** Compact, post-publication receipt; derive the delta from the old archive and current membership. */
+  membershipCleanup?: { previousExecutionId: string; operationId: string };
 }
 
 export interface ExperimentExecutionHistoryDocument

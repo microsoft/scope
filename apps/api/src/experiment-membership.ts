@@ -1,0 +1,592 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+import type { Collection, Document } from "mongodb";
+import {
+  ExperimentStore,
+  FixedPayloadStore,
+  fingerprintExperimentPayload,
+  fingerprintExperimentRequestVector,
+  type ExperimentDocument,
+  type ExperimentExecutionHistoryDocument,
+  type ExperimentMetadata,
+  type ExperimentRequestState,
+  type RequestDocument,
+} from "shared";
+import { publishExistingCreation, type ExperimentCreationIntents } from "./experiment-creation.js";
+import { CLAIM_BATCH_SIZE, ExperimentMembershipError, claimBatch, memberProjection, releaseClaim } from "./experiment-request-claims.js";
+export { ExperimentMembershipError } from "./experiment-request-claims.js";
+
+export interface ExperimentMembershipCollections {
+  requests: Collection<RequestDocument>;
+  experiments: Collection<ExperimentDocument>;
+  executions: Collection<ExperimentExecutionHistoryDocument>;
+  chunks: Collection;
+}
+
+export interface ReplaceMembershipResult {
+  experiment: ExperimentDocument;
+  attachedRequestIds: string[];
+  detachedRequestIds: string[];
+}
+
+function uniqueCanonicalRequestIds(requestIds: readonly string[]): string[] {
+  const canonical = [...requestIds].sort();
+  const duplicate = canonical.find(
+    (requestId, index) => canonical[index - 1] === requestId,
+  );
+  if (duplicate) {
+    throw new ExperimentMembershipError(
+      `Request ${duplicate} was selected more than once`,
+      400,
+      "duplicate-request-id",
+      [{ requestId: duplicate }],
+    );
+  }
+  return canonical;
+}
+
+export class ExperimentMembershipCoordinator {
+  private readonly store: ExperimentStore;
+  private readonly payloads: FixedPayloadStore;
+
+  constructor(private readonly collections: ExperimentMembershipCollections) {
+    this.store = new ExperimentStore({
+      experiments: collections.experiments,
+      executions: collections.executions,
+      chunks: collections.chunks,
+    });
+    this.payloads = new FixedPayloadStore(collections.chunks);
+  }
+
+  async createFromExisting(input: {
+    intents: ExperimentCreationIntents;
+    projectId: string;
+    experimentId: string;
+    experimentRevisionId: string;
+    experimentExecutionId: string;
+    metadata: ExperimentMetadata;
+    requestIds: readonly string[];
+    now?: Date;
+  }): Promise<ReplaceMembershipResult> {
+    const requestIds = uniqueCanonicalRequestIds(input.requestIds);
+    const documents = await this.loadRequestDocuments(
+      input.projectId,
+      requestIds,
+    );
+    const now = input.now ?? new Date();
+    const requests = requestIds.map((requestId) => {
+      const document = documents.get(requestId)!;
+      return {
+        requestId,
+        runId: document.run!._id,
+        dependencies: [],
+        blockers: [],
+      } satisfies ExperimentRequestState;
+    });
+    const published = await publishExistingCreation({
+      ...input, store: this.store, requests: this.collections.requests,
+      experiments: this.collections.experiments, members: requests, documents,
+      plan: {
+        metadata: input.metadata, experimentExecutionId: input.experimentExecutionId,
+        revision: {
+          experimentRevisionId: input.experimentRevisionId, revisionNumber: 1, memberCount: requests.length,
+          membershipFingerprint: fingerprintExperimentRequestVector(requests),
+          definitionFingerprint: fingerprintExperimentPayload({ metadata: input.metadata, requestIds }), createdAt: now,
+        },
+      },
+    });
+    return {
+      experiment: published,
+      attachedRequestIds: requestIds,
+      detachedRequestIds: [],
+    };
+  }
+
+  async replace(input: {
+    projectId: string;
+    experimentId: string;
+    expectedExperimentRevisionId: string;
+    requestIds: readonly string[];
+  }, allowReplan = true): Promise<ReplaceMembershipResult> {
+    const requestIds = uniqueCanonicalRequestIds(input.requestIds);
+    let current = await this.store.get(input.projectId, input.experimentId);
+    if (current?.membershipCleanup) current = (await this.finishCleanup(current)).experiment;
+    if (!current) {
+      throw new ExperimentMembershipError(
+        `Experiment ${input.experimentId} was not found`,
+        404,
+        "experiment-not-found",
+      );
+    }
+    if (
+      current.revision.experimentRevisionId !==
+      input.expectedExperimentRevisionId
+    ) {
+      const publishedRequests =
+        (await this.store.readExecutionRequests({
+          projectId: input.projectId,
+          experimentId: input.experimentId,
+          experimentExecutionId:
+            current.execution.experimentExecutionId,
+        })) ?? [];
+      const publishedIds = publishedRequests
+        .map(({ requestId }) => requestId)
+        .sort();
+      const replayFingerprint = fingerprintExperimentPayload({
+        experimentId: input.experimentId,
+        expectedExperimentRevisionId: input.expectedExperimentRevisionId,
+        requestIds,
+        runIds: publishedRequests
+          .map(({ requestId, runId }) => ({ requestId, runId }))
+          .sort((left, right) => left.requestId.localeCompare(right.requestId)),
+      });
+      if (
+        publishedIds.length === requestIds.length &&
+        publishedIds.every(
+          (requestId, index) => requestId === requestIds[index],
+        ) &&
+        current.revision.experimentRevisionId ===
+          `er_v1_${replayFingerprint}`
+      ) {
+        return {
+          experiment: current,
+          attachedRequestIds: [],
+          detachedRequestIds: [],
+        };
+      }
+      throw new ExperimentMembershipError(
+        `Experiment revision is stale; current revision is ${current.revision.experimentRevisionId}`,
+        409,
+        "stale-experiment-revision",
+      );
+    }
+
+    const currentRequests =
+      (await this.store.readExecutionRequests({
+        projectId: input.projectId,
+        experimentId: input.experimentId,
+        experimentExecutionId:
+          current.execution.experimentExecutionId,
+      })) ?? [];
+    const currentById = new Map(
+      currentRequests.map((request) => [request.requestId, request]),
+    );
+    const documents = await this.loadRequestDocuments(
+      input.projectId,
+      requestIds.filter(id => !currentById.has(id)),
+    );
+    const nextRequests = requestIds.map((requestId) => {
+      const previous = currentById.get(requestId);
+      if (previous) return previous; // Only the drift reconciler rolls an already-published exact run forward.
+      const document = documents.get(requestId)!;
+      return {
+        requestId,
+        runId: document.run!._id,
+        dependencies: [],
+        blockers: [],
+      } satisfies ExperimentRequestState;
+    });
+    const nextFingerprint = fingerprintExperimentPayload({
+      experimentId: input.experimentId,
+      expectedExperimentRevisionId: input.expectedExperimentRevisionId,
+      requestIds,
+      runIds: nextRequests.map(({ requestId, runId }) => ({
+        requestId,
+        runId,
+      })),
+    });
+    const nextExperimentRevisionId = `er_v1_${nextFingerprint}`;
+    // Replays share a revision. A new reservation after abort must not share chunks or a request token.
+    const active = current.execution.rollover;
+    const nextExperimentExecutionId = active?.nextRevision?.experimentRevisionId === nextExperimentRevisionId
+      ? active.nextExecution.experimentExecutionId
+      : `ee_v1_${fingerprintExperimentPayload([nextFingerprint, current.execution.experimentExecutionId, current.execution.version])}`;
+    // One monotonic request fence covers the entire bounded-batch reservation, including replays.
+    let membershipFence = 1;
+    for (const row of documents.values()) membershipFence = Math.max(membershipFence, (row.experimentClaimFence ?? 0) + 1);
+    const claimed = await this.store.replaceMembership({
+      projectId: input.projectId,
+      experimentId: input.experimentId,
+      expectedExperimentRevisionId:
+        input.expectedExperimentRevisionId,
+      expectedRevisionNumber: current.revision.revisionNumber,
+      expectedExperimentExecutionId:
+        current.execution.experimentExecutionId,
+      expectedExecutionVersion: current.execution.version,
+      nextExperimentRevisionId,
+      nextExperimentExecutionId,
+      requests: nextRequests,
+      deferPublication: true,
+      membershipFence,
+    });
+    if (!claimed) {
+      const latest = await this.store.get(
+        input.projectId,
+        input.experimentId,
+      );
+      throw new ExperimentMembershipError(
+        `Experiment revision changed during membership replacement`,
+        409,
+        "membership-contention",
+        latest
+          ? [{
+              requestId: input.experimentId,
+              experimentId: latest.revision.experimentRevisionId,
+            }]
+          : undefined,
+      );
+    }
+    return this.repair(
+      input.projectId,
+      input.experimentId,
+      allowReplan,
+      nextExperimentRevisionId,
+    );
+  }
+
+  async add(input: {
+    projectId: string;
+    experimentId: string;
+    expectedExperimentRevisionId: string;
+    requestIds: readonly string[];
+  }): Promise<ReplaceMembershipResult> {
+    const selected = uniqueCanonicalRequestIds(input.requestIds);
+    const current = await this.currentMembership(input);
+    const currentIds = new Set(current.requestIds);
+    const conflicts = selected
+      .filter((requestId) => currentIds.has(requestId))
+      .map((requestId) => ({
+        requestId,
+        experimentId: input.experimentId,
+      }));
+    if (conflicts.length > 0) {
+      throw new ExperimentMembershipError(
+        "One or more requests are already members of the target Experiment",
+        409,
+        "request-selection-conflict",
+        conflicts,
+      );
+    }
+    return this.replace({
+      ...input,
+      requestIds: [...current.requestIds, ...selected],
+    });
+  }
+
+  async remove(input: {
+    projectId: string;
+    experimentId: string;
+    expectedExperimentRevisionId: string;
+    requestIds: readonly string[];
+  }): Promise<ReplaceMembershipResult> {
+    const selected = uniqueCanonicalRequestIds(input.requestIds);
+    const current = await this.currentMembership(input);
+    const selectedIds = new Set(selected);
+    const currentIds = new Set(current.requestIds);
+    const conflicts = selected
+      .filter((requestId) => !currentIds.has(requestId))
+      .map((requestId) => ({ requestId }));
+    if (conflicts.length > 0) {
+      throw new ExperimentMembershipError(
+        "One or more requests are not current members of the target Experiment",
+        409,
+        "request-selection-conflict",
+        conflicts,
+      );
+    }
+    return this.replace({
+      ...input,
+      requestIds: current.requestIds.filter(
+        (requestId) => !selectedIds.has(requestId),
+      ),
+    });
+  }
+
+  async repair(
+    projectId: string,
+    experimentId: string,
+    allowReplan = true,
+    expectedRevisionId?: string,
+  ): Promise<ReplaceMembershipResult> {
+    const experiment = await this.store.get(projectId, experimentId);
+    const claim = experiment?.execution.rollover;
+    if (experiment && expectedRevisionId && experiment.revision.experimentRevisionId !== expectedRevisionId &&
+        claim?.nextRevision?.experimentRevisionId !== expectedRevisionId) {
+      throw new ExperimentMembershipError("Membership reservation was superseded", 409, "membership-contention");
+    }
+    if (experiment?.membershipCleanup) return this.finishCleanup(experiment);
+    if (!experiment || claim?.reason !== "membership" || !claim.nextRevision) {
+      if (!experiment) {
+        throw new ExperimentMembershipError(
+          `Experiment ${experimentId} was not found`,
+          404,
+          "experiment-not-found",
+        );
+      }
+      return {
+        experiment,
+        attachedRequestIds: [],
+        detachedRequestIds: [],
+      };
+    }
+    const nextRequests = await this.payloads.readRequests(
+      {
+        projectId,
+        experimentId,
+        ownerId: claim.nextExecution.experimentExecutionId,
+        generation: claim.nextExecution.attemptNumber,
+      },
+      claim.nextExecution.requests,
+    );
+    const currentRequests =
+      (await this.store.readExecutionRequests({
+        projectId,
+        experimentId,
+        experimentExecutionId:
+          experiment.execution.experimentExecutionId,
+      })) ?? [];
+    const currentIds = new Set(
+      currentRequests.map(({ requestId }) => requestId),
+    );
+    const nextIds = new Set(nextRequests.map(({ requestId }) => requestId));
+    const attachedRequestIds = [...nextIds].filter(
+      (requestId) => !currentIds.has(requestId),
+    );
+    const detachedRequestIds = [...currentIds].filter(
+      (requestId) => !nextIds.has(requestId),
+    );
+    const revisionId = claim.nextRevision.experimentRevisionId;
+    const revisionNumber = claim.nextRevision.revisionNumber;
+    const fence = claim.membershipFence ?? 1;
+    // The revision is deterministic for client replay; the reservation must NOT be reused after abort.
+    const operationId = claim.membershipFence === undefined ? revisionId : claim.nextExecution.experimentExecutionId;
+    const reservation = {
+      projectId, experimentId, expectedExperimentExecutionId: experiment.execution.experimentExecutionId,
+      expectedExecutionVersion: experiment.execution.version, nextExperimentExecutionId: claim.nextExecution.experimentExecutionId,
+    };
+    const abort = async () => {
+      for (let offset = 0; offset < attachedRequestIds.length; offset += CLAIM_BATCH_SIZE) {
+        const ids = { $in: attachedRequestIds.slice(offset, offset + CLAIM_BATCH_SIZE) };
+        // Consume late standalone predicates before releasing any claims. Never clear another owner's fields.
+        await this.collections.requests.updateMany({ projectId, _id: ids, $or: [
+          { experimentClaimFence: { $exists: false } }, { experimentClaimFence: { $lt: fence } },
+        ] }, { $max: { experimentClaimFence: fence } });
+        await this.collections.requests.updateMany({
+          _id: ids, projectId, experimentId, experimentMembershipOperationId: operationId, experimentFinalizedAt: { $exists: false },
+        }, releaseClaim);
+      }
+      return this.store.abortMembershipReplacement({ ...reservation, nextExperimentRevisionId: revisionId });
+    };
+    if (claim.membershipDecision === "abort") {
+      const restored = await abort();
+      if (!restored || expectedRevisionId) throw new ExperimentMembershipError("Membership reservation was aborted", 409, "membership-contention");
+      return { experiment: restored, attachedRequestIds: [], detachedRequestIds: [] };
+    }
+
+    if (!claim.membershipDecision) {
+      try {
+        const added = nextRequests.filter(request => !currentIds.has(request.requestId));
+        for (let offset = 0; offset < added.length; offset += CLAIM_BATCH_SIZE) {
+          const batch = added.slice(offset, offset + CLAIM_BATCH_SIZE);
+          await claimBatch(this.collections.requests, { projectId, experimentId, operationId }, batch, batch.map(request => ({
+            updateOne: {
+              filter: {
+                _id: request.requestId, projectId, "run._id": request.runId, deletedAt: { $exists: false },
+                $or: [
+                  { experimentId: { $exists: false }, $or: [
+                    { experimentClaimFence: { $exists: false } }, { experimentClaimFence: { $lt: fence } },
+                  ] },
+                  { experimentId, experimentMembershipOperationId: operationId },
+                ],
+              },
+              update: {
+                $max: { experimentClaimFence: fence },
+                $set: { experimentId, experimentMembershipOperationId: operationId, experimentMembershipRevisionNumber: revisionNumber },
+              },
+            },
+          })));
+        }
+        if (!await this.store.decideMembership({ ...reservation, decision: "publish" })) {
+          // A peer may have already finished this exact reservation.
+          const latest = await this.store.get(projectId, experimentId);
+          if (latest?.revision.experimentRevisionId === revisionId) {
+            return this.finishCleanup(latest, { attachedRequestIds, detachedRequestIds });
+          }
+        }
+      } catch (error) {
+        // Unknown bulk outcomes remain repairable. Only a proven predicate miss can abort the rollover.
+        if (!(error instanceof ExperimentMembershipError)) throw error;
+        if (!await this.store.decideMembership({ ...reservation, decision: "abort" })) throw error;
+        const aborted = await abort();
+        if (allowReplan && aborted && error.code === "request-membership-conflict" &&
+            error.conflicts?.every(conflict => !conflict.experimentId)) {
+          return this.replace({
+            projectId, experimentId, expectedExperimentRevisionId: aborted.revision.experimentRevisionId, requestIds: [...nextIds],
+          }, false);
+        }
+        throw error;
+      }
+    }
+
+    const published = await this.store.repairRollover(
+      projectId,
+      experimentId,
+      claim.nextExecution.experimentExecutionId,
+    );
+    if (
+      !published ||
+      published.revision.experimentRevisionId !== revisionId
+    ) {
+      throw new ExperimentMembershipError(
+        `Experiment membership revision ${revisionId} could not be published`,
+        409,
+        "membership-publication-contention",
+      );
+    }
+    return this.finishCleanup(published, { attachedRequestIds, detachedRequestIds });
+  }
+
+  /** Mark/release only the delta. The receipt survives any number of lost batch acknowledgements. */
+  private async finishCleanup(
+    experiment: ExperimentDocument,
+    delta?: Pick<ReplaceMembershipResult, "attachedRequestIds" | "detachedRequestIds">,
+  ): Promise<ReplaceMembershipResult> {
+    const { projectId, experimentId, membershipCleanup: receipt } = experiment;
+    if (!receipt) return { experiment, attachedRequestIds: [], detachedRequestIds: [] };
+    const { operationId } = receipt;
+    const revisionId = experiment.revision.experimentRevisionId;
+    if (!delta) {
+      const readIds = async (experimentExecutionId: string) => {
+        const members = await this.store.readExecutionRequests({ projectId, experimentId, experimentExecutionId });
+        if (!members) throw new Error(`Missing membership cleanup execution ${experimentExecutionId}`);
+        return new Set(members.map(row => row.requestId));
+      };
+      const previous = await readIds(receipt.previousExecutionId);
+      const next = await readIds(experiment.execution.experimentExecutionId);
+      delta = {
+        attachedRequestIds: [...next].filter(id => !previous.has(id)),
+        detachedRequestIds: [...previous].filter(id => !next.has(id)),
+      };
+    }
+    const { attachedRequestIds, detachedRequestIds } = delta;
+    for (let offset = 0; offset < detachedRequestIds.length; offset += CLAIM_BATCH_SIZE) {
+      await this.collections.requests.updateMany(
+        {
+          _id: { $in: detachedRequestIds.slice(offset, offset + CLAIM_BATCH_SIZE) },
+          projectId,
+          experimentId,
+          // A delayed detacher must not clear a request re-added in a later revision.
+          $or: [
+            { experimentMembershipRevisionNumber: { $exists: false } },
+            { experimentMembershipRevisionNumber: { $lt: experiment.revision.revisionNumber } },
+          ],
+        } as Document,
+        {
+          $unset: {
+            experimentId: "",
+            experimentMembershipOperationId: "",
+            experimentMembershipRevisionId: "",
+            experimentMembershipRevisionNumber: "",
+            experimentFinalizedAt: "",
+          },
+        } as Document,
+      );
+    }
+    for (let offset = 0; offset < attachedRequestIds.length; offset += CLAIM_BATCH_SIZE) {
+      await this.collections.requests.updateMany(
+        {
+          _id: { $in: attachedRequestIds.slice(offset, offset + CLAIM_BATCH_SIZE) },
+          projectId,
+          experimentId,
+          experimentMembershipOperationId: operationId,
+        } as Document,
+        {
+          $set: {
+            experimentFinalizedAt: new Date(),
+            experimentMembershipRevisionId: revisionId,
+          },
+          $unset: { experimentMembershipOperationId: "" },
+        } as Document,
+      );
+    }
+    await this.collections.experiments.updateOne({
+      _id: experimentId, projectId, "revision.experimentRevisionId": revisionId, "membershipCleanup.operationId": operationId,
+    }, { $unset: { membershipCleanup: "" }, $inc: { stateVersion: 1 } });
+    const current = await this.store.get(projectId, experimentId);
+    if (!current) throw new Error(`Published Experiment ${experimentId} disappeared during membership cleanup`);
+    return { experiment: current, attachedRequestIds, detachedRequestIds };
+  }
+
+  private async loadRequestDocuments(
+    projectId: string,
+    requestIds: readonly string[],
+  ) {
+    type Selection = Pick<RequestDocument, "_id" | "projectId" | "experimentId" | "experimentClaimFence"> & { run?: { _id: string } };
+    const byId = new Map<string, Selection>();
+    for (let offset = 0; offset < requestIds.length; offset += CLAIM_BATCH_SIZE) {
+      const documents = await this.collections.requests.find<Selection>({
+        projectId, _id: { $in: requestIds.slice(offset, offset + CLAIM_BATCH_SIZE) }, deletedAt: { $exists: false },
+      }, { projection: memberProjection }).toArray();
+      for (const document of documents) byId.set(document._id, document);
+    }
+    const conflicts: Array<{ requestId: string; experimentId?: string }> = [];
+    for (const requestId of requestIds) {
+      const document = byId.get(requestId);
+      if (!document || document.projectId !== projectId || !document.run?._id) {
+        conflicts.push({ requestId });
+        continue;
+      }
+      if (document.experimentId) {
+        conflicts.push({
+          requestId,
+          experimentId: document.experimentId,
+        });
+      }
+    }
+    if (conflicts.length > 0) {
+      throw new ExperimentMembershipError(
+        "One or more requests are missing, cross-project, archived-only, or already assigned",
+        409,
+        "request-selection-conflict",
+        conflicts,
+      );
+    }
+    return byId;
+  }
+
+  private async currentMembership(input: {
+    projectId: string;
+    experimentId: string;
+    expectedExperimentRevisionId: string;
+  }): Promise<{ requestIds: string[] }> {
+    const current = await this.store.get(input.projectId, input.experimentId);
+    if (!current) {
+      throw new ExperimentMembershipError(
+        `Experiment ${input.experimentId} was not found`,
+        404,
+        "experiment-not-found",
+      );
+    }
+    if (
+      current.revision.experimentRevisionId !==
+      input.expectedExperimentRevisionId
+    ) {
+      throw new ExperimentMembershipError(
+        `Experiment revision is stale; current revision is ${current.revision.experimentRevisionId}`,
+        409,
+        "stale-experiment-revision",
+      );
+    }
+    const requests =
+      (await this.store.readExecutionRequests({
+        projectId: input.projectId,
+        experimentId: input.experimentId,
+        experimentExecutionId:
+          current.execution.experimentExecutionId,
+      })) ?? [];
+    return {
+      requestIds: requests.map(({ requestId }) => requestId),
+    };
+  }
+}

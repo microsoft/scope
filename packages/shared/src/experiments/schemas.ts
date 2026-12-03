@@ -140,7 +140,7 @@ const ExperimentExecutionBaseSchema = z
     discardReason: z.string().max(2_048).optional(),
     supersededAt: z.coerce.date().optional(),
     supersededByExperimentExecutionId: IdSchema.optional(),
-    supersededReason: z.enum(["rollover", "retry"]).optional(),
+    supersededReason: z.enum(["rollover", "retry", "membership"]).optional(),
     requestStateUpdate: z
       .object({
         updateId: IdSchema,
@@ -158,7 +158,10 @@ export const ExperimentExecutionSchema: z.ZodType = ExperimentExecutionBaseSchem
     rollover: z
       .object({
         nextExecution: ExperimentExecutionBaseSchema,
-        reason: z.enum(["rollover", "retry"]),
+        nextRevision: ExperimentRevisionSchema.optional(),
+        membershipFence: z.number().int().positive().optional(),
+        membershipDecision: z.enum(["publish", "abort"]).optional(),
+        reason: z.enum(["rollover", "retry", "membership"]),
         claimedAt: z.coerce.date(),
       })
       .strict()
@@ -179,6 +182,7 @@ export const ExperimentDocumentSchema = z
     createdAt: z.coerce.date(),
     updatedAt: z.coerce.date(),
     finalizedAt: z.coerce.date().optional(),
+    membershipCleanup: z.object({ previousExecutionId: IdSchema, operationId: IdSchema }).strict().optional(),
   })
   .strict();
 

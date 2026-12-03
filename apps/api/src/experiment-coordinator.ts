@@ -20,6 +20,7 @@ import {
   type RequestDocument,
   type ServiceHandlerDocument,
 } from "shared";
+import { ExperimentMembershipCoordinator } from "./experiment-membership.js";
 import { repairExperimentCreations, type ExperimentCreationIntents } from "./experiment-creation.js";
 
 export interface ExperimentCoordinatorCollections {
@@ -154,6 +155,7 @@ function sameProjection(
 export class ExperimentCoordinator {
   private readonly store: ExperimentStore;
   private readonly payloads: FixedPayloadStore;
+  private readonly membership: ExperimentMembershipCoordinator;
 
   constructor(
     private readonly collections: ExperimentCoordinatorCollections,
@@ -165,6 +167,7 @@ export class ExperimentCoordinator {
       chunks: collections.chunks,
     });
     this.payloads = new FixedPayloadStore(collections.chunks);
+    this.membership = new ExperimentMembershipCoordinator(collections);
   }
 
   async reconcile(
@@ -175,10 +178,20 @@ export class ExperimentCoordinator {
     for (let attempt = 0; attempt < 4; attempt += 1) {
       let experiment = await this.store.get(projectId, experimentId);
       if (!experiment) return null;
+      if (experiment.membershipCleanup) experiment = (await this.membership.repair(projectId, experimentId)).experiment;
       if (experiment.execution.rollover) {
-        const repaired = await this.store.repairRollover(projectId, experimentId);
-        if (!repaired) return null;
-        experiment = repaired;
+        if (experiment.execution.rollover.reason === "membership") {
+          experiment = (
+            await this.membership.repair(projectId, experimentId)
+          ).experiment;
+        } else {
+          const repaired = await this.store.repairRollover(
+            projectId,
+            experimentId,
+          );
+          if (!repaired) return null;
+          experiment = repaired;
+        }
         rolled = true;
       }
       if (experiment.execution.frozenAt) {
@@ -319,6 +332,24 @@ export class ExperimentCoordinator {
 
   async recoverInterruptedCreations(limit = 30): Promise<number> {
     return repairExperimentCreations(this.collections, this.store, limit);
+  }
+
+  async recoverInterruptedMemberships(limit = 30): Promise<number> {
+    const candidates = await this.collections.experiments
+      .find({
+        finalizedAt: { $exists: true },
+        "execution.rollover.reason": "membership",
+      } as Document)
+      .sort({ _id: 1 })
+      .limit(limit)
+      .project({ _id: 1, projectId: 1 })
+      .toArray();
+    let recovered = 0;
+    for (const candidate of candidates) {
+      await this.membership.repair(candidate.projectId, candidate._id);
+      recovered += 1;
+    }
+    return recovered;
   }
 
   private async readRequests(

@@ -1,14 +1,17 @@
 # Experiments Architecture
 
-> **Status:** PR A foundation and client contract, current as of October 2026.
+> **Status:** Foundation, built-in readout, and existing-run membership
+> revisions, current as of October 2026.
 
 Experiments are project-scoped, named benchmark compositions. An Experiment
 stores durable metadata, one immutable revision, and one current processing
 execution. Previous executions are immutable history records.
 
-PR A provides the canonical storage model, project-scoped public API contract,
-CLI commands, Portal creation/list/detail flows, and run correlation. It does
-not add mutable membership or cascading lifecycle behavior.
+The foundation provides the canonical storage model, project-scoped public API
+contract, CLI commands, Portal creation/list/detail flows, and run correlation.
+The built-in `pp-readout` Experiment handler adds generic Reports presentation.
+Existing-run membership workflows publish new immutable revisions while
+preserving Experiment history as the authority.
 
 ## Model
 
@@ -70,8 +73,9 @@ An **Experiment execution** is one processing attempt over that revision:
 - freeze, discard, and supersession state.
 
 Retry creates a new execution attempt over the same stored request vector. It
-does not create a new revision or retry member runs. Revision membership
-mutation is deferred to PR C.
+does not create a new revision or retry member runs. A membership replacement
+instead creates exactly one new revision and one new execution from the
+complete next request/run vector.
 
 ### Exact request/run vector
 
@@ -136,6 +140,9 @@ an existing deterministic ID whose identity or contents differ.
 ## Publication and concurrency
 
 Experiment creation and execution rollover use a prepare-then-publish protocol.
+Membership replacement uses the same representation-independent protocol:
+preplan one complete `FixedPayload`, claim request ownership, archive the
+current execution, and atomically install the next revision and execution.
 
 ```mermaid
 sequenceDiagram
@@ -217,6 +224,18 @@ The scheduler does not claim an unmarked native child. See
 [migration 039](db-migrations.md#migration-039-experiment-publication-recovery)
 for backoff and handling old or incomplete writes without inventing configuration.
 
+Existing-run creation uses that same journal and index, but never inserts or
+deletes a user's request. Before each batch of up to 100 claims, the writer
+reserves its IDs and observed request fences by journal version. A due,
+interrupted `claiming` intent can be cancelled: repair first consumes the
+reserved predicates so that delayed writes cannot reattach a run, then releases
+only that operation's provisional ownership. Once all claims are acknowledged,
+`building` repair can reconstruct the exact initial vector from their positions
+and run IDs and resume chunk/root creation. A verified root advances the journal
+to `publishing`. A missed finalization acknowledgement is not proof of failure:
+repair checks the exact published execution (including its archive after rollover)
+and finishes marking its remaining claims before retiring the intent.
+
 Before rollover, the current execution is frozen. Archival writes an immutable
 history document keyed by `experimentExecutionId` with `$setOnInsert`, then
 reads it back and requires exact equality. The history record includes the
@@ -232,6 +251,29 @@ not proof; a replay using the winning operation ID must keep its chunks.
 A legacy `frozenAt` without a journal has no provable owner or successor.
 Inspect it rather than clearing it automatically: it could belong to a different
 lifecycle operation.
+
+Membership repair runs before generic rollover repair because denormalized
+request ownership must be claimed before publication. Only additions are read
+from requests, using a membership-only projection. Retained entries come from
+the current execution, even if a member is now a tombstone; a newly selected
+tombstone or foreign-project request is still rejected. Conditional claim
+batches of up to 100 use the exact project, request, run and reservation.
+A run retry between planning and claim
+aborts the unpublished successor, discards its unpublished chunks, and replans
+once from current run identities. Other ownership conflicts abort without
+partial publication and report the exact request IDs and current owners.
+Replaying a completed mutation returns its deterministic successor revision.
+
+An abort/publish decision is recorded on the rollover before releasing claims
+or archiving. On abort, advancing the request fence prevents an already-issued
+batch from reclaiming a released member. On publication, a compact cleanup
+receipt pins the prior execution until the denormalized delta is applied.
+Removed requests have `experimentId` cleared; each attachment records its
+revision number so a delayed detach cannot clear a later reattachment. Retained
+requests keep their last attachment revision. The Experiment revision and
+archived exact vectors remain authoritative; `request.experimentId` is only a
+denormalized lookup field. An empty membership revision remains visible and
+non-dispatchable, and a later add can resume it with another revision.
 
 ## Collection and index ownership
 
@@ -287,12 +329,14 @@ All routes require `?projectId=`:
 
 | Method | Route | Behavior |
 | --- | --- | --- |
-| `POST` | `/api/v1/experiments` | Create from `{ mode: "compose", metadata, requests }` or `{ mode: "empty", metadata, requests: [] }` |
+| `POST` | `/api/v1/experiments` | Create from composed definitions, explicitly empty membership, or `{ mode: "existing", metadata, requestIds }` |
 | `GET` | `/api/v1/experiments` | Cursor-page finalized Experiments |
 | `GET` | `/api/v1/experiments/:id` | Read the public Experiment and current execution |
 | `GET` | `/api/v1/experiments/:id/executions` | List current and archived execution summaries |
 | `GET` | `/api/v1/experiments/:id/executions/:experimentExecutionId` | Read one exact current or archived execution |
 | `POST` | `/api/v1/experiments/:id/retry` | Start a new processing attempt for the current exact vector |
+| `POST` | `/api/v1/experiments/:id/requests` | Add or move standalone requests in one complete-set revision |
+| `DELETE` | `/api/v1/experiments/:id/requests` | Remove members to standalone status in one complete-set revision |
 
 Creation metadata requires `name` and accepts an optional `description`.
 Compose mode accepts one or more **unexpanded configurations**. Each entry
@@ -301,7 +345,11 @@ selects an inline `workerType` or a saved `profileId`; there is no shared
 creates six members: two base, two first variation, two second variation.
 Variation entries omit profile-controlled fields. The API expands all entries in
 order and enforces the 250,000-member limit on their combined expanded vector.
-Empty mode requires an empty request array.
+Existing mode requires one or more standalone request IDs; empty mode requires no configurations or request IDs.
+
+Bulk request deletion (`DELETE /api/v1/requests/bulk`) accepts 1–100 unique
+IDs. The Portal rejects a larger selection rather than splitting it into
+several membership revisions. The CLI's `run delete --id` deletes one request.
 
 The API uses the request submit resolver to pin an active `agentVersion`,
 validate the registered target and model, and apply each profile's own tools,
@@ -310,6 +358,15 @@ resolved codebase revision are shared within one input entry.
 No member, Experiment or publication intent is inserted until **all** entries
 resolve. As with ordinary submissions, resolving input references may populate
 reusable catalog records (for example a skill revision or a typed gate prompt).
+
+Membership mutation requires the expected current revision ID. Every selected
+request must exist in the same project with a current run. Duplicate IDs,
+cross-project or missing requests, already-assigned requests, and
+Experiment-to-Experiment reassignment fail the complete operation. Direct
+member deletion first publishes one removal revision, clears `experimentId`,
+and only then soft-deletes the request. A bulk delete can coordinate standalone
+requests plus members from one Experiment; selections spanning several
+Experiments fail with exact owner conflicts.
 
 The public view exposes identity, project, metadata, revision, current
 execution, readiness, blockers, handler progress, supersession, current report,
@@ -331,6 +388,10 @@ The CLI provides:
 
 ```text
 scope experiment create
+scope experiment create --name <name> --request-id <request-id> [--request-id ...]
+scope experiment add <experiment-id> --revision <revision-id> --request-id <request-id> [--request-id ...]
+scope experiment move <experiment-id> --revision <revision-id> --request-id <request-id> [--request-id ...]
+scope experiment remove <experiment-id> --revision <revision-id> --request-id <request-id> [--request-id ...]
 scope experiment list
 scope experiment get <experiment-id>
 scope experiment executions <experiment-id> [experiment-execution-id]
@@ -338,8 +399,10 @@ scope experiment retry <experiment-id> --execution <current-execution-id>
 ```
 
 Creation reuses run configuration flags, adds Experiment metadata, supports
-composition preview, and supports explicit empty creation. Every command
-requires project scope.
+composition preview, explicit empty creation, and creation from existing
+standalone requests. `add`/`move` and `remove` accept repeatable request IDs and
+print the resulting revision and execution identities. Every command requires
+project scope.
 
 The Portal provides `/experiments`, `/experiments/new`, and
 `/experiments/:id`. The shared creation form retains the established run
@@ -401,6 +464,14 @@ Run list and detail views link `experimentId` back to the Experiment. A
 historical correlation that has no Experiment document is view-only and cannot
 trigger retry.
 
+The Runs list can bulk-create an Experiment from eligible standalone selections
+or move them into an existing Experiment. The current attempt's Runs tab can
+select and remove members back to standalone status in one revision-guarded
+operation; historical attempts remain read-only. Conflicts keep the selection
+visible, identify ineligible requests and owners, and avoid partial navigation.
+Coordinated deletion warns about membership changes and shows the resulting
+revision.
+
 ## Permanent request creation and composition deprecation
 
 `POST /api/v1/requests`, `scope run submit`, and the Portal's **New Run** flow
@@ -440,17 +511,14 @@ Cosmos DB query plans or RU costs.
 
 ## Deferred capabilities
 
-The following are explicitly outside PR A:
+The following remain outside the current implementation:
 
 | Follow-up | Deferred capability |
 | --- | --- |
-| PR B | Additional derived readout orchestration beyond PR A's stored/public current and historical execution views |
-| PR C | Membership mutation and new revision creation after initial publication |
 | PR D | Report-template attachment or template-driven report orchestration |
 | PR E | Cascading lifecycle operations across an Experiment and its member requests/runs |
 
-GEPA restacking is also excluded. PR A must not imply these capabilities
-through storage methods, client actions, or API contracts.
+GEPA restacking is also excluded.
 
 ## Key files
 
@@ -464,6 +532,7 @@ through storage methods, client actions, or API contracts.
 | `packages/shared/src/experiments/experiment-store.ts` | Creation, CAS processing, freeze, archive, rollover, retry, and repair |
 | `packages/db-migrations/src/migrations/034-create-experiment-storage-indexes.ts` | Collection index ownership |
 | `apps/api/src/experiment-coordinator.ts` | API-owned workflow policy and repair |
+| `apps/api/src/experiment-membership.ts` | Complete-set membership validation, request ownership, publication, and repair |
 | `apps/api/src/experiment-dispatcher.ts` | Durable polling and queue delivery |
 | `apps/cli/src/commands/experiment.ts` | Project-scoped CLI surface |
 | `apps/portal/src/lib/experiments.ts` | Public response parsing |

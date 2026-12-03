@@ -7,6 +7,8 @@ import { app, _injectTestDependencies } from "./index.js";
 import { useTestServer } from "./test-server.js";
 import { _resetRunFacetsCacheForTests } from "./routes/requests/index.js";
 import { createAllMockDependencies, createMockCollection } from "./test-helpers.js";
+import { ExperimentStore } from "shared";
+import { ExperimentMembershipCoordinator } from "./experiment-membership.js";
 
 const TEST_PROJECT_ID = "test-project";
 
@@ -1121,6 +1123,10 @@ describe("API Endpoints", () => {
 
   describe("DELETE /api/v1/requests/:id", () => {
     it("returns 200 when request is soft-deleted", async () => {
+      (mocks.collection.findOne as any).mockResolvedValue({
+        _id: "r1",
+        projectId: TEST_PROJECT_ID,
+      });
       (mocks.collection.updateOne as any).mockResolvedValue({ matchedCount: 1, modifiedCount: 1 });
 
       const res = await request(testServer()).delete("/api/v1/requests/r1");
@@ -1155,6 +1161,20 @@ describe("API Endpoints", () => {
   });
 
   describe("DELETE /api/v1/requests/bulk", () => {
+    it("accepts 100 IDs and rejects 101 before reading or writing any requests", async () => {
+      const ids = Array.from({ length: 101 }, (_, index) => `request-${index}`);
+      const server = testServer();
+      await request(server).delete("/api/v1/requests/bulk").send({ ids }).expect(400);
+      expect(mocks.collection.find).not.toHaveBeenCalled();
+      expect(mocks.collection.updateMany).not.toHaveBeenCalled();
+
+      vi.mocked(mocks.collection.find).mockReturnValueOnce({ toArray: async () => [] });
+      vi.mocked(mocks.collection.updateMany).mockResolvedValueOnce({ matchedCount: 0, modifiedCount: 0 });
+      const atLimit = ids.slice(1);
+      const result = await request(server).delete("/api/v1/requests/bulk").send({ ids: atLimit }).expect(200);
+      expect(result.body.notFound).toEqual(atLimit);
+    });
+
     it("cascades only to reports for requests that were actually deleted", async () => {
       (mocks.collection.find as any).mockReturnValue({
         toArray: vi.fn().mockResolvedValue([{ _id: "r1" }, { _id: "r3" }]),
@@ -1191,6 +1211,170 @@ describe("API Endpoints", () => {
 
       expect(res.status).toBe(200);
       expect(mocks.reportCollection.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("keeps reports for a request claimed by an Experiment during bulk deletion", async () => {
+      vi.mocked(mocks.collection.find)
+        .mockReturnValueOnce({ toArray: async () => [{ _id: "r1" }, { _id: "r2" }] })
+        .mockReturnValueOnce({ toArray: async () => [{ _id: "r1" }] });
+      vi.mocked(mocks.collection.updateMany).mockResolvedValue({ matchedCount: 1, modifiedCount: 1 });
+      const res = await request(testServer()).delete("/api/v1/requests/bulk").send({ ids: ["r1", "r2"] });
+      expect(res.status).toBe(200);
+      expect(mocks.collection.find).toHaveBeenLastCalledWith(
+        { _id: { $in: ["r1", "r2"] }, deletedAt: expect.any(Date) }, { projection: { _id: 1 } },
+      );
+      expect(mocks.reportCollection.updateMany).toHaveBeenCalledWith(
+        { requestId: { $in: ["r1"] }, deletedAt: { $exists: false } }, expect.anything(),
+      );
+    });
+
+    it("publishes one membership revision before deleting a member", async () => {
+      (mocks.collection.findOne as any).mockResolvedValue({
+        _id: "r1",
+        projectId: TEST_PROJECT_ID,
+        experimentId: "experiment-1",
+      });
+      const get = vi.spyOn(ExperimentStore.prototype, "get").mockResolvedValue({
+        revision: {
+          experimentRevisionId: "revision-1",
+        },
+      } as any);
+      const remove = vi.spyOn(
+        ExperimentMembershipCoordinator.prototype,
+        "remove",
+      ).mockResolvedValue({
+        experiment: {
+          revision: {
+            experimentRevisionId: "revision-2",
+            revisionNumber: 2,
+          },
+        },
+        attachedRequestIds: [],
+        detachedRequestIds: ["r1"],
+      } as any);
+      (mocks.collection.updateOne as any).mockResolvedValue({
+        matchedCount: 1,
+        modifiedCount: 1,
+      });
+
+      const res = await request(testServer()).delete("/api/v1/requests/r1");
+
+      expect(res.status).toBe(200);
+      expect(res.body.membershipRevision).toEqual({
+        experimentId: "experiment-1",
+        experimentRevisionId: "revision-2",
+        revisionNumber: 2,
+      });
+      expect(get).toHaveBeenCalledWith(TEST_PROJECT_ID, "experiment-1");
+      expect(remove).toHaveBeenCalledWith({
+        projectId: TEST_PROJECT_ID,
+        experimentId: "experiment-1",
+        expectedExperimentRevisionId: "revision-1",
+        requestIds: ["r1"],
+      });
+      expect(remove.mock.invocationCallOrder[0]).toBeLessThan(
+        (mocks.collection.updateOne as any).mock.invocationCallOrder[0],
+      );
+      expect(mocks.collection.updateOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          _id: "r1",
+          experimentId: { $exists: false },
+        }),
+        expect.anything(),
+      );
+    });
+  });
+
+  describe("DELETE /api/v1/requests/bulk", () => {
+    it("publishes one revision for several members before deleting them", async () => {
+      const documents = [
+        {
+          _id: "r1",
+          projectId: TEST_PROJECT_ID,
+          experimentId: "experiment-1",
+        },
+        {
+          _id: "r2",
+          projectId: TEST_PROJECT_ID,
+          experimentId: "experiment-1",
+        },
+      ];
+      (mocks.collection.find as any).mockReturnValue({
+        toArray: vi.fn().mockResolvedValue(documents),
+      });
+      vi.spyOn(ExperimentStore.prototype, "get").mockResolvedValue({
+        revision: { experimentRevisionId: "revision-1" },
+      } as any);
+      const remove = vi.spyOn(
+        ExperimentMembershipCoordinator.prototype,
+        "remove",
+      ).mockResolvedValue({
+        experiment: {
+          revision: {
+            experimentRevisionId: "revision-2",
+            revisionNumber: 2,
+          },
+        },
+        attachedRequestIds: [],
+        detachedRequestIds: ["r1", "r2"],
+      } as any);
+      (mocks.collection.updateMany as any).mockResolvedValue({
+        matchedCount: 2,
+        modifiedCount: 2,
+      });
+
+      const res = await request(testServer())
+        .delete("/api/v1/requests/bulk")
+        .send({ ids: ["r1", "r2"] });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        deleted: 2,
+        notFound: [],
+        membershipRevision: {
+          experimentId: "experiment-1",
+          experimentRevisionId: "revision-2",
+          revisionNumber: 2,
+        },
+      });
+      expect(remove).toHaveBeenCalledOnce();
+      expect(remove).toHaveBeenCalledWith(
+        expect.objectContaining({ requestIds: ["r1", "r2"] }),
+      );
+      expect(remove.mock.invocationCallOrder[0]).toBeLessThan(
+        (mocks.collection.updateMany as any).mock.invocationCallOrder[0],
+      );
+    });
+
+    it("rejects a selection spanning several Experiments without deletion", async () => {
+      (mocks.collection.find as any).mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([
+          {
+            _id: "r1",
+            projectId: TEST_PROJECT_ID,
+            experimentId: "experiment-1",
+          },
+          {
+            _id: "r2",
+            projectId: TEST_PROJECT_ID,
+            experimentId: "experiment-2",
+          },
+        ]),
+      });
+
+      const res = await request(testServer())
+        .delete("/api/v1/requests/bulk")
+        .send({ ids: ["r1", "r2"] });
+
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({
+        code: "multiple-experiment-delete-conflict",
+        conflicts: [
+          { requestId: "r1", experimentId: "experiment-1" },
+          { requestId: "r2", experimentId: "experiment-2" },
+        ],
+      });
+      expect(mocks.collection.updateMany).not.toHaveBeenCalled();
     });
   });
 

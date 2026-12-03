@@ -337,6 +337,14 @@ export interface RequestDocument {
   /** Set after the parent ExperimentDocument has been idempotently finalized.
    * Missing on interrupted native writes so the scheduler can recover them. */
   experimentFinalizedAt?: Date;
+  /** Recoverable membership mutation that owns this denormalized assignment. */
+  experimentMembershipOperationId?: string;
+  /** Last existing-create claim reservation consumed; never reset when a request becomes standalone. */
+  experimentClaimFence?: number;
+  /** Experiment revision that most recently claimed this request. */
+  experimentMembershipRevisionId?: string;
+  /** Revision number of the last attachment, used to fence a delayed detach in the same Experiment. */
+  experimentMembershipRevisionNumber?: number;
   /** Scheduling priority. Higher = processed first. Default: 0. */
   priority: number;
   /**
