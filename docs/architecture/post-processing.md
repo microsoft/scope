@@ -279,7 +279,10 @@ space for correction feedback. Samples may be reduced further to fit. The
 artifact records which runs the model saw, sampled turn/trajectory counts,
 oversized omissions and whether detail was truncated. Markdown shows the
 same coverage and at most 32 manifest rows; use structured JSON for the full
-list. Model output is capped at 64 KiB before parsing. Only invalid model
+list. Each finding cites an exact sampled request/run pair. Its excerpt may
+quote or paraphrase the evidence; publication checks the IDs, any iteration
+and criterion, and the nonempty 1,024-character excerpt limit, not a text match.
+Model output is capped at 64 KiB before parsing. Only invalid model
 output (including invented references) is corrected, at most twice, with a
 fresh evidence-only request; transport failures are not model repairs.
 Markdown is capped at 256 KiB. The exhaustive structured JSON does **not**

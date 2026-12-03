@@ -452,20 +452,25 @@ describe("session prompt adapters", () => {
     );
   });
 
-  it("composes the tool-free experiment readout with its exact ATIF tool result", async () => {
+  it("accepts a paraphrased ATIF tool result on the first tool-free readout request", async () => {
     const row: { input: { evidence: ExperimentEvidence }; expected: { referenceReport: string } } = JSON.parse(
       (await readFile(new URL("../datasets/v1/readouts.jsonl", import.meta.url), "utf8")).split("\n")[0],
     );
     const { evidence } = row.input;
+    const attempts: ComposedPromptRequest[] = [];
     const result = await getPromptTarget(
       "run-report",
       "experiment-readout",
     ).run(
       { evidence },
       "experiment-readout",
-      fakeContext(() => row.expected.referenceReport),
+      fakeContext((request) => {
+        attempts.push(request);
+        return row.expected.referenceReport;
+      }),
     );
 
+    expect(attempts).toHaveLength(1);
     expect(result.request.messages).toEqual([
       { role: "system", content: READOUT_SYSTEM_PROMPT },
       {
@@ -486,10 +491,13 @@ describe("session prompt adapters", () => {
     const report = composeReadoutNarrative(evidence, synthesis);
     expect(report.summary).toMatchObject({ totalRuns: 2, sampling: { sampledRuns: 1, truncated: true } });
     const citation = report.findings[0].evidence[0];
-    expect(citation).toMatchObject({ runId: "run-1", iteration: 1, excerpt: "Deprecated call in client.ts" });
+    expect(citation).toMatchObject({
+      requestId: "request-1", runId: "run-1", iteration: 1, criterionId: "uses-current-api",
+      excerpt: "The test flagged deprecated API usage in client.ts.",
+    });
     expect(evidence.runs[0].trajectories[0]).toMatchObject({
       iteration: citation.iteration,
-      trajectory: { steps: [{ observation: { results: [{ content: citation.excerpt }] } }] },
+      trajectory: { steps: [{ observation: { results: [{ content: "Deprecated call in client.ts" }] } }] },
     });
   });
 
