@@ -117,11 +117,25 @@ describe("experiment readout composition", () => {
         id: "f", title: "Failure", description: "The gate failed.", severity: "low" as const,
         evidence: [{ requestId: "request-1", runId: "run-1", iteration: 1, excerpt: "deprecated API" }],
       };
+      it.each(["I'll replace the deprecated call.", "The agent planned to replace the deprecated API call."])(
+        "publishes the attributed excerpt on the first attempt: %s", async (excerpt) => {
+          const vector = evidence();
+          vector.runs[0].run.turns[0].codingAgentResponse = "I’ll replace the deprecated call.";
+          const citation = { ...finding.evidence[0], criterionId: "uses-current-api", excerpt };
+          const send = vi.fn().mockResolvedValue(JSON.stringify({ ...valid, findings: [{ ...finding, evidence: [citation] }] }));
+
+          const readout = await synthesizeReadout(vector, send, vi.fn());
+          expect(send).toHaveBeenCalledTimes(1);
+          expect(readout.findings[0].evidence).toEqual([{ ...citation, experimentExecutionId: vector.experimentExecutionId }]);
+        },
+      );
       it.each([
         ["duplicate finding", { findings: [finding, finding] }],
         ["wrong profile", { profiles: [{ profileId: "other", requestIds: ["request-1"], summary: "Claim" }] }],
         ["unknown request in profile", { profiles: [{ profileId: "profile-1", requestIds: ["another"], summary: "Claim" }] }],
-        ["fabricated excerpt", { findings: [{ ...finding, evidence: [{ ...finding.evidence[0], excerpt: "Invented" }] }] }],
+        ["unknown cited run", { findings: [{ ...finding, evidence: [{ ...finding.evidence[0], runId: "run-newer" }] }] }],
+        ["empty excerpt", { findings: [{ ...finding, evidence: [{ ...finding.evidence[0], excerpt: " " }] }] }],
+        ["oversized excerpt", { findings: [{ ...finding, evidence: [{ ...finding.evidence[0], excerpt: "x".repeat(1025) }] }] }],
         ["criterion from another iteration", {
           findings: [{ ...finding, evidence: [{ ...finding.evidence[0], criterionId: "second-turn-only" }] }],
         }],
@@ -133,9 +147,9 @@ describe("experiment readout composition", () => {
         vector.runs[0].criteria.push({ id: "second-turn-only", prompt: "Another check" });
         const send = vi.fn<(prompt: string) => Promise<string>>()
           .mockResolvedValueOnce(JSON.stringify({ ...valid, ...invalid }))
-          .mockResolvedValueOnce(JSON.stringify(valid));
+          .mockResolvedValueOnce(JSON.stringify({ ...valid, findings: [finding] }));
         const artifact = await synthesizeReadout(vector, send, vi.fn());
-        expect(artifact.runPreview[0].runId).toBe("run-1");
+        expect(artifact.findings[0].evidence[0]).toMatchObject(finding.evidence[0]);
         expect(send).toHaveBeenCalledTimes(2);
         const [initial, correction] = send.mock.calls.map(([prompt]) => prompt);
         expect(correction).toContain(initial);
