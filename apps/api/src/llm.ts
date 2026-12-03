@@ -5,9 +5,10 @@ import {
   gatesSatisfyInvariant,
   type GateId,
 } from "shared";
-import { isUnexpected } from "@azure-rest/ai-inference";
-import { postAdaptiveChatCompletion } from "./adaptive-chat-completions.js";
-import { acquireInferenceClient, isLlmAvailable as inferenceAvailable } from "./llm-token.js";
+import {
+  completePortalLlm,
+  isLlmAvailable as inferenceAvailable,
+} from "./llm-token.js";
 
 export type SuggestDirection = "parents" | "children";
 
@@ -180,8 +181,6 @@ export function isLlmAvailable(): boolean {
   return inferenceAvailable();
 }
 
-type ChatClient = Awaited<ReturnType<typeof acquireInferenceClient>>["client"];
-
 function sanitizeId(suggestedId: unknown): string {
   if (typeof suggestedId !== "string") return "new_criterion";
   const sanitized = suggestedId
@@ -291,47 +290,20 @@ export function selectCriteriaDependencyPool(
       );
 }
 
-async function chat(
-  llm: ChatClient,
-  endpoint: string,
-  request: CriteriaPromptRequest,
-): Promise<string> {
-  const response = await postAdaptiveChatCompletion({
-    endpoint,
-    model: request.model,
-    messages: request.messages,
-    temperature: request.temperature,
-    maxTokens: request.max_tokens,
-    send: (body) => llm.path("/chat/completions").post({ body }),
-  });
-
-  if (isUnexpected(response)) {
-    const errBody = response.body as any;
-    throw new Error(`LLM request failed: ${errBody?.error?.message || response.status}`);
-  }
-
-  const content = response.body.choices?.[0]?.message?.content;
-  if (!content) {
-    throw new Error("LLM returned empty response");
-  }
-  return content;
-}
-
 /**
  * The "write the criterion" call: prompt + id only. Failure throws — the prompt
  * is the one indispensable result of generation.
  */
 async function author(
-  llm: ChatClient,
-  endpoint: string,
+  complete: typeof completePortalLlm,
   model: string,
   behavior: string,
   gates?: GateId[],
+  explicitModel?: string,
 ): Promise<{ prompt: string; suggestedId: string }> {
-  const content = await chat(
-    llm,
-    endpoint,
+  const content = await complete(
     buildCriteriaAuthoringRequest(behavior, gates, model),
+    explicitModel,
   );
   return parseCriteriaAuthoringResponse(content);
 }
@@ -362,24 +334,23 @@ function buildSuggestMessage(
  * suggestion hiccup never blocks criterion creation.
  */
 async function suggestDeps(
+  complete: typeof completePortalLlm,
   direction: SuggestDirection,
-  llm: ChatClient,
-  endpoint: string,
   model: string,
   behavior: string,
   pool: ExistingCriterion[],
+  explicitModel?: string,
 ): Promise<string[]> {
   if (pool.length === 0) return [];
   try {
-    const content = await chat(
-      llm,
-      endpoint,
+    const content = await complete(
       buildCriteriaDependencySuggestionRequest(
         direction,
         behavior,
         pool,
         model,
       ),
+      explicitModel,
     );
     return parseCriteriaDependencySuggestionResponse(content, pool);
   } catch (err) {
@@ -401,21 +372,18 @@ async function suggestDeps(
  * over the new criterion's gates, and a child must have the new criterion as a
  * compatible parent. When `newGates` is omitted both pools are the full list
  * (backward compatible).
+ *
+ * @param complete Defaults to Portal provider selection. Evals can supply
+ * their own transport without replacing the production authoring logic.
  */
 export async function generateCriteriaPrompt(
   behavior: string,
   existingCriteria: ExistingCriterion[] = [],
   newGates?: GateId[],
   model?: string,
+  complete = completePortalLlm,
 ): Promise<GenerateResult> {
-  const {
-    client: llm,
-    endpoint,
-    model: foundryModel,
-  } = await acquireInferenceClient();
-
-  // Priority: explicit arg > key-specific (from Foundry blob) > env > default.
-  const modelName = model || foundryModel || process.env.LLM_MODEL || "gpt-4.1";
+  const modelName = model || process.env.LLM_MODEL || "gpt-4.1";
 
   const parentPool = selectCriteriaDependencyPool(
     "parents",
@@ -429,22 +397,22 @@ export async function generateCriteriaPrompt(
   );
 
   const [authored, suggestedParents, suggestedChildrenRaw] = await Promise.all([
-    author(llm, endpoint, modelName, behavior, newGates),
+    author(complete, modelName, behavior, newGates, model),
     suggestDeps(
+      complete,
       "parents",
-      llm,
-      endpoint,
       modelName,
       behavior,
       parentPool,
+      model,
     ),
     suggestDeps(
+      complete,
       "children",
-      llm,
-      endpoint,
       modelName,
       behavior,
       childPool,
+      model,
     ),
   ]);
 

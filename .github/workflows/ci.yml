@@ -149,8 +149,8 @@ jobs:
   # a majority of N samples (non-deterministic, quota-costing). The criteria-prompt
   # orientation eval (origin: #1225) lives here today; adding more *.eval.test.ts
   # files makes them run in this same job. Path-filtered to eval files + prompt-gen
-  # source and required via CI Summary (success-or-skipped). Self-skips when no LLM
-  # token is present.
+  # source and required via CI Summary (success-or-skipped). A selected run
+  # must have the Copilot credential; missing credentials are not a pass.
   # ---------------------------------------------------------------------------
   llm-evals:
     name: LLM Evals
@@ -161,7 +161,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      models: read
 
     steps:
       - name: Checkout repository
@@ -188,14 +187,10 @@ jobs:
         run: pnpm --filter shared build
 
       - name: Run LLM evals
-        run: npx vitest run --config vitest.eval.config.ts --silent=false
+        run: |
+          : "${GITHUB_TOKEN:?LLM evals require COPILOT_GITHUB_TOKEN}"
+          npx vitest run --config vitest.eval.config.ts --silent=false
         env:
-          # A real GitHub PAT is required here: the generator calls the legacy
-          # GitHub Models endpoint (models.inference.ai.azure.com), which the
-          # ephemeral Actions GITHUB_TOKEN is NOT valid against (that only works
-          # with the newer models.github.ai/inference endpoint). COPILOT_GITHUB_TOKEN
-          # is an existing PAT secret. If it lacks model access, add a dedicated
-          # GITHUB_MODELS_API_KEY secret (a PAT with models scope) and read it here.
           GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
           CRITERIA_EVAL_SAMPLES: "3"
 
@@ -863,6 +858,8 @@ jobs:
               - 'vitest.integration.config.ts'
             evals:
               - '**/*.eval.test.ts'
+              - 'apps/api/src/criteria-prompt-*.eval.ts'
+              - 'apps/api/src/copilot-client-pool.ts'
               - 'apps/api/src/llm.ts'
               - 'apps/api/src/llm-token.ts'
               - 'vitest.eval.config.ts'
