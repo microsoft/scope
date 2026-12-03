@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "integration/*"]
     paths:
       - "apps/**"
       - "packages/**"
@@ -20,7 +20,7 @@ on:
       - "install-cli.sh"
       - "website/install-cli.sh"
   pull_request:
-    branches: [main]
+    branches: [main, "integration/*"]
     paths:
       - "apps/**"
       - "packages/**"
