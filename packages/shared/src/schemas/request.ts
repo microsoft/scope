@@ -175,6 +175,7 @@ export const RequestResponseSchema = z
     personaInstructions: z.string().optional(),
     persona: PersonaSchema.optional(),
     deletedAt: z.coerce.date().optional(),
+    lastDeletionOperationId: z.string().optional(),
     deletionProvenance: z
       .object({
         kind: z.literal("experiment"),
@@ -274,6 +275,10 @@ export const RunStateSchema = z
     resumedAt: z.coerce.date().optional(),
     /** Canonical run-scoped report-template IDs frozen for this exact attempt. */
     reportTemplateIds: z.array(z.string().min(1)).optional(),
+    reportsTriggeredAt: z.coerce.date().optional(),
+    reportsTriggerCompletedAt: z.coerce.date().optional(),
+    reportPublicationIds: z.array(z.string()).optional(),
+    reportPublicationVersion: z.number().int().nonnegative().optional(),
     reportTriggerTemplateIds: z.array(z.string()).optional(),
     reportTriggerTemplatePins: z.array(z.object({
       id: z.string(), currentVersionId: z.string(), currentVersion: z.number().int().positive(), contentFingerprint: z.string(),

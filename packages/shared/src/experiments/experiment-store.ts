@@ -1085,6 +1085,8 @@ export class ExperimentStore {
         "execution.frozenAt": { $exists: false },
         "execution.requestStateUpdate": { $exists: false },
         "execution.rollover": { $exists: false },
+        lifecycle: { $exists: false },
+        deletedAt: { $exists: false },
       } as Document,
       {
         $set: {

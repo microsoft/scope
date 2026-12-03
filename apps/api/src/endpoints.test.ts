@@ -1122,10 +1122,15 @@ describe("API Endpoints", () => {
   });
 
   describe("DELETE /api/v1/requests/:id", () => {
+    const terminalRun = {
+      _id: "run-1", attemptNumber: 1, status: "done", outcome: "failed",
+      reportsTriggerCompletedAt: new Date("2026-10-16T12:00:00Z"),
+    };
     it("returns 200 when request is soft-deleted", async () => {
       (mocks.collection.findOne as any).mockResolvedValue({
         _id: "r1",
         projectId: TEST_PROJECT_ID,
+        run: terminalRun,
       });
       (mocks.collection.updateOne as any).mockResolvedValue({ matchedCount: 1, modifiedCount: 1 });
 
@@ -1158,9 +1163,6 @@ describe("API Endpoints", () => {
         { $set: { deletedAt, updatedAt: deletedAt } },
       );
     });
-  });
-
-  describe("DELETE /api/v1/requests/bulk", () => {
     it("accepts 100 IDs and rejects 101 before reading or writing any requests", async () => {
       const ids = Array.from({ length: 101 }, (_, index) => `request-${index}`);
       const server = testServer();
@@ -1175,64 +1177,13 @@ describe("API Endpoints", () => {
       expect(result.body.notFound).toEqual(atLimit);
     });
 
-    it("cascades only to reports for requests that were actually deleted", async () => {
-      (mocks.collection.find as any).mockReturnValue({
-        toArray: vi.fn().mockResolvedValue([{ _id: "r1" }, { _id: "r3" }]),
-      });
-      (mocks.collection.updateMany as any).mockResolvedValue({
-        matchedCount: 2,
-        modifiedCount: 2,
-      });
-
-      const res = await request(testServer())
-        .delete("/api/v1/requests/bulk")
-        .send({ ids: ["r1", "missing", "r3"] });
-
-      expect(res.status).toBe(200);
-      expect(mocks.reportCollection.updateMany).toHaveBeenCalledWith(
-        { requestId: { $in: ["r1", "r3"] }, deletedAt: { $exists: false } },
-        { $set: { deletedAt: expect.any(Date), updatedAt: expect.any(Date) } },
-      );
-      expect(res.body.notFound).toEqual(["missing"]);
-    });
-
-    it("does not cascade reports when no active requests matched", async () => {
-      (mocks.collection.find as any).mockReturnValue({
-        toArray: vi.fn().mockResolvedValue([]),
-      });
-      (mocks.collection.updateMany as any).mockResolvedValue({
-        matchedCount: 0,
-        modifiedCount: 0,
-      });
-
-      const res = await request(testServer())
-        .delete("/api/v1/requests/bulk")
-        .send({ ids: ["missing"] });
-
-      expect(res.status).toBe(200);
-      expect(mocks.reportCollection.updateMany).not.toHaveBeenCalled();
-    });
-
-    it("keeps reports for a request claimed by an Experiment during bulk deletion", async () => {
-      vi.mocked(mocks.collection.find)
-        .mockReturnValueOnce({ toArray: async () => [{ _id: "r1" }, { _id: "r2" }] })
-        .mockReturnValueOnce({ toArray: async () => [{ _id: "r1" }] });
-      vi.mocked(mocks.collection.updateMany).mockResolvedValue({ matchedCount: 1, modifiedCount: 1 });
-      const res = await request(testServer()).delete("/api/v1/requests/bulk").send({ ids: ["r1", "r2"] });
-      expect(res.status).toBe(200);
-      expect(mocks.collection.find).toHaveBeenLastCalledWith(
-        { _id: { $in: ["r1", "r2"] }, deletedAt: expect.any(Date) }, { projection: { _id: 1 } },
-      );
-      expect(mocks.reportCollection.updateMany).toHaveBeenCalledWith(
-        { requestId: { $in: ["r1"] }, deletedAt: { $exists: false } }, expect.anything(),
-      );
-    });
 
     it("publishes one membership revision before deleting a member", async () => {
       (mocks.collection.findOne as any).mockResolvedValue({
         _id: "r1",
         projectId: TEST_PROJECT_ID,
         experimentId: "experiment-1",
+        run: terminalRun,
       });
       const get = vi.spyOn(ExperimentStore.prototype, "get").mockResolvedValue({
         revision: {
@@ -1283,20 +1234,157 @@ describe("API Endpoints", () => {
         expect.anything(),
       );
     });
+
+    it.each(["pending", "queued", "processing", "paused"])("rejects %s before changing membership", async (status) => {
+      (mocks.collection.findOne as any).mockResolvedValue({
+        _id: "r1", projectId: TEST_PROJECT_ID, experimentId: "experiment-1",
+        run: { ...terminalRun, status },
+      });
+      const remove = vi.spyOn(ExperimentMembershipCoordinator.prototype, "remove");
+      const res = await request(testServer()).delete("/api/v1/requests/r1");
+      expect(res.status).toBe(409);
+      expect(res.body.conflicts).toContainEqual({ requestId: "r1", runId: "run-1", reason: `coding-${status}` });
+      expect(remove).not.toHaveBeenCalled();
+      expect(mocks.collection.updateOne).not.toHaveBeenCalled();
+    });
+
+    it.each(["succeeded", "failed", "finished"])("deletes terminal %s without rewriting its outcome", async (outcome) => {
+      (mocks.collection.findOne as any).mockResolvedValue({
+        _id: "r1", projectId: TEST_PROJECT_ID, run: { ...terminalRun, outcome },
+      });
+      (mocks.collection.updateOne as any).mockResolvedValue({ matchedCount: 1, modifiedCount: 1 });
+      const res = await request(testServer()).delete("/api/v1/requests/r1");
+      expect(res.status).toBe(200);
+      expect(mocks.collection.updateOne).toHaveBeenCalledWith(
+        expect.objectContaining({ "run._id": "run-1", "run.status": "done" }),
+        { $set: { deletedAt: expect.any(Date) } },
+      );
+    });
+
+    it("reports exact outstanding handler and report publication IDs", async () => {
+      (mocks.collection.findOne as any).mockResolvedValue({
+        _id: "r1", projectId: TEST_PROJECT_ID,
+        run: { ...terminalRun, handlerStatus: { "pp-atif": { status: "processing" } }, reportPublicationIds: ["report-publishing"] },
+      });
+      const res = await request(testServer()).delete("/api/v1/requests/r1");
+      expect(res.status).toBe(409);
+      expect(res.body.conflicts).toEqual(expect.arrayContaining([
+        expect.objectContaining({ handlerId: "pp-atif", runId: "run-1" }),
+        expect.objectContaining({ reportId: "report-publishing" }),
+      ]));
+      expect(mocks.collection.updateOne).not.toHaveBeenCalled();
+    });
+
+    it("surfaces contention when a retry or work claim wins the exact-attempt CAS", async () => {
+      (mocks.collection.findOne as any).mockResolvedValue({ _id: "r1", projectId: TEST_PROJECT_ID, run: terminalRun });
+      (mocks.collection.updateOne as any).mockResolvedValue({ matchedCount: 0 });
+      const res = await request(testServer()).delete("/api/v1/requests/r1");
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe("request-membership-contention");
+    });
+
+    it("rejects a report insert/release ABA race after terminal preflight", async () => {
+      const current = {
+        _id: "r1", projectId: TEST_PROJECT_ID,
+        run: { ...terminalRun, reportPublicationIds: [], reportPublicationVersion: 7 },
+      };
+      vi.mocked(mocks.collection.findOne).mockResolvedValue(structuredClone(current));
+      // Publication completes its claim/release after the reports read. The
+      // claims array is empty again, but the monotonic fence has advanced.
+      vi.mocked(mocks.reportCollection.find).mockReturnValue({
+        toArray: vi.fn(async () => {
+          current.run.reportPublicationVersion += 1;
+          return [];
+        }),
+      });
+      vi.mocked(mocks.collection.updateOne).mockImplementation(async (filter) => ({
+        matchedCount: !("run.reportPublicationVersion" in filter) ||
+          filter["run.reportPublicationVersion"] === current.run.reportPublicationVersion ? 1 : 0,
+      }));
+      const res = await request(testServer()).delete("/api/v1/requests/r1");
+      expect(res.status).toBe(409);
+      expect(mocks.collection.updateOne).toHaveBeenCalledWith(
+        expect.objectContaining({ "run.reportPublicationIds": [], "run.reportPublicationVersion": 7 }),
+        expect.anything(),
+      );
+    });
   });
 
   describe("DELETE /api/v1/requests/bulk", () => {
+    const terminalRun = {
+      _id: "run-1", attemptNumber: 1, status: "done", reportsTriggerCompletedAt: new Date(),
+    };
+    const finished = (id: string) => ({
+      _id: id, projectId: TEST_PROJECT_ID,
+      run: { _id: `run-${id}`, status: "done", attemptNumber: 1, reportsTriggerCompletedAt: new Date() },
+    });
+    it("cascades only to reports for requests that were actually deleted", async () => {
+      (mocks.collection.find as any).mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([finished("r1"), finished("r3")]),
+      });
+      (mocks.collection.updateMany as any).mockResolvedValue({
+        matchedCount: 2,
+        modifiedCount: 2,
+      });
+
+      const res = await request(testServer())
+        .delete("/api/v1/requests/bulk")
+        .send({ ids: ["r1", "missing", "r3"] });
+
+      expect(res.status).toBe(200);
+      expect(mocks.reportCollection.updateMany).toHaveBeenCalledWith(
+        { requestId: { $in: ["r1", "r3"] }, deletedAt: { $exists: false } },
+        { $set: { deletedAt: expect.any(Date), updatedAt: expect.any(Date) } },
+      );
+      expect(res.body.notFound).toEqual(["missing"]);
+    });
+
+    it("does not cascade reports when no active requests matched", async () => {
+      (mocks.collection.find as any).mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([]),
+      });
+      (mocks.collection.updateMany as any).mockResolvedValue({
+        matchedCount: 0,
+        modifiedCount: 0,
+      });
+
+      const res = await request(testServer())
+        .delete("/api/v1/requests/bulk")
+        .send({ ids: ["missing"] });
+
+      expect(res.status).toBe(200);
+      expect(mocks.reportCollection.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("keeps reports for a request claimed by an Experiment during bulk deletion", async () => {
+      vi.mocked(mocks.collection.find)
+        .mockReturnValueOnce({ toArray: async () => [finished("r1"), finished("r2")] })
+        .mockReturnValueOnce({ toArray: async () => [{ _id: "r1" }] });
+      vi.mocked(mocks.collection.updateMany).mockResolvedValue({ matchedCount: 1, modifiedCount: 1 });
+      const res = await request(testServer()).delete("/api/v1/requests/bulk").send({ ids: ["r1", "r2"] });
+      expect(res.status).toBe(409);
+      expect(res.body.deleted).toBe(1);
+      expect(mocks.collection.find).toHaveBeenLastCalledWith(
+        { _id: { $in: ["r1", "r2"] }, deletedAt: expect.any(Date) }, { projection: { _id: 1 } },
+      );
+      expect(mocks.reportCollection.updateMany).toHaveBeenCalledWith(
+        { requestId: { $in: ["r1"] }, deletedAt: { $exists: false } }, expect.anything(),
+      );
+    });
+
     it("publishes one revision for several members before deleting them", async () => {
       const documents = [
         {
           _id: "r1",
           projectId: TEST_PROJECT_ID,
           experimentId: "experiment-1",
+          run: terminalRun,
         },
         {
           _id: "r2",
           projectId: TEST_PROJECT_ID,
           experimentId: "experiment-1",
+          run: terminalRun,
         },
       ];
       (mocks.collection.find as any).mockReturnValue({
@@ -1353,11 +1441,13 @@ describe("API Endpoints", () => {
             _id: "r1",
             projectId: TEST_PROJECT_ID,
             experimentId: "experiment-1",
+            run: terminalRun,
           },
           {
             _id: "r2",
             projectId: TEST_PROJECT_ID,
             experimentId: "experiment-2",
+            run: terminalRun,
           },
         ]),
       });
@@ -1374,6 +1464,21 @@ describe("API Endpoints", () => {
           { requestId: "r2", experimentId: "experiment-2" },
         ],
       });
+      expect(mocks.collection.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("preflights mixed terminal/nonterminal input before any partial mutation", async () => {
+      (mocks.collection.find as any).mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([
+          { _id: "r1", projectId: TEST_PROJECT_ID, run: terminalRun },
+          { _id: "r2", projectId: TEST_PROJECT_ID, experimentId: "experiment-1", run: { ...terminalRun, _id: "run-2", status: "paused" } },
+        ]),
+      });
+      const remove = vi.spyOn(ExperimentMembershipCoordinator.prototype, "remove");
+      const res = await request(testServer()).delete("/api/v1/requests/bulk").send({ ids: ["r1", "r2"] });
+      expect(res.status).toBe(409);
+      expect(res.body.conflicts).toContainEqual({ requestId: "r2", runId: "run-2", reason: "coding-paused" });
+      expect(remove).not.toHaveBeenCalled();
       expect(mocks.collection.updateMany).not.toHaveBeenCalled();
     });
   });
@@ -1425,7 +1530,8 @@ describe("API Endpoints", () => {
       // Run exists
       (mocks.collection.findOne as any).mockResolvedValue({
         _id: "r1",
-        status: "completed",
+        projectId: TEST_PROJECT_ID,
+        run: { _id: "run-1", status: "done", attemptNumber: 1 },
       });
 
       const res = await request(testServer())
@@ -1435,6 +1541,18 @@ describe("API Endpoints", () => {
       expect(res.status).toBe(201);
       expect(res.body).toHaveProperty("requestId", "r1");
       expect(res.body).toHaveProperty("status", "pending");
+      const report = vi.mocked(mocks.reportCollection.insertOne).mock.calls[0]![0];
+      expect(mocks.collection.updateOne).toHaveBeenNthCalledWith(1,
+        { _id: "r1", projectId: TEST_PROJECT_ID, "run._id": "run-1", deletedAt: { $exists: false } },
+        { $addToSet: { "run.reportPublicationIds": report._id }, $inc: { "run.reportPublicationVersion": 1 } },
+      );
+      expect(mocks.collection.updateOne).toHaveBeenLastCalledWith(
+        { _id: "r1", projectId: TEST_PROJECT_ID, "run._id": "run-1" },
+        { $pull: { "run.reportPublicationIds": report._id } },
+      );
+      expect(vi.mocked(mocks.collection.updateOne).mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(mocks.reportCollection.insertOne).mock.invocationCallOrder[0]!,
+      );
       expect(mocks.collection.findOne).toHaveBeenCalledWith({
         _id: "r1",
         deletedAt: { $exists: false },
@@ -1606,6 +1724,27 @@ describe("API Endpoints", () => {
         _id: { $in: ["r1"] },
         deletedAt: { $exists: false },
       });
+    });
+
+    it("does not publish a report when deletion wins the exact-attempt claim", async () => {
+      vi.mocked(mocks.collection.findOne).mockResolvedValue({
+        _id: "r1", projectId: TEST_PROJECT_ID, run: { _id: "run-1", status: "done", attemptNumber: 1 },
+      });
+      vi.mocked(mocks.collection.updateOne).mockResolvedValue({ matchedCount: 0 });
+      const res = await request(testServer()).post("/api/v1/reports").send({ requestId: "r1" });
+      expect(res.status).toBe(409);
+      expect(mocks.reportCollection.insertOne).not.toHaveBeenCalled();
+      expect(mocks.reportQueueClient.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it("rejects a stale automatic report trigger for another attempt", async () => {
+      vi.mocked(mocks.collection.findOne).mockResolvedValueOnce(null).mockResolvedValueOnce({
+        _id: "r1", projectId: TEST_PROJECT_ID, run: { _id: "run-2", status: "done", attemptNumber: 2 },
+      });
+      const res = await request(testServer()).post("/api/v1/reports/trigger").send({ requestId: "r1", runId: "run-1", projectId: TEST_PROJECT_ID });
+      expect(res.status).toBe(409);
+      expect(mocks.reportCollection.insertOne).not.toHaveBeenCalled();
+      expect(mocks.collection.updateOne).not.toHaveBeenCalled();
     });
   });
 
@@ -3427,7 +3566,7 @@ describe("API Endpoints", () => {
         expect.objectContaining({ _id: "run-1", requestId: "req-1" }),
       );
       expect(mocks.collection.updateOne).toHaveBeenCalledWith(
-        { _id: "req-1", "run._id": "run-1" },
+        expect.objectContaining({ _id: "req-1", "run._id": "run-1", deletedAt: { $exists: false }, "run.reportPublicationIds.0": { $exists: false } }),
         expect.objectContaining({
           $set: expect.objectContaining({
             agentVersion: "1.0.0",
@@ -3534,7 +3673,7 @@ describe("API Endpoints", () => {
       expect(res.body.results.find((r: any) => r.requestId === "req-1").attemptNumber).toBe(2);
       expect(res.body.results.find((r: any) => r.requestId === "req-2").error).toContain("processing");
       expect(mocks.collection.updateOne).toHaveBeenCalledWith(
-        { _id: "req-1", "run._id": "run-1" },
+        expect.objectContaining({ _id: "req-1", "run._id": "run-1", deletedAt: { $exists: false }, "run.reportPublicationIds.0": { $exists: false } }),
         expect.objectContaining({
           $set: expect.objectContaining({ agentVersion: "1.0.0" }),
         }),

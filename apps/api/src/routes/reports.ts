@@ -26,7 +26,7 @@ import type {
 import { subscribeClient, unsubscribeClient } from "../utils/sse.js";
 import type { SSEClient } from "../utils/sse.js";
 import { getQueryProjectId } from "../utils/project-scope.js";
-import { createVersionedRunReport, ReportTriggerError, triggerReports } from "./report-trigger.js";
+import { publishRunReport, createVersionedRunReport, ReportTriggerError, triggerReports } from "./report-trigger.js";
 import { sendStructuredReport } from "./structured-report.js";
 
 export function registerReportsRoutes(ctx: RouteContext): void {
@@ -46,6 +46,7 @@ apiRoute(ctx.app, ctx.registry, {
   errorResponses: {
     400: { description: "Invalid input" },
     404: { description: "Run or template not found" },
+    409: { description: "Request attempt changed, was deleted, or its Experiment has a lifecycle operation" },
   },
   handler: async (req, res, next) => {
     try {
@@ -86,7 +87,7 @@ apiRoute(ctx.app, ctx.registry, {
         return;
       }
 
-      await ctx.reportCollection.insertOne(reportDoc);
+      await publishRunReport(ctx, run, reportDoc);
 
       // Queue the report for processing
       const messageContent = Buffer.from(JSON.stringify({ reportId })).toString("base64");
@@ -189,6 +190,7 @@ apiRoute(ctx.app, ctx.registry, {
   successStatus: 201,
   errorResponses: {
     400: { description: "Invalid input" },
+    409: { description: "A request attempt changed, was deleted, or its Experiment has a lifecycle operation" },
   },
   handler: async (req, res, next) => {
     try {
@@ -207,6 +209,7 @@ apiRoute(ctx.app, ctx.registry, {
       // Create reports only for runs that exist
       const validIds = requestIds.filter(id => foundIds.has(id));
       const projectByRequestId = new Map(runs.map(r => [r._id, r.projectId]));
+      const requestById = new Map(runs.map(run => [run._id, run]));
       const created: { reportId: string; requestId: string }[] = [];
 
       for (const requestId of validIds) {
@@ -215,10 +218,11 @@ apiRoute(ctx.app, ctx.registry, {
           _id: reportId,
           projectId: projectByRequestId.get(requestId)!,
           requestId,
+          runId: requestById.get(requestId)!.run?._id,
           status: "pending",
           createdAt: new Date(),
         };
-        await ctx.reportCollection.insertOne(reportDoc);
+        await publishRunReport(ctx, requestById.get(requestId)!, reportDoc);
 
         const messageContent = Buffer.from(JSON.stringify({ reportId })).toString("base64");
         await ctx.reportQueueClient.sendMessage(messageContent);
@@ -554,6 +558,7 @@ apiRoute(ctx.app, ctx.registry, {
     400: { description: "Invalid input" },
     404: { description: "Request or completed attempt not found in project" },
     503: { description: "Report delivery in progress; retry the same attempt" },
+    409: { description: "Exact run ID changed, request was deleted, or Experiment lifecycle conflicts with publication" },
   },
   handler: async (req, res, next) => {
     try {
@@ -579,6 +584,7 @@ apiRoute(ctx.app, ctx.registry, {
   successStatus: 201,
   errorResponses: {
     400: { description: "Invalid input" },
+    409: { description: "A request attempt changed, was deleted, or its Experiment has a lifecycle operation" },
   },
   handler: async (req, res, next) => {
     try {
@@ -629,7 +635,7 @@ apiRoute(ctx.app, ctx.registry, {
               reportId,
             });
             if (!reportDoc) continue;
-            await ctx.reportCollection.insertOne(reportDoc);
+            await publishRunReport(ctx, run, reportDoc);
             const messageContent = Buffer.from(JSON.stringify({ reportId })).toString("base64");
             await ctx.reportQueueClient.sendMessage(messageContent);
             created.push({ reportId, requestId: run._id, templateId: template.id });

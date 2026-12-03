@@ -284,6 +284,9 @@ export interface RequestDocument {
   personaInstructions?: string;  // Resolved persona prose (from traits.yaml)
   persona?: Persona;             // Original persona object for traceability
   deletedAt?: Date;              // Soft-delete timestamp (null/absent = active)
+  /** Last cascade tombstone applied; retained across restoration to fence
+   * delayed writers from that completed operation. Not a processing state. */
+  lastDeletionOperationId?: string;
   deletionProvenance?: {
     kind: "experiment";
     experimentId: string;
@@ -502,6 +505,15 @@ export interface RunState {
   reportTriggerClaim?: { claimId: string; leaseExpiresAt: Date };
   /** Set only after the API confirms publication for all matching templates. */
   reportsTriggeredAt?: Date;
+  /** Automatic report publication finished for this exact attempt, including
+   * zero matching templates. Absence means the pipeline has not drained. */
+  reportsTriggerCompletedAt?: Date;
+  /** Exact report IDs being published. Claims compete with deletion on this
+   * embedded attempt and are released only after the report is durable. */
+  reportPublicationIds?: string[];
+  /** Monotonic report-publication fence; prevents an insert/release ABA race
+   * from making an old deletion preflight appear current. */
+  reportPublicationVersion?: number;
   /** First automatic trigger's project-scoped template slugs; [] is a decided empty match. */
   reportTriggerTemplateIds?: string[];
   /** Immutable template revisions captured with the automatic report plan. */
@@ -835,6 +847,8 @@ export interface ReportDocument {
   createdAt: Date;
   updatedAt?: Date;
   deletedAt?: Date;
+  /** Idempotency fence against delayed writes from a completed cascade. */
+  lastDeletionOperationId?: string;
   deletionProvenance?: {
     kind: "experiment";
     experimentId: string;

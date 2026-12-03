@@ -1,0 +1,182 @@
+{
+  "experiment": {
+    "_id": "restored",
+    "projectId": "restore-upgrade",
+    "createdAt": {
+      "$date": "2026-12-02T18:38:36.879Z"
+    },
+    "execution": {
+      "experimentExecutionId": "current",
+      "attemptNumber": 2,
+      "version": 3,
+      "requests": {
+        "storage": "inline",
+        "entryCount": 1,
+        "payloadFingerprint": "fThXJZhnDGIp7u3ZcZFn07T4EYIyMYxcBmUJ5tEG9CU",
+        "payloadVersion": 1,
+        "entries": [
+          {
+            "requestId": "exact-member",
+            "runId": "exact-run",
+            "dependencies": [],
+            "blockers": []
+          }
+        ]
+      },
+      "vectorFingerprint": "pZBflnfXhW8C498q1dE15IjU4J-DjlWlj7xLpBod40I",
+      "handlerSummary": {},
+      "reportTemplates": {},
+      "blocking": [],
+      "createdAt": {
+        "$date": "2026-12-02T18:38:36.900Z"
+      },
+      "updatedAt": {
+        "$date": "2026-12-02T18:38:36.935Z"
+      }
+    },
+    "experimentId": "restored",
+    "metadata": {
+      "name": "Completed legacy restore"
+    },
+    "revision": {
+      "experimentRevisionId": "revision",
+      "revisionNumber": 1,
+      "memberCount": 1,
+      "membershipFingerprint": "pZBflnfXhW8C498q1dE15IjU4J-DjlWlj7xLpBod40I",
+      "reportTemplateIds": [],
+      "definitionFingerprint": "fixture",
+      "createdAt": {
+        "$date": "2026-12-02T18:38:36.852Z"
+      }
+    },
+    "stateVersion": 8,
+    "storageProfileVersion": "cosmos-mongo-2mb-v1",
+    "updatedAt": {
+      "$date": "2026-12-02T18:38:36.935Z"
+    },
+    "finalizedAt": {
+      "$date": "2026-12-02T18:38:36.896Z"
+    },
+    "lifecycle": {
+      "operationId": "56042107-87f9-4291-be71-d9c21850a7ed",
+      "phase": "restored",
+      "stateVersion": 4,
+      "targets": {
+        "storage": "inline",
+        "entryCount": 1,
+        "payloadFingerprint": "diap3UnJiT6QtLs7mMuvnrwToFNvVNeJXNfTbK65B00",
+        "payloadVersion": 1,
+        "entries": [
+          {
+            "requestId": "46YwDSY2p-ClhgbIszwGKJlEMdfDNwKotN0nd4hW9Xg",
+            "runId": "request",
+            "dependencies": [
+              {
+                "handlerId": "exact-member",
+                "state": "ready"
+              }
+            ],
+            "blockers": []
+          }
+        ]
+      },
+      "targetFingerprint": "ZaWRIOgqyX1a9gVxIKINUiJv2MOBLB7boJRSSYI4eM0",
+      "progress": {
+        "expectedRequests": 1,
+        "completedRequests": 1,
+        "expectedReports": 0,
+        "completedReports": 0
+      },
+      "blocking": [],
+      "deleteRequestedAt": {
+        "$date": "2026-12-02T18:38:36.915Z"
+      },
+      "deleteCompletedAt": {
+        "$date": "2026-12-02T18:38:36.930Z"
+      },
+      "restoreRequestedAt": {
+        "$date": "2026-12-02T18:38:36.930Z"
+      },
+      "restoreCompletedAt": {
+        "$date": "2026-12-02T18:38:36.935Z"
+      }
+    }
+  },
+  "history": {
+    "_id": "prior",
+    "archivedAt": {
+      "$date": "2026-12-02T18:38:36.900Z"
+    },
+    "attemptNumber": 1,
+    "blocking": [],
+    "createdAt": {
+      "$date": "2026-12-02T18:38:36.879Z"
+    },
+    "experimentExecutionId": "prior",
+    "experimentId": "restored",
+    "frozenAt": {
+      "$date": "2026-12-02T18:38:36.900Z"
+    },
+    "handlerSummary": {},
+    "projectId": "restore-upgrade",
+    "reportTemplates": {},
+    "requests": {
+      "storage": "inline",
+      "entryCount": 1,
+      "payloadFingerprint": "fThXJZhnDGIp7u3ZcZFn07T4EYIyMYxcBmUJ5tEG9CU",
+      "payloadVersion": 1,
+      "entries": [
+        {
+          "requestId": "exact-member",
+          "runId": "exact-run",
+          "dependencies": [],
+          "blockers": []
+        }
+      ]
+    },
+    "revision": {
+      "experimentRevisionId": "revision",
+      "revisionNumber": 1,
+      "memberCount": 1,
+      "membershipFingerprint": "pZBflnfXhW8C498q1dE15IjU4J-DjlWlj7xLpBod40I",
+      "reportTemplateIds": [],
+      "definitionFingerprint": "fixture",
+      "createdAt": {
+        "$date": "2026-12-02T18:38:36.852Z"
+      }
+    },
+    "storageProfileVersion": "cosmos-mongo-2mb-v1",
+    "supersededAt": {
+      "$date": "2026-12-02T18:38:36.900Z"
+    },
+    "supersededByExperimentExecutionId": "current",
+    "supersededReason": "retry",
+    "updatedAt": {
+      "$date": "2026-12-02T18:38:36.900Z"
+    },
+    "vectorFingerprint": "pZBflnfXhW8C498q1dE15IjU4J-DjlWlj7xLpBod40I",
+    "version": 2
+  },
+  "member": {
+    "_id": "exact-member",
+    "projectId": "restore-upgrade",
+    "experimentId": "restored",
+    "createdAt": {
+      "$date": "2026-12-02T18:38:36.852Z"
+    },
+    "priority": 1,
+    "workerType": "fixture-agent",
+    "scenario": {
+      "task": "Legacy member",
+      "criteria": []
+    },
+    "run": {
+      "_id": "exact-run",
+      "attemptNumber": 1,
+      "logsUrl": "fixture",
+      "turns": [],
+      "status": "done",
+      "outcome": "succeeded"
+    }
+  }
+}

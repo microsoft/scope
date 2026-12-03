@@ -259,7 +259,7 @@ export class HandlerDispatcher implements NotifyHandler {
     const claimId = randomUUID();
     const attempt = {
       _id: requestId, projectId: doc.projectId, "run._id": runId, "run.status": "done",
-      "run.finishedAt": { $gte: cutoff },
+      "run.finishedAt": { $gte: cutoff }, deletedAt: { $exists: false },
     };
     // Fence the first drain decision against concurrent handler reruns.
     // Retries deliver the already-decided intent regardless of topology changes.
@@ -281,7 +281,7 @@ export class HandlerDispatcher implements NotifyHandler {
       await this.triggerReports(requestId, runId, doc.projectId);
       await this.collection.updateOne(
         { ...attempt, "run.reportTriggerClaim.claimId": claimId },
-        { $set: { "run.reportsTriggeredAt": new Date() }, $unset: { "run.reportTriggerClaim": "" } },
+        { $set: { "run.reportsTriggeredAt": new Date(), "run.reportsTriggerCompletedAt": new Date() }, $unset: { "run.reportTriggerClaim": "" } },
       );
     } catch (err) {
       console.error(`[HandlerDispatcher] Report intent pending retry for ${requestId}/${runId}:`, err);

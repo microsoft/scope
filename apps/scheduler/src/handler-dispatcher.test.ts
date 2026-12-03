@@ -177,7 +177,7 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
     const claim = collection.findOneAndUpdate.mock.calls[0][1].$set["run.reportTriggerClaim"];
     expect(collection.updateOne).toHaveBeenCalledWith(
       expect.objectContaining({ "run._id": "run-1", "run.reportTriggerClaim.claimId": claim.claimId }),
-      { $set: { "run.reportsTriggeredAt": expect.any(Date) }, $unset: { "run.reportTriggerClaim": "" } },
+      { $set: { "run.reportsTriggeredAt": expect.any(Date), "run.reportsTriggerCompletedAt": expect.any(Date) }, $unset: { "run.reportTriggerClaim": "" } },
     );
   });
 
