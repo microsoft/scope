@@ -361,6 +361,29 @@ MongoDB is CosmosDB-compatible — avoid MongoDB features that CosmosDB's MongoD
 See [Reviewing and merging community contributions](#reviewing-and-merging-community-contributions)
 for what to expect, including our acknowledgement target and follow-up on PRs waiting for a response.
 
+### Integration branches
+
+Most PRs target `main`. When several PRs need to land together, a maintainer
+can create `integration/<initiative>` from current upstream `main`. Use a
+single segment after `integration/`: `integration/taxonomy` matches the CI
+filters; `integration/taxonomy/part-one` does not.
+
+Open each component PR against the initiative branch. Review and merge those
+PRs there, keeping the initiative branch up to date with `main`. When the
+combined change is ready, open one PR from `integration/<initiative>` into
+`main`. After it merges, delete the initiative branch.
+
+CI, secret scanning, action pinning, and the website build run on pushes to
+and PRs targeting initiative branches, subject to their usual path filters.
+Only `main` uploads and deploys Pages artifacts; CLI publishing still requires
+a manual dispatch on upstream `main`.
+
+Workflow triggers do not protect branches. To enforce reviews or required
+checks, a repository administrator must separately configure a GitHub branch
+ruleset targeting `integration/*`. Keep the `main` ruleset intact and choose
+required checks that report on every applicable PR: a path-filtered workflow
+can leave a required check pending when it does not run.
+
 ### Recording a demo
 
 For user-visible changes (Portal/CLI features or UX changes), attach a short recording in the PR's
