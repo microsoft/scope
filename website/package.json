@@ -8,10 +8,11 @@
     "start": "worktree-env && astro dev",
     "build": "astro build",
     "preview": "worktree-env && astro preview",
-    "test": "node --test src/plugins/*.test.mjs src/scripts/*.test.mjs",
+    "test": "node --test src/plugins/*.test.mjs src/scripts/*.test.mjs src/lib/*.test.mjs",
     "test:a11y": "SITE=https://microsoft.github.io BASE_PATH=/scope pnpm build && playwright test",
     "astro": "astro",
-    "refresh:openapi": "cd .. && pnpm --filter api generate:openapi"
+    "refresh:openapi": "cd .. && pnpm --filter api generate:openapi",
+    "refresh:atif-scope": "cd ../packages/taxonomy-engine && node --conditions=source --import tsx scripts/export-atif-scope.ts"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.39.2",
@@ -22,12 +23,14 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.13.0",
+    "@babel/parser": "7.29.3",
     "@playwright/test": "^1.63.0",
     "acorn": "^8.16.0",
     "httpsnippet-lite": "^3.0.5",
     "remark-gfm": "^4.0.1",
     "starlight-openapi": "^0.25.1",
     "unist-util-visit": "^5.1.0",
-    "worktree-env": "^0.1.0"
+    "worktree-env": "^0.1.0",
+    "yaml": "2.8.3"
   }
 }
