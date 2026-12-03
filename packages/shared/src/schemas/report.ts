@@ -64,6 +64,14 @@ export const ReportResponseSchema = z
     createdAt: z.coerce.date(),
     updatedAt: z.coerce.date().optional(),
     deletedAt: z.coerce.date().optional(),
+    deletionProvenance: z
+      .object({
+        kind: z.literal("experiment"),
+        experimentId: z.string().min(1),
+        operationId: z.string().min(1),
+      })
+      .strict()
+      .optional(),
     projectId: z.string(),
   })
   .refine(

@@ -36,10 +36,13 @@ export interface MemberPage {
 export function executionProjection(root: boolean, page?: MemberPage): Document {
   const prefix = root ? "execution." : "";
   const projection: Document = root
-    ? { projectId: 1, experimentId: 1, metadata: 1, revision: 1, createdAt: 1, updatedAt: 1 }
+    ? { projectId: 1, experimentId: 1, metadata: 1, revision: 1, createdAt: 1, updatedAt: 1, deletedAt: 1,
+        "lifecycle.operationId": 1, "lifecycle.phase": 1, "lifecycle.stateVersion": 1,
+        "lifecycle.progress": 1, "lifecycle.blocking": 1, "lifecycle.deleteRequestedAt": 1,
+        "lifecycle.deleteCompletedAt": 1, "lifecycle.restoreRequestedAt": 1, "lifecycle.restoreCompletedAt": 1 }
     : {};
   for (const field of [
-    "experimentExecutionId", "attemptNumber", "blocking", "handlerSummary", "reportTemplates", "reportTemplateOverflow",
+    "experimentExecutionId", "attemptNumber", "blocking", "handlerSummary", "report", "reportTemplates", "reportTemplateOverflow",
     "createdAt", "updatedAt", "startedAt", "finishedAt", "discardedAt", "discardReason",
     "supersededAt", "supersededByExperimentExecutionId", "supersededReason", "requests.entryCount", "requests.storage", "requests.bucketCount",
   ]) projection[prefix + field] = 1;

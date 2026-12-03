@@ -328,7 +328,7 @@ export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument
     if (!claimed) return this.finishTemplatePublication(job);
 
     const reports = this.db.collection<ReportDocument>("reports");
-    const identity = { _id: job.reportId, ...reportIdentity(job) };
+    const identity = { _id: job.reportId, ...reportIdentity(job), deletedAt: { $exists: false } };
     const generation = { claimToken: job.claimToken, version: claimed.execution.version };
     let lost = false;
     const stop = startClaimRenewal(`template/${job.reportId}/${job.claimToken}`, async expiresAt => {
@@ -392,7 +392,7 @@ export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument
         (summary.status === "queued" && execution?.version !== job.executionVersion));
     }
     const reports = this.db.collection<ReportDocument>("reports");
-    const identity = { _id: job.reportId, ...reportIdentity(job) };
+    const identity = { _id: job.reportId, ...reportIdentity(job), deletedAt: { $exists: false } };
     const finalStatus = summary.status === "done" ? "completed" : "failed";
     const staged = await stages.findOne(stage);
     if (staged) {
