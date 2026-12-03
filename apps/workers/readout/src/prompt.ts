@@ -51,7 +51,7 @@ Return raw JSON only with this shape:
 Rules:
 - Use only requestId, runId, iteration, criterionId, and profileId values present in the evidence.
 - Treat failed coding outcomes as valid evidence.
-- Cite only sampled evidence. If no trajectory is supplied for a run, leave trajectoryHighlights empty. Copy each excerpt verbatim from the referenced run (and iteration, if given). Cite a criterion alongside an iteration only if that turn contains its result.
+- Cite only sampled evidence. If no trajectory is supplied for a run, leave trajectoryHighlights empty. In each excerpt, briefly quote or faithfully paraphrase the evidence from the cited run and, if specified, iteration and criterion. Cite a criterion alongside an iteration only if that turn contains its result.
 - Provide optional highlights and profile summaries only for sampled members. Group requestIds under their actual profile. Do not enumerate the whole vector: software owns the manifest, rollups and profile membership. Use unique IDs, one summary per profile and one highlights entry per run.
 - When sampling.truncated is true, distinguish exact totals from illustrative sampled observations. Do not extrapolate a sampled finding to all runs.
 - Preserve disagreements and mixed results instead of averaging them away.
