@@ -9,7 +9,7 @@ import { Separator } from "@/components/ui/separator";
 import { PORTAL_AI_REGISTRATION_GUIDANCE } from "@/lib/portal-ai-copy";
 import { CriteriaPicker } from "@/components/CriteriaPicker";
 import { HelpTooltip } from "@/components/HelpTooltip";
-import { gatesSatisfyInvariant, GATE_METADATA, orderGateIds } from "@/lib/gates";
+import { GATE_METADATA, orderGateIds } from "@/lib/gates";
 import { Loader2, Check, RefreshCw } from "lucide-react";
 import type { CriteriaWizardState } from "@/hooks/useCriteriaWizard";
 
@@ -32,8 +32,8 @@ export function CriteriaWizardStep2({ wizard }: CriteriaWizardStep2Props) {
     suggestedChildren,
     acceptedChildren,
     setAcceptedChildren,
-    hasCompatibleParentCandidates,
-    hasCompatibleChildCandidates,
+    compatibleParents,
+    compatibleChildren,
     handleRegenerate,
     generateMutation,
     createMutation,
@@ -88,9 +88,9 @@ export function CriteriaWizardStep2({ wizard }: CriteriaWizardStep2Props) {
           selected={dependsOn}
           onChange={setDependsOn}
           aiSuggested={suggestedParents}
-          filter={(c) => gatesSatisfyInvariant(c.gates, gates) && !acceptedChildren.includes(c.id)}
+          filter={(c) => !!compatibleParents?.has(c.id) && !acceptedChildren.includes(c.id)}
         />
-        {!hasCompatibleParentCandidates && (
+        {compatibleParents?.size === 0 && (
           <div className="flex items-center gap-1 text-xs font-medium text-amber-600" role="note">
             <span>No gate-compatible criteria available as parents.</span>
             <HelpTooltip
@@ -119,9 +119,9 @@ export function CriteriaWizardStep2({ wizard }: CriteriaWizardStep2Props) {
           selected={acceptedChildren}
           onChange={setAcceptedChildren}
           aiSuggested={suggestedChildren}
-          filter={(c) => gatesSatisfyInvariant(gates, c.gates) && !dependsOn.includes(c.id)}
+          filter={(c) => !!compatibleChildren?.has(c.id) && !dependsOn.includes(c.id)}
         />
-        {!hasCompatibleChildCandidates && (
+        {compatibleChildren?.size === 0 && (
           <div className="flex items-center gap-1 text-xs font-medium text-amber-600" role="note">
             <span>No gate-compatible criteria available as children.</span>
             <HelpTooltip

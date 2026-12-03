@@ -100,6 +100,7 @@ describe("Portal AI Copilot end-to-end smoke", () => {
 
     const criterion = await request(app)
       .post("/api/v1/criteria/generate-prompt")
+      .query({ projectId: "portal-ai-smoke" })
       .send({
         behavior: "The project includes meaningful automated tests.",
         gates: ["select"],

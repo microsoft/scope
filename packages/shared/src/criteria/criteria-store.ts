@@ -299,26 +299,79 @@ export class CriteriaStore {
   }
 
   /**
-   * Seed criteria from YAML-loaded configs (upsert — skip existing).
-   * Returns the number of newly inserted criteria.
+   * Import an insert-if-missing batch within one project. Validate the resulting
+   * graph before writing, including forward references and revived tombstones.
+   * `seeded` counts successful upserts, including unchanged existing rows.
    */
-  async seed(configs: CriteriaConfig[]): Promise<number> {
-    let inserted = 0;
+  async seed(configs: CriteriaConfig[]): Promise<{ seeded: number; errors: string[] }> {
+    const projectId = this.projectId;
+    if (!projectId) throw new CriteriaValidationError('Seeding criteria requires a projectId');
+    const errors: string[] = [];
+    const inputs: CriteriaConfig[] = [];
     for (const config of configs) {
-      const existing = await this.collection.findOne(this.scoped({ id: config.id }));
-      if (!existing) {
-        await this.collection.insertOne({
-          ...(this.projectId ? { projectId: this.projectId } : {}),
-          id: config.id,
-          prompt: config.prompt,
-          dependsOn: config.dependsOn || [],
-          ...(config.gates !== undefined && { gates: config.gates }),
-          createdAt: new Date(),
-        } as any);
-        inserted++;
+      if (!config.id || !config.prompt.trim()) {
+        errors.push('Skipping entry without id or prompt');
+        continue;
+      }
+      inputs.push({
+        id: config.id, prompt: config.prompt.trim(),
+        dependsOn: (config.dependsOn ?? []).map(dep => dep.trim()),
+        ...(config.gates !== undefined && { gates: config.gates }),
+      });
+    }
+    if (!inputs.length) return { seeded: 0, errors };
+
+    // Existing content wins on upsert, even for tombstones that this import
+    // revives. Unrelated tombstones are neither loaded nor considered as parents.
+    const stored = await this.collection.find({
+      projectId,
+      $or: [{ deletedAt: { $exists: false } }, { id: { $in: inputs.map(c => c.id) } }],
+    }).toArray();
+    const resulting = new Map<string, CriteriaConfig>(stored.map(c => [c.id, c]));
+    const activated = new Set(stored.filter(c => c.deletedAt !== undefined).map(c => c.id));
+    for (const config of inputs) {
+      if (!resulting.has(config.id)) {
+        resulting.set(config.id, config);
+        activated.add(config.id);
       }
     }
-    return inserted;
+
+    // Partial imports may reference missing rows. For known edges, both the
+    // cycle guard and directional gate compatibility must hold regardless of input order.
+    const nodes = Array.from(resulting.values(), child => {
+      const dependsOn = (child.dependsOn ?? []).filter(id => resulting.has(id));
+      for (const id of dependsOn) {
+        if (!activated.has(child.id) && !activated.has(id)) continue;
+        const parent = resulting.get(id)!;
+        if (!gatesSatisfyInvariant(parent.gates, child.gates)) {
+          throw new CriteriaValidationError(`Dependency '${id}' is not compatible with every gate of '${child.id}'`);
+        }
+      }
+      return { id: child.id, dependsOn };
+    });
+    try {
+      new DependencyGraph(nodes);
+    } catch (err) {
+      throw new CriteriaValidationError(`Seed rejected: ${err instanceof Error ? err.message : err}`);
+    }
+
+    let seeded = 0;
+    for (const config of inputs) {
+      try {
+        await this.collection.updateOne(
+          { projectId, id: config.id },
+          {
+            $setOnInsert: { ...config, projectId, createdAt: new Date() },
+            $unset: { deletedAt: '' },
+          },
+          { upsert: true },
+        );
+        seeded++;
+      } catch (err) {
+        errors.push(`Failed to seed ${config.id}: ${err}`);
+      }
+    }
+    return { seeded, errors };
   }
 
   // --- Private helpers ---

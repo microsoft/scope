@@ -404,5 +404,13 @@ describe("CriteriaStore per-project isolation (migration 026)", () => {
 
     expect(col._docs()).toEqual([expect.objectContaining({ id: "y", projectId: "proj-a" })]);
   });
-});
 
+  it("refuses an unscoped import without inserting any criteria", async () => {
+    const col = fakeCollection();
+    const store = new CriteriaStore(col);
+
+    await expect(store.seed([{ id: "builds", prompt: "Did the build succeed?" }]))
+      .rejects.toThrow(CriteriaValidationError);
+    expect(col._docs()).toEqual([]);
+  });
+});

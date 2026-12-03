@@ -492,6 +492,14 @@ CLI submit only shared intent (scenario, gates, codebase, count, priority, and
 AGENTS.md); they do not materialize baseline profile values into the request.
 This keeps API, CLI, and Portal submissions behaviorally identical.
 
+Before fan-out the API validates the same gates the worker will run. When `gates`
+is absent or empty, `scenario.criteria` supplies the implicit Select gate; no
+synthetic gate is persisted. Both explicit and implicit gates require active,
+gate-compatible criteria in the request's project (one-shot requests may have
+no criteria). The base profile and each variation receive the same explicit
+gates. Bulk resubmission revalidates each original's gates in its own project
+and copies them rather than falling back to the implicit Select gate.
+
 ## Runs List Query API
 
 `GET /api/v1/requests` powers the Portal **Runs** list and `scope run list`. All

@@ -47,6 +47,7 @@ import { toast } from "sonner";
 import type { RunState, LogEvent, ResourceBinding, ResourceRunOutcome } from "@/types";
 import { useShiftModifier } from "@/hooks/useShiftModifier";
 import { getRetryButtonState } from "@/components/RetryButton";
+import { deriveEnrichmentStatus } from "@/lib/enrichment";
 import { getRunSkillReferences } from "@/lib/skill-spec";
 
 /** A compact labeled stat: a micro uppercase label above its value. */
@@ -269,10 +270,10 @@ export function RunDetail() {
     refetchInterval: (query) => {
       const data = query.state.data;
       const status = data?.run?.status;
-      const ppStatus = data?.run?.postProcessorStatus;
       // Keep polling while run is in progress OR post-processing is pending/in-progress
       if (status !== "done") return 5_000;
-      if (ppStatus && ppStatus !== "done" && ppStatus !== "failed") return 5_000;
+      const enrichment = deriveEnrichmentStatus(data?.run);
+      if (enrichment && enrichment !== "done" && enrichment !== "failed") return 5_000;
       return false;
     },
   });
@@ -308,6 +309,7 @@ export function RunDetail() {
     return attempts?.find((a) => a._id === selectedRunId) ?? run?.run;
   }, [selectedRunId, run?.run, attempts]);
   const isViewingHistorical = !!selectedRunId && selectedRunId !== run?.run?._id;
+  const enrichmentStatus = deriveEnrichmentStatus(activeRun);
 
   const isActive = activeRun?.status === "pending" || activeRun?.status === "processing";
   // Note: "done" is terminal — not active, no log streaming needed
@@ -640,7 +642,7 @@ export function RunDetail() {
               />
               {activeRun?.status === "done" && <OutcomeBadge outcome={activeRun?.outcome} />}
               {activeRun?.status === "done" && (
-                <EnrichmentBadge status={activeRun.postProcessorStatus} version={activeRun.postProcessorVersion} />
+                <EnrichmentBadge status={enrichmentStatus} version={activeRun.postProcessorVersion} />
               )}
             </div>
 
@@ -1427,7 +1429,7 @@ export function RunDetail() {
                 <CardContent className="space-y-2 text-sm">
                   <div>
                     <span className="text-muted-foreground">Status:</span>{" "}
-                    <EnrichmentBadge status={activeRun.postProcessorStatus} version={activeRun.postProcessorVersion} />
+                    <EnrichmentBadge status={enrichmentStatus} version={activeRun.postProcessorVersion} />
                   </div>
                   {activeRun.postProcessorVersion !== undefined && (
                     <div>

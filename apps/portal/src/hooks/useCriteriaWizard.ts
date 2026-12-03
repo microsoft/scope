@@ -1,9 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { useState, useMemo, useCallback, useEffect } from "react";
+import { useState, useMemo, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { getSelectedProjectId } from "@/lib/project-scope";
 import { slugify } from "@/lib/utils";
 import { toast } from "sonner";
 import { gatesSatisfyInvariant, type GateId } from "@/lib/gates";
@@ -19,7 +20,25 @@ export interface UseCriteriaWizardOptions {
   onSuccess: (id: string) => void;
 }
 
-export function useCriteriaWizard({ initialDependsOn = [], initialGates, lockedGates, onSuccess }: UseCriteriaWizardOptions) {
+/** Preserve the state reference when a catalog refresh does not remove any IDs. */
+function retainEligible(ids: string[], eligible: Set<string>): string[] {
+  const kept = ids.filter((id) => eligible.has(id));
+  return kept.length === ids.length ? ids : kept;
+}
+
+interface GenerationInput {
+  behavior: string;
+  gates?: GateId[];
+  generation: number;
+  projectId?: string;
+}
+
+export function useCriteriaWizard({
+  initialDependsOn = [],
+  initialGates,
+  lockedGates,
+  onSuccess,
+}: UseCriteriaWizardOptions) {
   const queryClient = useQueryClient();
 
   // Wizard step (1 or 2)
@@ -42,7 +61,7 @@ export function useCriteriaWizard({ initialDependsOn = [], initialGates, lockedG
   const [acceptedChildren, setAcceptedChildren] = useState<string[]>([]);
 
   // Fetch existing criteria to detect duplicate IDs (uses same cache as CriteriaPicker)
-  const { data: existingCriteria = [], isLoading: criteriaLoading } = useQuery({
+  const { data: existingCriteria, isLoading: criteriaLoading } = useQuery({
     queryKey: ["criteria"],
     queryFn: () => api.listCriteria(),
   });
@@ -50,57 +69,47 @@ export function useCriteriaWizard({ initialDependsOn = [], initialGates, lockedG
   // ID validation
   const idValid = useMemo(() => /^[a-z][a-z0-9_]*$/.test(id), [id]);
   const idExists = useMemo(
-    () => existingCriteria.some((c) => c.id === id.trim()),
+    () => existingCriteria?.some((c) => c.id === id.trim()) ?? false,
     [id, existingCriteria],
   );
-  const canContinue = behavior.trim().length > 0 && id.trim().length > 0 && idValid && !idExists && !criteriaLoading;
+  const canContinue =
+    behavior.trim().length > 0 &&
+    id.trim().length > 0 &&
+    idValid &&
+    !idExists &&
+    !criteriaLoading &&
+    !!gates?.length;
 
-  // Gate compatibility lookup for parent/child suggestion filtering.
-  const criterionGatesById = useMemo(() => {
-    const map = new Map<string, GateId[] | undefined>();
-    for (const c of existingCriteria) map.set(c.id, c.gates);
-    return map;
-  }, [existingCriteria]);
+  // Apply the same directional gate checks to manual and generated
+  // selections. Do not remove pre-filled parents until the project catalog loads.
+  const candidates = useMemo(() => {
+    if (!existingCriteria) return undefined;
+    const parents = new Set<string>();
+    const children = new Set<string>();
+    for (const c of existingCriteria) {
+      if (c.id === id.trim()) continue;
+      if (gatesSatisfyInvariant(c.gates, gates)) parents.add(c.id);
+      if (gatesSatisfyInvariant(gates, c.gates)) children.add(c.id);
+    }
+    return { parents, children };
+  }, [existingCriteria, gates, id]);
 
-  // Whether the current gate selection leaves *any* existing criterion eligible to
-  // be a parent / child. Used to explain an empty picker honestly ("no gate-compatible
-  // criteria") instead of silently showing nothing — the invariant the API enforces
-  // means a tool-output criterion has no compatible parents in a Select-only library.
-  const hasCompatibleParentCandidates = useMemo(
-    () =>
-      existingCriteria.some(
-        (c) => c.id !== id.trim() && gatesSatisfyInvariant(c.gates, gates),
-      ),
-    [existingCriteria, gates, id],
-  );
-  const hasCompatibleChildCandidates = useMemo(
-    () =>
-      existingCriteria.some(
-        (c) => c.id !== id.trim() && gatesSatisfyInvariant(gates, c.gates),
-      ),
-    [existingCriteria, gates, id],
-  );
-
-  // Keep parent/child selections consistent with the chosen gates. A parent must
-  // be compatible with every gate this criterion applies to; a child may only be
-  // compatible with a subset of them. Incompatible entries (e.g. AI suggestions
-  // generated before the gates were narrowed) are pruned so the DAG invariant the
-  // API enforces can never be violated from the wizard. Unknown ids (criteria not
-  // yet loaded) are retained until their gates are known.
   useEffect(() => {
-    setDependsOn((prev) => {
-      const next = prev.filter(
-        (pid) => !criterionGatesById.has(pid) || gatesSatisfyInvariant(criterionGatesById.get(pid), gates),
-      );
-      return next.length === prev.length ? prev : next;
-    });
-    setAcceptedChildren((prev) => {
-      const next = prev.filter(
-        (cid) => !criterionGatesById.has(cid) || gatesSatisfyInvariant(gates, criterionGatesById.get(cid)),
-      );
-      return next.length === prev.length ? prev : next;
-    });
-  }, [gates, criterionGatesById, suggestedParents, suggestedChildren]);
+    if (!candidates) return;
+    setDependsOn((prev) => retainEligible(prev, candidates.parents));
+    setSuggestedParents((prev) => retainEligible(prev, candidates.parents));
+    setAcceptedChildren((prev) => retainEligible(prev, candidates.children));
+    setSuggestedChildren((prev) => retainEligible(prev, candidates.children));
+  }, [candidates]);
+
+  // Ignore out-of-order completions and requests from before a gate edit
+  // or dialog reset, even if the user later returns to the original selection.
+  const generation = useRef(0);
+  useLayoutEffect(() => {
+    generation.current++;
+  }, [gates]);
+  const isCurrentGeneration = (input: GenerationInput) =>
+    input.generation === generation.current && input.projectId === getSelectedProjectId();
 
   // Auto-suggest ID from behavior (unless manually edited)
   const handleBehaviorChange = useCallback(
@@ -115,31 +124,24 @@ export function useCriteriaWizard({ initialDependsOn = [], initialGates, lockedG
 
   // Generate prompt mutation
   const generateMutation = useMutation({
-    mutationFn: ({ behavior: behaviorText, gates: targetGates }: { behavior: string; gates?: GateId[] }) =>
-      api.generateCriteriaPrompt(behaviorText, undefined, targetGates),
-    onSuccess: (data) => {
+    mutationFn: (input: GenerationInput) =>
+      api.generateCriteriaPrompt(input.behavior, undefined, input.gates),
+    onSuccess: (data, input) => {
+      if (!isCurrentGeneration(input)) return;
       setPrompt(data.prompt);
       setAiGenerated(true);
       // The id is intentionally NOT updated from the AI's suggestion: it stays the
       // slugified behavior name (or the user's manual edit) chosen in step 1, so it
       // never changes out from under the user when the generated prompt arrives.
-      // Merge suggested parents into dependsOn (additive with manual picks)
-      if (data.suggestedParents?.length) {
-        setSuggestedParents(data.suggestedParents);
-        setDependsOn((prev) => [...new Set([...prev, ...data.suggestedParents])]);
-      } else {
-        setSuggestedParents([]);
-      }
-      // Store suggested children for accept/dismiss
-      if (data.suggestedChildren?.length) {
-        setSuggestedChildren(data.suggestedChildren);
-        setAcceptedChildren(data.suggestedChildren);
-      } else {
-        setSuggestedChildren([]);
-        setAcceptedChildren([]);
-      }
+      const parents = candidates ? retainEligible(data.suggestedParents, candidates.parents) : [];
+      const children = candidates ? retainEligible(data.suggestedChildren, candidates.children) : [];
+      setSuggestedParents(parents);
+      setDependsOn((prev) => [...new Set([...prev, ...parents])]);
+      setSuggestedChildren(children);
+      setAcceptedChildren(children);
     },
-    onError: () => {
+    onError: (_error, input) => {
+      if (!isCurrentGeneration(input)) return;
       // LLM unavailable — proceed with empty prompt for manual entry
       setPrompt("");
       setAiGenerated(false);
@@ -147,6 +149,13 @@ export function useCriteriaWizard({ initialDependsOn = [], initialGates, lockedG
       setSuggestedChildren([]);
       setAcceptedChildren([]);
     },
+  });
+
+  const generate = () => generateMutation.mutate({
+    behavior: behavior.trim(),
+    gates,
+    generation: ++generation.current,
+    projectId: getSelectedProjectId(),
   });
 
   // Create criterion mutation
@@ -188,10 +197,10 @@ export function useCriteriaWizard({ initialDependsOn = [], initialGates, lockedG
   });
 
   // Step 1 → Step 2
-  const handleContinue = useCallback(() => {
+  const handleContinue = () => {
     setStep(2);
-    generateMutation.mutate({ behavior: behavior.trim(), gates });
-  }, [behavior, gates, generateMutation]);
+    generate();
+  };
 
   // Step 2 → Submit
   const handleCreate = useCallback(() => {
@@ -205,15 +214,16 @@ export function useCriteriaWizard({ initialDependsOn = [], initialGates, lockedG
   }, [id, prompt, dependsOn, gates, createMutation]);
 
   // Regenerate prompt
-  const handleRegenerate = useCallback(() => {
+  const handleRegenerate = () => {
     setSuggestedParents([]);
     setSuggestedChildren([]);
     setAcceptedChildren([]);
-    generateMutation.mutate({ behavior: behavior.trim(), gates });
-  }, [behavior, gates, generateMutation]);
+    generate();
+  };
 
   // Reset all state to initial values
   const reset = useCallback(() => {
+    generation.current++;
     setStep(1);
     setBehavior("");
     setId("");
@@ -255,8 +265,8 @@ export function useCriteriaWizard({ initialDependsOn = [], initialGates, lockedG
     idExists,
     criteriaLoading,
     canContinue,
-    hasCompatibleParentCandidates,
-    hasCompatibleChildCandidates,
+    compatibleParents: candidates?.parents,
+    compatibleChildren: candidates?.children,
 
     // Callbacks
     handleBehaviorChange,

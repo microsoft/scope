@@ -6,21 +6,20 @@ import {
   CreateCriteriaInputSchema,
   CriteriaGraphSchema,
   CriteriaResponseSchema,
+  GateIdSchema,
   UpdateCriteriaInputSchema,
   CriteriaStore,
   CriteriaStoreError,
   CriteriaHasDependentsError,
-  DependencyGraph,
-  type GateId,
 } from "shared";
 import { apiRoute } from "../openapi/api-route.js";
 import type { RouteContext } from "../route-context.js";
 import { computeMdp } from "../criteria-mdp.js";
 import type { MdpAnalyzableRun } from "../criteria-mdp.js";
-import { generateCriteriaPrompt, isLlmAvailable } from "../llm.js";
+import { generateCriteriaPrompt, isLlmAvailable, type ExistingCriterion } from "../llm.js";
 import { isInferenceError } from "../llm-token.js";
 import { PORTAL_AI_NOT_CONFIGURED_ERROR } from "../portal-ai-copy.js";
-import { ProjectIdQuerySchema, OptionalProjectIdQuerySchema, getQueryProjectId, getOptionalQueryProjectId } from "../utils/project-scope.js";
+import { ProjectIdQuerySchema, getQueryProjectId, getOptionalQueryProjectId } from "../utils/project-scope.js";
 
 /**
  * Map a thrown {@link CriteriaStoreError} to an HTTP response. Returns true when
@@ -60,12 +59,15 @@ apiRoute(ctx.app, ctx.registry, {
   method: "post",
   path: "/api/v1/criteria/generate-prompt",
   tags: ["Criteria"],
+  successStatus: 200,
   summary: "Generate criterion prompt from behavior",
-  query: OptionalProjectIdQuerySchema,
+  query: z.object({
+    projectId: z.string().min(1).optional().describe("Scope for dependency suggestions. Without a project, only the prompt is authored."),
+  }),
   body: z.object({
     behavior: z.string(),
     currentId: z.string().optional(),
-    gates: z.array(z.string()).optional(),
+    gates: z.array(GateIdSchema).optional(),
   }),
   response: z.object({
     prompt: z.string(),
@@ -89,21 +91,21 @@ apiRoute(ctx.app, ctx.registry, {
       return;
     }
 
-    const generateProjectId = getOptionalQueryProjectId(req);
-    const allCriteria = await ctx.criteriaCollection
-      .find({ ...(generateProjectId ? { projectId: generateProjectId } : {}), deletedAt: { $exists: false } })
-      .project({ id: 1, prompt: 1, dependsOn: 1, gates: 1, _id: 0 })
-      .toArray();
-
-    const existingCriteria = currentId
-      ? allCriteria.filter((c: any) => c.id !== currentId)
-      : allCriteria;
+    // Unscoped legacy callers can still author a prompt, but must never read
+    // another project's criteria to generate suggestions.
+    const projectId = getOptionalQueryProjectId(req);
+    const existingCriteria = projectId
+      ? await ctx.criteriaCollection
+          .find({ projectId, deletedAt: { $exists: false }, ...(currentId && { id: { $ne: currentId } }) })
+          .project<ExistingCriterion>({ id: 1, prompt: 1, dependsOn: 1, gates: 1, _id: 0 })
+          .toArray()
+      : [];
 
     try {
       const result = await generateCriteriaPrompt(
         behavior.trim(),
-        existingCriteria as { id: string; prompt: string; dependsOn?: string[]; gates?: GateId[] }[],
-        gates as GateId[] | undefined,
+        existingCriteria,
+        gates,
       );
       console.log("[generate-prompt] LLM result:", JSON.stringify(result));
       res.json(result);
@@ -123,6 +125,7 @@ apiRoute(ctx.app, ctx.registry, {
   path: "/api/v1/criteria/seed",
   tags: ["Criteria"],
   summary: "Seed criteria in bulk",
+  successStatus: 200,
   query: ProjectIdQuerySchema,
   body: z.object({
     criteria: z.array(CreateCriteriaInputSchema),
@@ -132,85 +135,15 @@ apiRoute(ctx.app, ctx.registry, {
     errors: z.array(z.string()),
   }),
   errorResponses: {
-    400: { description: "Seed batch would introduce a dependency cycle" },
+    400: { description: "Invalid criteria, dependency cycle, or incompatible gates in seed batch" },
   },
   handler: async (req, res) => {
     const projectId = getQueryProjectId(req);
-    const { criteria } = req.body;
-    let seeded = 0;
-    const errors: string[] = [];
-
-    // Batch cycle guard (D1): validate the set that would result from this seed
-    // (existing active criteria + newly inserted ones; existing ids win) has no
-    // dependency cycle. Edges to ids absent from the set are filtered out so the
-    // seed stays permissive about partial/forward references — only cycles among
-    // present nodes reject the whole batch.
-    const existingDocs = await ctx.criteriaCollection
-      .find({ projectId, deletedAt: { $exists: false } })
-      .toArray();
-    const merged = new Map<string, { id: string; prompt: string; dependsOn: string[] }>();
-    for (const d of existingDocs) {
-      merged.set(d.id, { id: d.id, prompt: d.prompt, dependsOn: d.dependsOn ?? [] });
-    }
-    for (const config of criteria) {
-      const id = String(config.id ?? "").trim();
-      if (!id || merged.has(id)) continue;
-      merged.set(id, {
-        id,
-        prompt: String(config.prompt ?? "").trim(),
-        dependsOn: Array.isArray(config.dependsOn)
-          ? config.dependsOn.map((d: unknown) => String(d).trim())
-          : [],
-      });
-    }
-    const known = new Set(merged.keys());
-    const nodes = Array.from(merged.values()).map((n) => ({
-      ...n,
-      dependsOn: n.dependsOn.filter((d) => known.has(d)),
-    }));
     try {
-      new DependencyGraph(nodes);
+      res.json(await getCriteriaStore(projectId).seed(req.body.criteria));
     } catch (err) {
-      if (err instanceof Error && err.message.includes("ycle")) {
-        res.status(400).json({
-          error: `Seed rejected: the resulting criteria set would contain a dependency cycle (${err.message})`,
-        });
-        return;
-      }
-      // Other graph errors (e.g. unknown-node refs) are tolerated — seed is
-      // intentionally permissive about references that aren't present yet.
+      if (!sendStoreError(res, err)) throw err;
     }
-
-    for (const config of criteria) {
-      if (!config.id || !config.prompt) {
-        errors.push("Skipping entry without id or prompt");
-        continue;
-      }
-      try {
-        await ctx.criteriaCollection.updateOne(
-          { projectId, id: config.id.trim() },
-          {
-            $setOnInsert: {
-              projectId,
-              id: config.id.trim(),
-              prompt: config.prompt.trim(),
-              dependsOn: Array.isArray(config.dependsOn)
-                ? config.dependsOn.map((d: any) => String(d).trim())
-                : [],
-              ...(Array.isArray(config.gates) ? { gates: config.gates } : {}),
-              createdAt: new Date(),
-            },
-            $unset: { deletedAt: "" },
-          },
-          { upsert: true },
-        );
-        seeded++;
-      } catch (err) {
-        errors.push(`Failed to seed ${config.id}: ${err}`);
-      }
-    }
-
-    res.json({ seeded, errors });
   },
 });
 

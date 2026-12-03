@@ -457,7 +457,7 @@ export const api = {
     }, { scoped: true });
   },
 
-  /** Update an existing criterion (soft-scoped: prefers the active project's copy, else legacy global) */
+  /** Update an existing criterion within the selected project. */
   updateCriterion: (id: string, body: { prompt?: string; dependsOn?: string[]; gates?: GateId[] }): Promise<CriteriaDocument> => {
     return request(`/criteria/${id}`, {
       method: "PUT",
@@ -483,7 +483,7 @@ export const api = {
    * children stay within the active project (never leak criteria from other
    * projects). Matches the project scoping of the manual `listCriteria` picker.
    */
-  generateCriteriaPrompt: (behavior: string, currentId?: string, gates?: string[]): Promise<GeneratePromptResponse> => {
+  generateCriteriaPrompt: (behavior: string, currentId?: string, gates?: GateId[]): Promise<GeneratePromptResponse> => {
     return request("/criteria/generate-prompt", {
       method: "POST",
       body: JSON.stringify({ behavior, ...(currentId && { currentId }), ...(gates && gates.length > 0 && { gates }) }),

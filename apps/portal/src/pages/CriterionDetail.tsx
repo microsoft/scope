@@ -93,7 +93,7 @@ export function CriterionDetail() {
   });
 
   const aiSuggestMutation = useMutation({
-    mutationFn: (behavior: string) => api.generateCriteriaPrompt(behavior, id),
+    mutationFn: (behavior: string) => api.generateCriteriaPrompt(behavior, id, editGates),
     onSuccess: (data) => {
       setSuggestedPrompt(data.prompt);
       setSuggestedParents(data.suggestedParents);
@@ -495,6 +495,7 @@ export function CriterionDetail() {
             <CriteriaPicker
               selected={editDependsOn}
               onChange={setEditDependsOn}
+              filter={(c) => c.id !== criterion.id && gatesSatisfyInvariant(c.gates, editGates)}
             />
           ) : (criterion.dependsOn ?? []).length > 0 ? (
             <div className="flex flex-wrap gap-2">

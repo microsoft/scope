@@ -24,6 +24,7 @@ import { mkdtempSync, writeFileSync, rmSync, realpathSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { resetCriteriaProvider } from "shared/criteria-provider-factory";
+import type { ToolCall } from "shared";
 import { evaluateWorkspace } from "./judge-agent.js";
 
 const hasToken = !!process.env.GITHUB_TOKEN;
@@ -60,6 +61,21 @@ describe("judge end-to-end evaluation (integration)", () => {
         "prompt: |",
         "  The workspace contains a file named hello.txt whose contents are",
         "  exactly the text 'Hello, World!'.",
+        "",
+      ].join("\n")
+    );
+
+    // The workspace contains no build log: the judge can only decide this
+    // criterion from the HAR tool output captured by a gate evaluation.
+    writeFileSync(
+      join(criteriaDir, "build_succeeded.yaml"),
+      [
+        "id: build_succeeded",
+        "prompt: |",
+        "  The agent ran the project's build command and it completed",
+        "  successfully (exit code 0, no compiler errors). This is only derivable",
+        "  from the agent's captured tool calls — inspect them to confirm the",
+        "  build command's output reports success.",
         "",
       ].join("\n")
     );
@@ -117,6 +133,68 @@ describe("judge end-to-end evaluation (integration)", () => {
         `judge failed a trivially-true criterion (workspace inspection likely broken). Feedback: ${hello!.feedback}`
       ).toBe(true);
       expect(result.passed).toBe(true);
+    }
+  );
+
+  it.skipIf(!hasToken)(
+    "passes a build gate when captured tool output shows a successful build",
+    { timeout: 300_000 },
+    async () => {
+      const toolCalls: ToolCall[] = [
+        {
+          id: "tc-build-pass",
+          name: "bash",
+          arguments: { command: "npm run build" },
+          response:
+            "> demo@1.0.0 build\n> tsc\n\nBuild succeeded. 0 errors, 0 warnings.\nExit code: 0",
+        },
+      ];
+
+      const result = await evaluateWorkspace({
+        workspacePath: workspaceDir,
+        criteria: ["build_succeeded"],
+        conversationHistory: [],
+        iterationToolCalls: [{ iteration: 1, toolCalls }],
+      });
+
+      const gate = result.criteriaResults.find((r) => r.criterionId === "build_succeeded");
+      expect(gate, "build_succeeded result missing").toBeTruthy();
+      expect(gate!.evaluated).toBe(true);
+      expect(
+        gate!.passed,
+        `expected clear-PASS build gate to pass from tool output. Feedback: ${gate!.feedback}`
+      ).toBe(true);
+    }
+  );
+
+  it.skipIf(!hasToken)(
+    "fails a build gate when captured tool output reports a compiler error",
+    { timeout: 300_000 },
+    async () => {
+      const toolCalls: ToolCall[] = [
+        {
+          id: "tc-build-fail",
+          name: "bash",
+          arguments: { command: "npm run build" },
+          response:
+            "> demo@1.0.0 build\n> tsc\n\nsrc/index.ts(3,7): error TS2304: Cannot find name 'foo'.\n\nBuild failed. 1 error.\nExit code: 1",
+        },
+      ];
+
+      const result = await evaluateWorkspace({
+        workspacePath: workspaceDir,
+        criteria: ["build_succeeded"],
+        conversationHistory: [],
+        iterationToolCalls: [{ iteration: 1, toolCalls }],
+      });
+
+      const gate = result.criteriaResults.find((r) => r.criterionId === "build_succeeded");
+      expect(gate, "build_succeeded result missing").toBeTruthy();
+      expect(gate!.evaluated).toBe(true);
+      expect(
+        gate!.passed,
+        `expected clear-FAIL build gate to fail from tool output. Feedback: ${gate!.feedback}`
+      ).toBe(false);
     }
   );
 

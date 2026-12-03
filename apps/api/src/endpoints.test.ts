@@ -205,6 +205,41 @@ describe("API Endpoints", () => {
     });
   });
 
+  describe("POST /api/v1/criteria/generate-prompt", () => {
+    it("loads candidates from the selected project and excludes the criterion being edited", async () => {
+      const { isLlmAvailable, generateCriteriaPrompt } = await import("./llm.js");
+      vi.mocked(isLlmAvailable).mockReturnValueOnce(true);
+      const candidate = { id: "builds", prompt: "Build succeeds", gates: ["build"] };
+      const project = vi.fn().mockReturnValue({ toArray: async () => [candidate] });
+      vi.mocked(mocks.criteriaCollection.find).mockReturnValueOnce({ project } as never);
+      vi.mocked(generateCriteriaPrompt).mockResolvedValueOnce({
+        prompt: "p", suggestedId: "new_id", suggestedParents: ["builds"], suggestedChildren: [],
+      });
+
+      const response = await request(testServer()).post("/api/v1/criteria/generate-prompt")
+        .query({ projectId: TEST_PROJECT_ID })
+        .send({ behavior: "Build without warnings", currentId: "edited", gates: ["build"] })
+        .expect(200);
+      expect(mocks.criteriaCollection.find).toHaveBeenCalledWith({
+        projectId: TEST_PROJECT_ID, deletedAt: { $exists: false }, id: { $ne: "edited" },
+      });
+      expect(project).toHaveBeenCalledWith(expect.objectContaining({ gates: 1 }));
+      expect(generateCriteriaPrompt).toHaveBeenCalledWith("Build without warnings", [candidate], ["build"]);
+      expect(response.body.suggestedParents).toEqual(["builds"]);
+    });
+
+    it("authors for legacy callers without querying an unscoped catalog", async () => {
+      const { isLlmAvailable, generateCriteriaPrompt } = await import("./llm.js");
+      vi.mocked(isLlmAvailable).mockReturnValueOnce(true);
+      vi.mocked(generateCriteriaPrompt).mockResolvedValueOnce({
+        prompt: "p", suggestedId: "x", suggestedParents: [], suggestedChildren: [],
+      });
+      await request(testServer()).post("/api/v1/criteria/generate-prompt").send({ behavior: "p" }).expect(200);
+      expect(mocks.criteriaCollection.find).not.toHaveBeenCalled();
+      expect(generateCriteriaPrompt).toHaveBeenCalledWith("p", [], undefined);
+    });
+  });
+
   describe("POST /api/v1/criteria", () => {
     it("returns 201 when creating a new criterion", async () => {
       // findOne returns null (no duplicate)
@@ -1797,7 +1832,17 @@ describe("API Endpoints", () => {
   // Submit with profile — server-side field resolution
   // ===================================================================
 
+  /** Seed the implicit Select gate used by submit fixtures that exercise
+   * unrelated fields such as profile overrides, reasoning effort and lineage. */
+  function mockSubmittedCriterion(id: string) {
+    vi.mocked(mocks.criteriaCollection.find).mockReturnValue(
+      createMockCollection([{ projectId: TEST_PROJECT_ID, id }]).find(),
+    );
+  }
+
   describe("POST /api/v1/requests?worker=... (profile)", () => {
+    beforeEach(() => mockSubmittedCriterion("works"));
+
     const resourceRevision = {
       _id: "rev-github-simulator-1",
       resourceId: "res-github-simulator",
@@ -2068,6 +2113,8 @@ describe("API Endpoints", () => {
   });
 
   describe("POST /api/v1/requests?worker=... (reasoning effort)", () => {
+    beforeEach(() => mockSubmittedCriterion("works"));
+
     it("rejects when effort is incompatible with model capabilities", async () => {
       (mocks.agentCollection.findOne as any).mockResolvedValue({
         _id: "coder-acp-copilot",
@@ -2189,6 +2236,8 @@ describe("API Endpoints", () => {
   // ===================================================================
 
   describe("POST /api/v1/requests?worker=... (AGENTS.md)", () => {
+    beforeEach(() => mockSubmittedCriterion("works"));
+
     const setupCopilotAgent = () => {
       (mocks.agentCollection.findOne as any).mockResolvedValue({
         _id: "coder-acp-copilot",
@@ -2624,9 +2673,12 @@ describe("API Endpoints", () => {
   // ===================================================================
 
   describe("POST /api/v1/requests/bulk-resubmit (reasoning effort)", () => {
+    beforeEach(() => mockSubmittedCriterion("has_react"));
+
     it("applies reasoning effort override in bulk resubmit", async () => {
       const originalRun = {
         _id: "run-original",
+        projectId: TEST_PROJECT_ID,
         scenario: { task: "Build a form", criteria: ["has_react"] },
         workerType: "coder-acp-copilot",
         status: "completed",
@@ -2665,6 +2717,7 @@ describe("API Endpoints", () => {
     it("clears reasoning effort when override is null", async () => {
       const originalRun = {
         _id: "run-original",
+        projectId: TEST_PROJECT_ID,
         scenario: { task: "Build a form", criteria: ["has_react"] },
         workerType: "coder-acp-copilot",
         status: "completed",
@@ -2706,9 +2759,12 @@ describe("API Endpoints", () => {
   // ===================================================================
 
   describe("POST /api/v1/requests/bulk-resubmit", () => {
+    beforeEach(() => mockSubmittedCriterion("has_react"));
+
     it("preserves agentVersion and taskPromptId from original run", async () => {
       const originalRun = {
         _id: "run-original",
+        projectId: TEST_PROJECT_ID,
         scenario: { task: "Build a form", criteria: ["has_react"] },
         workerType: "coder-acp-copilot",
         status: "completed",
@@ -2757,6 +2813,7 @@ describe("API Endpoints", () => {
     it("applies profile override: uses profile fields for worker, model, mcpServers, skillRevisions, extensions", async () => {
       const originalRun = {
         _id: "run-original",
+        projectId: TEST_PROJECT_ID,
         scenario: { task: "Build a form", criteria: ["has_react"] },
         workerType: "coder-acp-copilot",
         status: "completed",
@@ -2839,6 +2896,7 @@ describe("API Endpoints", () => {
     it("detaches profile when profileId override is null", async () => {
       const originalRun = {
         _id: "run-original",
+        projectId: TEST_PROJECT_ID,
         scenario: { task: "Build a form", criteria: ["has_react"] },
         workerType: "coder-acp-copilot",
         status: "completed",

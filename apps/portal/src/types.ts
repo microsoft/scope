@@ -79,6 +79,14 @@ export interface OsInfo {
   arch: string;
 }
 
+/** Status of one registered post-processing handler for this attempt. */
+export interface HandlerRunStatus {
+  status: "queued" | "processing" | "done" | "failed";
+  version?: number;
+  updatedAt?: string;
+  error?: string;
+}
+
 /**
  * Per-attempt mutable state (nested under `Run.run` in API responses since
  * migration 014). Fields here change as a single attempt progresses; fields
@@ -115,6 +123,8 @@ export interface RunState {
   resumedAt?: string;
   postProcessorVersion?: number;
   postProcessorStatus?: "queued" | "processing" | "done" | "failed";
+  /** Per-handler status keyed by registration ID; absent on legacy attempts. */
+  handlerStatus?: Record<string, HandlerRunStatus>;
 }
 
 export interface Run {

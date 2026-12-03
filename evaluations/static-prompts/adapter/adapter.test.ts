@@ -157,7 +157,7 @@ describe("API prompt production contracts", () => {
     const result = await adapter.run(
       input,
       "default",
-      fakeContext(() => '{"suggestions":["has_tests","not_supplied"]}'),
+      fakeContext(() => '{"suggestions":["has_tests","builds","not_supplied"]}'),
     );
     const pool = selectCriteriaDependencyPool(
       direction,

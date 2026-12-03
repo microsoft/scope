@@ -96,6 +96,13 @@ When you run a command:
 3. `status` — prints a table showing applied (`up`) and pending migrations
 4. `new` — scaffolds a new migration file in the migrations directory
 
+The runner identifies an applied migration by **class name**, while the API
+readiness check compares the stored **filename** against `REQUIRED_MIGRATIONS`.
+Keep both identities for migrations required by a deployment; renumbering an
+applied file breaks readiness without making the runner apply it again. A
+database shared with a different feature build can contain extra migration
+records. Readiness ignores these; do not roll them back or reuse their names.
+
 ## Existing Migrations
 
 | Migration | Description |

@@ -396,6 +396,23 @@ describe("judge file tool handlers (workspace scoping)", () => {
     expect(result.content).toBe("in-workspace");
   });
 
+  it("interprets leading slashes as the snapshot root for reads, existence checks and listings", async () => {
+    expect(await callTool(workspace, "read_file", { path: "/inside.txt" }))
+      .toEqual({ content: "in-workspace" });
+    expect(await callTool(workspace, "file_exists", { path: "/inside.txt" }))
+      .toMatchObject({ exists: true, type: "file" });
+    expect(await callTool(workspace, "list_directory", { path: "/" }))
+      .toMatchObject({ entries: [expect.objectContaining({ name: "inside.txt" })] });
+  });
+
+  it("does not grant access to an existing host file by absolute path", async () => {
+    const path = join(sibling, "secret.txt");
+    expect(await callTool(workspace, "read_file", { path }))
+      .toEqual({ error: `File not found: ${path}` });
+    expect(await callTool(workspace, "file_exists", { path }))
+      .toMatchObject({ exists: false });
+  });
+
   it("file_exists refuses a sibling-prefix path", async () => {
     const result = (await callTool(workspace, "file_exists", {
       path: "../ws2/secret.txt",
