@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 // Reuse shared's existing YAML dependency, as the worker Dockerfiles do.
@@ -157,6 +157,34 @@ describe("GitHub Action pinning", () => {
       github_token: "${{ github.token }}",
       verify: "true",
     });
+  });
+});
+
+describe("Integration branch CI", () => {
+  it.each(["ci", "gitleaks", "pin-actions", "static"])("%s checks pushes and PR bases for a single initiative", (name) => {
+    const { on } = parse(readFileSync(`.github/workflows/${name}.yml`, "utf8")) as {
+      on: Record<"push" | "pull_request", { branches: string[] }>;
+    };
+
+    // Both events filter the destination branch, not the contributor's topic branch.
+    for (const event of ["push", "pull_request"] as const) {
+      const matches = (branch: string) => on[event].branches.some((pattern) => posix.matchesGlob(branch, pattern));
+      expect(matches("main"), event).toBe(true);
+      expect(matches("integration/taxonomy"), event).toBe(true);
+      expect(matches("integration/cli-refresh"), event).toBe(true);
+      expect(matches("feature/taxonomy"), event).toBe(false);
+      expect(matches("integration/taxonomy/part-one"), event).toBe(false);
+    }
+  });
+
+  it("builds the site on integration branches without uploading or deploying Pages", () => {
+    const { jobs } = parse(readFileSync(".github/workflows/static.yml", "utf8")) as { jobs: Record<string, Job> };
+    expect(jobs.build.if).toBeUndefined();
+    for (const action of ["actions/configure-pages", "actions/upload-pages-artifact"]) {
+      const step = jobs.build.steps.find(({ uses }) => uses?.startsWith(`${action}@`));
+      expect(step?.if, action).toBe("github.ref == 'refs/heads/main'");
+    }
+    expect(jobs.deploy.if).toBe("github.ref == 'refs/heads/main'");
   });
 });
 
