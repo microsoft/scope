@@ -712,6 +712,19 @@ export function RunDetail() {
                 />
               )}
               <MetaItem label="Created" value={formatDate(run.createdAt)} />
+              {run.experimentId && (
+                <MetaItem
+                  label="Experiment"
+                  value={(
+                    <Link
+                      to={`/experiments/${run.experimentId}`}
+                      className="font-mono text-primary hover:underline"
+                    >
+                      {run.experimentId.slice(0, 8)}
+                    </Link>
+                  )}
+                />
+              )}
               {run.maxIterations && <MetaItem label="Max iterations" value={run.maxIterations} />}
               {(() => {
                 const totalDuration = activeRun?.turns?.reduce((sum, t) => sum + (t.durationMs ?? 0), 0);

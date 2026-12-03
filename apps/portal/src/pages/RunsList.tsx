@@ -53,10 +53,10 @@ import { useStrictAgentCapabilities } from "@/hooks/useStrictAgentCapabilities";
 import { useModelCapabilities, ModelSelectItems } from "@/components/ReasoningEffortSelect";
 import { formatDate, formatId, formatDuration, truncate, cn } from "@/lib/utils";
 import { isAgentAvailable, isAgentVersionAvailable, STATUS_LIST, OUTCOME_LIST } from "@/types";
-import type { Run, RunStatus, RunOutcome, IterationOp, BulkResubmitOverrides, RunSortField, RunFacetBucket } from "@/types";
+import type { Run, RunStatus, RunOutcome, IterationOp, BulkResubmitOverrides, RunSortField, RunFacetBucket, GroupByKey } from "@/types";
 import { buildRunWorkerFilterOptions } from "./run-worker-filter-options";
 
-const FILTER_KEYS = ["worker", "status", "outcome", "taskPromptId", "submissionId", "criteria", "model", "profile", "os", "priority", "version", "dateFrom", "dateTo", "groupBy", "turns", "turnsOp", "maxIter", "maxIterOp"] as const;
+const FILTER_KEYS = ["worker", "status", "outcome", "taskPromptId", "experimentId", "submissionId", "criteria", "model", "profile", "os", "priority", "version", "dateFrom", "dateTo", "groupBy", "turns", "turnsOp", "maxIter", "maxIterOp"] as const;
 
 /**
  * Describes how to fetch a given (1-based) page from the cursor-paginated
@@ -132,18 +132,20 @@ const GROUP_MEMBER_PAGE = 100;
 /**
  * Map a server group key (issue #1138 server-side grouping) to the extra
  * server-side filter that selects that group's member runs. `task` groups by
- * `taskPromptId`, `profile` by `profileId`, `submissionId` by `submissionId`
- * (the literal `no-submission`/`no-profile` keys mean "missing", expressed as
+ * `taskPromptId`, `profile` by `profileId`, `experimentId` by `experimentId`
+ * (the literal `no-experiment`/`no-profile` keys mean "missing", expressed as
  * the `__empty__` sentinel so the API matches rows lacking the field).
  */
 function groupKeyExtraFilter(
-  groupBy: "task" | "submissionId" | "profile",
+  groupBy: Exclude<GroupByKey, "none">,
   key: string,
-): { taskPromptId?: string; submissionId?: string; profileId?: string[] } {
+): { taskPromptId?: string; experimentId?: string; submissionId?: string; profileId?: string[] } {
   if (groupBy === "task") return { taskPromptId: key };
   if (groupBy === "profile")
     return { profileId: [key === "no-profile" ? EMPTY_FILTER_VALUE : key] };
-  return { submissionId: key === "no-submission" ? EMPTY_FILTER_VALUE : key };
+  if (groupBy === "submissionId")
+    return { submissionId: key === "no-submission" ? EMPTY_FILTER_VALUE : key };
+  return { experimentId: key === "no-experiment" ? EMPTY_FILTER_VALUE : key };
 }
 
 /** Compact inline badges with overflow (+N) dropdown for dense table cells. */
@@ -313,6 +315,7 @@ const COLUMN_OPTIONS: CustomizeColumnsOption[] = [
   // growth-ecosystems/scope-project#127).
   { id: "status", label: "Status" },
   { id: "outcome", label: "Outcome" },
+  { id: "experiment", label: "Experiment" },
   { id: "submission", label: "Submission" },
   { id: "task", label: "Task" },
   { id: "criteria", label: "Criteria" },
@@ -339,9 +342,10 @@ const COLUMN_IDS = COLUMN_OPTIONS.map((o) => o.id);
 
 // Segmented toggle used in the list header for the Group By control. Kept
 // inline because it is only used here.
-const GROUP_BY_OPTIONS: ReadonlyArray<{ value: "profile" | "task" | "submissionId"; label: string }> = [
+const GROUP_BY_OPTIONS: ReadonlyArray<{ value: Exclude<GroupByKey, "none">; label: string }> = [
   { value: "profile", label: "Profile" },
   { value: "task", label: "Task" },
+  { value: "experimentId", label: "Experiment" },
   { value: "submissionId", label: "Submission" },
 ];
 
@@ -349,8 +353,8 @@ function GroupByToggle({
   value,
   onChange,
 }: {
-  value: "none" | "profile" | "task" | "submissionId";
-  onChange: (next: "none" | "profile" | "task" | "submissionId") => void;
+  value: GroupByKey;
+  onChange: (next: GroupByKey) => void;
 }) {
   return (
     <div
@@ -470,7 +474,7 @@ export function RunsList() {
   // Column visibility — persisted under scope:hidden-columns:runs:v3.
   // The `:v3` suffix forces the new default set + order to apply for users
   // who had an older preference stored under a previous versioned key.
-  // Default visible: ID, Status, Outcome, Submission, Task, Criteria, Worker,
+  // Default visible: ID, Status, Outcome, Experiment, Task, Criteria, Worker,
   // Version, OS, MCP, Skills, Extensions, Profile, Priority.
   // Hidden by default (opt-in via Customize columns): Report, Attempt,
   // Turns, LLM Calls, Duration, Tokens, Created. Model is shown next to
@@ -502,7 +506,7 @@ export function RunsList() {
   const [groupMemberPages, setGroupMemberPages] = useState<Record<string, number>>({});
   
   // Get groupBy from URL state
-  const groupBy = (state.getFilter("groupBy") ?? "none") as "none" | "profile" | "task" | "submissionId";
+  const groupBy = (state.getFilter("groupBy") ?? "none") as GroupByKey;
 
   // Cursor pagination — keep a stack of cursors that map a virtual page number
   // to a fetch instruction. Each entry describes how to fetch that page:
@@ -534,6 +538,7 @@ export function RunsList() {
         status: state.getFilterList("status"),
         outcome: state.getFilterList("outcome"),
         taskPromptId: state.getFilter("taskPromptId"),
+        experimentId: state.getFilter("experimentId"),
         submissionId: state.getFilter("submissionId"),
         criteria: state.getFilter("criteria"),
         model: state.getFilterList("model"),
@@ -579,6 +584,7 @@ export function RunsList() {
   const priorities = state.getFilterList("priority");
   const versions = state.getFilterList("version");
   const taskPromptId = state.getFilter("taskPromptId") ?? undefined;
+  const experimentId = state.getFilter("experimentId") ?? undefined;
   const submissionId = state.getFilter("submissionId") ?? undefined;
   const criteria = state.getFilter("criteria") ?? undefined;
   const dateFrom = state.getFilter("dateFrom");
@@ -631,6 +637,7 @@ export function RunsList() {
       agentVersion: asArray(versions),
       profileId: asArray(profiles),
       taskPromptId,
+      experimentId,
       submissionId,
       criteria,
       search: searchValue,
@@ -652,6 +659,7 @@ export function RunsList() {
       versions.join(","),
       profiles.join(","),
       taskPromptId,
+      experimentId,
       submissionId,
       criteria,
       searchValue,
@@ -741,7 +749,7 @@ export function RunsList() {
     enabled: groupBy !== "none",
     queryFn: () =>
       api.listRunGroups({
-        groupBy: groupBy as "task" | "submissionId" | "profile",
+        groupBy: groupBy as Exclude<GroupByKey, "none">,
         ...runFilterArgs,
         sortBy,
         sortDir,
@@ -776,7 +784,7 @@ export function RunsList() {
     // Keep the already-loaded member rows visible while a "Load more" refetch runs.
     placeholderData: keepPreviousData,
     queryFn: async () => {
-      const gb = groupBy as "task" | "submissionId" | "profile";
+      const gb = groupBy as Exclude<GroupByKey, "none">;
       const entries = await Promise.all(
         expandedKeyList.map(async (key) => {
           // Walk the list cursor up to the group's requested page count. The list
@@ -1348,9 +1356,21 @@ export function RunsList() {
       header: "Submission",
       width: "120px",
       hidden: columnVisibility.isHidden("submission"),
+      cell: (r) => r.submissionId ? <ShortId id={r.submissionId} label="submission ID" /> : "—",
+    },
+    {
+      id: "experiment",
+      header: "Experiment",
+      width: "120px",
+      hidden: columnVisibility.isHidden("experiment"),
       cell: (r) =>
-        r.submissionId ? (
-          <ShortId id={r.submissionId} label="submission ID" />
+        r.experimentId ? (
+          <Link
+            to={`/experiments/${r.experimentId}`}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <ShortId id={r.experimentId} label="experiment ID" />
+          </Link>
         ) : (
           <span className="text-xs text-muted-foreground">—</span>
         ),
@@ -1954,7 +1974,7 @@ export function RunsList() {
           searchPlaceholder="Search runs…"
           refreshing={isRefetching}
           sortablePageKey="runs"
-          defaultSectionOrder={["created", "iterations", "worker", "status", "outcome", "model", "profile", "version", "os", "priority", "groupby"]}
+          defaultSectionOrder={["created", "iterations", "worker", "status", "outcome", "model", "profile", "version", "os", "priority", "correlation", "groupby"]}
           footer={
             <>
               <ClearFiltersLink onClick={state.clearFilters} disabled={!state.hasActiveFilters} />
@@ -1962,6 +1982,10 @@ export function RunsList() {
             </>
           }
         >
+          <FilterSection title="Correlation IDs" storageKey="runs-correlation" sortableId="correlation" defaultOpen={false}>
+            <Input aria-label="Filter by submission ID" placeholder="Submission ID prefix" value={submissionId ?? ""} onChange={(e) => state.setFilter("submissionId", e.target.value || null)} />
+            <Input aria-label="Filter by experiment ID" placeholder="Experiment ID prefix" value={experimentId ?? ""} onChange={(e) => state.setFilter("experimentId", e.target.value || null)} />
+          </FilterSection>
           <FilterSection title="Created" storageKey="runs-created" sortableId="created">
             <DateRangeFilter
               from={dateFrom}
@@ -2241,6 +2265,8 @@ export function RunsList() {
                       // `taskPromptId` is always materialized server-side, so it
                       // matches the server group key 1:1 (no raw-text fallback).
                       return run.taskPromptId ?? "";
+                    case "experimentId":
+                      return run.experimentId ?? "no-experiment";
                     case "submissionId":
                       return run.submissionId ?? "no-submission";
                     default:
@@ -2505,6 +2531,8 @@ export function RunsList() {
                   };
 
                   switch (column.id) {
+                    case "experiment":
+                      return distinct("experiments", (r) => r.experimentId);
                     case "submission":
                       return distinct("submissions", (r) => r.submissionId);
                     case "task":
@@ -2655,42 +2683,49 @@ export function RunsList() {
                   }
 
                   // Default: render the first run's cell (works when the column
-                  // value is uniform across the group, e.g. submission/task when
-                  // grouped by submissionId, or profile when grouped by profile).
+                  // value is uniform across the group, e.g. experiment/task when
+                  // grouped by experimentId, or profile when grouped by profile).
                   return runs[0] ? column.cell(runs[0]) : null;
                 },
                 renderGroupHeader: (groupKey, runs, expanded) => {
-                  const groupLabel = groupBy === "submissionId" ? "Submission ID" : groupBy === "profile" ? "Profile" : "Task";
+                  const groupLabel = groupBy === "experimentId" ? "Experiment ID" : groupBy === "submissionId" ? "Submission ID" : groupBy === "profile" ? "Profile" : "Task";
                   const groupDisplayKey =
                     groupBy === "profile" && groupKey !== "no-profile"
                       ? (profileNameById.get(groupKey) ?? formatId(groupKey))
-                      : groupKey;
+                      : groupKey === "no-submission" || groupKey === "no-experiment"
+                        ? (groupByKey.get(groupKey)?.label ?? groupKey)
+                        : groupKey;
                   return (
-                    <button
-                      type="button"
-                      onClick={() => toggleGroupExpansion(groupKey)}
-                      className="w-full bg-muted/30 px-4 py-3 text-sm flex items-center justify-between gap-3 hover:bg-muted/40 transition-colors"
-                      aria-expanded={expanded}
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        {expanded ? (
-                          <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
-                        ) : (
-                          <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
-                        )}
-                        <span className="min-w-0 truncate font-semibold">
-                          <span className="text-muted-foreground">{groupLabel}:</span> {groupDisplayKey}
-                        </span>
-                      </div>
+                    <div className="w-full bg-muted/30 px-4 py-3 text-sm flex items-center justify-between gap-3 hover:bg-muted/40 transition-colors">
+                      <button
+                        type="button"
+                        onClick={() => toggleGroupExpansion(groupKey)}
+                        className="flex min-w-0 items-center gap-2 text-left"
+                        aria-expanded={expanded}
+                      >
+                          {expanded ? (
+                            <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+                          ) : (
+                            <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+                          )}
+                          <span className="min-w-0 truncate font-semibold">
+                            <span className="text-muted-foreground">{groupLabel}:</span> {groupDisplayKey}
+                          </span>
+                      </button>
                       <div className="flex shrink-0 items-center gap-3">
+                        {groupBy === "experimentId" && groupKey !== "no-experiment" && (
+                          <Link
+                            to={`/experiments/${groupKey}`}
+                            className="text-xs font-medium text-primary hover:underline"
+                          >
+                            View experiment
+                          </Link>
+                        )}
                         <span className="text-xs text-muted-foreground font-normal">
                           {runs.length} run{runs.length !== 1 ? "s" : ""}
                         </span>
-                        <span className="text-xs text-muted-foreground font-normal">
-                          {expanded ? "Click to collapse" : "Click to expand"}
-                        </span>
                       </div>
-                    </button>
+                    </div>
                   );
                 },
               }}

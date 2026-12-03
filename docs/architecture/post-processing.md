@@ -168,6 +168,16 @@ flowchart LR
 - **Docker Compose:** one `register-handler-<worker>` init service per handler (e.g. `pp-atif`) runs the packaged `register-handler.js`, gated on the scheduler being up. The worker waits for its registration service to complete.
 - **Kubernetes:** deployment manifests are external to this checkout. Set `SCHEDULER_URL` on the registration Job and notifying workers to the **actual deployed Service URL**; no Kubernetes DNS name is assumed. Provision the same bearer from a Secret on trusted workloads and restrict network access. The Job runs `node packages/shared/dist/scripts/register-handler.js`.
 
+## Experiment handlers
+
+Experiment handlers use the same `services` registration endpoint but declare
+`type: experiment-handler` and `dependencyMode: all-runs`. Their dependencies
+name run-level DAG handlers. The coordinator projects those dependencies for
+the current Experiment's exact request/run vector and dispatches only its
+embedded current execution. Built-in readout processing is not part of this
+foundation; see [Experiments](experiments.md) for the queue and rollover
+contracts.
+
 The post-processor image includes all `handler*.yaml` manifests from its package.
 Each registration job sets `HANDLER_YAML_PATH` to the manifest it registers.
 To **change a registration**, edit that manifest (bump `version`, adjust `dependsOn`, etc.) — no code or migration changes are needed for registration.

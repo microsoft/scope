@@ -115,6 +115,12 @@ walkthrough, failures, cache isolation, and implemented/deferred boundary.
 4. **Judge** — After the agent completes, the worker invokes the Judge to evaluate output against criteria. Results (pass/fail per criterion, scores) are persisted to CosmosDB.
 5. **Snapshot** — Each iteration's workspace is snapshotted to Blob Storage for later inspection.
 
+Deliberately composed benchmark requests may be created as an
+[Experiment](experiments.md). The Experiment owns an exact request/run vector,
+bounded inline-or-chunked persistence, immutable execution history, and the only
+dispatchable current execution. Standalone request submission remains
+first-class and never infers an Experiment.
+
 > A run may execute as a sequence of **gates** (`Select → Build → Test → Run →
 > Deploy`), each with its own prompt, criteria subset, and iteration budget,
 > running stop-on-failure against the same workspace. Requests without an explicit

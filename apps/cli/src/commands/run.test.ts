@@ -78,7 +78,7 @@ describe("run list", () => {
           id: "req-paginated-1",
           workerType: "coder-acp-copilot",
           run: { status: "done", outcome: "succeeded" },
-          submissionId: "submission-12345678",
+          experimentId: "experiment-12345678",
         },
       ],
       pageInfo: {
@@ -102,7 +102,7 @@ describe("run list", () => {
         id: "req-array-1",
         workerType: "coder-acp-claude-code",
         run: { status: "running", outcome: "finished" },
-        submissionId: "submission-abcdef12",
+        experimentId: "experiment-abcdef12",
       },
     ]);
 
@@ -120,7 +120,7 @@ describe("run list", () => {
           id: "req-json-1",
           workerType: "coder-acp-copilot",
           run: { status: "done", outcome: "succeeded" },
-          submissionId: "submission-feedbeef",
+          experimentId: "experiment-feedbeef",
         },
       ],
       pageInfo: {
@@ -142,7 +142,8 @@ describe("run list", () => {
           id: "req-tsv-1",
           workerType: "coder-acp-copilot",
           run: { status: "done", outcome: "succeeded" },
-          submissionId: "submission-11223344",
+          experimentId: "experiment-11223344",
+          submissionId: "batch-id-12345",
         },
       ],
       pageInfo: {
@@ -151,8 +152,10 @@ describe("run list", () => {
       },
     });
 
-    const output = await runListAndCaptureOutput(["-o", "tsv"]);
-    expect(output).toContain("req-tsv-1\tcoder-acp-copilot\tdone\tsubmissi");
+    const output = await runListAndCaptureOutput(["-o", "tsv", "--experiment-id", "experime", "--submission-id", "batch-id"]);
+    expect(output).toContain("req-tsv-1\tcoder-acp-copilot\tdone\texperime\tbatch-id");
+    expect(lastRequest?.url).toContain("experimentId=experime");
+    expect(lastRequest?.url).toContain("submissionId=batch-id");
     expect(output).not.toContain("Found 1 request(s):");
   });
 
@@ -163,7 +166,7 @@ describe("run list", () => {
           id: "req-yaml-1",
           workerType: "coder-acp-copilot",
           run: { status: "done", outcome: "succeeded" },
-          submissionId: "submission-a1b2c3d4",
+          experimentId: "experiment-a1b2c3d4",
         },
       ],
       pageInfo: {
@@ -177,6 +180,27 @@ describe("run list", () => {
     expect(output).toContain("workerType: coder-acp-copilot");
     expect(output).toContain("status: done");
     expect(output).not.toContain("Found 1 request(s):");
+  });
+});
+
+describe("run download-batch", () => {
+  it("uses the project-scoped legacy filter and archives the returned request IDs", async () => {
+    const calls: CapturedRequest[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (req: Request) => {
+      calls.push({ method: req.method, url: req.url, body: await req.text() });
+      return req.method === "GET"
+        ? Response.json({ data: [{ _id: "request-1" }, { _id: "request-2" }], cursors: { next: null } })
+        : new Response("mock archive");
+    }));
+    const output = join(process.cwd(), `.scope-archive-test-${process.pid}.tar.gz`);
+    try {
+      await makeProgram().parseAsync(["run", "download-batch", "--submission-id", "legacy", "--project", "p", "--output", output, "-u", "http://localhost:3100"], { from: "user" });
+      expect(Object.fromEntries(new URL(calls[0].url).searchParams)).toEqual({ submissionId: "legacy", projectId: "p", limit: "100" });
+      expect(JSON.parse(calls[1].body)).toEqual({ ids: ["request-1", "request-2"] });
+    } finally {
+      rmSync(output, { force: true });
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -238,6 +262,62 @@ describe("run submit", () => {
 
     const { body } = captureSubmit();
     expect(body).not.toHaveProperty("agentsMd");
+  });
+
+
+  it("warns on deprecated multi-request composition", async () => {
+    mockFetchWith({
+      ids: ["req-submit-3", "req-submit-4"],
+      submissionId: "legacy-batch-3",
+      count: 2,
+      status: "queued",
+    });
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    await makeProgram().parseAsync(
+      [
+        "run", "submit",
+        "-m", "repeat task",
+        "--worker", "dynamic-worker",
+        "--count", "2",
+        "--no-stream",
+        "-u", "http://localhost:3100",
+        "--project", "proj-test",
+      ],
+      { from: "user" },
+    );
+
+    expect(warnSpy).toHaveBeenCalledOnce();
+    expect(logSpy.mock.calls.flat().join(" ")).toContain("legacy-batch-3");
+    expect(warnSpy.mock.calls.flat().join(" ")).toContain(
+      "legacy-request-composition",
+    );
+  });
+
+  it("does not warn for an ordinary single request", async () => {
+    mockFetchWith({
+      id: "req-submit-5",
+      workerType: "coder-acp-copilot",
+      status: "queued",
+    });
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    await makeProgram().parseAsync(
+      [
+        "run", "submit",
+        "-m", "single task",
+        "--worker", "dynamic-worker",
+        "--count", "1",
+        "--no-stream",
+        "-u", "http://localhost:3100",
+        "--project", "proj-test",
+      ],
+      { from: "user" },
+    );
+
+    expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it("sends profile references without profile-managed overrides", async () => {

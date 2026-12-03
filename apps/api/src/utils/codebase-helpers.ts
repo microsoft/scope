@@ -76,6 +76,7 @@ export async function downloadCodebaseArchive(
 }
 
 export interface CodebaseSpecResolveContext {
+  projectId: string;
   codebaseStore: CodebaseStore;
   codebaseRevisionStore: CodebaseRevisionStore;
   codebaseResolver: CodebaseResolver;
@@ -84,7 +85,7 @@ export interface CodebaseSpecResolveContext {
 }
 
 /**
- * Resolve a codebase spec given at run-submission time into a concrete revision id.
+ * Resolve a codebase spec given at request creation time into a concrete revision id.
  *
  * Accepted forms:
  * - a raw revision UUID (`_id`) → validated as-is.
@@ -103,17 +104,19 @@ export async function resolveCodebaseSpec(
   // 1) `{slug}@r{N}` ref.
   const parsed = parseCodebaseRevisionRef(trimmed);
   if (parsed && parsed.revisionNumber !== undefined) {
-    const revision = await ctx.codebaseRevisionStore.getByRef(trimmed);
+    const revision = await ctx.codebaseRevisionStore.getByRef(trimmed, ctx.projectId);
     if (!revision) return { error: `Codebase revision not found: ${trimmed}` };
     return { revisionId: revision._id, ref: revision.ref };
   }
 
   // 2) Raw revision id (UUID).
   const byId = await ctx.codebaseRevisionStore.get(trimmed);
-  if (byId) return { revisionId: byId._id, ref: byId.ref };
+  if (byId) return byId.projectId === ctx.projectId
+    ? { revisionId: byId._id, ref: byId.ref }
+    : { error: `Codebase revision not found: ${trimmed}` };
 
   // 3) Bare slug → latest (archive) or resolve-at-submit (git).
-  const codebase = await ctx.codebaseStore.getBySlug(trimmed);
+  const codebase = await ctx.codebaseStore.getBySlug(trimmed, { projectId: ctx.projectId });
   if (!codebase) return { error: `Codebase not found: ${trimmed}` };
 
   if (codebase.sourceType === "git") {

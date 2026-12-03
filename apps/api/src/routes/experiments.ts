@@ -1,0 +1,575 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+import { v4 as uuidv4 } from "uuid";
+import { z } from "zod";
+import type { Document } from "mongodb";
+import {
+  ExperimentStore,
+  fingerprintExperimentPayload,
+  type ExperimentDocument,
+  type ExperimentExecution,
+  type ExperimentExecutionHistoryDocument,
+} from "shared";
+import { creationIntents, publishExperimentCreation } from "../experiment-creation.js";
+import type { RequestDocument, RouteContext } from "../route-context.js";
+import { apiRoute } from "../openapi/api-route.js";
+import { executionProjection, readMemberPage } from "./experiment-members.js";
+import { ExperimentRequestInputSchema, MAX_EXPERIMENT_MEMBERS, expandedMemberCount, prepareExperimentRequests } from "./experiment-composition.js";
+import { SubmissionError } from "./requests/submission-profile.js";
+import {
+  ProjectIdQuerySchema,
+  getQueryProjectId,
+} from "../utils/project-scope.js";
+
+const CursorSchema = z.string().min(1).optional();
+const PageQuerySchema = ProjectIdQuerySchema.extend({
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  after: CursorSchema,
+});
+
+const ExperimentMetadataInputSchema = z.object({
+  name: z.string().trim().min(1).max(256),
+  description: z.string().max(4_096).optional(),
+}).strict();
+
+const CreateExperimentInputSchema = z
+  .object({
+    mode: z.enum(["compose", "empty"]),
+    metadata: ExperimentMetadataInputSchema,
+    requests: z.array(ExperimentRequestInputSchema).max(MAX_EXPERIMENT_MEMBERS).default([]),
+  })
+  .superRefine((value, ctx) => {
+    const total = expandedMemberCount(value.requests);
+    if (total > MAX_EXPERIMENT_MEMBERS) {
+      ctx.addIssue({ code: "custom", path: ["requests"], message: `Composition exceeds ${MAX_EXPERIMENT_MEMBERS} expanded requests.` });
+    }
+    if (value.mode === "empty" && value.requests.length !== 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["requests"],
+        message: "empty mode requires an empty requests array",
+      });
+    }
+    if (value.mode === "compose" && value.requests.length === 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["requests"],
+        message: "compose mode requires at least one request",
+      });
+    }
+  })
+  .openapi("CreateExperimentInput");
+
+const HandlerProgressSchema = z.record(
+  z.string(),
+  z.object({
+    status: z.enum(["queued", "processing", "done", "failed"]),
+    updatedAt: z.coerce.date(),
+    error: z.string().optional(),
+  }),
+);
+
+const MemberPageQuery = ProjectIdQuerySchema.extend({
+  requestOffset: z.coerce.number().int().min(0).max(2_147_483_647).default(0),
+  requestLimit: z.coerce.number().int().min(0).max(100).default(25),
+});
+
+const MemberFields = {
+  requestCount: z.number().int().nonnegative(),
+  requestOffset: z.number().int().nonnegative().optional(),
+  requests: z.array(z.object({
+    requestId: z.string(), runId: z.string(), status: z.string(), outcome: z.string().optional(),
+    task: z.string().describe("Task preview, up to 256 Unicode code points").optional(),
+    workerType: z.string().optional(), model: z.string().optional(), profileId: z.string().optional(),
+  })).max(100).optional(),
+};
+
+const ReadinessSchema = z.enum([
+  "empty",
+  "waiting",
+  "blocked",
+  "ready",
+  "processing",
+  "done",
+  "failed",
+]);
+
+const ExperimentResponseSchema = z
+  .object({
+    experimentId: z.string(),
+    projectId: z.string(),
+    metadata: ExperimentMetadataInputSchema.extend({
+      createdBy: z.string().optional(),
+    }),
+    revision: z.object({
+      experimentRevisionId: z.string(),
+      revisionNumber: z.number().int(),
+      memberCount: z.number().int(),
+      createdAt: z.coerce.date(),
+    }),
+    currentExecution: z.object({
+      ...MemberFields,
+      experimentExecutionId: z.string(),
+      attemptNumber: z.number().int(),
+      readiness: ReadinessSchema,
+      blockers: z.array(
+        z.object({
+          requestId: z.string().optional(),
+          runId: z.string().optional(),
+          handlerId: z.string(),
+          reason: z.string(),
+          error: z.string().optional(),
+        }),
+      ),
+      progress: HandlerProgressSchema,
+      createdAt: z.coerce.date(),
+      updatedAt: z.coerce.date(),
+      startedAt: z.coerce.date().optional(),
+      finishedAt: z.coerce.date().optional(),
+      discardedAt: z.coerce.date().optional(),
+      discardReason: z.string().optional(),
+      report: z
+        .object({
+          reportId: z.string().optional(),
+          url: z.string().optional(),
+          updatedAt: z.coerce.date().optional(),
+        })
+        .optional(),
+    }),
+    createdAt: z.coerce.date(),
+    updatedAt: z.coerce.date(),
+  })
+  .openapi("ExperimentResponse");
+
+const ExperimentListResponseSchema = z
+  .object({
+    data: z.array(ExperimentResponseSchema),
+    nextCursor: z.string().optional(),
+  })
+  .openapi("ExperimentListResponse");
+
+const ExecutionResponseSchema = z
+  .object({
+    ...MemberFields,
+    experimentExecutionId: z.string(),
+    attemptNumber: z.number().int(),
+    readiness: ReadinessSchema,
+    blockers: z.array(z.object({
+      requestId: z.string().optional(),
+      runId: z.string().optional(),
+      handlerId: z.string(),
+      reason: z.string(),
+      error: z.string().optional(),
+    })),
+    progress: HandlerProgressSchema,
+    createdAt: z.coerce.date(),
+    updatedAt: z.coerce.date(),
+    startedAt: z.coerce.date().optional(),
+    finishedAt: z.coerce.date().optional(),
+    discardedAt: z.coerce.date().optional(),
+    discardReason: z.string().optional(),
+    supersededAt: z.coerce.date().optional(),
+    supersededByExperimentExecutionId: z.string().optional(),
+    supersededReason: z.enum(["rollover", "retry"]).optional(),
+  })
+  .openapi("ExperimentExecutionResponse");
+
+const ExecutionListResponseSchema = z
+  .object({
+    data: z.array(ExecutionResponseSchema),
+    nextCursor: z.string().optional(),
+  })
+  .openapi("ExperimentExecutionListResponse");
+
+const CreateExperimentResponseSchema = z
+  .object({
+    experiment: ExperimentResponseSchema,
+    requestIds: z.array(z.string()),
+  })
+  .openapi("CreateExperimentResponse");
+
+const RetryExperimentResponseSchema = z
+  .object({
+    experimentId: z.string(),
+    experimentExecutionId: z.string(),
+    attemptNumber: z.number().int(),
+    readiness: ReadinessSchema,
+    blockers: z.array(z.object({
+      requestId: z.string().optional(),
+      runId: z.string().optional(),
+      handlerId: z.string(),
+      reason: z.string(),
+      error: z.string().optional(),
+    })),
+  })
+  .openapi("RetryExperimentResponse");
+
+type Readiness = z.infer<typeof ReadinessSchema>;
+
+function store(ctx: RouteContext): ExperimentStore {
+  return new ExperimentStore({
+    experiments: ctx.experimentCollection,
+    executions: ctx.experimentExecutionsCollection,
+    chunks: ctx.experimentChunksCollection,
+  });
+}
+
+function readiness(execution: ExperimentExecution): Readiness {
+  if (execution.requests.entryCount === 0) return "empty";
+  if (execution.discardedAt) return "failed";
+  if (execution.blocking.some((blocker) => blocker.reason === "dependency-failed")) {
+    return "failed";
+  }
+  if (
+    execution.blocking.length > 0 &&
+    execution.blocking.every(
+      (blocker) => blocker.reason === "dependency-not-ready",
+    )
+  ) {
+    return "waiting";
+  }
+  if (execution.blocking.length > 0) return "blocked";
+  const statuses = Object.values(execution.handlerSummary);
+  if (statuses.some((status) => status.status === "failed")) return "failed";
+  if (statuses.some((status) => status.status === "processing" || status.status === "queued")) {
+    return "processing";
+  }
+  if (statuses.length > 0 && statuses.every((status) => status.status === "done")) {
+    return "done";
+  }
+  return "ready";
+}
+
+function executionResponse(execution: ExperimentExecution) {
+  return {
+    requestCount: execution.requests.entryCount,
+    experimentExecutionId: execution.experimentExecutionId,
+    attemptNumber: execution.attemptNumber,
+    readiness: readiness(execution),
+    blockers: execution.blocking,
+    progress: Object.fromEntries(
+      Object.entries(execution.handlerSummary).map(([handlerId, status]) => [
+        handlerId,
+        {
+          status: status.status,
+          updatedAt: status.updatedAt,
+          ...(status.error ? { error: status.error } : {}),
+        },
+      ]),
+    ),
+    createdAt: execution.createdAt,
+    updatedAt: execution.updatedAt,
+    ...(execution.startedAt ? { startedAt: execution.startedAt } : {}),
+    ...(execution.finishedAt ? { finishedAt: execution.finishedAt } : {}),
+    ...(execution.discardedAt ? { discardedAt: execution.discardedAt } : {}),
+    ...(execution.discardReason ? { discardReason: execution.discardReason } : {}),
+    ...(execution.supersededAt ? { supersededAt: execution.supersededAt } : {}),
+    ...(execution.supersededByExperimentExecutionId
+      ? {
+          supersededByExperimentExecutionId:
+            execution.supersededByExperimentExecutionId,
+        }
+      : {}),
+    ...(execution.supersededReason
+      ? { supersededReason: execution.supersededReason }
+      : {}),
+  };
+}
+
+function experimentResponse(experiment: ExperimentDocument) {
+  return {
+    experimentId: experiment.experimentId,
+    projectId: experiment.projectId,
+    metadata: {
+      name: experiment.metadata.name,
+      description: experiment.metadata.description,
+      createdBy: experiment.metadata.createdBy,
+    },
+    revision: {
+      experimentRevisionId: experiment.revision.experimentRevisionId,
+      revisionNumber: experiment.revision.revisionNumber,
+      memberCount: experiment.revision.memberCount,
+      createdAt: experiment.revision.createdAt,
+    },
+    currentExecution: executionResponse(experiment.execution),
+    createdAt: experiment.createdAt,
+    updatedAt: experiment.updatedAt,
+  };
+}
+
+function encodeExecutionCursor(attemptNumber: number): string {
+  return Buffer.from(JSON.stringify({ v: 1, attemptNumber }), "utf8").toString(
+    "base64url",
+  );
+}
+
+function decodeExecutionCursor(cursor: string): number | undefined {
+  if (!cursor) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(
+      Buffer.from(cursor, "base64url").toString("utf8"),
+    );
+    const result = z
+      .object({
+        v: z.literal(1),
+        attemptNumber: z.number().int().positive(),
+        // Accept cursors issued before attemptNumber became the sole sort key.
+        experimentExecutionId: z.string().min(1).optional(),
+      })
+      .strict()
+      .safeParse(parsed);
+    if (result.success) {
+      return result.data.attemptNumber;
+    }
+  } catch {
+    // Converted to the route's standard 400 below.
+  }
+  return undefined;
+}
+
+export function registerExperimentsRoutes(ctx: RouteContext): void {
+  apiRoute(ctx.app, ctx.registry, {
+    method: "post",
+    path: "/api/v1/experiments",
+    tags: ["Experiments"],
+    summary: "Create an experiment and zero or more new requests",
+    description:
+      "Canonical composition endpoint. Request and run IDs are minted before insertion; " +
+      "the exact revision/execution is then finalized idempotently.",
+    query: ProjectIdQuerySchema,
+    body: CreateExperimentInputSchema,
+    response: CreateExperimentResponseSchema,
+    errorResponses: {
+      409: { description: "Experiment identity conflict" },
+    },
+    handler: async (req, res) => {
+      const projectId = getQueryProjectId(req);
+      const experimentId = uuidv4();
+      const experimentExecutionId = uuidv4();
+      const experimentRevisionId = uuidv4();
+      const now = new Date();
+      let requestDocs: RequestDocument[];
+      try {
+        requestDocs = await prepareExperimentRequests(ctx, projectId, experimentId, req.body.requests, now);
+      } catch (error) {
+        if (!(error instanceof SubmissionError)) throw error;
+        res.status(error.status).json(error.payload);
+        return;
+      }
+      const { metadata } = req.body;
+      const finalized = await publishExperimentCreation({
+        experimentId, projectId, experimentRevisionId, experimentExecutionId, metadata, now, requestDocs,
+        definitionFingerprint: fingerprintExperimentPayload({ metadata, requests: req.body.requests }),
+        intents: creationIntents(ctx.db), requests: ctx.requestCollection, store: store(ctx),
+      });
+      if (!finalized) {
+        res.status(409).json({ error: "Experiment finalization contention" });
+        return;
+      }
+      res.status(201).json({
+        experiment: experimentResponse(finalized),
+        requestIds: requestDocs.map((doc) => doc._id),
+      });
+    },
+  });
+
+  apiRoute(ctx.app, ctx.registry, {
+    method: "get",
+    path: "/api/v1/experiments",
+    tags: ["Experiments"],
+    summary: "List experiments",
+    query: PageQuerySchema,
+    response: ExperimentListResponseSchema,
+    handler: async (req, res) => {
+      const { limit, after } = req.query;
+      // List views never fetch vectors, chunks, member runs, or unpublished journals.
+      const rows = await ctx.experimentCollection.find({
+        projectId: getQueryProjectId(req), finalizedAt: { $exists: true },
+        ...(after ? { _id: { $gt: after } } : {}),
+      }, { projection: executionProjection(true) }).sort({ _id: 1 }).limit(limit + 1).toArray();
+      res.json({
+        data: rows.slice(0, limit).map(experimentResponse),
+        ...(rows.length > limit ? { nextCursor: rows[limit - 1].experimentId } : {}),
+      });
+    },
+  });
+
+  apiRoute(ctx.app, ctx.registry, {
+    method: "get",
+    path: "/api/v1/experiments/:id",
+    tags: ["Experiments"],
+    summary: "Get an experiment",
+    params: z.object({ id: z.string().min(1) }),
+    query: MemberPageQuery,
+    response: ExperimentResponseSchema,
+    errorResponses: { 404: { description: "Experiment not found" } },
+    handler: async (req, res) => {
+      const projectId = getQueryProjectId(req);
+      const experiment = await ctx.experimentCollection.findOne({
+        projectId, _id: req.params.id, finalizedAt: { $exists: true },
+      }, { projection: executionProjection(true, req.query) });
+      if (!experiment) {
+        res.status(404).json({ error: "Experiment not found" });
+        return;
+      }
+      const response = experimentResponse(experiment);
+      const page = await readMemberPage(ctx, projectId, req.params.id, experiment.execution, req.query);
+      res.json({ ...response, currentExecution: { ...response.currentExecution, ...page } });
+    },
+  });
+
+  apiRoute(ctx.app, ctx.registry, {
+    method: "get",
+    path: "/api/v1/experiments/:id/executions",
+    tags: ["Experiments"],
+    summary: "List current and historical experiment executions",
+    params: z.object({ id: z.string().min(1) }),
+    query: ProjectIdQuerySchema.extend({
+      limit: z.coerce.number().int().min(1).max(100).default(50),
+      after: CursorSchema,
+    }),
+    response: ExecutionListResponseSchema,
+    errorResponses: { 404: { description: "Experiment not found" } },
+    handler: async (req, res) => {
+      const projectId = getQueryProjectId(req);
+      const experiment = await ctx.experimentCollection.findOne({
+        _id: req.params.id,
+        projectId,
+        finalizedAt: { $exists: true },
+      }, { projection: executionProjection(true) });
+      if (!experiment) {
+        res.status(404).json({ error: "Experiment not found" });
+        return;
+      }
+      const after = req.query.after ? decodeExecutionCursor(req.query.after) : undefined;
+      if (req.query.after && after === undefined) {
+        res.status(400).json({ error: "Invalid experiment cursor" });
+        return;
+      }
+      // Publication advances attemptNumber by one under the source execution CAS.
+      // Exclude the selected current attempt even if it archives between these reads.
+      const historyFilter: Document = {
+        projectId: experiment.projectId,
+        experimentId: req.params.id,
+        attemptNumber: { $lt: Math.min(after ?? Infinity, experiment.execution.attemptNumber) },
+      };
+      const raw = await ctx.experimentExecutionsCollection
+        .find(historyFilter, { projection: executionProjection(false) })
+        .sort({ attemptNumber: -1 })
+        .limit(req.query.limit + 1)
+        .toArray();
+      const executions: ExperimentExecution[] =
+        after ? raw : [experiment.execution, ...raw];
+      const data = executions.slice(0, req.query.limit).map(executionResponse);
+      const hasMore = executions.length > req.query.limit;
+      const last = executions[Math.min(data.length, executions.length) - 1];
+      res.json({
+        data,
+        ...(hasMore && last
+          ? {
+              nextCursor: encodeExecutionCursor(last.attemptNumber),
+            }
+          : {}),
+      });
+    },
+  });
+
+  apiRoute(ctx.app, ctx.registry, {
+    method: "get",
+    path: "/api/v1/experiments/:id/executions/:experimentExecutionId",
+    tags: ["Experiments"],
+    summary: "Get one exact experiment execution",
+    params: z.object({
+      id: z.string().min(1),
+      experimentExecutionId: z.string().min(1),
+    }),
+    query: MemberPageQuery,
+    response: ExecutionResponseSchema,
+    errorResponses: { 404: { description: "Experiment execution not found" } },
+    handler: async (req, res) => {
+      const projectId = getQueryProjectId(req);
+      const experiment = await ctx.experimentCollection.findOne({
+        _id: req.params.id,
+        projectId,
+        finalizedAt: { $exists: true },
+      }, { projection: executionProjection(true, req.query) });
+      if (!experiment) {
+        res.status(404).json({ error: "Experiment execution not found" });
+        return;
+      }
+      const execution = experiment.execution.experimentExecutionId === req.params.experimentExecutionId
+        ? experiment.execution
+        : await ctx.experimentExecutionsCollection.findOne({
+            _id: req.params.experimentExecutionId, projectId, experimentId: req.params.id,
+          }, { projection: executionProjection(false, req.query) });
+      if (!execution) {
+        res.status(404).json({ error: "Experiment execution not found" });
+        return;
+      }
+      const page = await readMemberPage(ctx, projectId, req.params.id, execution, req.query);
+      res.json({ ...executionResponse(execution), ...page });
+    },
+  });
+
+  apiRoute(ctx.app, ctx.registry, {
+    method: "post",
+    path: "/api/v1/experiments/:id/retry",
+    tags: ["Experiments"],
+    summary: "Retry current experiment processing",
+    params: z.object({ id: z.string().min(1) }),
+    query: ProjectIdQuerySchema,
+    body: z.object({ experimentExecutionId: z.string().min(1) }),
+    response: RetryExperimentResponseSchema,
+    errorResponses: {
+      404: { description: "Experiment not found" },
+      409: { description: "Execution is stale or cannot be retried" },
+    },
+    handler: async (req, res) => {
+      const projectId = getQueryProjectId(req);
+      const experimentStore = store(ctx);
+      const current = await experimentStore.get(projectId, req.params.id);
+      if (!current) {
+        res.status(404).json({ error: "Experiment not found" });
+        return;
+      }
+      if (
+        current.execution.experimentExecutionId !==
+        req.body.experimentExecutionId
+      ) {
+        res.status(409).json({
+          error: "Experiment execution is stale",
+          experimentExecutionId:
+            current.execution.experimentExecutionId,
+          blockers: current.execution.blocking,
+        });
+        return;
+      }
+      const retried = await experimentStore.retryCurrent({
+        projectId,
+        experimentId: req.params.id,
+        expectedExperimentExecutionId:
+          req.body.experimentExecutionId,
+        expectedExecutionVersion: current.execution.version,
+        nextExperimentExecutionId: uuidv4(),
+      });
+      if (!retried) {
+        res.status(409).json({
+          error: "Experiment retry could not be published",
+          experimentExecutionId:
+            current.execution.experimentExecutionId,
+          blockers: current.execution.blocking,
+        });
+        return;
+      }
+      res.status(201).json({
+        experimentId: retried.experimentId,
+        experimentExecutionId:
+          retried.execution.experimentExecutionId,
+        attemptNumber: retried.execution.attemptNumber,
+        readiness: readiness(retried.execution),
+        blockers: retried.execution.blocking,
+      });
+    },
+  });
+}

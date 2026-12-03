@@ -4,10 +4,26 @@
 import { Collection, Db, type Filter } from "mongodb";
 import { randomUUID } from "node:crypto";
 import { QueueClient } from "@azure/storage-queue";
-import type { DependencyClaims, RequestDocument, HandlerServiceDocument, HandlerRunStatus } from "shared";
+import type { ServiceHandlerDocument, DependencyClaims, RequestDocument, HandlerServiceDocument, HandlerRunStatus } from "shared";
 import { DependencyGraph, dependencyClaimFilter, handlerEligibility, withRetry } from "shared";
 import type { RetryOptions } from "shared";
 import type { NotifyHandler } from "./notify-routes.js";
+
+function isHandlerDagDrained(
+  handlers: readonly HandlerServiceDocument[],
+  graph: DependencyGraph,
+  handlerStatus: Record<string, HandlerRunStatus> | undefined,
+): boolean {
+  return handlers.length > 0 && handlers.every((handler) => {
+    const state = handlerStatus?.[handler._id];
+    const status = state?.status;
+    if (status === "done" || status === "failed") return !handler.autoBackfill || (state?.version ?? 0) >= handler.version;
+    if (status !== undefined) return false;
+    return [...graph.getAncestors(handler._id)].some(
+      (ancestorId) => handlerStatus?.[ancestorId]?.status === "failed",
+    );
+  });
+}
 
 /**
  * HandlerDispatcher — DAG-aware post-processing orchestrator.
@@ -151,7 +167,27 @@ export class HandlerDispatcher implements NotifyHandler {
     await this.maybeTriggerReports(requestId, runId);
   }
 
-  async registerHandler(doc: HandlerServiceDocument): Promise<void> {
+  async registerHandler(doc: ServiceHandlerDocument): Promise<void> {
+    if (doc.type === "experiment-handler") {
+      const postProcessHandlers = await this.loadHandlers(true);
+      for (const dependency of doc.dependsOn) {
+        if (!postProcessHandlers.some((handler) => handler._id === dependency)) {
+          throw new Error(
+            `Experiment handler '${doc._id}' depends on unknown run handler '${dependency}'`,
+          );
+        }
+      }
+      const { _id, ...fields } = doc;
+      await this.db.collection("services").updateOne(
+        { _id } as any,
+        { $set: { ...fields, dependsOn: [...fields.dependsOn], updatedAt: new Date() } } as any,
+        { upsert: true },
+      );
+      console.log(
+        `[HandlerDispatcher] Registered experiment handler ${_id} (version=${doc.version}, queue=${doc.queue}, dependsOn=[${doc.dependsOn.join(", ")}])`,
+      );
+      return;
+    }
     // Validate the resulting topology has no cycles before persisting. Read
     // fresh (bypass the cache) so validation reflects any concurrent registrations.
     const existing = await this.loadHandlers(true);
@@ -183,44 +219,12 @@ export class HandlerDispatcher implements NotifyHandler {
 
   // ── Report trigger on DAG drain ─────────────────────────────────────
 
-  /**
-   * A handler is "terminal" for a run when it can produce no further work:
-   * it has succeeded (`done`), failed (`failed`), or is permanently blocked
-   * because one of its transitive dependencies failed (so it can never run).
-   */
-  private isHandlerTerminal(
-    handler: HandlerServiceDocument,
-    graph: DependencyGraph,
-    handlerStatus: Record<string, HandlerRunStatus> | undefined,
-  ): boolean {
-    const state = handlerStatus?.[handler._id];
-    const status = state?.status;
-    if (status === "done" || status === "failed") return !handler.autoBackfill || (state?.version ?? 0) >= handler.version;
-
-    // Not yet dispatched/processed — terminal only if blocked by a failed
-    // ancestor (any transitive dependency that failed).
-    if (status === undefined) {
-      for (const ancestorId of graph.getAncestors(handler._id)) {
-        if (handlerStatus?.[ancestorId]?.status === "failed") return true;
-      }
-    }
-
-    // "queued" or "processing" — still active.
-    return false;
-  }
-
-  /**
-   * The DAG is drained for a run when every registered handler is terminal.
-   * An empty registry is a deployment state, not evidence that work is complete.
-   */
   private isDagDrained(
     handlers: HandlerServiceDocument[],
     graph: DependencyGraph,
     handlerStatus: Record<string, HandlerRunStatus> | undefined,
   ): boolean {
-    return handlers.length > 0 && handlers.every((h) =>
-      this.isHandlerTerminal(h, graph, handlerStatus),
-    );
+    return isHandlerDagDrained(handlers, graph, handlerStatus);
   }
 
   /** Migration 038 is insert-once; absence or corrupt data must never open the historical backlog. */

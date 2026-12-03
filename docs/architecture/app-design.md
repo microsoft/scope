@@ -487,6 +487,18 @@ Profile fan-out mode is also supported for comparative runs:
 3. The base is the first comparison member, not an inheritance source. The API starts from the same shared run intent for every member and resolves worker, model, reasoning effort, agent version, MCP servers, skills, extensions, and resources independently from that member's profile; unpinned specs resolve to `latestVersion`
 4. Expanded requests persist `profileId` and `profileVersionId` on each `RequestDocument` for indexing and traceability
 
+### Experiment identity and processing executions
+
+An [Experiment](experiments.md) is created only through the deliberate
+Experiment creation surface. It owns a stable project-scoped identity, revision,
+and exact request/run vector. The current execution is embedded in the bounded
+root, immutable history is archived separately, and deterministic fixed buckets
+keep large vectors below Cosmos DB's universal 2 MB limit.
+
+Standalone request creation, profile fan-out, and bulk resubmission remain
+first-class request workflows and never infer an Experiment. Only legacy
+composition inputs that overlap Experiment creation are deprecated.
+
 Request-level profile-managed fields are rejected in fan-out mode. Portal and
 CLI submit only shared intent (scenario, gates, codebase, count, priority, and
 AGENTS.md); they do not materialize baseline profile values into the request.
@@ -524,7 +536,8 @@ A single value compiles to an equality clause; multiple values compile to `$in`.
 | `agentVersion` | `agentVersion` |
 | `profileId` | `profileId` |
 | `taskPromptId` | `taskPromptId` |
-| `submissionId` | `submissionId` (prefix match) |
+| `experimentId` | `experimentId` (prefix match) |
+| `submissionId` | Legacy `submissionId` (prefix match; independent of `experimentId`) |
 | `criteria` | `scenario.criteria` |
 | `turns` / `maxIterations` | `run.turns` size / `maxIterations` |
 
@@ -588,7 +601,7 @@ than a single `$facet`.
 
 ### Grouping
 
-When `groupBy` is set (e.g. `task`, `profile`, `submissionId`), the endpoint returns
+When `groupBy` is set (e.g. `task`, `profile`, `submissionId`, `experimentId`), the endpoint returns
 `RunGroup[]` (via `buildGroupingPipeline`) using the **same** `filter` object, so all filters
 compose with grouping. The Portal consumes this through `api.listRunGroups` (flat list gated
 on `groupBy === "none"`, groups gated otherwise) and **lazily fetches each expanded group's

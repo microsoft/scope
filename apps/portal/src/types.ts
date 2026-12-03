@@ -151,6 +151,8 @@ export interface Run {
   resources?: ResourceBinding[];
   extensions?: string[];
   priority?: number;
+  experimentId?: string;
+  /** Legacy request-batch correlation retained for historical API responses. */
   submissionId?: string;
   profileId?: string;
   profileVersionId?: string;
@@ -1143,7 +1145,7 @@ export interface ProfileWithVersion extends ProfileDocument {
 
 // --- Runs grouping types (mirrored from shared) ---
 
-export type GroupByKey = "none" | "task" | "submissionId" | "profile";
+export type GroupByKey = "none" | "task" | "submissionId" | "experimentId" | "profile";
 
 export interface AggregateStats {
   min: number;
@@ -1163,6 +1165,7 @@ export interface GroupUniformValues {
   extensions?: string[];
   status?: RunStatus;
   submissionId?: string;
+  experimentId?: string;
   task?: string;
 }
 

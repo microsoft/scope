@@ -967,6 +967,16 @@ does not contain a Git repository. Disabled development uses
 `BUILD_TIME` behavior. Integration and production builds leave lookup enabled;
 valid `GIT_COMMIT` and `GIT_BRANCH` build inputs still take precedence.
 
+## Experiment Coordinator Configuration
+
+### EXPERIMENT_POLL_INTERVAL_MS
+**Default:** `30000`
+**Type:** positive integer (milliseconds, maximum `2147483647`)
+
+Time between API reconciliation polls for interrupted Experiment publication,
+readiness changes, and dropped dispatch notices. An unset value uses the default;
+an invalid configured value logs a warning and uses the same default.
+
 ## Scheduler Configuration
 
 ### SCHEDULER_POLL_INTERVAL_MS

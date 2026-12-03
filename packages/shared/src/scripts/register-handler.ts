@@ -23,7 +23,7 @@
 import { readHandlerDocument } from "../handler-document.js";
 import { schedulerControlHeaders } from "../scheduler-control.js";
 export { parseHandlerDocument } from "../handler-document.js";
-import type { HandlerServiceDocument } from "../types/types.js";
+import type { ServiceHandlerDocument } from "../types/types.js";
 
 const HEALTH_RETRIES = 30;
 const HEALTH_DELAY_MS = 3_000;
@@ -54,7 +54,7 @@ async function waitForScheduler(schedulerUrl: string): Promise<void> {
 
 async function postRegistration(
   schedulerUrl: string,
-  doc: HandlerServiceDocument,
+  doc: ServiceHandlerDocument,
   headers: ReturnType<typeof schedulerControlHeaders>,
 ): Promise<void> {
   for (let attempt = 1; attempt <= POST_RETRIES; attempt++) {
@@ -96,7 +96,7 @@ class RegistrationRejectedError extends Error {}
 export async function registerHandlerFromYaml(
   yamlPath: string,
   schedulerUrl: string,
-): Promise<HandlerServiceDocument> {
+): Promise<ServiceHandlerDocument> {
   const headers = schedulerControlHeaders();
   const doc = readHandlerDocument(yamlPath);
 

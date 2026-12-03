@@ -1,0 +1,416 @@
+# Experiments Architecture
+
+> **Status:** PR A foundation and client contract, current as of October 2026.
+
+Experiments are project-scoped, named benchmark compositions. An Experiment
+stores durable metadata, one immutable revision, and one current processing
+execution. Previous executions are immutable history records.
+
+PR A provides the canonical storage model, project-scoped public API contract,
+CLI commands, Portal creation/list/detail flows, and run correlation. It does
+not add mutable membership or cascading lifecycle behavior.
+
+## Model
+
+```mermaid
+erDiagram
+    EXPERIMENT ||--|| EXPERIMENT_REVISION : fixes
+    EXPERIMENT ||--|| CURRENT_EXECUTION : owns
+    EXPERIMENT ||--o{ EXECUTION_HISTORY : archives
+    CURRENT_EXECUTION ||--|| FIXED_REQUEST_VECTOR : processes
+    FIXED_REQUEST_VECTOR ||--o{ REQUEST_STATE : contains
+    FIXED_REQUEST_VECTOR ||--o{ EXPERIMENT_CHUNK : may_use
+
+    EXPERIMENT {
+        string experimentId
+        string projectId
+        string storageProfileVersion
+        number stateVersion
+        datetime finalizedAt
+    }
+
+    EXPERIMENT_REVISION {
+        string experimentRevisionId
+        number revisionNumber
+        number memberCount
+        string membershipFingerprint
+        string definitionFingerprint
+    }
+
+    CURRENT_EXECUTION {
+        string experimentExecutionId
+        number attemptNumber
+        number version
+        string vectorFingerprint
+        datetime frozenAt
+    }
+
+    REQUEST_STATE {
+        string requestId
+        string runId
+    }
+```
+
+### Revision versus execution
+
+An **Experiment revision** describes the composition itself:
+
+- `experimentRevisionId` and sequential `revisionNumber`;
+- exact `memberCount`;
+- `membershipFingerprint` for the member set;
+- `definitionFingerprint` for the complete definition;
+- immutable creation time.
+
+An **Experiment execution** is one processing attempt over that revision:
+
+- `experimentExecutionId` and sequential `attemptNumber`;
+- optimistic-concurrency `version`;
+- the exact request/run vector and its `vectorFingerprint`;
+- handler status, blockers, and processing timestamps;
+- freeze, discard, and supersession state.
+
+Retry creates a new execution attempt over the same stored request vector. It
+does not create a new revision or retry member runs. Revision membership
+mutation is deferred to PR C.
+
+### Exact request/run vector
+
+Each `ExperimentRequestState` is a bounded, nonrecursive leaf containing the
+exact `requestId`, exact `runId`, dependency projections, and blockers captured
+for that member. Request IDs are unique within the vector. Each dependency and
+blocker list is bounded to 32 entries, and each serialized request state is
+limited to 4 KiB.
+
+The exact `{requestId, runId}` identity vector is immutable after publication
+and covered by `vectorFingerprint`. Dependency projections and blockers are
+mutable bounded state covered by the `FixedPayload` descriptor's
+`payloadFingerprint`. Reads reconstruct the original position order and reject
+missing positions, duplicates, count mismatches, identity mismatches, or
+fingerprint mismatches.
+
+## FixedPayload storage
+
+`FixedPayload<T>` has two representations:
+
+| Representation | Stored on the execution | Use |
+| --- | --- | --- |
+| `inline` | `entryCount`, `payloadFingerprint`, and `entries[]` | The complete Experiment document fits the operational target |
+| `chunked` | `entryCount`, `payloadFingerprint`, assignment version, `bucketCount`, and deterministic `chunkIds[]` | The inline document exceeds the operational target |
+
+The storage profile is versioned as `cosmos-mongo-2mb-v1`.
+
+- **2 MiB hard ceiling:** no selected Experiment or chunk document may exceed
+  `maxDocumentBytes`.
+- **256 KiB operational target:** inline storage is used only when the complete
+  Experiment document is at or below `targetDocumentBytes`.
+- Chunk selection reserves 16 KiB for metadata and applies an 80% load factor
+  to the remaining target.
+- Empty vectors are always inline.
+- The bucket search is bounded to 65,536 buckets and fails explicitly when no
+  safe layout exists.
+
+### Deterministic routing and chunk identity
+
+Chunk routing is versioned as `sha256-mod-v1`. For a chosen bucket count, the
+store hashes:
+
+```text
+"experiment-request-bucket:v1\0" + requestId
+```
+
+The full SHA-256 digest is interpreted as an unsigned big-endian integer, then
+reduced modulo `bucketCount`. This makes assignment independent of input order
+and stable across processes.
+
+Chunk IDs are also deterministic. The store serializes this canonical tuple:
+
+```text
+["sha256-v1", projectId, experimentId, kind, ownerId, generation, chunkIndex]
+```
+
+It hashes the JSON bytes with SHA-256, encodes the digest as base64url, and
+prefixes it with `ec_v1_`. `ownerId` is the execution ID and `generation` is
+the attempt number. Upserts use `$setOnInsert`; a read-back comparison rejects
+an existing deterministic ID whose identity or contents differ.
+
+## Publication and concurrency
+
+Experiment creation and execution rollover use a prepare-then-publish protocol.
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant API
+    participant Journal as experiment-creation-intents
+    participant Requests as requests
+    participant Store as ExperimentStore
+    participant Chunks as experiment-chunks
+    participant Current as experiments
+    participant History as experiment-executions
+
+    Client->>API: create Experiment
+    API->>Journal: save immutable publication plan
+    API->>Requests: insert resolved, not yet dispatchable children
+    API->>Store: createPending(metadata, revision, vector)
+    Store->>Chunks: prepare deterministic chunks if needed
+    Store->>Current: setOnInsert pending Experiment
+    API->>Store: finalizeCreation(expected IDs and stateVersion)
+    Store->>Chunks: verify complete FixedPayload
+    Store->>Current: CAS set finalizedAt
+    API->>Requests: mark exact initial members dispatchable
+    API->>Journal: remove completed intent
+
+    Client->>Store: rollover or retry(expected execution version)
+    Store->>Chunks: prepare next execution payload
+    Store->>Current: CAS freeze and publish exact rollover claim together
+    Store->>History: archive old execution with setOnInsert
+    Store->>Current: install next execution
+```
+
+### Compare-and-swap rules
+
+- `stateVersion` protects whole-document publication transitions.
+- `execution.version` protects handler claims/completions, freeze, discard, and
+  rollover.
+- Handler writes require the expected execution ID and version, the expected
+  handler version/status, and an unfrozen execution with no rollover claim.
+- Freeze competes through the same execution-version compare-and-swap. A
+  writer/freezer race has one winner.
+- Retry and drift rollover compete on an unfrozen execution with no active
+  request-state update. The winning write freezes it **and** records the exact
+  successor ID, payload, and reason atomically. Repair only acts on that journal;
+  it never clears or takes over an unrelated bare freeze.
+
+### Finalization, archive, and repair
+
+`createPending()` may prepare chunks before the root document exists.
+`finalizeCreation()` verifies the complete payload and atomically sets
+`finalizedAt`. Public `get` and `list` operations return only finalized
+Experiments, so partially published state is never visible.
+
+The API writes a compact creation intent **before** inserting children. It
+records the metadata, revision, expected count and fingerprint, and initial
+execution ID; it does not duplicate request configurations. A poll reads a
+bounded batch of due intents, claims each using its previous `repairAfter`,
+and verifies the indexed children in their original positions. It can publish
+a missing root or finish marking children of an already-finalized root. Only
+verified children are marked; a mark does not resurrect a deleted request.
+The scheduler does not claim an unmarked native child. See
+[migration 039](db-migrations.md#migration-039-experiment-publication-recovery)
+for backoff and handling old or incomplete writes without inventing configuration.
+
+Before rollover, the current execution is frozen. Archival writes an immutable
+history document keyed by `experimentExecutionId` with `$setOnInsert`, then
+reads it back and requires exact equality. The history record includes the
+revision and supersession metadata.
+
+The rollover claim is the repair journal. `repairRollover()` verifies the next
+payload, idempotently archives the old execution, and installs the claimed next
+execution. A caller can resume this sequence after interruption without
+inventing state. On a definitive lost rollover CAS, the store discards that
+operation's prepared chunks only if the live source or its immutable archive
+proves that it did not publish this successor. An ambiguous write error is
+not proof; a replay using the winning operation ID must keep its chunks.
+A legacy `frozenAt` without a journal has no provable owner or successor.
+Inspect it rather than clearing it automatically: it could belong to a different
+lifecycle operation.
+
+## Collection and index ownership
+
+| Collection | Owner and contents | Indexes created by migration 034 |
+| --- | --- | --- |
+| `experiments` | One finalized/current document per Experiment; `_id` equals `experimentId` | `{ projectId: 1, _id: 1 }` for project-scoped paging and lookup |
+| `experiment-executions` | Immutable archived execution history; `_id` equals `experimentExecutionId` | `{ projectId: 1 }`; `{ experimentId: 1, attemptNumber: -1 }` |
+| `experiment-chunks` | Deterministic request-vector chunks | No secondary index in 034; full reads use deterministic `_id` |
+
+The `ExperimentStore` owns root and history writes. `FixedPayloadStore` owns
+chunk preparation, read verification, and unpublished cleanup. Migration
+`034-create-experiment-storage-indexes.ts` owns the secondary indexes and
+intentionally leaves removal to a manual operation in `down()`.
+
+History paging filters by Experiment and sorts only on descending
+`attemptNumber`. The initial execution is attempt 1; each successful rollover
+CAS installs exactly its predecessor's number plus one. The cursor is an
+exclusive upper bound, so an attempt archived during paging cannot appear twice.
+Migration 039 also verifies an exact history sort index, the request
+correlation and creation repair indexes, and chunk indexes for member paging.
+
+Every lookup includes `projectId` in addition to the entity ID. An Experiment
+ID is never resolved globally.
+
+## Runtime ownership
+
+The API owns `ExperimentCoordinator`, including authoritative run projection,
+readiness, rollover, retry, publication repair, and Experiment-handler
+dispatch policy. Its polling loop repairs missed notifications, vector drift,
+dropped queue notices, and interrupted publication or rollover.
+
+For each exact run, readiness projects the union of the run-handler IDs
+declared by registered Experiment handlers. Each consumer waits only for
+its own `dependsOn` list across all members: an ATIF-only consumer can
+start while another consumer waits for a taxonomy producer. The coordinator
+reads persisted handler states, not completion notices. Without a registered
+consumer the execution waits; if a required producer or its ancestor is not
+registered, only consumers of that dependency defer. A failed ancestor blocks
+its downstream producer. A missing or independently deleted request blocks its existing
+execution; only a different **present** run ID triggers rollover. A failed
+reconciliation is logged with its project and Experiment IDs and does not
+skip the rest of the poll batch.
+
+The scheduler continues to own coding-agent and per-run handler dispatch. For
+Experiment handlers it only applies exact claim and completion messages
+through shared `ExperimentStore` compare-and-swap primitives. Storage layout,
+routing, fingerprinting, and state transitions remain reusable typed modules
+under `packages/shared/src/experiments`; they do not own workflow policy.
+
+## Public API
+
+All routes require `?projectId=`:
+
+| Method | Route | Behavior |
+| --- | --- | --- |
+| `POST` | `/api/v1/experiments` | Create from `{ mode: "compose", metadata, requests }` or `{ mode: "empty", metadata, requests: [] }` |
+| `GET` | `/api/v1/experiments` | Cursor-page finalized Experiments |
+| `GET` | `/api/v1/experiments/:id` | Read the public Experiment and current execution |
+| `GET` | `/api/v1/experiments/:id/executions` | List current and archived execution summaries |
+| `GET` | `/api/v1/experiments/:id/executions/:experimentExecutionId` | Read one exact current or archived execution |
+| `POST` | `/api/v1/experiments/:id/retry` | Start a new processing attempt for the current exact vector |
+
+Creation metadata requires `name` and accepts an optional `description`.
+Compose mode accepts one or more **unexpanded configurations**. Each entry
+selects an inline `workerType` or a saved `profileId`; there is no shared
+`worker` query parameter. An entry with `count: 2` and two `profileVariations`
+creates six members: two base, two first variation, two second variation.
+Variation entries omit profile-controlled fields. The API expands all entries in
+order and enforces the 250,000-member limit on their combined expanded vector.
+Empty mode requires an empty request array.
+
+The API uses the request submit resolver to pin an active `agentVersion`,
+validate the registered target and model, and apply each profile's own tools,
+skills, extensions and resource bindings. The task, gates, AGENTS.md and
+resolved codebase revision are shared within one input entry.
+No member, Experiment or publication intent is inserted until **all** entries
+resolve. As with ordinary submissions, resolving input references may populate
+reusable catalog records (for example a skill revision or a typed gate prompt).
+
+The public view exposes identity, project, metadata, revision, current
+execution, readiness, blockers, handler progress, supersession, current report,
+and linked request summaries when available. Creation additionally returns
+`requestIds`. List responses and execution-list responses use
+`{ data, nextCursor? }` with `requestCount` on each execution and no member
+hydration. Experiment and exact-execution detail accept `requestOffset`
+(zero-based, default 0) and `requestLimit` (0–100, default 25; 0 returns
+metadata only). Each page preserves vector order and the full `requestCount`.
+Member summaries include at most 256 Unicode code points of the task; open the
+linked request for its complete prompt and run transcript.
+Missing and deleted members keep their exact IDs and positions. If a newer
+run has replaced the selected one, the API reads only history matching the
+stored run and its parent request, never the newer run's status.
+
+## CLI and Portal
+
+The CLI provides:
+
+```text
+scope experiment create
+scope experiment list
+scope experiment get <experiment-id>
+scope experiment executions <experiment-id> [experiment-execution-id]
+scope experiment retry <experiment-id> --execution <current-execution-id>
+```
+
+Creation reuses run configuration flags, adds Experiment metadata, supports
+composition preview, and supports explicit empty creation. Every command
+requires project scope.
+
+The Portal provides `/experiments`, `/experiments/new`, and
+`/experiments/:id`. The shared creation form retains the established run
+configuration and expansion count and adds Experiment metadata. No selected
+scenario creates an empty Experiment; selecting a scenario reveals the run
+composition controls and creates the expanded run count. Optional description
+editing is collapsed by default and preserves its value when reopened. The
+project-scoped creation launcher keeps **New Run** as the primary action and
+expands to expose **New Experiment** on pointer hover or keyboard focus; the
+expanded sidebar and mobile sheet keep both destinations directly available.
+The Portal navigates to Experiment Detail after creation. The Experiments list uses the shared
+full-height, edge-to-edge `ListLayout`, `FilterRail`, `DataTable`, column
+customization, and cursor-aware `Pagination` interaction model used by Runs
+while retaining Experiment-specific status, revision, attempt, and run-count
+columns. Detail selects the current processing attempt by default and supports
+direct historical links via `?executionId=`.
+A header attempt selector renders exactly one current or historical execution
+at a time, including its state, blockers, and a shared
+sortable/customizable/paginated Runs `DataTable`. Run rows link to the exact
+stored request/run pair. Retry remains current-attempt-only. Run list and
+detail views link `experimentId` back to the Experiment. A historical
+correlation that has no Experiment document is view-only and cannot trigger
+retry.
+
+## Permanent request creation and composition deprecation
+
+`POST /api/v1/requests`, `scope run submit`, and the Portal's **New Run** flow
+remain permanent for one request, including:
+
+- one inline/manual configuration;
+- one saved profile;
+- ordinary model, tool, criterion, resource, and codebase configuration;
+- `count: 1`;
+- no profile variations.
+
+Only these overlapping request-creation controls are deprecated:
+
+- `count` greater than `1`; or
+- a non-empty `profileVariations` array.
+
+Clients identify this case as `legacy-request-composition`. Existing expansion,
+response, status, and navigation behavior remain intact. The CLI writes the
+warning only to stderr. Beside the relevant **New Run** composition controls,
+the Portal gives neutral contextual guidance linking to **New Experiment**
+without presenting the supported legacy path as an error or alert. New
+multi-request compositions use Experiment creation.
+
+## Local integration smoke
+
+With an isolated local MongoDB listening on `$EXPERIMENT_TEST_MONGO_URI`, run:
+
+```bash
+pnpm exec vitest run --config vitest.integration.config.ts apps/api/src/experiment.integration.test.ts
+```
+
+The suite creates and drops its own random test database. It runs the real
+create router, scheduler claim, coordinator, execution endpoint, and Portal
+parser. Queue transport and worker completions are fixtures: no agent, model,
+or Experiment readout worker is required. This checks MongoDB behavior, not
+Cosmos DB query plans or RU costs.
+
+## Deferred capabilities
+
+The following are explicitly outside PR A:
+
+| Follow-up | Deferred capability |
+| --- | --- |
+| PR B | Additional derived readout orchestration beyond PR A's stored/public current and historical execution views |
+| PR C | Membership mutation and new revision creation after initial publication |
+| PR D | Report-template attachment or template-driven report orchestration |
+| PR E | Cascading lifecycle operations across an Experiment and its member requests/runs |
+
+GEPA restacking is also excluded. PR A must not imply these capabilities
+through storage methods, client actions, or API contracts.
+
+## Key files
+
+| File | Purpose |
+| --- | --- |
+| `packages/shared/src/experiments/types.ts` | Canonical Experiment, revision, execution, and `FixedPayload` types |
+| `packages/shared/src/experiments/schemas.ts` | Strict persisted-boundary validation |
+| `packages/shared/src/experiments/layout.ts` | BSON limits and inline/chunked layout selection |
+| `packages/shared/src/experiments/routing.ts` | SHA-256 bucket routing, chunk IDs, and fingerprints |
+| `packages/shared/src/experiments/fixed-payload-store.ts` | Deterministic chunk publication and verified reads |
+| `packages/shared/src/experiments/experiment-store.ts` | Creation, CAS processing, freeze, archive, rollover, retry, and repair |
+| `packages/db-migrations/src/migrations/034-create-experiment-storage-indexes.ts` | Collection index ownership |
+| `apps/api/src/experiment-coordinator.ts` | API-owned workflow policy and repair |
+| `apps/api/src/experiment-dispatcher.ts` | Durable polling and queue delivery |
+| `apps/cli/src/commands/experiment.ts` | Project-scoped CLI surface |
+| `apps/portal/src/lib/experiments.ts` | Public response parsing |
+| `apps/portal/src/pages/ExperimentsList.tsx` | Experiment list |
+| `apps/portal/src/pages/ExperimentDetail.tsx` | Current state, history, and retry |
