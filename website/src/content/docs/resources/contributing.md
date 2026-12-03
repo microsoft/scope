@@ -24,8 +24,10 @@ for coding conventions, testing requirements, and the pull request process.
 
 ## Pull requests
 
-Open pull requests against `microsoft/scope` on `main`, including when working
-from a fork. Keep changes focused, include appropriate tests, and update
+Open pull requests against `microsoft/scope`, including when working from a
+fork. Target `main` unless your change belongs to a maintainer's
+[integration branch](https://github.com/microsoft/scope/blob/main/CONTRIBUTING.md#integration-branches).
+Keep changes focused, include appropriate tests, and update
 affected documentation. See
 [Reviewing and merging community contributions](https://github.com/microsoft/scope/blob/main/CONTRIBUTING.md#reviewing-and-merging-community-contributions)
 for what to expect during review, including acknowledgement and follow-up

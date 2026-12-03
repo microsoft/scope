@@ -3,7 +3,7 @@ name: Deploy site to Pages
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "integration/*"]
     paths:
       - "website/**"
       - "packages/ax-taxonomy/taxonomy/**"
@@ -11,7 +11,7 @@ on:
       - "packages/taxonomy-engine/src/**"
       - ".github/workflows/static.yml"
   pull_request:
-    branches: ["main"]
+    branches: ["main", "integration/*"]
     paths:
       - "website/**"
       - "packages/ax-taxonomy/taxonomy/**"
