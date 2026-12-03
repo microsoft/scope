@@ -144,7 +144,6 @@ describe("criteria on submitted requests", () => {
       const res = await request(server()).post("/api/v1/requests").query({ projectId, worker })
         .send({ scenario: { ...scenario, criteria: selected }, maxIterations: 1 });
       expect(res.status).toBe(201);
-      expect(res.body).toMatchObject({ id: docs.at(-1)?._id, runId: docs.at(-1)?.run?._id });
     }
 
     expect(docs.map((doc) => doc.scenario.criteria)).toEqual([[], ["works"]]);

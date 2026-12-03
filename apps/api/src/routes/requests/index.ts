@@ -357,7 +357,7 @@ apiRoute(ctx.app, ctx.registry, {
       }),
   }),
   query: ProjectIdQuerySchema.extend({ worker: z.string().trim().min(1).optional() }),
-  response: z.union([z.object({ id: z.string(), runId: z.string() }).passthrough(), RequestResponseSchema, z.array(RequestResponseSchema)]),
+  response: z.union([RequestResponseSchema, z.array(RequestResponseSchema)]),
   successStatus: 201,
   handler: async (req, res) => {
     const projectId = getQueryProjectId(req);
@@ -522,7 +522,7 @@ apiRoute(ctx.app, ctx.registry, {
       } else {
         await ctx.requestCollection.insertOne(docs[0]!);
         console.log(`Created ${mode} request ${docs[0]!._id} for ${fields.workerType} (priority: ${harness.priority})`);
-        res.status(201).json({ ...common, id: docs[0]!._id, runId: docs[0]!.run._id, message: "Request submitted successfully" });
+        res.status(201).json({ ...common, id: docs[0]!._id, message: "Request submitted successfully" });
       }
     } catch (error) {
       if (!(error instanceof SubmissionError)) throw error;

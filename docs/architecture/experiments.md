@@ -660,34 +660,6 @@ active.
 After restoration the lifecycle panel disappears, status again shows canonical
 readiness, and the normal Delete action becomes available.
 
-## GEPA optimizer integration
-
-`apps/gepa-optimizer` treats the Experiment model as the durable record of one
-prompt-optimization run:
-
-1. It creates one empty Experiment, or targets `SCOPE_EXPERIMENT_ID` and reads
-   its current revision.
-2. Each example in a candidate batch holds a slot from standalone submission through
-   terminal state of the exact coding attempt. On timeout or polling failure it
-   cancels that attempt once; an ambiguous result requires terminal read-back.
-   If a possible live attempt cannot be identified or cleanup is unconfirmed,
-   admission stops without cancelling or replacing a different attempt.
-3. Only after the attempts settle does it add the submitted request IDs in one
-   revision-guarded membership POST. It checks the published request/run pairs
-   rather than attributing a concurrent retry. A lost receipt is never replayed:
-   only the immediate successor revision with the expected size, initial execution
-   and exact submitted pairs can confirm the batch.
-4. It polls that exact `experimentExecutionId` using idempotent GET retries,
-   then reads reports from that execution.
-5. It stores `experimentId`, `experimentRevisionId`,
-   `experimentExecutionId`, and report references in GEPA outputs and
-   reflective trajectories.
-
-The Experiment therefore remains operable through the normal API, CLI, and
-Portal. Membership revisions provide the durable candidate-batch boundaries;
-the algorithm-specific criteria score and post-hoc candidate lineage remain in
-the optimizer's `results.json` rather than extending Scope persistence.
-
 ## Permanent request creation and composition deprecation
 
 `POST /api/v1/requests`, `scope run submit`, and the Portal's **New Run** flow

@@ -37,10 +37,6 @@ function makeRequestCollection() {
       if (allowedStatuses && !allowedStatuses.includes(doc.run?.status)) {
         return { matchedCount: 0, modifiedCount: 0 };
       }
-      if ((typeof filter["run.status"] === "string" && filter["run.status"] !== doc.run?.status)
-        || (filter["run._id"] !== undefined && filter["run._id"] !== doc.run?._id)) {
-        return { matchedCount: 0, modifiedCount: 0 };
-      }
       if (filter.deletedAt?.$exists === false && doc.deletedAt) {
         return { matchedCount: 0, modifiedCount: 0 };
       }
@@ -145,26 +141,6 @@ describe("POST /api/v1/requests/:id/cancel", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.previousStatus).toBe("pending");
-    expect(heartbeatStore.setCancelled).not.toHaveBeenCalled();
-  });
-
-  it("acknowledges the exact attempt it cancelled", async () => {
-    reqCollection.docs.set("req-1", makeDoc());
-    const res = await request(app).post("/api/v1/requests/req-1/runs/run-1/cancel");
-    expect(res.status).toBe(200);
-    expect(res.body).toEqual({ id: "req-1", runId: "run-1", status: "done", outcome: "failed" });
-    expect(heartbeatStore.setCancelled).toHaveBeenCalledWith("run-1");
-  });
-
-  it("does not cancel or signal a replacement when a retry races the write", async () => {
-    const original = makeDoc();
-    const replacement = makeDoc({ runId: "run-2" });
-    // The pre-read saw attempt 1; by the time the CAS executes attempt 2 is processing.
-    reqCollection.findOne.mockResolvedValueOnce(original);
-    reqCollection.docs.set("req-1", replacement);
-    const res = await request(app).post("/api/v1/requests/req-1/runs/run-1/cancel");
-    expect(res.status).toBe(409);
-    expect(replacement.run.status).toBe("processing");
     expect(heartbeatStore.setCancelled).not.toHaveBeenCalled();
   });
 

@@ -12223,22 +12223,6 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                 "schema": {
                   "anyOf": [
                     {
-                      "additionalProperties": {},
-                      "properties": {
-                        "id": {
-                          "type": "string",
-                        },
-                        "runId": {
-                          "type": "string",
-                        },
-                      },
-                      "required": [
-                        "id",
-                        "runId",
-                      ],
-                      "type": "object",
-                    },
-                    {
                       "$ref": "#/components/schemas/RequestResponse",
                     },
                     {
@@ -13404,76 +13388,6 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
         },
         "summary": "Download ATIF trajectory file for a specific attempt and iteration",
-        "tags": [
-          "Requests",
-        ],
-      },
-    },
-    "/api/v1/requests/{id}/runs/{runId}/cancel": {
-      "post": {
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string",
-            },
-          },
-          {
-            "in": "path",
-            "name": "runId",
-            "required": true,
-            "schema": {
-              "type": "string",
-            },
-          },
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "id": {
-                      "type": "string",
-                    },
-                    "outcome": {
-                      "enum": [
-                        "failed",
-                      ],
-                      "type": "string",
-                    },
-                    "runId": {
-                      "type": "string",
-                    },
-                    "status": {
-                      "enum": [
-                        "done",
-                      ],
-                      "type": "string",
-                    },
-                  },
-                  "required": [
-                    "id",
-                    "runId",
-                    "status",
-                    "outcome",
-                  ],
-                  "type": "object",
-                },
-              },
-            },
-            "description": "Success",
-          },
-          "404": {
-            "description": "Request not found",
-          },
-          "409": {
-            "description": "Attempt or status changed",
-          },
-        },
-        "summary": "Cancel only the specified current attempt",
         "tags": [
           "Requests",
         ],
