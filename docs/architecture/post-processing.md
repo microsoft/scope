@@ -103,7 +103,10 @@ adapter currently has a worker-enforced ACP session deadline; Claude Code
 does not synthesize one. The pinned [Claude adapter 0.52.0](https://github.com/agentclientprotocol/claude-agent-acp/blob/e9163f855398511c6eec0116216d8c06c52ec658/src/acp-agent.ts#L4216-L4232)
 uses `TodoWrite`, `TaskCreate`, `TaskUpdate`, `TaskList` and `TaskGet` for
 agent bookkeeping rather than ordinary ACP tool announcements. The worker
-identifies *only* these exact, HAR-only names as `tool_role: "agent_internal"`.
+identifies *only* these exact, HAR-only names as `tool_role: "agent_internal"`
+when the worker's `CLAUDE_CODE_ACP_VERSION` and the ACP `initialize.agentInfo`
+both identify the verified version of `@agentclientprotocol/claude-agent-acp`.
+Missing, different or conflicting versions do not enable this classification.
 They remain in ATIF but are outside Timeout's extension-call scope. An observed
 or ambiguous ID is not HAR-only. Other workers, same-suffix MCP tools and
 unknown unmatched IDs do not inherit that classification. Missing evidence

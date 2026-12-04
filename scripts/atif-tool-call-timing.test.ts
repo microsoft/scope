@@ -22,7 +22,8 @@ const peer = `
   const notify = update => send({method: "session/update", params: {sessionId: "s", update}});
   require("node:readline").createInterface({input: process.stdin}).on("line", line => {
     const {id, method} = JSON.parse(line);
-    if (method === "initialize") send({id, result: {protocolVersion: 1, agentCapabilities: {}, authMethods: []}});
+    if (method === "initialize") send({id, result: {protocolVersion: 1, agentCapabilities: {}, authMethods: [],
+      agentInfo: process.argv[2] === "coder-acp-claude-code" ? {name: "@agentclientprotocol/claude-agent-acp", version: "0.52.0"} : undefined}});
     if (method === "session/new") send({id, result: {sessionId: "s"}});
     if (method === "session/prompt") {
       for (const toolCallId of ["a", "b", "c", "d", "e"]) notify({sessionUpdate: "tool_call", toolCallId, title: "query", status: "pending"});
@@ -74,10 +75,14 @@ const scenarios = adapters.flatMap(adapter =>
     ["internal-har", "current", adapter.workerName === "coder-acp-claude-code" ? false : undefined],
     ["missing-har", "current", undefined],
     ["ambiguous-har", "current", undefined],
-  ] as const).map(([stop, sidecar, observed]) => ({ ...adapter, stop, sidecar, observed })));
+  ] as const).flatMap(([stop, sidecar, observed]) => {
+    const known = { ...adapter, stop, sidecar, observed, installVersion: "0.52.0" };
+    return stop === "internal-har" && adapter.runSession === runClaude
+      ? [known, { ...known, installVersion: "0.0.0-unverified", observed: undefined }] : [known];
+  }));
 
-it.each(scenarios)("$workerName saves and evaluates $stop / $sidecar evidence", async ({
-  workerName, runSession, stop, sidecar, observed,
+it.each(scenarios)("$workerName saves and evaluates $stop / $sidecar evidence ($installVersion)", async ({
+  workerName, runSession, stop, sidecar, observed, installVersion,
 }) => {
   const dir = await mkdtemp(join(tmpdir(), "atif-timing-test-"));
   const harFilePath = join(dir, "capture.har");
@@ -142,7 +147,8 @@ it.each(scenarios)("$workerName saves and evaluates $stop / $sidecar evidence", 
         workerName,
         async processMessage(prompt, _, options) {
           await runSession(prompt, {
-            command: process.execPath, args: ["-e", peer, stop], cwd: dir,
+            command: process.execPath, args: ["-e", peer, stop, workerName], cwd: dir,
+            env: { CLAUDE_CODE_ACP_VERSION: installVersion },
             onToolCallTimings: options?.onToolCallTimings,
             onLog: msg => { if (msg.startsWith("[Thinking] advance fixture clock")) vi.setSystemTime(end); },
           });
@@ -172,7 +178,8 @@ it.each(scenarios)("$workerName saves and evaluates $stop / $sidecar evidence", 
       for (const call of calls) {
         const scope = call.extra?.scope;
         if (harOnly.has(call.tool_call_id)) {
-          expect(scope).toEqual(anthropic && stop === "internal-har" ? { tool_role: "agent_internal" } : undefined);
+          expect(scope).toEqual(anthropic && stop === "internal-har" && installVersion === "0.52.0"
+            ? { tool_role: "agent_internal" } : undefined);
         } else if (call.tool_call_id === "a" && stop === "no-start") {
           expect(scope).toEqual({ announced_at: start, ended_at: end,
             reported_status: { value: "completed", observed_at: end } });
