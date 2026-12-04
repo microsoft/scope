@@ -19,8 +19,9 @@ import {
 import { currentReadiness } from "./experiment-coordinator.js";
 import {
   assertTerminalDeletion,
-  runDeletionConflicts,
-  deletionMessage,
+  collectRunDeletionConflicts,
+  DeletionConflicts,
+  deletionReportPages,
   MAX_DELETION_CONFLICTS,
   TARGET_BATCH_SIZE,
   terminalDeletionProjection,
@@ -37,6 +38,7 @@ export class ExperimentLifecycleError extends Error {
     readonly code: string,
     readonly lifecycle?: ExperimentLifecycleState,
     readonly conflicts?: DeletionConflict[],
+    readonly conflictCount = conflicts?.length,
   ) {
     super(message);
   }
@@ -146,34 +148,23 @@ export class ExperimentLifecycleCoordinator {
       );
     }
 
-    const requestVector = await this.payloads.readRequests(
-      {
-        projectId,
-        experimentId,
-        ownerId: current.execution.experimentExecutionId,
-        generation: current.execution.attemptNumber,
-      },
-      current.execution.requests,
-    );
-    const conflicts: DeletionConflict[] = [];
+    const conflicts = new DeletionConflicts();
     const readiness = currentReadiness(current);
     if (!["empty", "done", "failed"].includes(readiness)) {
-      conflicts.push({ reason: `experiment-${readiness}` });
+      conflicts.add({ reason: `experiment-${readiness}` });
     }
     for (const [handlerId, handler] of Object.entries(
       current.execution.handlerSummary,
     )) {
-      if (conflicts.length >= MAX_DELETION_CONFLICTS) break;
       if (handler.status === "queued" || handler.status === "processing") {
-        conflicts.push({ handlerId, reason: `handler-${handler.status}` });
+        conflicts.add({ handlerId, reason: `handler-${handler.status}` });
       }
     }
     for (const [handlerId, report] of Object.entries(
       current.execution.reportTemplates ?? {},
     )) {
-      if (conflicts.length >= MAX_DELETION_CONFLICTS) break;
       if (["waiting", "queued", "processing"].includes(report.status)) {
-        conflicts.push({
+        conflicts.add({
           handlerId,
           reportId: report.report?.reportId,
           reason: `report-template-${report.status}`,
@@ -181,61 +172,54 @@ export class ExperimentLifecycleCoordinator {
       }
     }
     const targets: ExperimentLifecycleTarget[] = [];
-    const reportIds = new Set<string>();
     const cutoff = triggerCutoff(this.collections.db);
     // Keep only IDs for the immutable target snapshot, never full run/report documents.
     const collectReports = async (scope: Filter<ReportDocument>) => {
-      let after: string | undefined;
-      while (conflicts.length < MAX_DELETION_CONFLICTS) {
-        const page: ReportDocument[] = await this.collections.reports.find({
-          projectId, deletedAt: { $exists: false }, ...scope, ...(after && { _id: { $gt: after } }),
-        }, { sort: { _id: 1 }, limit: TARGET_BATCH_SIZE, projection: { _id: 1, status: 1, requestId: 1, runId: 1 } }).toArray();
+      for await (const page of deletionReportPages(this.collections.reports, { projectId, ...scope })) {
         for (const report of page) {
-          if (conflicts.length >= MAX_DELETION_CONFLICTS) break;
-          reportIds.add(report._id);
           if (report.status === "pending" || report.status === "generating") {
-            conflicts.push({ reportId: report._id, requestId: report.requestId, runId: report.runId, reason: `report-${report.status}` });
+            conflicts.add({ reportId: report._id, requestId: report.requestId, runId: report.runId, reason: `report-${report.status}` });
+          } else if (!conflicts.count) {
+            targets.push({ kind: "report", id: report._id });
           }
         }
-        if (page.length < TARGET_BATCH_SIZE) break;
-        after = page.at(-1)!._id;
       }
     };
-    for (const batch of batches(requestVector)) {
-      if (conflicts.length >= MAX_DELETION_CONFLICTS) break;
+    for await (const batch of this.memberPages(current)) {
       const ids = batch.map(member => member.requestId);
       const rows = await selected(this.collections.requests, ids, { projectId }, terminalDeletionProjection);
       const byId = new Map(rows.map(row => [row._id, row]));
       for (const { requestId, runId } of batch) {
-        if (conflicts.length >= MAX_DELETION_CONFLICTS) break;
         const row = byId.get(requestId);
-        if (!row || row.experimentId !== experimentId) conflicts.push({ requestId, runId, reason: "member-missing-or-reassigned" });
+        if (!row || row.experimentId !== experimentId) conflicts.add({ requestId, runId, reason: "member-missing-or-reassigned" });
         else if (!row.deletedAt) {
-          if (row.run?._id !== runId) conflicts.push({ requestId, runId, reason: "run-changed" });
-          targets.push({ kind: "request", id: requestId });
+          if (row.run?._id !== runId) conflicts.add({ requestId, runId, reason: "run-changed" });
+          if (!conflicts.count) targets.push({ kind: "request", id: requestId });
           // A retry reserves the child BEFORE authorizing against the root. Revoke
           // an observed reservation; if it already swapped, this snapshot is stale.
           if (row.retryReservation && !(await this.collections.requests.updateOne({
             _id: requestId, projectId, experimentId, "run._id": runId, retryReservation: row.retryReservation,
           }, { $unset: { retryReservation: "" } })).matchedCount) {
-            conflicts.push({ requestId, runId, reason: "retry-contention" });
+            conflicts.add({ requestId, runId, reason: "retry-contention" });
           }
         }
       }
-      conflicts.push(...await runDeletionConflicts(rows, cutoff));
-      await collectReports({ requestId: { $in: ids } });
+      await collectRunDeletionConflicts(rows, cutoff, conflicts);
+      // Disjoint scopes: a report naming both its request and this root is
+      // counted (or targeted) once, by the root scan after the last page.
+      await collectReports({ requestId: { $in: ids }, experimentId: { $ne: experimentId } });
     }
     await collectReports({ experimentId });
-    if (conflicts.length > 0) {
+    if (conflicts.count) {
       throw new ExperimentLifecycleError(
-        deletionMessage("Experiment has unfinished work or its exact member attempts changed", conflicts),
+        conflicts.message("Experiment has unfinished work or its exact member attempts changed"),
         409,
         "experiment-deletion-work-active",
         undefined,
-        conflicts.slice(0, MAX_DELETION_CONFLICTS),
+        conflicts.examples,
+        conflicts.count,
       );
     }
-    for (const id of reportIds) targets.push({ kind: "report", id });
     const operationId = randomUUID();
     const targetFingerprint = fingerprintExperimentPayload(targets);
     const buildLifecycle = (
@@ -494,6 +478,13 @@ export class ExperimentLifecycleCoordinator {
     return this.repair(current.projectId, current.experimentId);
   }
 
+  /** Verify the claimed root's exact descriptor, including while normal store reads hide it. */
+  private memberPages({ projectId, experimentId, execution }: ExperimentDocument) {
+    return this.payloads.iterateRequestPages({
+      projectId, experimentId, ownerId: execution.experimentExecutionId, generation: execution.attemptNumber,
+    }, execution.requests, execution.vectorFingerprint, TARGET_BATCH_SIZE);
+  }
+
   private async deleteTargets(
     experiment: ExperimentDocument,
     requestIds: readonly string[],
@@ -512,17 +503,16 @@ export class ExperimentLifecycleCoordinator {
       experimentId: experiment.experimentId,
       deletedAt: { $exists: false },
     }, terminalDeletionProjection);
-    const vector = active.length === 0
-      ? []
-      : await this.payloads.readRequests({
-          projectId: experiment.projectId,
-          experimentId: experiment.experimentId,
-          ownerId: experiment.execution.experimentExecutionId,
-          generation: experiment.execution.attemptNumber,
-        }, experiment.execution.requests);
-    const exactRuns = new Map(
-      vector.map((member) => [member.requestId, member.runId]),
-    );
+    const needed = new Set(active.map(row => row._id));
+    const exactRuns = new Map<string, string>();
+    if (needed.size) {
+      for await (const page of this.memberPages(experiment)) {
+        for (const { requestId, runId } of page) {
+          if (needed.has(requestId)) exactRuns.set(requestId, runId);
+        }
+        if (exactRuns.size === needed.size) break;
+      }
+    }
     const eligible: RequestDocument[] = [];
     const blocking: ExperimentLifecycleBlocker[] = [];
     for (const request of active) {
@@ -739,7 +729,9 @@ export class ExperimentLifecycleCoordinator {
     // Cross-document publication is not a transaction. A report published
     // after preflight must be surfaced, never silently excluded from the cascade.
     if (state.completedRequests === requestIds.length && state.completedReports === reportIds.length) {
-      const scopes = [{ experimentId: current.experimentId }, ...batches(requestIds).map(ids => ({ requestId: { $in: ids } }))];
+      const scopes = [{ experimentId: current.experimentId }, ...batches(requestIds).map(ids => ({
+        requestId: { $in: ids }, experimentId: { $ne: current.experimentId },
+      }))];
       for (const scope of scopes) {
         if (state.blocking.length >= MAX_DELETION_CONFLICTS) break;
         const remaining = await this.collections.reports.find({
@@ -825,17 +817,8 @@ export class ExperimentLifecycleCoordinator {
       return updated ?? this.resume(current);
     }
 
-    const requestVector = await this.payloads.readRequests(
-      {
-        projectId: current.projectId,
-        experimentId: current.experimentId,
-        ownerId: current.execution.experimentExecutionId,
-        generation: current.execution.attemptNumber,
-      },
-      current.execution.requests,
-    );
     let drifted = false;
-    for (const batch of batches(requestVector)) {
+    for await (const batch of this.memberPages(current)) {
       const docs = await selected(this.collections.requests, batch.map(m => m.requestId), {
         projectId: current.projectId, experimentId: current.experimentId,
       }, { _id: 1, "run._id": 1 });

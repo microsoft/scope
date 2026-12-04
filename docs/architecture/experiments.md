@@ -410,10 +410,13 @@ Experiment reports, and execution publication/freeze intents reject deletion
 with `409` and exact conflicting IDs. An empty Experiment with no work remains
 deletable. The same run policy applies to single and bulk request deletion, with
 the whole bulk selection checked before membership edits or tombstones. Preflight
-returns a sample of at most 32 conflicts (also included in the text shown by CLI
-and Portal). Experiment member reads use projected pages of at most 500 IDs;
-report pages exclude report content. Only the identity vector and target IDs
-grow with Experiment size.
+returns the full observed `conflictCount` alongside at most 32 exact `conflicts`
+(also included in CLI and Portal error text). A report linked to both the
+Experiment and a member counts once. Preflight and repair verify the fixed
+execution descriptor before streaming request/run pairs in pages of at most
+500; they do not retain all dependency and blocker states in memory. Report
+pages exclude report content. The immutable cascade target IDs still scale
+with Experiment size.
 
 Automatic report triggering records `run.reportsTriggerCompletedAt` only after
 the DAG has drained and the API has published its reports (including zero

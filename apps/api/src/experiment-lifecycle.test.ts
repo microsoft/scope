@@ -1,13 +1,17 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import type { Collection, Document } from "mongodb";
+import { createHash } from "node:crypto";
+import { BSON, type Collection, type Document } from "mongodb";
 import {
   EXPERIMENT_STORAGE_PROFILE_VERSION,
   ExperimentLifecycleTargetStore,
   ExperimentStore,
   FixedPayloadStore,
+  assignExperimentRequestBucket,
+  computeExperimentChunkId,
   fingerprintExperimentPayload,
+  fingerprintExperimentRequestVector,
   type ExperimentDocument,
   type ExperimentExecutionHistoryDocument,
   type ExperimentLifecycleTarget,
@@ -59,7 +63,7 @@ function root(
         payloadVersion: 1,
         entries: [requestState],
       },
-      vectorFingerprint: requestFingerprint,
+      vectorFingerprint: fingerprintExperimentRequestVector([requestState]),
       handlerSummary: { "pp-readout": { status: "done", version: 1, updatedAt: now } },
       blocking: [],
       createdAt: now,
@@ -140,6 +144,7 @@ function collections(input: {
           if ("$exists" in value) return (actual !== undefined) === value.$exists;
           if ("$in" in value) return value.$in.includes(actual);
           if ("$nin" in value) return !value.$nin.includes(actual);
+          if ("$ne" in value) return actual !== value.$ne;
         }
         return JSON.stringify(actual) === JSON.stringify(value);
       });
@@ -185,11 +190,72 @@ afterEach(() => {
 });
 
 describe("ExperimentLifecycleCoordinator", () => {
+  it("preflights all 250,000 hash-routed members through verified pair pages and finds the last blocker", async () => {
+    const count = 250_000, bucketCount = 1024;
+    const current = root();
+    const { projectId, experimentId, execution } = current;
+    const identity = { projectId, experimentId, ownerId: execution.experimentExecutionId, kind: "requests" as const, generation: 1 };
+    const pair = (i: number) => ({ requestId: `r-${i}`, runId: `a-${i}` });
+    const state = (i: number) => ({ ...pair(i), dependencies: [], blockers: [] });
+
+    // Keep only integer positions in the synthetic backing store. Recreate
+    // individual Mongo-shaped chunk documents on demand for the real verifier.
+    const buckets: number[][] = Array.from({ length: bucketCount }, () => []);
+    const payloadHash = createHash("sha256").update("[");
+    const vectorHash = createHash("sha256").update("[");
+    for (let i = 0; i < count; i++) {
+      buckets[assignExperimentRequestBucket(pair(i).requestId, bucketCount)].push(i);
+      const delimiter = i ? "," : "";
+      payloadHash.update(delimiter).update(JSON.stringify(state(i)));
+      vectorHash.update(delimiter).update(JSON.stringify(pair(i)));
+    }
+    const chunkIds = buckets.map((_, chunkIndex) => computeExperimentChunkId({ ...identity, chunkIndex }));
+    const byId = new Map(chunkIds.map((id, index) => [id, index]));
+    const payloadFingerprint = payloadHash.update("]").digest("base64url");
+    current.revision.memberCount = count;
+    execution.vectorFingerprint = vectorHash.update("]").digest("base64url");
+    execution.requests = { storage: "chunked", entryCount: count, bucketCount, chunkIds,
+      assignmentVersion: "sha256-mod-v1", payloadVersion: 1, payloadFingerprint };
+    const db = collections({ current, updated: current });
+    let chunkReads = 0;
+    db.chunks = { findOne: ({ _id }: { _id: string }) => {
+      const chunkIndex = byId.get(_id)!;
+      chunkReads++;
+      return { _id, ...identity, chunkIndex, bucketCount, storageProfileVersion: current.storageProfileVersion,
+        assignmentVersion: "sha256-mod-v1", payloadFingerprint, version: 1, createdAt: now, updatedAt: now,
+        entries: buckets[chunkIndex].map(position => ({ position, state: state(position) })) };
+    } } as unknown as Collection<Document>;
+
+    // Fail on the old whole-vector API. Check the real preflight lookup
+    // boundary, not just the pageSize passed to its reader.
+    const fullRead = vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockRejectedValue(new Error("unbounded member read"));
+    let rowsRead = 0, pages = 0, maxIds = 0, maxFilterBytes = 0;
+    db.requests = { find: (filter: { _id: { $in: string[] } }, options: { projection: Document }) => {
+      const ids = filter._id.$in;
+      if (chunkReads !== bucketCount || !options.projection["run._id"] || options.projection["run.turns"]) {
+        throw new Error("Unverified or unprojected member page");
+      }
+      rowsRead += ids.length;
+      pages++;
+      maxIds = Math.max(maxIds, ids.length);
+      maxFilterBytes = Math.max(maxFilterBytes, BSON.calculateObjectSize(filter));
+      return { toArray: () => ids.map(_id => ({ _id, projectId, experimentId,
+        run: { _id: `a-${_id.slice(2)}`, status: _id === `r-${count - 1}` ? "paused" : "done", reportsTriggeredAt: now } })) };
+    } } as unknown as Collection<RequestDocument>;
+
+    await expect(new ExperimentLifecycleCoordinator(db).startDelete(projectId, experimentId)).rejects.toMatchObject({
+      conflictCount: 1, conflicts: [{ ...pair(count - 1), reason: "coding-paused" }],
+    });
+    expect({ rowsRead, pages, maxIds, chunkReads }).toEqual({ rowsRead: count, pages: 500, maxIds: 500, chunkReads: bucketCount });
+    expect(maxFilterBytes).toBeLessThan(16_384);
+    expect(fullRead).not.toHaveBeenCalled();
+    expect(db.experiments.findOneAndUpdate).not.toHaveBeenCalled();
+  }, 120_000);
+
   it.each(["pending", "queued", "processing", "paused"])("rejects a %s member even when aggregate readiness is failed", async (status) => {
     const current = root();
     current.execution.handlerSummary["pp-readout"]!.status = "failed";
     const db = collections({ current, updated: current, requests: [{ _id: "request-1", run: { _id: "run-1", status } }] });
-    vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockResolvedValue([requestState]);
     await expect(new ExperimentLifecycleCoordinator(db).startDelete("project-1", "experiment-1")).rejects.toMatchObject({
       status: 409,
       conflicts: expect.arrayContaining([expect.objectContaining({ requestId: "request-1", runId: "run-1", reason: `coding-${status}` })]),
@@ -205,7 +271,6 @@ describe("ExperimentLifecycleCoordinator", () => {
   ])("rejects unfinished run work $handlerStatus $reportPublicationIds", async (run) => {
     const current = root();
     const db = collections({ current, updated: current, requests: [{ _id: "request-1", run }] });
-    vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockResolvedValue([requestState]);
     await expect(new ExperimentLifecycleCoordinator(db).startDelete("project-1", "experiment-1")).rejects.toMatchObject({ status: 409 });
     expect(db.experiments.findOneAndUpdate).not.toHaveBeenCalled();
   });
@@ -213,7 +278,6 @@ describe("ExperimentLifecycleCoordinator", () => {
   it.each(["pending", "generating"])("rejects an outstanding %s report by exact report ID", async (status) => {
     const current = root();
     const db = collections({ current, updated: current, requests: [{ _id: "request-1" }], reports: [{ _id: "report-busy", status }] });
-    vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockResolvedValue([requestState]);
     await expect(new ExperimentLifecycleCoordinator(db).startDelete("project-1", "experiment-1")).rejects.toMatchObject({
       conflicts: expect.arrayContaining([expect.objectContaining({ reportId: "report-busy" })]),
     });
@@ -227,7 +291,6 @@ describe("ExperimentLifecycleCoordinator", () => {
       busy: { status: "processing", version: 1, updatedAt: now },
     };
     const db = collections({ current, updated: current, requests: [{ _id: "request-1" }] });
-    vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockResolvedValue([requestState]);
     await expect(new ExperimentLifecycleCoordinator(db).startDelete("project-1", "experiment-1")).rejects.toMatchObject({
       conflicts: expect.arrayContaining([expect.objectContaining({ handlerId: "busy" })]),
     });
@@ -236,7 +299,6 @@ describe("ExperimentLifecycleCoordinator", () => {
   it("fences the delete claim against a concurrent execution writer", async () => {
     const current = root();
     const db = collections({ current, updated: current, requests: [{ _id: "request-1" }] });
-    vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockResolvedValue([requestState]);
     vi.spyOn(ExperimentLifecycleTargetStore.prototype, "prepare").mockResolvedValue(lifecycle("deleting", []).targets);
     const discard = vi.spyOn(ExperimentLifecycleTargetStore.prototype, "discard").mockResolvedValue();
     vi.mocked(db.experiments.findOneAndUpdate).mockResolvedValue(null);
@@ -264,9 +326,10 @@ describe("ExperimentLifecycleCoordinator", () => {
     const restoring = { ...root(lifecycle("restoring", [])), deletedAt: now };
     const active = root();
     active.execution.requests = { storage: "inline", entryCount: 0, entries: [], payloadVersion: 1, payloadFingerprint: fingerprintExperimentPayload([]) };
+    restoring.execution.requests = active.execution.requests;
+    active.execution.vectorFingerprint = restoring.execution.vectorFingerprint = fingerprintExperimentRequestVector([]);
     const db = collections({ current: restoring, updated: active });
     vi.spyOn(ExperimentLifecycleTargetStore.prototype, "read").mockResolvedValue([]);
-    vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockResolvedValue([]);
     vi.mocked(db.experiments.findOne).mockResolvedValueOnce(restoring).mockResolvedValueOnce(active);
     vi.mocked(db.experiments.findOneAndUpdate).mockResolvedValue(null);
     const result = await new ExperimentLifecycleCoordinator(db).repair("project-1", "experiment-1");
@@ -287,7 +350,6 @@ describe("ExperimentLifecycleCoordinator", () => {
       reports: [{ _id: "report-1", lastDeletionOperationId: "operation-1" }],
     });
     vi.spyOn(ExperimentLifecycleTargetStore.prototype, "read").mockResolvedValue(targets);
-    vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockResolvedValue([requestState]);
     // Even an old root read cannot reapply this operation to already restored
     // children. Its completion CAS then observes the conflicting active root.
     vi.mocked(db.experiments.findOne).mockResolvedValueOnce(deleting).mockResolvedValueOnce(deleting).mockResolvedValue(active);
@@ -326,7 +388,6 @@ describe("ExperimentLifecycleCoordinator", () => {
       requests: [{ _id: "request-1", run: { _id: "run-1", outcome, result: "retained result", turns: [{ iteration: 1 }] } }],
     });
     vi.spyOn(ExperimentLifecycleTargetStore.prototype, "read").mockResolvedValue(targets);
-    vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockResolvedValue([requestState]);
     const rollover = vi.spyOn(ExperimentStore.prototype, "rollover");
     const coordinator = new ExperimentLifecycleCoordinator(db);
     const before = (await db.requests.find({ _id: "request-1" }).toArray())[0]!.run;
@@ -365,9 +426,6 @@ describe("ExperimentLifecycleCoordinator", () => {
       reports: [{ _id: "report-1" }],
       updated: claimed,
     });
-    vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockResolvedValue([
-      requestState,
-    ]);
     const prepare = vi
       .spyOn(ExperimentLifecycleTargetStore.prototype, "prepare")
       .mockImplementation(async (input) => ({
@@ -440,7 +498,6 @@ describe("ExperimentLifecycleCoordinator", () => {
     vi.spyOn(ExperimentLifecycleTargetStore.prototype, "read").mockResolvedValue(
       targets,
     );
-    vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockResolvedValue([requestState]);
 
     const result = await new ExperimentLifecycleCoordinator(db).repair(
       "project-1",
@@ -495,9 +552,6 @@ describe("ExperimentLifecycleCoordinator", () => {
     vi.spyOn(ExperimentLifecycleTargetStore.prototype, "read").mockResolvedValue(
       targets,
     );
-    vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockResolvedValue([
-      requestState,
-    ]);
 
     const result = await new ExperimentLifecycleCoordinator(db).repair(
       "project-1",
@@ -653,9 +707,6 @@ describe("ExperimentLifecycleCoordinator", () => {
     vi.spyOn(ExperimentLifecycleTargetStore.prototype, "read").mockResolvedValue(
       targets,
     );
-    vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockResolvedValue([
-      requestState,
-    ]);
 
     await new ExperimentLifecycleCoordinator(db).repair(
       "project-1",
@@ -736,9 +787,6 @@ describe("ExperimentLifecycleCoordinator", () => {
     vi.spyOn(ExperimentLifecycleTargetStore.prototype, "read").mockResolvedValue(
       targets,
     );
-    vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockResolvedValue([
-      requestState,
-    ]);
     const rollover = vi
       .spyOn(ExperimentStore.prototype, "rollover")
       .mockResolvedValue(null);

@@ -153,6 +153,7 @@ describe.runIf(uri)("Experiment lifecycle on MongoDB with a fixture worker", () 
         _id: `sample-${i}`, projectId, run: { _id: `exact-${i}`, status: "queued" as const },
       }));
       await expect(assertTerminalDeletion(sample, reports, triggerCutoff(registry))).rejects.toMatchObject({
+        conflictCount: 42,
         conflicts: Array.from({ length: 32 }, (_, i) => ({ requestId: `sample-${i}`, runId: `exact-${i}`, reason: "coding-queued" })),
       });
 
@@ -161,6 +162,28 @@ describe.runIf(uri)("Experiment lifecycle on MongoDB with a fixture worker", () 
       await requests.updateOne({ _id: member._id }, { $set: { "run.reportTriggerClaim": { claimId: "owner", leaseExpiresAt: epoch } } });
       expect((await requests.updateOne(terminalDeletionFilter(member), { $set: { deletedAt: epoch } })).matchedCount).toBe(0);
     } finally { await registry.dropDatabase(); }
+  });
+
+  it("reports all 42 conflicts with 32 samples for single, bulk, and Experiment deletion", async () => {
+    const [member] = await terminalExperiment("count-conflicts");
+    // Half are linked BOTH by request and Experiment; the other half by request only.
+    await reports.insertMany(Array.from({ length: 42 }, (_, i) => ({
+      _id: `count-conflict-${i}`, projectId, requestId: member._id, runId: member.run!._id,
+      ...(i % 2 === 0 && { experimentId: member.experimentId }), status: "pending" as const, createdAt: new Date(),
+    })));
+    const responses = [
+      await request(app).delete(`/api/v1/requests/${member._id}`).expect(409),
+      await request(app).delete("/api/v1/requests/bulk").send({ ids: [member._id] }).expect(409),
+      await request(app).delete(`/api/v1/experiments/${member.experimentId}`).query({ projectId }).expect(409),
+    ];
+    for (const { body } of responses) {
+      expect(body.conflictCount).toBe(42);
+      expect(body.error).toContain("showing 32 of 42 conflicts");
+      const examples: { reportId: string; runId: string }[] = body.conflicts;
+      expect(examples).toHaveLength(32);
+      expect(new Set(examples.map(c => c.reportId)).size).toBe(32);
+      expect(examples.every(c => c.runId === member.run!._id)).toBe(true);
+    }
   });
 
   it("revokes a retry paused before its swap and makes progress through multi-pass restore with bounded reads", async () => {

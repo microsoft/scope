@@ -420,7 +420,7 @@ function sendLifecycleError(res: Response, error: unknown): boolean {
   res.status(error.status).json({
     error: error.message,
     code: error.code,
-    ...(error.conflicts ? { conflicts: error.conflicts } : {}),
+    ...(error.conflicts ? { conflicts: error.conflicts, conflictCount: error.conflictCount } : {}),
     ...(error.lifecycle
       ? {
           operationId: error.lifecycle.operationId,

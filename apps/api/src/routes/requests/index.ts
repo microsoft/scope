@@ -258,7 +258,7 @@ const coordinatedDeletionRevision = async (
       "Bulk deletion cannot coordinate members from multiple Experiments; delete one Experiment selection at a time",
       409,
       "multiple-experiment-delete-conflict",
-      assigned.slice(0, MAX_DELETION_CONFLICTS).map(({ _id, experimentId }) => ({
+      assigned.map(({ _id, experimentId }) => ({
         requestId: _id,
         experimentId,
       })),
@@ -271,7 +271,7 @@ const coordinatedDeletionRevision = async (
       "Experiment members must belong to one project",
       409,
       "cross-project-membership-conflict",
-      assigned.slice(0, MAX_DELETION_CONFLICTS).map(({ _id, experimentId: owner }) => ({
+      assigned.map(({ _id, experimentId: owner }) => ({
         requestId: _id,
         experimentId: owner,
       })),
@@ -1442,7 +1442,10 @@ apiRoute(ctx.app, ctx.registry, {
         res.status(error.status).json({
           error: error.message,
           code: error.code,
-          ...(error.conflicts ? { conflicts: error.conflicts } : {}),
+          ...(error.conflicts ? {
+            conflicts: error.conflicts.slice(0, MAX_DELETION_CONFLICTS),
+            conflictCount: error instanceof TerminalDeletionError ? error.conflictCount : error.conflicts.length,
+          } : {}),
         });
         return;
       }
@@ -1474,11 +1477,14 @@ apiRoute(ctx.app, ctx.registry, {
       );
     }
     if (result.matchedCount !== existingDocs.length) {
+      const deleted = new Set(deletedIds);
+      const failed = existingDocs.filter(doc => !deleted.has(doc._id)).slice(0, MAX_DELETION_CONFLICTS);
       res.status(409).json({
         error: "Request attempts or work claims changed during deletion; retry to reconcile the selection",
         code: "request-deletion-contention",
-        requestIds: existingDocs.slice(0, MAX_DELETION_CONFLICTS).map(({ _id }) => _id),
-        conflicts: existingDocs.slice(0, MAX_DELETION_CONFLICTS).map(document => ({
+        conflictCount: existingDocs.length - result.matchedCount,
+        requestIds: failed.map(({ _id }) => _id),
+        conflicts: failed.map(document => ({
           requestId: document._id,
           runId: document.run?._id,
           reason: "deletion-contention",
@@ -1546,7 +1552,10 @@ apiRoute(ctx.app, ctx.registry, {
         res.status(error.status).json({
           error: error.message,
           code: error.code,
-          ...(error.conflicts ? { conflicts: error.conflicts } : {}),
+          ...(error.conflicts ? {
+            conflicts: error.conflicts.slice(0, MAX_DELETION_CONFLICTS),
+            conflictCount: error instanceof TerminalDeletionError ? error.conflictCount : error.conflicts.length,
+          } : {}),
         });
         return;
       }
@@ -1565,6 +1574,8 @@ apiRoute(ctx.app, ctx.registry, {
       res.status(409).json({
         error: "Request attempt, work claims, or membership changed before deletion",
         code: "request-membership-contention",
+        conflictCount: 1,
+        conflicts: [{ requestId: id, runId: document.run?._id, reason: "deletion-contention" }],
         requestId: id,
         runId: document.run?._id,
         ...(membershipRevision ? { membershipRevision } : {}),

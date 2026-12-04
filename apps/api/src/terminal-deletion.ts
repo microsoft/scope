@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import type { Collection, Db, Document } from "mongodb";
+import type { Collection, Db, Document, Filter } from "mongodb";
 import type { ReportDocument, RequestDocument, RunState } from "shared";
 
 type FenceRunKeys = "_id" | "status" | "handlerStatus" | "postProcessorStatus" | "reportsTriggeredAt"
@@ -29,11 +29,33 @@ export interface DeletionConflict {
 export const MAX_DELETION_CONFLICTS = 32;
 export const TARGET_BATCH_SIZE = 500;
 
-/** Both thin clients display the server's error text; include the bounded exact-identity sample there too. */
-export function deletionMessage(message: string, conflicts: readonly DeletionConflict[]): string {
-  const sample = conflicts.slice(0, MAX_DELETION_CONFLICTS).map(c =>
-    [c.requestId, c.runId, c.reportId, c.handlerId, c.reason].filter(Boolean).join("/"));
-  return sample.length ? `${message}${sample.length === MAX_DELETION_CONFLICTS ? " (first 32 conflicts)" : ""}: ${sample.join("; ")}` : message;
+/** Count every observed conflict, but retain only bounded evidence for clients. */
+export class DeletionConflicts {
+  count = 0;
+  readonly examples: DeletionConflict[] = [];
+
+  add(conflict: DeletionConflict): void {
+    this.count++;
+    if (this.examples.length < MAX_DELETION_CONFLICTS) this.examples.push(conflict);
+  }
+
+  message(description: string): string {
+    const sample = this.examples.map(c => [c.requestId, c.runId, c.reportId, c.handlerId, c.reason].filter(Boolean).join("/"));
+    return `${description} (showing ${sample.length} of ${this.count} conflicts): ${sample.join("; ")}`;
+  }
+}
+
+/** Keyset pages also bound the result when one request owns thousands of reports. */
+export async function* deletionReportPages(reports: Collection<ReportDocument>, scope: Filter<ReportDocument>) {
+  let after: string | undefined;
+  for (;;) {
+    const page: ReportDocument[] = await reports.find({
+      ...scope, deletedAt: { $exists: false }, ...(after && { _id: { $gt: after } }),
+    }, { sort: { _id: 1 }, limit: TARGET_BATCH_SIZE, projection: { _id: 1, status: 1, requestId: 1, runId: 1 } }).toArray();
+    yield page;
+    if (page.length < TARGET_BATCH_SIZE) return;
+    after = page.at(-1)!._id;
+  }
 }
 
 /** Lazy per-preflight snapshot: historical/acknowledged runs need no service reads. */
@@ -54,75 +76,75 @@ export class TerminalDeletionError extends Error {
   readonly status = 409;
   readonly code = "deletion-work-active";
 
-  constructor(readonly conflicts: DeletionConflict[]) {
-    super(deletionMessage("Only terminal runs with no outstanding post-processing or report work can be deleted", conflicts));
+  readonly conflicts: DeletionConflict[];
+  readonly conflictCount: number;
+  constructor(summary: DeletionConflicts) {
+    super(summary.message("Only terminal runs with no outstanding post-processing or report work can be deleted"));
+    this.conflicts = summary.examples;
+    this.conflictCount = summary.count;
   }
 }
 
 /** Inspect projected run state independently when the caller already pages every report. */
-export async function runDeletionConflicts(
+export async function collectRunDeletionConflicts(
   requests: readonly DeletionCandidate[],
   cutoff: () => Promise<Date | null>,
-): Promise<DeletionConflict[]> {
-  const conflicts: DeletionConflict[] = [];
+  conflicts: DeletionConflicts,
+): Promise<void> {
   for (const request of requests) {
-    if (conflicts.length >= MAX_DELETION_CONFLICTS) break;
     if (request.deletedAt) continue;
     const identity = { requestId: request._id, runId: request.run?._id };
+    if (request.experimentMembershipOperationId) {
+      conflicts.add({ ...identity, reason: "membership-publication-active" });
+    }
     const run = request.run;
     if (run?.status !== "done") {
-      conflicts.push({ ...identity, reason: `coding-${run?.status ?? "missing"}` });
-      continue;
+      conflicts.add({ ...identity, reason: `coding-${run?.status ?? "missing"}` });
+      if (!run) continue;
     }
     for (const [handlerId, handler] of Object.entries(run.handlerStatus ?? {})) {
-      if (conflicts.length >= MAX_DELETION_CONFLICTS) break;
       if (handler.status === "queued" || handler.status === "processing") {
-        conflicts.push({ ...identity, handlerId, reason: `handler-${handler.status}` });
+        conflicts.add({ ...identity, handlerId, reason: `handler-${handler.status}` });
       }
     }
     if (run.postProcessorStatus === "queued" || run.postProcessorStatus === "processing") {
-      conflicts.push({ ...identity, reason: `post-processing-${run.postProcessorStatus}` });
+      conflicts.add({ ...identity, reason: `post-processing-${run.postProcessorStatus}` });
     }
     // The scheduler acknowledges the automatic report trigger only after its
     // DAG has drained and the API has durably published all matching reports.
-    const epoch = !run.reportTriggerClaim && !run.reportsTriggerCompletedAt && !run.reportsTriggeredAt &&
+    const epoch = run.status === "done" && !run.reportTriggerClaim && !run.reportsTriggerCompletedAt && !run.reportsTriggeredAt &&
       run.errorCode !== "cancelled-while-paused" && run.finishedAt ? await cutoff() : null;
     if (run.reportTriggerClaim || (epoch && run.finishedAt && run.finishedAt >= epoch)) {
-      conflicts.push({ ...identity, reason: "report-trigger-incomplete" });
+      conflicts.add({ ...identity, reason: "report-trigger-incomplete" });
     }
     for (const reportId of run.reportPublicationIds ?? []) {
-      if (conflicts.length >= MAX_DELETION_CONFLICTS) break;
-      conflicts.push({ ...identity, reportId, reason: "report-publication-active" });
-    }
-    if (request.experimentMembershipOperationId) {
-      conflicts.push({ ...identity, reason: "membership-publication-active" });
+      conflicts.add({ ...identity, reportId, reason: "report-publication-active" });
     }
   }
-  return conflicts.slice(0, MAX_DELETION_CONFLICTS);
 }
 
 /** Preflight the entire selection before membership changes or tombstones. */
 export async function assertTerminalDeletion(
   requests: readonly DeletionCandidate[], reports: Collection<ReportDocument>, cutoff: () => Promise<Date | null>,
 ): Promise<void> {
-  const conflicts = await runDeletionConflicts(requests, cutoff);
-  const byProject = new Map<string, string[]>();
-  for (const { projectId, _id } of requests) {
-    if (!byProject.has(projectId)) byProject.set(projectId, []);
-    byProject.get(projectId)!.push(_id);
-  }
-  for (const [projectId, ids] of byProject) {
-    for (let i = 0; i < ids.length && conflicts.length < MAX_DELETION_CONFLICTS; i += TARGET_BATCH_SIZE) {
-      const pending = await reports.find({
-        projectId, requestId: { $in: ids.slice(i, i + TARGET_BATCH_SIZE) },
-        deletedAt: { $exists: false }, status: { $in: ["pending", "generating"] },
-      }, { projection: { _id: 1, requestId: 1, runId: 1, status: 1 }, limit: MAX_DELETION_CONFLICTS - conflicts.length }).toArray();
-      for (const report of pending) conflicts.push({
-        requestId: report.requestId, runId: report.runId, reportId: report._id, reason: `report-${report.status}`,
-      });
+  const conflicts = new DeletionConflicts();
+  await collectRunDeletionConflicts(requests, cutoff, conflicts);
+  for (let i = 0; i < requests.length; i += TARGET_BATCH_SIZE) {
+    const byProject = new Map<string, string[]>();
+    for (const { projectId, _id } of requests.slice(i, i + TARGET_BATCH_SIZE)) {
+      if (!byProject.has(projectId)) byProject.set(projectId, []);
+      byProject.get(projectId)!.push(_id);
+    }
+    for (const [projectId, ids] of byProject) {
+      const scope: Filter<ReportDocument> = { projectId, requestId: { $in: ids }, status: { $in: ["pending", "generating"] } };
+      for await (const pending of deletionReportPages(reports, scope)) {
+        for (const report of pending) conflicts.add({
+          requestId: report.requestId, runId: report.runId, reportId: report._id, reason: `report-${report.status}`,
+        });
+      }
     }
   }
-  if (conflicts.length > 0) throw new TerminalDeletionError(conflicts.slice(0, MAX_DELETION_CONFLICTS));
+  if (conflicts.count) throw new TerminalDeletionError(conflicts);
 }
 
 /** Compare exact work state without copying large artifact/turn payloads into
