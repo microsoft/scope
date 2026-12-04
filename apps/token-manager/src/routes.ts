@@ -15,6 +15,7 @@ import {
   deriveSecretName,
   KEY_TYPES,
   isKeyType,
+  parseAzureAiFoundrySecret,
 } from "shared";
 import { SecretStore } from "./keyvault-store.js";
 import { validateToken } from "./token-validators.js";
@@ -190,6 +191,43 @@ export function createKeyRouter(
     try {
       const body = req.body as UpdateKeyRequest;
       const update: Record<string, unknown> = { updatedAt: new Date() };
+      
+      if (body.model !== undefined) {
+        if (body.model !== null && typeof body.model !== "string") {
+          res.status(400).json({ error: "model must be a string or null" });
+          return;
+        }
+
+        const existing = await collection.findOne({
+          _id: req.params.id,
+          deletedAt: { $exists: false },
+        });
+        if (!existing) {
+          res.status(404).json({ error: "Key not found" });
+          return;
+        }
+        if (existing.type !== "azure-ai-foundry") {
+          res.status(400).json({
+            error: "model can only be updated on azure-ai-foundry keys",
+          });
+          return;
+        }
+
+        const current = parseAzureAiFoundrySecret(
+          await store.getSecret(existing.secretName)
+        );
+        if (!current) {
+          res.status(409).json({ error: "Stored Foundry credential is malformed" });
+          return;
+        }
+
+        const model = body.model?.trim().substring(0, 200);
+        const { model: _previous, ...rest } = current;
+        await store.setSecret(
+          existing.secretName,
+          JSON.stringify(model ? { ...rest, model } : rest)
+        );
+      }
 
       if (typeof body.enabled === "boolean") {
         update.enabled = body.enabled;
