@@ -1610,6 +1610,32 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
         ],
         "type": "object",
       },
+      "EditTaxonomyPrompt": {
+        "additionalProperties": false,
+        "properties": {
+          "creator": {
+            "type": "string",
+          },
+          "expectedElementRevisionId": {
+            "minLength": 1,
+            "type": "string",
+          },
+          "expectedTaxonomyRevisionId": {
+            "minLength": 1,
+            "type": "string",
+          },
+          "prompt": {
+            "minLength": 1,
+            "type": "string",
+          },
+        },
+        "required": [
+          "expectedTaxonomyRevisionId",
+          "expectedElementRevisionId",
+          "prompt",
+        ],
+        "type": "object",
+      },
       "ExperimentExecutionListResponse": {
         "properties": {
           "data": {
@@ -1999,6 +2025,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                         "processing",
                         "done",
                         "failed",
+                        "not-evaluable",
                       ],
                       "type": "string",
                     },
@@ -2068,6 +2095,31 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
               "templates",
             ],
             "type": "string",
+          },
+          "taxonomy": {
+            "additionalProperties": false,
+            "properties": {
+              "contentSha256": {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string",
+              },
+              "ref": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string",
+              },
+              "taxonomyRevisionId": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string",
+              },
+            },
+            "required": [
+              "taxonomyRevisionId",
+              "ref",
+              "contentSha256",
+            ],
+            "type": "object",
           },
           "updatedAt": {
             "format": "date-time",
@@ -2671,6 +2723,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                             "processing",
                             "done",
                             "failed",
+                            "not-evaluable",
                           ],
                           "type": "string",
                         },
@@ -2721,6 +2774,31 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                   "string",
                   "null",
                 ],
+              },
+              "taxonomy": {
+                "additionalProperties": false,
+                "properties": {
+                  "contentSha256": {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string",
+                  },
+                  "ref": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "taxonomyRevisionId": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "taxonomyRevisionId",
+                  "ref",
+                  "contentSha256",
+                ],
+                "type": "object",
               },
               "updatedAt": {
                 "format": "date-time",
@@ -4904,6 +4982,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                   "processing",
                   "done",
                   "failed",
+                  "not-evaluable",
                 ],
                 "type": "string",
               },
@@ -5610,6 +5689,10 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                 "minimum": 0,
                 "type": "integer",
               },
+              "taxonomyRevisionId": {
+                "minLength": 1,
+                "type": "string",
+              },
               "url": {
                 "minLength": 1,
                 "type": "string",
@@ -5620,6 +5703,25 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
               "schemaVersion",
               "contentSha256",
               "sizeBytes",
+            ],
+            "type": "object",
+          },
+          "taxonomyNotEvaluable": {
+            "properties": {
+              "reason": {
+                "enum": [
+                  "no-atif",
+                ],
+                "type": "string",
+              },
+              "taxonomyRevisionId": {
+                "minLength": 1,
+                "type": "string",
+              },
+            },
+            "required": [
+              "taxonomyRevisionId",
+              "reason",
             ],
             "type": "object",
           },
@@ -6198,6 +6300,9 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "minimum": 0,
             "type": "integer",
           },
+          "taxonomyRevisionId": {
+            "type": "string",
+          },
           "url": {
             "type": "string",
           },
@@ -6242,6 +6347,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
       "TaxonomyReadoutReference": {
         "properties": {
           "error": {
+            "maxLength": 2048,
             "type": "string",
           },
           "experimentExecutionId": {
@@ -10277,7 +10383,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "description": "Success",
           },
         },
-        "summary": "Download Taxonome readout json",
+        "summary": "Download verified Taxonome readout json",
         "tags": [
           "Experiments",
         ],
@@ -10304,7 +10410,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "description": "Success",
           },
         },
-        "summary": "Download Taxonome readout markdown",
+        "summary": "Download verified Taxonome readout markdown",
         "tags": [
           "Experiments",
         ],
@@ -10337,8 +10443,14 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             },
             "description": "Success",
           },
+          "409": {
+            "description": "Experiment changed or is frozen",
+          },
+          "413": {
+            "description": "Population exceeds the typed readout limit",
+          },
         },
-        "summary": "Generate or retry the typed Taxonome readout",
+        "summary": "Queue generation of the typed Taxonome readout",
         "tags": [
           "Experiments",
         ],
@@ -12241,6 +12353,9 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "400": {
             "description": "Invalid input",
           },
+          "503": {
+            "description": "Catalog initialization pending; if id is returned the project already exists",
+          },
         },
         "summary": "Create a project",
         "tags": [
@@ -12330,6 +12445,9 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
           "404": {
             "description": "Project not found",
+          },
+          "503": {
+            "description": "Catalog initialization pending",
           },
         },
         "summary": "Restore a soft-deleted project",
@@ -15277,7 +15395,51 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/RunState",
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/RunState",
+                      },
+                      {
+                        "default": undefined,
+                        "properties": {
+                          "taxonomyHandler": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "error": {
+                                "type": "string",
+                              },
+                              "resultAvailable": {
+                                "type": "boolean",
+                              },
+                              "status": {
+                                "enum": [
+                                  "pending",
+                                  "queued",
+                                  "processing",
+                                  "done",
+                                  "failed",
+                                  "not-evaluable",
+                                ],
+                                "type": "string",
+                              },
+                              "updatedAt": {
+                                "format": "date-time",
+                                "type": [
+                                  "string",
+                                  "null",
+                                ],
+                              },
+                            },
+                            "required": [
+                              "status",
+                              "resultAvailable",
+                            ],
+                            "type": "object",
+                          },
+                        },
+                        "type": "object",
+                      },
+                    ],
                   },
                   "type": "array",
                 },
@@ -15320,7 +15482,51 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RunState",
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/RunState",
+                    },
+                    {
+                      "default": undefined,
+                      "properties": {
+                        "taxonomyHandler": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "error": {
+                              "type": "string",
+                            },
+                            "resultAvailable": {
+                              "type": "boolean",
+                            },
+                            "status": {
+                              "enum": [
+                                "pending",
+                                "queued",
+                                "processing",
+                                "done",
+                                "failed",
+                                "not-evaluable",
+                              ],
+                              "type": "string",
+                            },
+                            "updatedAt": {
+                              "format": "date-time",
+                              "type": [
+                                "string",
+                                "null",
+                              ],
+                            },
+                          },
+                          "required": [
+                            "status",
+                            "resultAvailable",
+                          ],
+                          "type": "object",
+                        },
+                      },
+                      "type": "object",
+                    },
+                  ],
                 },
               },
             },
@@ -15551,10 +15757,10 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
       "get": {
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Verified gzip file (application/gzip, no Content-Encoding)",
           },
         },
-        "summary": "Download the exact-run compressed Taxonome result",
+        "summary": "Download the exact-run Taxonome .json.gz file",
         "tags": [
           "Requests",
         ],
@@ -17301,6 +17507,12 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             },
             "description": "Success",
           },
+          "400": {
+            "description": "Invalid YAML, element file, or exact reference",
+          },
+          "409": {
+            "description": "A project catalog name is already in use",
+          },
         },
         "summary": "Import taxonomy YAML and referenced element YAML",
         "tags": [
@@ -17403,6 +17615,58 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
         },
         "summary": "Get taxonomy detail with exact ordered element revisions",
+        "tags": [
+          "Taxonomies",
+        ],
+      },
+    },
+    "/api/v1/taxonomies/{id}/elements/{elementId}/prompt": {
+      "post": {
+        "parameters": [
+          {
+            "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+            "in": "query",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+              "example": "00000000-0000-0000-0000-000000000000",
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditTaxonomyPrompt",
+              },
+            },
+          },
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaxonomyRevisionResponse",
+                },
+              },
+            },
+            "description": "Success",
+          },
+          "400": {
+            "description": "Invalid prompt edit",
+          },
+          "404": {
+            "description": "Taxonomy or element not found in this project",
+          },
+          "409": {
+            "description": "Stale pin, conflicting edit, or read-only content",
+          },
+        },
+        "summary": "Edit a pinned user prompt and publish its new exact taxonomy revision",
         "tags": [
           "Taxonomies",
         ],
