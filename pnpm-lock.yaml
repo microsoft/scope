@@ -101,6 +101,9 @@ importers:
       '@github/copilot-sdk':
         specifier: 1.0.24
         version: 1.0.24
+      ax-taxonomy:
+        specifier: workspace:*
+        version: link:../../packages/ax-taxonomy
       cors:
         specifier: ^2.8.5
         version: 2.8.6

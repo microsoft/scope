@@ -5,7 +5,7 @@ import { Collection, Db, type Filter } from "mongodb";
 import { randomUUID } from "node:crypto";
 import { QueueClient } from "@azure/storage-queue";
 import type { ServiceHandlerDocument, DependencyClaims, RequestDocument, HandlerServiceDocument, HandlerRunStatus } from "shared";
-import { DependencyGraph, dependencyClaimFilter, handlerEligibility, withRetry } from "shared";
+import { DependencyGraph, dependencyClaimFilter, handlerEligibility, supportsPinnedTaxonomy, withRetry } from "shared";
 import type { RetryOptions } from "shared";
 import type { NotifyHandler } from "./notify-routes.js";
 
@@ -14,7 +14,11 @@ function isHandlerDagDrained(
   graph: DependencyGraph,
   handlerStatus: Record<string, HandlerRunStatus> | undefined,
 ): boolean {
-  return handlers.length > 0 && handlers.every((handler) => {
+  // Generic run reports do not consume Taxonome results. An opt-in producer
+  // (or a consumer of it) must not prevent unrelated report publication.
+  const required = handlers.filter(handler =>
+    handler._id !== "pp-taxonomy" && !graph.getAncestors(handler._id).has("pp-taxonomy"));
+  return required.length > 0 && required.every((handler) => {
     const state = handlerStatus?.[handler._id];
     const status = state?.status;
     if (status === "done" || status === "failed") return !handler.autoBackfill || (state?.version ?? 0) >= handler.version;
@@ -321,6 +325,7 @@ export class HandlerDispatcher implements NotifyHandler {
 
         for (const handler of handlers) {
           try {
+            if (handler._id === "pp-taxonomy" && !supportsPinnedTaxonomy(handlers)) continue;
             const filter = this.buildDispatchFilter(handler, handlers, graph);
             const candidates = await this.collection.find(filter, {
               projection: { _id: 1, "run._id": 1 }, sort: { updatedAt: -1 }, limit: this.batchSize,
@@ -381,12 +386,19 @@ export class HandlerDispatcher implements NotifyHandler {
     allHandlers: HandlerServiceDocument[],
   ): Promise<void> {
     const filter = { _id: requestId, "run._id": runId, ...this.buildDispatchFilter(handler, allHandlers, graph) };
-    const doc = await this.collection.findOne(filter, { projection: { "run.handlerStatus": 1 } });
+    const taxonomy = handler._id === "pp-taxonomy";
+    if (taxonomy && !supportsPinnedTaxonomy(allHandlers)) return;
+    const doc = await this.collection.findOne(filter, { projection: {
+      "run.handlerStatus": 1, ...(taxonomy && { experimentId: 1, "run.taxonomyTarget": 1 }),
+    } });
     if (!doc) return;
+    const target = taxonomy ? doc.run?.taxonomyTarget : undefined;
+    if (taxonomy && (!target || target.experimentId !== doc.experimentId)) return;
     const state = doc.run?.handlerStatus?.[handler._id];
     const delivery = handler.dependsOn.length ? {
       dispatchId: randomUUID(),
       dependencyClaims: Object.fromEntries(handler.dependsOn.map(id => [id, doc.run?.handlerStatus?.[id]?.claimId ?? null])),
+      ...(target && { taxonomyTarget: target }),
     } : undefined;
 
     // Queue FIRST, then write the best-effort "queued" marker back to Mongo.
@@ -406,6 +418,7 @@ export class HandlerDispatcher implements NotifyHandler {
     const queueMarkResult = await this.collection.updateOne(
       {
         ...filter,
+        ...(target && { experimentId: target.experimentId, "run.taxonomyTarget": target }),
         ...dependencyClaimFilter(delivery?.dependencyClaims),
         [`run.handlerStatus.${handler._id}.status`]: state?.status ?? { $exists: false },
         [`run.handlerStatus.${handler._id}.claimId`]: state?.claimId ?? { $exists: false },
@@ -415,6 +428,7 @@ export class HandlerDispatcher implements NotifyHandler {
           [`run.handlerStatus.${handler._id}.status`]: "queued",
           [`run.handlerStatus.${handler._id}.targetVersion`]: handler.version,
           ...(delivery && { [`run.handlerStatus.${handler._id}.dispatchId`]: delivery.dispatchId }),
+          ...(target && { [`run.handlerStatus.${handler._id}.taxonomyExecutionId`]: target.experimentExecutionId }),
           [`run.handlerStatus.${handler._id}.updatedAt`]: new Date(),
         },
       },
@@ -459,7 +473,7 @@ export class HandlerDispatcher implements NotifyHandler {
     handler: HandlerServiceDocument,
     requestId: string,
     runId: string,
-    delivery?: { dispatchId: string; dependencyClaims: DependencyClaims },
+    delivery?: { dispatchId: string; dependencyClaims: DependencyClaims; taxonomyTarget?: NonNullable<RequestDocument["run"]>["taxonomyTarget"] },
   ): Promise<boolean> {
     const message = Buffer.from(
       JSON.stringify({

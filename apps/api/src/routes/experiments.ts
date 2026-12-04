@@ -4,15 +4,19 @@
 import { createHash } from "node:crypto";
 import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
+import { normalizePinnedAgentBehaviorTaxonomy } from "ax-taxonomy";
 import type { Document } from "mongodb";
 import type { Response } from "express";
 import {
   ExperimentStore,
+  ExperimentRevisionSchema,
+  supportsPinnedTaxonomy,
   fingerprintExperimentPayload,
   ReportResponseSchema,
   type ExperimentDocument,
   type ExperimentExecution,
   type ExperimentExecutionHistoryDocument,
+  type HandlerServiceDocument,
 } from "shared";
 import { creationIntents, publishExperimentCreation } from "../experiment-creation.js";
 import type { RequestDocument, RouteContext } from "../route-context.js";
@@ -163,7 +167,7 @@ const ExperimentRequestSummarySchema = z.object({
   lastHeartbeatAt: z.coerce.date().optional(),
   startedAt: z.coerce.date().optional(),
   taxonomyHandler: z.object({
-    status: z.enum(["pending", "queued", "processing", "done", "failed"]),
+    status: z.enum(["pending", "queued", "processing", "done", "failed", "not-evaluable"]),
     updatedAt: z.coerce.date().optional(),
     error: z.string().optional(),
     resultAvailable: z.boolean(),
@@ -171,6 +175,7 @@ const ExperimentRequestSummarySchema = z.object({
 });
 
 const MemberFields = {
+  taxonomy: ExperimentRevisionSchema.shape.taxonomy,
   requestCount: z.number().int().nonnegative(), requestOffset: z.number().int().nonnegative().optional(),
   requests: z.array(ExperimentRequestSummarySchema).max(100).optional(),
 };
@@ -556,6 +561,7 @@ function readiness(execution: ExperimentExecution): Readiness {
 
 function executionResponse(execution: ExperimentExecution) {
   return {
+    ...(execution.taxonomy && { taxonomy: execution.taxonomy }),
     experimentExecutionId: execution.experimentExecutionId,
     attemptNumber: execution.attemptNumber,
     version: execution.version,
@@ -871,6 +877,23 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         }
         if (revision.projectId !== projectId) {
           res.status(400).json({ error: "Taxonomy revision project mismatch" });
+          return;
+        }
+        const producers = await ctx.db.collection<HandlerServiceDocument>("services").find({
+          _id: { $in: ["pp-taxonomy", "pp-atif"] }, type: "post-process-handler",
+        }).toArray();
+        if (!supportsPinnedTaxonomy(producers)) {
+          res.status(409).json({ error: "Cannot pin a taxonomy without a registered pp-taxonomy v2+ opt-in handler and pp-atif prerequisite" });
+          return;
+        }
+        // Resolve and validate before acquiring any request claims. A database
+        // outage is a server error, not a permanently invalid user selection.
+        const refs = revision.elements.flatMap(element => "ref" in element ? [element.ref] : []);
+        const elements = await ctx.taxonomyElementRevisionStore.getByRefs(projectId, refs);
+        try {
+          normalizePinnedAgentBehaviorTaxonomy(revision, elements);
+        } catch (error) {
+          res.status(400).json({ error: `Taxonomy revision is not executable: ${error instanceof Error ? error.message : String(error)}`.slice(0, 2048) });
           return;
         }
         taxonomy = {

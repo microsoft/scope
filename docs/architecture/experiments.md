@@ -80,8 +80,10 @@ An **Experiment execution** is one processing attempt over that revision:
 ### Exact taxonomy selection and typed readout
 
 Taxonomy-enabled Experiments select one immutable `taxonomyRevisionId`.
-Creation verifies the revision belongs to the Experiment project and stores
-its canonical ref and content SHA alongside the database ID. Membership,
+Creation verifies the revision belongs to the Experiment project, resolves
+its exact element references and handler configurations, and requires a
+registered opt-in `pp-taxonomy` producer (v2+) with its `pp-atif` prerequisite.
+It stores the canonical ref and content SHA alongside the database ID. Membership,
 report-template, and execution retries preserve that pin; no execution
 duplicates the taxonomy's element vector.
 
@@ -91,6 +93,7 @@ result is stored as gzip-compressed JSON in Blob Storage and the run stores only
 
 ```typescript
 taxonomyEvaluation?: {
+  taxonomyRevisionId?: string; // absent from pre-upgrade references
   url: string;
   schemaVersion: string;
   contentSha256: string;
@@ -99,12 +102,16 @@ taxonomyEvaluation?: {
 ```
 
 The typed Experiment readout traverses the immutable request/run vector and
-keeps `completed`, `runtime-failure`, and `missing` states distinct. Successful
+keeps `completed`, `not-evaluable` (no ATIF), `runtime-failure`, and `missing`
+states distinct. Successful
 run bodies retain Taxonome's passed/negative and unknown/indeterminate
 assessment semantics. Readout generation emits structured JSON and deterministic
 Markdown without an additional generic LLM synthesis call. Publication is
 guarded by the exact execution ID and a readout claim token so a stale attempt
-cannot replace a newer execution's result.
+cannot replace a newer execution's result. The bounded worker and
+[artifact limits](post-processing.md#typed-experiment-readout) apply only to
+this typed readout. Generic readouts and template reports do not wait for
+Taxonome unless their own registrations declare it.
 
 Retry creates a new execution attempt over the same stored request vector. It
 does not create a new revision or retry member runs. A membership replacement

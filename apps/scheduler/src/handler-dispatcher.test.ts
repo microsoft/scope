@@ -96,6 +96,13 @@ describe("HandlerDispatcher — drain detection", () => {
     expect(isDrained(HANDLERS, { "pp-atif": { status: "done", version: 1 } })).toBe(false);
   });
 
+  it("does not hold generic reports for unselected or processing Taxonome work", () => {
+    const handlers = [HANDLERS[0], { ...HANDLERS[1], _id: "pp-taxonomy" }];
+    const atif = { status: "done", version: 1 };
+    expect(isDrained(handlers, { "pp-atif": atif })).toBe(true);
+    expect(isDrained(handlers, { "pp-atif": atif, "pp-taxonomy": { status: "processing" } })).toBe(true);
+  });
+
   it("does not drain during a metadata upgrade until the requested version finishes", () => {
     expect(isDrained([{ ...HANDLERS[0], version: 2 }], { "pp-atif": { status: "done", version: 1 } })).toBe(false);
   });

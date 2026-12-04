@@ -79,6 +79,55 @@ function generateDocument(registry: OpenAPIRegistry) {
 }
 
 describe("Experiment API contract", () => {
+  it.each([
+    { rollout: "absent", handler: "scope/timeout-v1", threshold: 1, status: 409 },
+    { rollout: "legacy", handler: "scope/timeout-v1", threshold: 1, status: 409 },
+    { rollout: "backfill", handler: "scope/timeout-v1", threshold: 1, status: 409 },
+    { rollout: "no-atif-edge", handler: "scope/timeout-v1", threshold: 1, status: 409 },
+    { rollout: "no-atif-producer", handler: "scope/timeout-v1", threshold: 1, status: 409 },
+    { rollout: "invalid-atif-version", handler: "scope/timeout-v1", threshold: 1, status: 409 },
+    { rollout: "ready", handler: "unknown/handler", threshold: 1, status: 400 },
+    { rollout: "ready", handler: "scope/timeout-v1", threshold: -1, status: 400 },
+    { rollout: "ready", handler: "scope/timeout-v1", threshold: 1, status: 201 },
+  ])("validates the actual producer and executable pin before publication: $rollout $handler $threshold", async ({
+    rollout, handler, threshold, status,
+  }) => {
+    const root = emptyExperimentCollection();
+    const revision = { _id: "pin", projectId: "project-1", ref: "catalog@r1", contentSha256: "a".repeat(64),
+      id: "catalog", version: "1.0.0", schema_version: "scope/taxonomy/v1",
+      surfaces: [{ id: "surface", label: "Surface" }], elements: [{ ref: "timeout@r1" }] };
+    const getElements = vi.fn(async () => [{ projectId: "project-1", ref: "timeout@r1", id: "timeout", label: "Timeout",
+      implementation: { type: "deterministic", handler, config: { threshold_ms: threshold } },
+      preconditions: { requires_task: false, requires_recorded_discovery: false, requires_complete_trajectory: false },
+      output: { evidence_roles: { call: { type: "atif.tool_call", max: 1, description: "Timed out call" } } } }]);
+    const registrations = [
+      ...(rollout === "no-atif-producer" ? [] : [{ _id: "pp-atif", version: rollout === "invalid-atif-version" ? 0 : 1,
+        selector: "atif", dependsOn: [] }]),
+      ...(rollout === "absent" ? [] : [{ _id: "pp-taxonomy", version: rollout === "legacy" ? 1 : 2,
+        autoBackfill: rollout === "backfill" || rollout === "legacy", selector: "taxonomy",
+        dependsOn: rollout === "no-atif-edge" ? [] : ["pp-atif"] }]),
+    ];
+    const registration = vi.fn(() => ({ toArray: async () => registrations }));
+    const journal = { insertOne: vi.fn(), deleteOne: vi.fn() };
+    const { app } = harness({
+      experimentCollection: root, requestCollection: {}, featureFlagCollection: { findOne: async () => ({ enabled: true }) },
+      db: { collection: (name: string) => name === "services" ? { find: registration } : journal },
+      taxonomyRevisionStore: { get: async () => revision }, taxonomyElementRevisionStore: { getByRefs: getElements },
+    } as unknown as Partial<RouteContext>);
+    const response = await request(app).post("/api/v1/experiments?projectId=project-1")
+      .send({ mode: "empty", taxonomyRevisionId: "pin", metadata: { name: "Pinned" } });
+    expect(response.status, JSON.stringify(response.body)).toBe(status);
+    expect(registration).toHaveBeenCalledWith(
+      { _id: { $in: ["pp-taxonomy", "pp-atif"] }, type: "post-process-handler" },
+    );
+    if (rollout === "ready") expect(getElements).toHaveBeenCalledWith("project-1", ["timeout@r1"]);
+    if (status === 201) expect(response.body.experiment.currentExecution.taxonomy.taxonomyRevisionId).toBe("pin");
+    else {
+      expect(journal.insertOne).not.toHaveBeenCalled();
+      expect(response.body.error).toContain(rollout !== "ready" ? "registered pp-taxonomy" :
+        handler === "unknown/handler" ? "Unknown deterministic handler" : "threshold_ms");
+    }
+  });
   it("returns a normal resource for completed and already-active restore, including progress races", async () => {
     const collection = emptyExperimentCollection();
     const createdHarness = harness({ experimentCollection: collection as unknown as RouteContext["experimentCollection"] });
@@ -874,6 +923,7 @@ describe("Experiment API contract", () => {
             },
           },
           taxonomyEvaluation: {
+            taxonomyRevisionId: "taxonomy-revision-1",
             url: "https://storage.example/result.json.gz",
             schemaVersion: "2",
             contentSha256: "a".repeat(64),
@@ -1078,11 +1128,6 @@ describe("Experiment API contract", () => {
           attemptNumber: 1,
           os: { platform: "linux", release: "6.7", arch: "x64" },
           worker: { instanceId: "worker-history" },
-          taxonomyHandler: {
-            status: "processing",
-            updatedAt: now.toISOString(),
-            resultAvailable: false,
-          },
         },
         {
           requestId: "request-2",
@@ -1096,6 +1141,7 @@ describe("Experiment API contract", () => {
         },
       ],
     });
+    expect(response.body.requests[0]).not.toHaveProperty("taxonomyHandler");
     expect(response.body.requests[1]).not.toHaveProperty("taxonomyHandler");
     expect(requestFind).toHaveBeenCalledTimes(1);
     expect(runsFind).toHaveBeenCalledTimes(1);

@@ -14,6 +14,7 @@ import {
   type RequestDocument,
 } from "shared";
 import { CLAIM_BATCH_SIZE, claimBatch, drainCreationClaims, ExperimentMembershipError, releaseClaim } from "./experiment-request-claims.js";
+import { armPublishedTaxonomyRuns } from "./experiment-taxonomy-targets.js";
 
 /** One small ownership record per outstanding publication; never copy request configurations here. */
 interface CreationIntent {
@@ -236,6 +237,15 @@ async function finishExisting(
   await drainCreationClaims(requests, claims, {
     $set: { experimentFinalizedAt: root.finalizedAt }, $unset: { experimentMembershipOperationId: "" },
   });
+  if (root.execution.taxonomy && root.execution.experimentExecutionId === plan.experimentExecutionId) {
+    // On recovery the original HTTP writer's vector is gone; read the published
+    // vector rather than inferring membership from mutable request ownership.
+    const published = members ?? await store.readExecutionRequests({
+      projectId, experimentId, experimentExecutionId: plan.experimentExecutionId,
+    });
+    if (!published) throw new Error("Missing published Experiment request vector");
+    await armPublishedTaxonomyRuns(requests, root, published);
+  }
   await intents.deleteOne({ ...key, phase: "publishing", version: intent.version });
   return root;
 }
@@ -303,6 +313,9 @@ async function finishCreation(
   });
   if (!finalized) return null;
   await markChildren(requests, finalized, members);
+  if (finalized.execution.experimentExecutionId === plan.experimentExecutionId) {
+    await armPublishedTaxonomyRuns(requests, finalized, members);
+  }
   await intents.deleteOne({
     _id: intent._id, projectId, experimentId,
     ...(intent.plan

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   HandlerRegistry,
   loadTaxonomy,
+  normalizePinnedTaxonomy,
   type NormalizedTaxonomy,
 } from "taxonomy-engine";
 import { discoveredHandler } from "./handlers/discovered/handler.js";
@@ -61,6 +62,14 @@ export function registerAgentBehaviorHandlers(
 /** Creates a registry containing only this catalog's reviewed handlers. */
 export function createAgentBehaviorHandlerRegistry(): HandlerRegistry {
   return registerAgentBehaviorHandlers(new HandlerRegistry());
+}
+
+/** Validate an exact stored pin with the same reviewed registry at admission and execution. */
+export function normalizePinnedAgentBehaviorTaxonomy(
+  revision: Parameters<typeof normalizePinnedTaxonomy>[0],
+  elements: Parameters<typeof normalizePinnedTaxonomy>[1],
+) {
+  return normalizePinnedTaxonomy(revision, elements, createAgentBehaviorHandlerRegistry());
 }
 
 /** Loads the shipped taxonomy with its catalog-owned deterministic handlers. */

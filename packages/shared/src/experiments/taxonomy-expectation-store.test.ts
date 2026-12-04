@@ -115,9 +115,7 @@ describe("TaxonomyExpectationStore", () => {
 
     const expected = await store.findExpectedPairs("project-1", pairs);
 
-    expect(expected).toEqual(new Set(pairs.slice(0, 4).map(
-      TaxonomyExpectationStore.key,
-    )));
+    expect(expected).toEqual(new Map(pairs.slice(0, 4).map(pair => [TaxonomyExpectationStore.key(pair), "taxonomy-1"])));
     expect(roots.find).toHaveBeenCalledTimes(1);
     expect(chunks.find).toHaveBeenCalledTimes(1);
     expect(histories.find).toHaveBeenCalledTimes(1);
@@ -148,7 +146,7 @@ describe("TaxonomyExpectationStore", () => {
     });
 
     await expect(store.findExpectedPairs("project-1", [])).resolves.toEqual(
-      new Set(),
+      new Map(),
     );
     expect(roots.find).not.toHaveBeenCalled();
     expect(chunks.find).not.toHaveBeenCalled();

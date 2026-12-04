@@ -89,6 +89,7 @@ function acceptanceContext(input: {
   sourceType: "builtin" | "user";
   occurrenceCount: number;
   deterministic?: boolean;
+  noAtif?: boolean;
 }) {
   const elementContent = input.deterministic
     ? {
@@ -159,15 +160,17 @@ function acceptanceContext(input: {
       reasoningEffort: "xhigh",
       run: {
         _id: "run-1",
+        taxonomyTarget: { ...experiment.execution.taxonomy, experimentId: "experiment-1", experimentExecutionId: "execution-1" },
         attemptNumber: 1,
         status: "done",
-        turns: [{ iteration: 1, atifUrl: "https://blob/atif.json" }],
+        turns: input.noAtif ? [] : [{ iteration: 1, atifUrl: "https://blob/atif.json" }],
       },
     })),
     updateOne: vi.fn(async () => ({ matchedCount: 1 })),
   };
   const db = {
     collection: vi.fn((name: string) => ({
+      find: vi.fn(() => ({ toArray: async () => [elementRevision] })),
       findOne: vi.fn(async () => {
         if (name === "experiments") return experiment;
         if (name === "taxonomy-revisions") return taxonomyRevision;
@@ -245,7 +248,7 @@ describe("TaxonomeHandler", () => {
     const log = vi.fn(async () => undefined);
     const handler = new TaxonomeHandler(executorFactory);
 
-    await handler.process(
+    await expect(handler.process(
       { type: "taxonomy", requestId: "request-1", runId: "run-1" },
       {
         ...claimContext("claim-unpinned"),
@@ -260,13 +263,25 @@ describe("TaxonomeHandler", () => {
         } as never,
         log,
       },
-    );
+    )).rejects.toThrow("no published Taxonome target");
 
     expect(executorFactory).not.toHaveBeenCalled();
-    expect(log).toHaveBeenCalledWith(
-      "info",
-      "Run is not attached to an Experiment; skipping Taxonome",
+  });
+
+  it("publishes an exact not-evaluable outcome without reading a model or inventing a blob", async () => {
+    const context = acceptanceContext({ sourceType: "user", occurrenceCount: 0, noAtif: true });
+    const factory = vi.fn();
+    await new TaxonomeHandler(factory).process(
+      { type: "taxonomy", requestId: "request-1", runId: "run-1" },
+      { ...claimContext("no-atif"), blobStorage: context.blobStorage as never,
+        collection: context.collection as never, db: context.db as never, log: vi.fn() },
     );
+    expect(context.collection.updateOne).toHaveBeenCalledWith(claimContext("no-atif").ownerFilter, {
+      $set: { "run.taxonomyNotEvaluable": { taxonomyRevisionId: "taxonomy-revision-1", reason: "no-atif" } },
+      $unset: { "run.taxonomyEvaluation": "" },
+    });
+    expect(factory).not.toHaveBeenCalled();
+    expect(context.blobStorage.uploadBuffer).not.toHaveBeenCalled();
   });
 
   it("publishes a user-managed prompt result with exactly three occurrences using a fake executor", async () => {
@@ -320,6 +335,7 @@ describe("TaxonomeHandler", () => {
       expect.objectContaining({
         $set: expect.objectContaining({
           "run.taxonomyEvaluation": expect.objectContaining({
+            taxonomyRevisionId: "taxonomy-revision-1",
             url: "https://blob/result.json.gz",
           }),
         }),

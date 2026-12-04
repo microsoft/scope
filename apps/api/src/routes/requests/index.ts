@@ -976,7 +976,7 @@ apiRoute(ctx.app, ctx.registry, {
       const taxonomyHandler = taxonomyHandlerSummary(
         resource.run,
         exactPair
-          ? expectedTaxonomyPairs.has(TaxonomyExpectationStore.key(exactPair))
+          ? expectedTaxonomyPairs.get(TaxonomyExpectationStore.key(exactPair))
           : false,
       );
       return {
@@ -2373,6 +2373,13 @@ apiRoute(ctx.app, ctx.registry, {
 
 // ─── Run-retry-attempts endpoints (issue #658) ────────────────────────────
 
+// Never reuse the latest attempt's taxonomy status when presenting an archived run.
+const exactAttemptResponse = RunStateSchema.extend({ taxonomyHandler: RequestResponseSchema.shape.taxonomyHandler });
+function withAttemptTaxonomy<T extends Pick<RunState, "handlerStatus" | "taxonomyEvaluation" | "taxonomyNotEvaluable">>(run: T) {
+  const summary = taxonomyHandlerSummary(run);
+  return summary ? { ...run, taxonomyHandler: summary } : run;
+}
+
 // List all attempts for a request — current run (inline) + history (runs col),
 // newest first.
 apiRoute(ctx.app, ctx.registry, {
@@ -2381,7 +2388,7 @@ apiRoute(ctx.app, ctx.registry, {
   tags: ["Requests"],
   summary: "List attempts for a request",
   params: z.object({ id: z.string() }),
-  response: z.array(RunStateSchema),
+  response: z.array(exactAttemptResponse),
   errorResponses: { 404: { description: "Request not found" } },
   handler: async (req, res) => {
     const { id } = req.params;
@@ -2393,7 +2400,7 @@ apiRoute(ctx.app, ctx.registry, {
     const history = await listHistoricalRuns({ runsCollection: ctx.runsCollection }, id);
     const current = request.run ? [request.run] : [];
     // Combine current + history; current is always the highest attemptNumber
-    res.json([...current, ...history]);
+    res.json([...current, ...history].map(withAttemptTaxonomy));
   },
 });
 
@@ -2404,7 +2411,7 @@ apiRoute(ctx.app, ctx.registry, {
   tags: ["Requests"],
   summary: "Get a single attempt",
   params: z.object({ id: z.string(), runId: z.string() }),
-  response: RunStateSchema,
+  response: exactAttemptResponse,
   errorResponses: { 404: { description: "Request or run not found" } },
   handler: async (req, res) => {
     const { id, runId } = req.params;
@@ -2414,7 +2421,7 @@ apiRoute(ctx.app, ctx.registry, {
       return;
     }
     if (request.run?._id === runId) {
-      res.json(request.run);
+      res.json(withAttemptTaxonomy(request.run));
       return;
     }
     const historical = await getHistoricalRun({ runsCollection: ctx.runsCollection }, runId);
@@ -2422,7 +2429,7 @@ apiRoute(ctx.app, ctx.registry, {
       res.status(404).json({ error: "Run not found for this request" });
       return;
     }
-    res.json(historical);
+    res.json(withAttemptTaxonomy(historical));
   },
 });
 
