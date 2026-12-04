@@ -3,48 +3,25 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { Command } from "commander";
+import { Command, Option } from "commander";
 import { parse as parseYaml } from "yaml";
 import { configureHelp } from "../utils/helpFormatter.js";
 import {
   getDefaultApiUrl,
-  normalizeUrl,
   withProjectOption,
 } from "../utils/shared.js";
+import { apiFetch, readApiError, type ApiFetchInit } from "../utils/api-client.js";
 import { requireProjectId } from "../utils/config.js";
 import { errorText, successText } from "../utils/style.js";
-
-interface ApiError {
-  error?: string;
-}
-
-async function responseBody(response: Response): Promise<unknown> {
-  const text = await response.text();
-  if (!text) return undefined;
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return text;
-  }
-}
 
 async function request(
   baseUrl: string,
   path: string,
-  init?: RequestInit,
+  init?: ApiFetchInit,
 ): Promise<unknown> {
-  const response = await fetch(`${normalizeUrl(baseUrl)}/api/v1${path}`, init);
-  const body = await responseBody(response);
-  if (!response.ok) {
-    const error = body as ApiError | undefined;
-    throw new Error(error?.error ?? `HTTP ${response.status}`);
-  }
-  return body;
-}
-
-function projectPath(path: string, projectId: string): string {
-  const separator = path.includes("?") ? "&" : "?";
-  return `${path}${separator}projectId=${encodeURIComponent(projectId)}`;
+  const response = await apiFetch(baseUrl, path, init);
+  if (!response.ok) throw await readApiError(response);
+  return response.status === 204 ? undefined : await response.json() as unknown;
 }
 
 function print(value: unknown): void {
@@ -55,6 +32,53 @@ function contentFromFile(path: string): unknown {
   return parseYaml(readFileSync(resolve(path), "utf8")) as unknown;
 }
 
+/** Fetch the validated exact-run JSON, or save the compressed artifact without text conversion. */
+export function registerRunTaxonomyCommand(run: Command): void {
+  run.command("taxonomy <requestId> <runId>")
+    .description("Show the exact run's Taxonome result, or save its .json.gz artifact")
+    .option("-o, --output <path>", "Destination .json.gz file")
+    .option("-u, --url <url>", "API base URL", getDefaultApiUrl())
+    .action(async (requestId, runId, options) => {
+      try {
+        const path = `/requests/${encodeURIComponent(requestId)}/runs/${encodeURIComponent(runId)}/taxonomy-evaluation`;
+        if (!options.output) { print(await request(options.url, `${path}/json`)); return; }
+        const response = await apiFetch(options.url, `${path}/content`);
+        if (!response.ok) throw await readApiError(response);
+        writeFileSync(resolve(options.output), Buffer.from(await response.arrayBuffer()));
+        console.log(successText(`Saved Taxonome result to ${options.output}`));
+      } catch (error) {
+        console.error(errorText("Error:"), error instanceof Error ? error.message : error);
+        process.exitCode = 1;
+      }
+    });
+}
+
+/** Generation returns the accepted job status; artifact downloads are explicit GETs. */
+export function registerExperimentTaxonomyReadout(experiment: Command): void {
+  withProjectOption(experiment.command("taxonomy-readout <id>")
+    .description("Inspect, generate, or download the pinned Experiment's typed Taxonome readout")
+    .addOption(new Option("--retry", "Queue generation or regeneration").conflicts("format"))
+    .addOption(new Option("--format <format>", "Download the completed artifact instead of status").choices(["json", "markdown"]))
+    .option("-o, --output <path>", "Write the response to a file instead of stdout")
+    .option("-u, --url <url>", "API base URL", getDefaultApiUrl()))
+    .action(async (id, options) => {
+      try {
+        const suffix = options.retry ? "/retry" : options.format ? `/${options.format}` : "";
+        const response = await apiFetch(options.url, `/experiments/${encodeURIComponent(id)}/taxonomy-readout${suffix}`, {
+          projectId: requireProjectId(options.project),
+          method: options.retry ? "POST" : "GET",
+        });
+        if (!response.ok) throw await readApiError(response);
+        const content = await response.text();
+        if (options.output) writeFileSync(resolve(options.output), content);
+        else console.log(content);
+      } catch (error) {
+        console.error(errorText("Error:"), error instanceof Error ? error.message : error);
+        process.exitCode = 1;
+      }
+    });
+}
+
 /** Registers API-backed taxonomy and taxonomy-element commands. */
 export function registerTaxonomyCommands(program: Command): void {
   const taxonomy = program
@@ -62,6 +86,30 @@ export function registerTaxonomyCommands(program: Command): void {
     .description("Manage Taxonome taxonomies and immutable revisions")
     .action(() => taxonomy.help());
   configureHelp(taxonomy);
+
+  withProjectOption(taxonomy.command("edit-prompt <id> <elementId>")
+    .description("Update the selected prompt and pin it in one new taxonomy revision")
+    .requiredOption("--taxonomy-revision <id>", "Expected taxonomy revision database ID")
+    .requiredOption("--element-revision <id>", "Expected element revision database ID")
+    .requiredOption("--file <path>", "UTF-8 prompt text")
+    .option("-u, --url <url>", "API base URL", getDefaultApiUrl()))
+    .action(async (id, elementId, options) => {
+      try {
+        print(await request(options.url, `/taxonomies/${encodeURIComponent(id)}/elements/${encodeURIComponent(elementId)}/prompt`, {
+          projectId: requireProjectId(options.project),
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            expectedTaxonomyRevisionId: options.taxonomyRevision,
+            expectedElementRevisionId: options.elementRevision,
+            prompt: readFileSync(resolve(options.file), "utf8"),
+          }),
+        }));
+      } catch (error) {
+        console.error(errorText("Error:"), error instanceof Error ? error.message : error);
+        process.exitCode = 1;
+      }
+    });
 
   withProjectOption(
     taxonomy
@@ -73,7 +121,7 @@ export function registerTaxonomyCommands(program: Command): void {
       print(
         await request(
           options.url,
-          projectPath("/taxonomies", requireProjectId(options.project)),
+          "/taxonomies", { projectId: requireProjectId(options.project) },
         ),
       );
     } catch (error) {
@@ -97,7 +145,7 @@ export function registerTaxonomyCommands(program: Command): void {
         print(
           await request(
             options.url,
-            projectPath(detailPath, requireProjectId(options.project)),
+            detailPath, { projectId: requireProjectId(options.project) },
           ),
         );
       } catch (error) {
@@ -125,8 +173,9 @@ export function registerTaxonomyCommands(program: Command): void {
       print(
         await request(
           options.url,
-          projectPath("/taxonomies", requireProjectId(options.project)),
+          "/taxonomies",
           {
+            projectId: requireProjectId(options.project),
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body),
@@ -167,8 +216,9 @@ export function registerTaxonomyCommands(program: Command): void {
       print(
         await request(
           options.url,
-          projectPath("/taxonomies/import", requireProjectId(options.project)),
+          "/taxonomies/import",
           {
+            projectId: requireProjectId(options.project),
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -242,11 +292,9 @@ export function registerTaxonomyCommands(program: Command): void {
       print(
         await request(
           options.url,
-          projectPath(
-            `/taxonomy-revisions/${encodeURIComponent(revisionId)}/copy`,
-            requireProjectId(options.project),
-          ),
+          `/taxonomy-revisions/${encodeURIComponent(revisionId)}/copy`,
           {
+            projectId: requireProjectId(options.project),
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -270,10 +318,10 @@ export function registerTaxonomyCommands(program: Command): void {
     .option("-u, --url <url>", "API base URL", getDefaultApiUrl())
     .action(async (revisionId, options) => {
       try {
-        const response = await fetch(
-          `${normalizeUrl(options.url)}/api/v1/taxonomy-revisions/${encodeURIComponent(revisionId)}/export`,
+        const response = await apiFetch(
+          options.url, `/taxonomy-revisions/${encodeURIComponent(revisionId)}/export`,
         );
-        if (!response.ok) throw new Error(String(await responseBody(response)));
+        if (!response.ok) throw await readApiError(response);
         writeFileSync(resolve(options.output), await response.text(), "utf8");
         console.log(successText(`Exported taxonomy revision to ${options.output}`));
       } catch (error) {
@@ -322,10 +370,7 @@ export function registerTaxonomyCommands(program: Command): void {
       print(
         await request(
           options.url,
-          projectPath(
-            "/taxonomy-elements",
-            requireProjectId(options.project),
-          ),
+          "/taxonomy-elements", { projectId: requireProjectId(options.project) },
         ),
       );
     } catch (error) {
@@ -346,11 +391,9 @@ export function registerTaxonomyCommands(program: Command): void {
       print(
         await request(
           options.url,
-          projectPath(
-            "/taxonomy-elements",
-            requireProjectId(options.project),
-          ),
+          "/taxonomy-elements",
           {
+            projectId: requireProjectId(options.project),
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({

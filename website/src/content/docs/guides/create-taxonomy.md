@@ -171,4 +171,30 @@ the promoted YAML without `--element-override`. Review the focused diff and
 reject metadata-only, formatting-only, or unrelated changes.
 
 Finish by generating a readout as described in [Using
-Taxonome](/guides/taxonome/#build-a-readout).
+Taxonome](/guides/taxonome/#build-a-readout-from-saved-results).
+
+## Use the taxonomy in Scope
+
+The standalone `taxonome` CLI reads local files. To use a taxonomy across
+Scope runs, enable **Taxonome and Taxonomies** on the deployment and open
+**Taxonomies** in the Portal. The list shows each root's latest revision,
+source and element count. Open a row to inspect the exact ordered element
+revisions. Built-ins are read-only; user-authored prompt elements on the
+latest active revision can be edited. A prompt edit publishes a new revision
+without changing existing Experiment pins.
+
+The `scope` CLI uses the same API. For example:
+
+```bash
+scope taxonomy list --project "$SCOPE_PROJECT"
+scope taxonomy show "$TAXONOMY_ID" --project "$SCOPE_PROJECT"
+scope taxonomy export "$REVISION_ID" --output taxonomy.yaml
+scope taxonomy edit-prompt "$TAXONOMY_ID" "$ELEMENT_ID" \
+  --taxonomy-revision "$REVISION_ID" --element-revision "$ELEMENT_REVISION_ID" \
+  --project "$SCOPE_PROJECT" --file prompt.txt
+```
+
+`scope taxonomy import` accepts a manifest and `--element path=file` mappings.
+Run `scope taxonomy --help` for creation, copying, history, and recovery
+commands. To evaluate members against a fixed revision, see
+[Creating experiments](/guides/creating-experiments/#create-from-the-cli).

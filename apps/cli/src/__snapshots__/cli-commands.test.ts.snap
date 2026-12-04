@@ -342,6 +342,15 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
           "--url",
         ],
       },
+      "taxonomy-readout": {
+        "options": [
+          "--format",
+          "--output",
+          "--project",
+          "--retry",
+          "--url",
+        ],
+      },
     },
   },
   "extension": {
@@ -1018,6 +1027,12 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
           "--worker",
         ],
       },
+      "taxonomy": {
+        "options": [
+          "--output",
+          "--url",
+        ],
+      },
       "upload": {
         "options": [
           "--dry-run",
@@ -1232,6 +1247,15 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
       },
       "delete": {
         "options": [
+          "--url",
+        ],
+      },
+      "edit-prompt": {
+        "options": [
+          "--element-revision",
+          "--file",
+          "--project",
+          "--taxonomy-revision",
           "--url",
         ],
       },

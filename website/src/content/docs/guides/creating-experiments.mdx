@@ -157,6 +157,23 @@ scope experiment create \
   --preview --output json
 ```
 
+With Taxonome enabled, pass `--taxonomy-revision "$REVISION_ID"` to
+`scope experiment create` to pin an exact taxonomy revision by database ID.
+Use `scope taxonomy list --project "$SCOPE_PROJECT"` to find one. The
+Taxonome readout is separate from the generic Experiment report:
+
+```bash
+scope run taxonomy "$REQUEST_ID" "$RUN_ID" -o result.json.gz
+scope experiment taxonomy-readout "$EXPERIMENT_ID" --project "$SCOPE_PROJECT" --retry
+scope experiment taxonomy-readout "$EXPERIMENT_ID" --project "$SCOPE_PROJECT"
+scope experiment taxonomy-readout "$EXPERIMENT_ID" --project "$SCOPE_PROJECT" \
+  --format markdown -o readout.md
+```
+
+`--retry` requests asynchronous generation. Download JSON or Markdown after
+the status is `done`. Omitting `-o` from `scope run taxonomy` displays the
+validated JSON for that attempt instead of downloading gzip bytes.
+
 Create an explicit empty Experiment:
 
 ```bash
