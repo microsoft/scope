@@ -22,7 +22,7 @@ import {
 } from "shared";
 import { trackMetric, trackEvent } from "telemetry";
 import { createReportTools } from "./tools.js";
-import { REPORT_SYSTEM_PROMPT, withRetry } from "shared";
+import { REPORT_SYSTEM_PROMPT, requireConfiguredModel, withRetry } from "shared";
 
 export interface ReportQueueProcessorConfig extends BaseQueueProcessorConfig {
   /** The LLM model to use for report generation, e.g. "gpt-4.1" */
@@ -288,6 +288,7 @@ export class ReportQueueProcessor extends BaseQueueProcessor<ReportDocument> {
     const toolNames = new Map<string, string>();
 
     try {
+      await requireConfiguredModel(client, model);
       const session = await client.createSession({
         model,
         streaming: true,

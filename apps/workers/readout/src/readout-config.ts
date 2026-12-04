@@ -1,8 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-/** Provider-resolved model selection used when no readout model is configured. */
-export const DEFAULT_READOUT_MODEL = "auto";
+/** Pinned Experiment synthesis model used unless explicitly overridden. */
+export const DEFAULT_READOUT_MODEL = "gpt-5.4";
 
 /** Resolves the readout model while preserving the explicit environment override. */
 export function resolveReadoutModel(

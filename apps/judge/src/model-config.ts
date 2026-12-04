@@ -1,8 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-/** Provider-resolved model selection used when no explicit Judge model is set. */
-export const DEFAULT_JUDGE_MODEL = "auto";
+/** Pinned grading model used unless the caller or deployment overrides it. */
+export const DEFAULT_JUDGE_MODEL = "gpt-5.4-mini";
 
 /** Resolves the Judge model with constructor input taking precedence over env. */
 export function resolveJudgeModel(

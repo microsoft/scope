@@ -15,6 +15,7 @@ import {
   ToolCall,
   IterationToolCalls,
   TokenManagerClient,
+  requireConfiguredModel,
   withRetry,
 } from "shared";
 import {
@@ -864,6 +865,7 @@ export abstract class JudgeStrategy {
     let fullResponse = "";
 
     try {
+      await requireConfiguredModel(client, this.model);
       const session = await client.createSession(
         this.buildSessionConfig(tools, systemPrompt) as any
       );
