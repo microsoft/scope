@@ -50,8 +50,29 @@ NAMESPACE=scope
 helm upgrade --install scope deploy/helm/scope \
   --namespace "$NAMESPACE" --create-namespace \
   -f my-values.yaml \
-  --wait --timeout 5m
+  --wait --wait-for-jobs --timeout 5m
 ```
+
+Rerun the same command to upgrade. The release includes a `db-migrate` Job,
+replaced whenever its spec (for example its image) changes. New API pods
+start alongside it, but `/ready` keeps them out of the Service until every
+required migration is applied. During upgrades, the previous API pods keep
+serving.
+
+- `--wait` waits for the new API pods, so the command can't succeed before
+  migrations are applied, and `--wait-for-jobs` also requires the Job
+  itself to complete. Raise `--timeout` to cover long migrations.
+- Migrations take no lock, so the Job is named after a hash of its spec.
+  Retrying with unchanged values reuses and waits for the same Job. Before
+  retrying with changed values, wait until no Job is active
+  (`kubectl -n "$NAMESPACE" get jobs -l app.kubernetes.io/component=db-migrate`);
+  Helm leaves the earlier attempt's Job behind for you to delete.
+- The Job doesn't rerun while values are unchanged, even after it fails. To
+  rerun it, delete it with `kubectl -n "$NAMESPACE" delete job <name>`, then
+  rerun the command.
+- Pin `global.imageTag` to a commit SHA so upgrades roll the app and its
+  migrations together. With the mutable `latest` default, upgrades roll
+  neither.
 
 **3. Add any bring-your-own secrets** (GitHub token, Anthropic API key)
 Bicep doesn't provision — see

@@ -15,9 +15,9 @@ scenarios (the `version: v2` ones) reference reusable criteria IDs like
 must exist in the target project before the judge can evaluate a run
 against them.
 
-This seed step isn't a Helm hook. Unlike `db-migrate`, it's project-scoped
-business data, not infrastructure, and no project exists until the
-`db-migrate` Job's "Initial Project" migration has run. Baking a project
+This seed step isn't part of the chart. Unlike the `db-migrate` Job, it's
+project-scoped business data, not infrastructure, and no project exists
+until that Job's "Initial Project" migration has run. Baking a project
 assumption into the chart would surprise anyone bringing their own
 projects — so run it yourself, once.
 
