@@ -177,6 +177,7 @@ export async function runMultiTurnLoop(
     let turnChatResultFormat: string | undefined;
     const turnVideoUrls: string[] = [];
     let timings: ReadonlyMap<string, ToolCallObservation> | undefined;
+    let isHarOnlyInternal: ((id: string, name: string) => boolean) | undefined;
 
     // Both successful and interrupted prompts can leave a HAR. Keep their evidence
     // in the existing attempt/iteration JSONL, not an unbounded array in Mongo.
@@ -190,6 +191,7 @@ export async function runMultiTurnLoop(
         for (const call of extracted) {
           const timing = timings?.get(call.id);
           if (timing) call.timing = timing;
+          else if (isHarOnlyInternal?.(call.id, call.name)) call.timing = { tool_role: "agent_internal" };
         }
         await blobStorage.writeToolCalls(requestId, runId, iteration, extracted);
         turnToolCallsUrl = blobStorage.getToolCallsBlobUrl(requestId, runId, iteration);
@@ -206,7 +208,10 @@ export async function runMultiTurnLoop(
     try {
       const workerResult = await processor.processMessage(nextPrompt, iterLog, {
         model, reasoningEffort, mcpServerConfigs, skillConfigs, extensionConfigs, iteration,
-        onToolCallTimings: (observed) => { timings = observed; },
+        onToolCallTimings: (observed, classifyInternal) => {
+          timings = observed;
+          isHarOnlyInternal = classifyInternal;
+        },
       });
       codingResponse = workerResult.response;
       turnTokenUsage = workerResult.tokenUsage;
@@ -302,7 +307,7 @@ export async function runMultiTurnLoop(
             "application/json"
           );
           await iterLog("info", "HAR file uploaded from failed iteration", { harUrl: errorHarUrl });
-          if (timings?.size) await persistToolCalls(sanitizedHar, errorHarUrl);
+          if (timings?.size || isHarOnlyInternal) await persistToolCalls(sanitizedHar, errorHarUrl);
         } catch (uploadError) {
           const msg = uploadError instanceof Error ? uploadError.message : String(uploadError);
           await iterLog("warn", `Failed to upload HAR file from failed iteration: ${msg}`);

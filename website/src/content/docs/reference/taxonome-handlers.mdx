@@ -44,7 +44,7 @@ Any positive occurrences yield a positive assessment. With no positives, incompl
 
 The handler uses recorded `extra.scope` outcome and timing. It accepts optional positive finite `threshold_ms` configuration. An explicit `outcome: timeout` supplies a finding. A duration at or above the configured threshold also supplies a finding when progress was interrupted or the outcome is abandoned/pending.
 
-The handler uses recorded `duration_ms` or elapsed start/end time. Negative elapsed time or a disagreement greater than 1 ms between elapsed and recorded duration marks the evidence unknown. Missing or contradictory timing/outcome/policy evidence can yield `indeterminate` when no positive exists. A slow completed call alone does not establish a timeout.
+The handler uses recorded `duration_ms` or elapsed start/end time. Negative elapsed time or a disagreement greater than 1 ms between elapsed and recorded duration marks the evidence unknown. A transport `pending` report means execution has not started: even repeated reports are not a timeout. Completion at or above the threshold, without evidence about interruption, remains `indeterminate`. Explicitly identified agent bookkeeping is outside the element's scope; unobserved timing on an extension call is still unknown.
 
 ## Plugin resolution
 

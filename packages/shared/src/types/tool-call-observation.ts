@@ -12,6 +12,9 @@ export const toolOutputErrorCodeSchema = z.union([
 
 /** Optional lifecycle facts. No field identifies or selects a worker or wire protocol. */
 export const toolCallLifecycleSchema = z.strictObject({
+  announced_at: z.iso.datetime({ offset: true }).optional(),
+  /** Reserved agent bookkeeping, positively identified by the producing adapter. */
+  tool_role: z.literal("agent_internal").optional(),
   reported_status: z.strictObject({
     value: z.enum(["pending", "running", "completed", "failed"]),
     observed_at: z.iso.datetime({ offset: true }),

@@ -58,15 +58,21 @@ ID and matching HAR function name. Neither producer writes a call `outcome` or
 `progress_interrupted` verdict. Historical HAR-only inputs still convert as
 before; there is no migration or backfill.
 
-`started_at` is receipt of the announcement; `ended_at` is receipt of the
-first terminal status. `duration_ms` requires both. An open call at cancellation
+`announced_at` is receipt of the announcement. `pending` means execution has
+not started (input may still be streaming or approval outstanding). A pending
+or statusless announcement does not supply `started_at`. `started_at` is the
+first observed `running` status; `ended_at` is the first terminal status.
+`duration_ms` measures that observed running-to-terminal interval, not time in
+the tool before the worker received progress. If running was never reported,
+the announcement and completion can both be retained without inventing a
+start or duration. An open call at cancellation
 or a worker deadline has a **prompt** observation, not an inferred tool end.
 For example, this call was reported pending when announced, then the prompt
 was cancelled 30 seconds later. The call's final status is unknown:
 
 ```json
 {
-  "started_at": "2026-01-01T00:00:00.000Z",
+  "announced_at": "2026-01-01T00:00:00.000Z",
   "reported_status": { "value": "pending", "observed_at": "2026-01-01T00:00:00.000Z" },
   "open_at_boundary": { "scope": "turn", "reason": "cancelled", "observed_at": "2026-01-01T00:00:30.000Z" }
 }
@@ -94,8 +100,14 @@ elapsed time alone and raw tool output alone do not prove a timeout. See the
 
 Both adapters report a cancelled prompt as a turn boundary. Only the Copilot
 adapter currently has a worker-enforced ACP session deadline; Claude Code
-does not synthesize one. A source without a matching HAR call or lifecycle
-notification cannot supply the missing observation.
+does not synthesize one. The pinned [Claude adapter 0.52.0](https://github.com/agentclientprotocol/claude-agent-acp/blob/e9163f855398511c6eec0116216d8c06c52ec658/src/acp-agent.ts#L4216-L4232)
+uses `TodoWrite`, `TaskCreate`, `TaskUpdate`, `TaskList` and `TaskGet` for
+agent bookkeeping rather than ordinary ACP tool announcements. The worker
+identifies *only* these exact, HAR-only names as `tool_role: "agent_internal"`.
+They remain in ATIF but are outside Timeout's extension-call scope. An observed
+or ambiguous ID is not HAR-only. Other workers, same-suffix MCP tools and
+unknown unmatched IDs do not inherit that classification. Missing evidence
+for an eligible invocation remains unknown.
 
 ## Taxonome evaluation (`pp-taxonomy`)
 

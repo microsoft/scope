@@ -26,11 +26,19 @@ const peer = `
     if (method === "session/new") send({id, result: {sessionId: "s"}});
     if (method === "session/prompt") {
       for (const toolCallId of ["a", "b", "c", "d", "e"]) notify({sessionUpdate: "tool_call", toolCallId, title: "query", status: "pending"});
+      if (process.argv[1] === "ambiguous-har") {
+        for (let i = 0; i < 2; i++) notify({sessionUpdate: "tool_call", toolCallId: "unannounced", title: "duplicate id"});
+      }
+      for (const toolCallId of ["a", "b", "c", "d", "e"]) {
+        if (toolCallId !== "a" || !["cancelled", "still-pending", "no-terminal", "no-start"].includes(process.argv[1])) {
+          notify({sessionUpdate: "tool_call_update", toolCallId, status: "in_progress"});
+        }
+      }
       notify({sessionUpdate: "agent_thought_chunk", content: {type: "text", text: "advance fixture clock"}});
       for (const toolCallId of ["e", "b", "c", "d"]) notify({sessionUpdate: "tool_call_update", toolCallId, status: "completed"});
       if (process.argv[1] === "raw-code") notify({sessionUpdate: "tool_call_update", toolCallId: "a", status: "failed", rawOutput: {error: {code: "ETIMEDOUT", message: "private-output"}, token: "private-token"}});
       if (process.argv[1] === "still-pending") notify({sessionUpdate: "tool_call_update", toolCallId: "a", status: "pending"});
-      if (process.argv[1] === "end_turn") notify({sessionUpdate: "tool_call_update", toolCallId: "a", status: "completed"});
+      if (["end_turn", "internal-har", "missing-har", "ambiguous-har", "slow-completion", "no-start"].includes(process.argv[1])) notify({sessionUpdate: "tool_call_update", toolCallId: "a", status: "completed"});
       send({id, result: {stopReason: process.argv[1] === "cancelled" ? "cancelled" : "end_turn"}});
     }
   });`;
@@ -46,8 +54,10 @@ const cases = [
   ["cancelled", "current", undefined],
   ["end_turn", "current", false],
   ["raw-code", "current", undefined],
-  ["still-pending", "current", true],
+  ["still-pending", "current", undefined],
+  ["slow-completion", "current", undefined],
   ["no-terminal", "current", undefined],
+  ["no-start", "current", undefined],
   ["cancelled", "other-run", undefined],
   ["cancelled", "duplicate-rows", undefined],
   ["cancelled", "unreadable", undefined],
@@ -58,28 +68,38 @@ const adapters = [
   { workerName: "coder-acp-claude-code", runSession: runClaude },
 ] as const;
 const scenarios = adapters.flatMap(adapter =>
-  cases.map(([stop, sidecar, observed]) => ({ ...adapter, stop, sidecar, observed })));
+  ([
+    ...cases,
+    // The pinned Claude adapter reserves these names. They are not global exclusions.
+    ["internal-har", "current", adapter.workerName === "coder-acp-claude-code" ? false : undefined],
+    ["missing-har", "current", undefined],
+    ["ambiguous-har", "current", undefined],
+  ] as const).map(([stop, sidecar, observed]) => ({ ...adapter, stop, sidecar, observed })));
 
 it.each(scenarios)("$workerName saves and evaluates $stop / $sidecar evidence", async ({
   workerName, runSession, stop, sidecar, observed,
 }) => {
   const dir = await mkdtemp(join(tmpdir(), "atif-timing-test-"));
   const harFilePath = join(dir, "capture.har");
-  const duration = stop === "raw-code" ? 5 : 30_000;
+  const duration = stop === "still-pending" || stop === "slow-completion" || stop === "cancelled" ? 30_000 : 5;
   const end = new Date(Date.parse(start) + duration).toISOString();
   try {
     // The HAR's HTTP timestamp deliberately predates execution. Call names and ordering
     // are not unique correlation keys either.
-    const ids = ["b", "e", "a", "d", "c"];
+    const extraNames = stop === "internal-har" ? ["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"] :
+      stop === "missing-har" ? ["mcp__db__TodoWrite"] : stop === "ambiguous-har" ? ["TodoWrite"] : [];
+    const harOnly = new Map(extraNames.map((name, i) => [i === 0 ? "unannounced" : `unannounced-${i}`, name]));
+    const ids = ["b", "e", "a", "d", "c", ...harOnly.keys()];
+    const toolName = (id: string) => harOnly.get(id) ?? "query";
     // Both production session adapters receive ACP notifications, but their HARs
     // can encode the same invocations in different provider wire formats.
     const anthropic = workerName === "coder-acp-claude-code";
     const responseBody = anthropic
       ? ids.map((id, index) => `event: content_block_start\ndata: ${JSON.stringify({
-          type: "content_block_start", index, content_block: { type: "tool_use", id, name: "query", input: {} },
+          type: "content_block_start", index, content_block: { type: "tool_use", id, name: toolName(id), input: {} },
         })}\n\n`).join("")
       : `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: ids.map((id, index) => ({
-          id, index, function: { name: "query", arguments: "{}" },
+          id, index, function: { name: toolName(id), arguments: "{}" },
         })) } }] })}\n`;
     await writeFile(harFilePath, JSON.stringify(makeHar([makeEntry({
       ...(anthropic && { url: "https://api.anthropic.com/v1/messages" }),
@@ -151,16 +171,21 @@ it.each(scenarios)("$workerName saves and evaluates $stop / $sidecar evidence", 
       expect(getToolCalls).toHaveBeenCalledWith(requestId, runId, iteration);
       for (const call of calls) {
         const scope = call.extra?.scope;
-        if (call.tool_call_id !== "a" || stop === "end_turn") {
-          expect(scope).toEqual({ started_at: start, ended_at: end, duration_ms: duration,
+        if (harOnly.has(call.tool_call_id)) {
+          expect(scope).toEqual(anthropic && stop === "internal-har" ? { tool_role: "agent_internal" } : undefined);
+        } else if (call.tool_call_id === "a" && stop === "no-start") {
+          expect(scope).toEqual({ announced_at: start, ended_at: end,
+            reported_status: { value: "completed", observed_at: end } });
+        } else if (call.tool_call_id !== "a" || !["cancelled", "raw-code", "still-pending", "no-terminal"].includes(stop)) {
+          expect(scope).toEqual({ announced_at: start, started_at: start, ended_at: end, duration_ms: duration,
             reported_status: { value: "completed", observed_at: end } });
         } else if (stop === "raw-code") {
-          expect(scope).toEqual({ started_at: start, ended_at: end, duration_ms: duration,
+          expect(scope).toEqual({ announced_at: start, started_at: start, ended_at: end, duration_ms: duration,
             reported_status: { value: "failed", observed_at: end }, raw_output: {
               kind: "object", phase: "update", observed_at: end, error: { code: "ETIMEDOUT" },
             } });
         } else {
-          expect(scope).toEqual({ started_at: start,
+          expect(scope).toEqual({ announced_at: start,
             reported_status: { value: "pending", observed_at: stop === "still-pending" ? end : start },
             ...(stop === "cancelled" && { open_at_boundary: { scope: "turn", reason: "cancelled", observed_at: end } }),
           });

@@ -31,15 +31,14 @@ function evaluateTimeout(
   for (const [stepIndex, step] of input.atif.steps.entries()) {
     for (const [callIndex, call] of (step.tool_calls ?? []).entries()) {
       const evidence = call.extra?.scope;
+      // Only a positively identified internal call is outside the element's domain.
+      // Missing source attribution or missing timing alone says nothing about eligibility.
+      if (evidence?.tool_role === "agent_internal" && !evidence.source_id) continue;
       const startedAt = evidence?.started_at ? Date.parse(evidence.started_at) : undefined;
       const endedAt = evidence?.ended_at ? Date.parse(evidence.ended_at) : undefined;
       const elapsedMs = startedAt !== undefined && endedAt !== undefined ? endedAt - startedAt : undefined;
       const status = evidence?.reported_status;
       const statusAt = status ? Date.parse(status.observed_at) : undefined;
-      // Only a *reported* pending status at this time proves the call was still waiting.
-      // A prompt cancellation/deadline is not a call status, end time, or cause.
-      const pendingMs = status?.value === "pending" && startedAt !== undefined && statusAt !== undefined
-        ? statusAt - startedAt : undefined;
       const durationMs = evidence?.duration_ms ?? elapsedMs;
       const reportedCompleted = status?.value === "completed";
 
@@ -59,17 +58,15 @@ function evaluateTimeout(
       // Tool output is untrusted even when the provider reported a failure.
       // Preserve explicitly attributed legacy evidence, but never upgrade that payload to a cause.
       const outcome = evidence?.outcome ?? (reportedCompleted ? "completed" : undefined);
-      const progressInterrupted = evidence?.progress_interrupted ?? (reportedCompleted ? false : undefined);
+      const progressInterrupted = evidence?.progress_interrupted;
       const explicitTimeout = outcome === "timeout";
       const exceedsPolicy = durationMs !== undefined &&
         config.threshold_ms !== undefined &&
         durationMs >= config.threshold_ms;
       const interrupted = progressInterrupted === true || outcome === "abandoned" ||
         outcome === "pending";
-      const observedStillPending = config.threshold_ms !== undefined &&
-        pendingMs !== undefined && pendingMs >= config.threshold_ms;
 
-      if (explicitTimeout || observedStillPending || (exceedsPolicy && interrupted)) {
+      if (explicitTimeout || (exceedsPolicy && interrupted)) {
         occurrences.push({
           evidence: [{
             role: "call",

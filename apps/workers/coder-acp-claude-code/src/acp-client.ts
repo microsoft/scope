@@ -119,6 +119,10 @@ export function formatToolContent(content: unknown, maxLength = 160): string {
   return truncate(formatted, maxLength);
 }
 
+// claude-agent-acp 0.52.0 maps these exact built-ins to plan updates or suppresses
+// them in toAcpNotifications. This list is not a naming heuristic for MCP tools.
+const HAR_ONLY_PLAN_TOOLS: ReadonlySet<string> = new Set(["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]);
+
 export interface ACPClientOptions {
   command: string;
   args?: string[];
@@ -460,6 +464,12 @@ export async function runACPSession(
     // Cleanup
     stdinStream.end();
     agentProcess.kill();
-    if (clientHandler.timings) options.onToolCallTimings?.(clientHandler.timings.evidence());
+    const timings = clientHandler.timings;
+    if (timings) {
+      options.onToolCallTimings?.(
+        timings.evidence(),
+        (id, name) => HAR_ONLY_PLAN_TOOLS.has(name) && !timings.hasObserved(id),
+      );
+    }
   }
 }

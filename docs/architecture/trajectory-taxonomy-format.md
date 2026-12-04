@@ -506,6 +506,7 @@ it occurs in `step.extra.scope.discoveries`; an available/configured capability
 is not a discovery.
 
 Every worker uses the same optional fields directly under `tool_call.extra.scope`:
+`announced_at` (observed announcement, **not** execution start),
 `reported_status` (`value` and `observed_at`), a bounded `raw_output` projection,
 and `open_at_boundary` (`scope`, `reason`, `observed_at`) if the call was still open
 when its enclosing turn or session ended. These timestamps record what the
@@ -515,13 +516,17 @@ timestamp or proof the tool interrupted progress. `raw_output` is untrusted
 even when the provider reported `failed`; its provenance does not authenticate
 its content. See [retained fields and example](post-processing.md#atif-generation-pp-atif).
 
-The deterministic Timeout element accepts existing explicit `outcome: "timeout"`
-evidence or a policy-length delay with independent interruption, abandonment or
-pending evidence. A subsequent `pending` report still pending at the policy
-boundary qualifies; merely seeing `pending` once and then a cancelled prompt
-does not. A timed completion is negative regardless of duration, absent
-independent interruption evidence. These interpretations belong to the separate
-taxonomy assessment, not to the captured trajectory.
+The deterministic Timeout element excludes positively identified agent bookkeeping
+(`tool_role: "agent_internal"` without extension source attribution). Neither an
+absent `source_id` nor missing lifecycle evidence is an exclusion. For eligible
+calls, an explicit `outcome: "timeout"` or a policy-length execution delay with
+independent interruption/abandonment evidence qualifies. The existing legacy
+`outcome: "pending"` plus execution duration remains supported; a transport
+`reported_status.value: "pending"` means *not started*. Its age, repetitions or
+a subsequent turn deadline do not establish an execution delay. Neither reported
+nor legacy completion implies uninterrupted progress: at or above the threshold,
+completion with unknown interruption stays indeterminate. These interpretations
+belong to the separate taxonomy assessment, not to the captured trajectory.
 
 Attribution is resolved only from recorded ATIF fields such as
 `tool_call.extra.scope.source_id`. Consumers MUST NOT infer an MCP server or

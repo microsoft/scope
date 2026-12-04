@@ -620,8 +620,11 @@ export interface WorkerProcessorOptions {
   /** Current iteration number (1-based) for multi-turn runs. Used by the
    *  proxy HAR rotation logic so each iteration gets its own HAR file. */
   iteration?: number;
-  /** Receives this iteration's execution evidence by provider call ID, including on failure. */
-  onToolCallTimings?: (timings: ReadonlyMap<string, ToolCallObservation>) => void;
+  /** Per-call observations and, if known, reserved internal tools this adapter omits from its lifecycle stream. */
+  onToolCallTimings?: (
+    timings: ReadonlyMap<string, ToolCallObservation>,
+    isHarOnlyInternal?: (id: string, name: string) => boolean,
+  ) => void;
 }
 
 // Result returned by a worker processor

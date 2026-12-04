@@ -58,7 +58,7 @@ describe("ACP tool call timing evidence", () => {
 
     const evidence = calls.evidence();
     expect([...evidence.keys()]).toEqual(["open", "orphan"]);
-    expect(evidence.get("open")).toEqual({ started_at: expect.any(String) });
+    expect(evidence.get("open")).toEqual({ announced_at: expect.any(String) });
     expect(evidence.get("orphan")).toEqual({
       ended_at: expect.any(String), reported_status: { value: "completed", observed_at: expect.any(String) },
     });
@@ -73,10 +73,34 @@ describe("ACP tool call timing evidence", () => {
     const snapshot = calls.evidence();
     calls.record({ sessionId: "s", update: { sessionUpdate: "tool_call_update", toolCallId: "open", status: "failed" } });
     expect(snapshot.get("open")).toEqual({
+      announced_at: expect.any(String),
       started_at: expect.any(String),
       reported_status: { value: "running", observed_at: expect.any(String) },
       open_at_boundary: { scope: "session", reason: "deadline", observed_at: expect.any(String) },
     });
+  });
+
+  it("measures from first observed running, never from a pending announcement or a later progress update", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const calls = new AcpToolCallTimings("s");
+      vi.setSystemTime(0);
+      calls.record({ sessionId: "s", update: { sessionUpdate: "tool_call", toolCallId: "id", status: "pending" } });
+      const report = (ms: number, status: acp.ToolCallStatus) => {
+        vi.setSystemTime(ms);
+        calls.record({ sessionId: "s", update: { sessionUpdate: "tool_call_update", toolCallId: "id", status } });
+      };
+      report(30_000, "pending");
+      expect(calls.evidence().get("id")).not.toHaveProperty("started_at");
+      report(40_000, "in_progress");
+      report(40_009, "in_progress");
+      report(40_010, "completed");
+      expect(calls.evidence().get("id")).toMatchObject({
+        announced_at: new Date(0).toISOString(), started_at: new Date(40_000).toISOString(), duration_ms: 10,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

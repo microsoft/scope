@@ -75,6 +75,16 @@ describe("scope/timeout-v1", () => {
     ["slow without interruption", { outcome: "completed", duration_ms: 50000, progress_interrupted: false }, "complete", "completed", false],
     ["slow with interruption", { outcome: "completed", duration_ms: 50000, progress_interrupted: true }, "complete", "completed", true],
     ["slow missing interruption evidence", { outcome: "completed", duration_ms: 50000 }, "complete", "indeterminate", undefined],
+    ["slow reported completion, interruption unknown", {
+      reported_status: { value: "completed", observed_at: "2026-01-01T00:00:50Z" }, duration_ms: 50000,
+    }, "complete", "indeterminate", undefined],
+    ["slow reported completion, known uninterrupted", {
+      reported_status: { value: "completed", observed_at: "2026-01-01T00:00:50Z" }, duration_ms: 50000, progress_interrupted: false,
+    }, "complete", "completed", false],
+    ["slow reported completion, known interruption", {
+      reported_status: { value: "completed", observed_at: "2026-01-01T00:00:50Z" }, duration_ms: 50000, progress_interrupted: true,
+    }, "complete", "completed", true],
+    ["explicitly attributed extension with no timing", { source_id: "db" }, "complete", "indeterminate", undefined],
     ["quick non-timeout error", { outcome: "error", duration_ms: 10 }, "complete", "completed", false],
     ["missing timing", { outcome: "completed" }, "complete", "indeterminate", undefined],
     ["contradictory timing", {
@@ -136,13 +146,13 @@ describe("scope/timeout-v1", () => {
     expect(await result({ ...completed, outcome: "timeout" })).toMatchObject({ state: "indeterminate" });
   });
 
-  it("uses a provider pending update, not time at the prompt boundary, for the delay policy", async () => {
+  it("does not interpret transport pending or a worker deadline as interrupted execution", async () => {
     const started_at = "2026-01-01T00:00:00.000Z";
     const waiting = (observed_at: string) => ({
       started_at, reported_status: { value: "pending", observed_at },
       open_at_boundary: { scope: "session", reason: "deadline", observed_at: "2026-01-01T00:01:00.000Z" },
     });
     expect(await result(waiting("2026-01-01T00:00:29.999Z"))).toMatchObject({ state: "indeterminate" });
-    expect(await result(waiting("2026-01-01T00:00:30.000Z"))).toMatchObject({ state: "completed", observed: true });
+    expect(await result(waiting("2026-01-01T00:00:30.000Z"))).toMatchObject({ state: "indeterminate" });
   });
 });

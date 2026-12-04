@@ -40,6 +40,11 @@ export class AcpToolCallTimings {
 
   constructor(private readonly sessionId: string) {}
 
+  /** An ambiguous lifecycle is not a HAR-only call. */
+  hasObserved(id: string): boolean {
+    return this.calls.has(id) || this.ambiguous.has(id);
+  }
+
   record<T extends AcpUpdate>({ sessionId, update }: { sessionId: string; update: T }): void {
     if (sessionId !== this.sessionId ||
         (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update")) return;
@@ -49,17 +54,20 @@ export class AcpToolCallTimings {
     const previous = this.calls.get(id);
     const terminal = status === "completed" || status === "failed";
     const now = new Date();
+    const lastStatusAt = previous?.reported_status?.observed_at ?? previous?.announced_at;
 
     // Reused IDs and conflicting terminal updates cannot be joined unambiguously.
     if (previous && (update.sessionUpdate === "tool_call" ||
         (previous.ended_at && status && status !== previous.reported_status?.value) ||
-        (previous.started_at && now.getTime() < Date.parse(previous.started_at)))) {
+        (previous.started_at && status === "pending") ||
+        (lastStatusAt && now.getTime() < Date.parse(lastStatusAt)))) {
       this.ambiguous.add(id);
       this.calls.delete(id);
       return;
     }
     const timing = previous ?? {};
     const observed_at = now.toISOString();
+    if (update.sessionUpdate === "tool_call") timing.announced_at = observed_at;
     if (update.rawOutput !== undefined) {
       timing.raw_output = {
         phase: update.sessionUpdate === "tool_call" ? "announcement" : "update",
@@ -71,7 +79,8 @@ export class AcpToolCallTimings {
       if (terminal) {
         timing.ended_at = observed_at;
         if (timing.started_at) timing.duration_ms = now.getTime() - Date.parse(timing.started_at);
-      } else if (update.sessionUpdate === "tool_call") {
+      } else if (status === "running" && !timing.started_at) {
+        // A pending announcement can still be streaming arguments or waiting for approval.
         timing.started_at = observed_at;
       }
     }
@@ -82,11 +91,11 @@ export class AcpToolCallTimings {
   recordPromptBoundary(boundary: Pick<NonNullable<ToolCallObservation["open_at_boundary"]>, "scope" | "reason">): void {
     const observed_at = new Date().toISOString();
     for (const timing of this.calls.values()) {
-      if (timing.started_at && !timing.ended_at) timing.open_at_boundary = { ...boundary, observed_at };
+      if ((timing.announced_at || timing.started_at) && !timing.ended_at) timing.open_at_boundary = { ...boundary, observed_at };
     }
   }
 
-  /** Missing terminals retain only their announcement; missing announcements have no duration. */
+  /** Snapshot only the notifications actually seen; a duration requires both running and terminal observations. */
   evidence(): ReadonlyMap<string, ToolCallObservation> {
     const snapshot = new Map<string, ToolCallObservation>();
     for (const [id, call] of this.calls) {
