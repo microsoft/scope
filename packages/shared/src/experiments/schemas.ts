@@ -285,6 +285,7 @@ export const ExperimentDocumentSchema = z
         deleteRequestedAt: z.coerce.date(),
         deleteCompletedAt: z.coerce.date().optional(),
         restoreRequestedAt: z.coerce.date().optional(),
+        undoPartialDelete: z.literal(true).optional(),
       })
       .strict()
       .optional(),

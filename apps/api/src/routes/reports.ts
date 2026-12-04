@@ -89,10 +89,6 @@ apiRoute(ctx.app, ctx.registry, {
 
       await publishRunReport(ctx, run, reportDoc);
 
-      // Queue the report for processing
-      const messageContent = Buffer.from(JSON.stringify({ reportId })).toString("base64");
-      await ctx.reportQueueClient.sendMessage(messageContent);
-
       console.log(`Created report ${reportId} for run ${requestId}${templateId ? ` (template: ${templateId})` : ""} and queued for processing`);
 
       res.status(201).json({
@@ -135,7 +131,7 @@ apiRoute(ctx.app, ctx.registry, {
       const experimentIdFilter = req.query.experimentId as string;
       const experimentExecutionIdFilter =
         req.query.experimentExecutionId as string;
-      const filter: Record<string, unknown> = {};
+      const filter: Record<string, unknown> = { manualApprovalPending: { $exists: false } };
       if (req.query.includeDeleted !== "true") {
         filter.deletedAt = { $exists: false };
       }
@@ -224,9 +220,6 @@ apiRoute(ctx.app, ctx.registry, {
         };
         await publishRunReport(ctx, requestById.get(requestId)!, reportDoc);
 
-        const messageContent = Buffer.from(JSON.stringify({ reportId })).toString("base64");
-        await ctx.reportQueueClient.sendMessage(messageContent);
-
         created.push({ reportId, requestId });
       }
 
@@ -291,7 +284,7 @@ apiRoute(ctx.app, ctx.registry, {
 
       // Find the latest report for each requestId
       const reports = await ctx.reportCollection
-        .find({ requestId: { $in: requestIds }, deletedAt: { $exists: false } })
+        .find({ requestId: { $in: requestIds }, deletedAt: { $exists: false }, manualApprovalPending: { $exists: false } })
         .sort({ createdAt: -1 })
         .toArray();
 
@@ -336,7 +329,7 @@ apiRoute(ctx.app, ctx.registry, {
       // Aggregation: group by (requestId, templateId), keep latest status per
       // template, then roll up into per-requestId status counts.
       const pipeline = [
-        { $match: { requestId: { $in: requestIds }, deletedAt: { $exists: false } } },
+        { $match: { requestId: { $in: requestIds }, deletedAt: { $exists: false }, manualApprovalPending: { $exists: false } } },
         { $sort: { createdAt: -1 as const } },
         // Keep only the latest report per (requestId, templateId)
         {
@@ -392,7 +385,7 @@ apiRoute(ctx.app, ctx.registry, {
     try {
       const { id } = req.params;
 
-      const report = await ctx.reportCollection.findOne({ _id: id, deletedAt: { $exists: false } });
+      const report = await ctx.reportCollection.findOne({ _id: id, deletedAt: { $exists: false }, manualApprovalPending: { $exists: false } });
 
       if (!report) {
         res.status(404).json({ error: "Report not found" });
@@ -424,7 +417,7 @@ apiRoute(ctx.app, ctx.registry, {
       const { id } = req.params;
       const fromStart = req.query.fromStart === "true";
 
-      const report = await ctx.reportCollection.findOne({ _id: id, deletedAt: { $exists: false } });
+      const report = await ctx.reportCollection.findOne({ _id: id, deletedAt: { $exists: false }, manualApprovalPending: { $exists: false } });
 
       if (!report) {
         res.status(404).json({ error: "Report not found" });
@@ -636,8 +629,6 @@ apiRoute(ctx.app, ctx.registry, {
             });
             if (!reportDoc) continue;
             await publishRunReport(ctx, run, reportDoc);
-            const messageContent = Buffer.from(JSON.stringify({ reportId })).toString("base64");
-            await ctx.reportQueueClient.sendMessage(messageContent);
             created.push({ reportId, requestId: run._id, templateId: template.id });
           }
         }
@@ -673,7 +664,7 @@ apiRoute(ctx.app, ctx.registry, {
   handler: async (req, res, next) => {
     try {
       const { id } = req.params;
-      const report = await ctx.reportCollection.findOne({ _id: id, deletedAt: { $exists: false } });
+      const report = await ctx.reportCollection.findOne({ _id: id, deletedAt: { $exists: false }, manualApprovalPending: { $exists: false } });
       if (!report) {
         res.status(404).json({ error: "Report not found" });
         return;
@@ -737,7 +728,7 @@ apiRoute(ctx.app, ctx.registry, {
         return;
       }
 
-      const report = await ctx.reportCollection.findOne({ _id: id, deletedAt: { $exists: false } });
+      const report = await ctx.reportCollection.findOne({ _id: id, deletedAt: { $exists: false }, manualApprovalPending: { $exists: false } });
       if (!report) {
         res.status(404).json({ error: "Report not found" });
         return;

@@ -168,13 +168,18 @@ describe("POST /api/v1/requests/:id/cancel", () => {
     expect(res.body.error).toContain("terminal status");
   });
 
-  it("returns 409 for paused request", async () => {
+  it("cancels the exact paused attempt without dispatching or signalling a worker", async () => {
     reqCollection.docs.set("req-1", makeDoc({ status: "paused" }));
 
     const res = await request(app).post("/api/v1/requests/req-1/cancel").send();
 
-    expect(res.status).toBe(409);
-    expect(res.body.error).toContain("paused");
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ previousStatus: "paused", status: "done", outcome: "failed" });
+    expect(reqCollection.docs.get("req-1").run.errorCode).toBe("cancelled-while-paused");
+    expect(reqCollection.updateOne).toHaveBeenCalledWith(
+      expect.objectContaining({ "run._id": "run-1", "run.status": "paused" }), expect.anything(),
+    );
+    expect(heartbeatStore.setCancelled).not.toHaveBeenCalled();
   });
 
   it("returns 404 for soft-deleted request", async () => {

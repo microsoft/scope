@@ -385,6 +385,7 @@ function membership(ctx: RouteContext): ExperimentMembershipCoordinator {
 
 function lifecycle(ctx: RouteContext): ExperimentLifecycleCoordinator {
   return new ExperimentLifecycleCoordinator({
+    db: ctx.db,
     requests: ctx.requestCollection,
     reports: ctx.reportCollection,
     experiments: ctx.experimentCollection,

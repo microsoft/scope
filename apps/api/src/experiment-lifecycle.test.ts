@@ -166,6 +166,10 @@ function collections(input: {
   }));
   return {
     requests: childCollection(requests) as unknown as Collection<RequestDocument>,
+    db: { collection: () => ({
+      findOne: async (filter: Document) => filter.type ? { _id: "handler" } : { finishedAtFrom: new Date(0) },
+      find: () => cursor([]),
+    }) } as unknown as ExperimentLifecycleCollections["db"],
     reports: childCollection(reports) as unknown as Collection<ReportDocument>,
     experiments: {
       findOne: vi.fn().mockResolvedValue(input.current),
@@ -196,7 +200,7 @@ describe("ExperimentLifecycleCoordinator", () => {
 
   it.each([
     { status: "done", handlerStatus: { "pp-atif": { status: "queued" } } },
-    { status: "done", reportsTriggerCompletedAt: undefined },
+    { status: "done", finishedAt: now, reportsTriggerCompletedAt: undefined },
     { status: "done", reportPublicationIds: ["publishing-report"] },
   ])("rejects unfinished run work $handlerStatus $reportPublicationIds", async (run) => {
     const current = root();
