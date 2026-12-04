@@ -148,9 +148,11 @@ records. Readiness ignores these; do not roll them back or reuse their names.
 | `032-add-handler-status-index` | Adds a handler-specific dispatch index for `pp-atif` polling |
 | `033-backfill-handler-status` | Backfills `run.handlerStatus.pp-atif` from deprecated `run.postProcessorStatus` / `run.postProcessorVersion` fields |
 | `034-create-experiment-storage-indexes` | Adds the project paging and immutable execution-history indexes for canonical Experiment storage; request payload chunks remain point-read by deterministic `_id` only |
+| `037-create-taxonomy-indexes` | Creates the four taxonomy catalog collections with enforced identity keys and list/history sort indexes. |
 | `038-establish-dag-report-cutover` | Records the first DAG report epoch (`services/dag-report-cutover.finishedAtFrom`) using `$setOnInsert`. No request or report is changed; rollback and reapplication retain this epoch so pending new runs are not lost. |
 | `039-experiment-creation-repair` | Verifies creation and bounded-read indexes, and seeds the Experiment publication journal for old interrupted writes. |
 | `042-normalize-restored-experiments` | Clears completed legacy Experiment restore bookkeeping before strict readers start; no execution or child writes. |
+| `044-verify-taxonomy-indexes` | Rechecks existing 037 installations. Its successful marker gates catalog initialization and prevents API seed writes before Cosmos unique keys exist. |
 
 For the first DAG rollout, drain legacy report-producing workers, apply 038, then
 enable DAG workers and the scheduler. Use synchronized clocks: eligibility compares

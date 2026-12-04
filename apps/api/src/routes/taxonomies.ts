@@ -2,15 +2,15 @@
 // Licensed under the MIT License.
 
 import { z } from "zod";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { stringify as stringifyYaml } from "yaml";
+import type { NextFunction, Response } from "express";
 import {
   CopyBuiltinTaxonomyRevisionInputSchema,
   CreateTaxonomyElementInputSchema,
   CreateTaxonomyElementRevisionInputSchema,
   CreateTaxonomyInputSchema,
   CreateTaxonomyRevisionInputSchema,
-  PortableTaxonomyElementSchema,
-  PortableTaxonomySchema,
+  TaxonomyConflict,
   TaxonomyElementResponseSchema,
   TaxonomyElementRevisionResponseSchema,
   TaxonomyDetailResponseSchema,
@@ -30,18 +30,17 @@ import {
   ProjectIdQuerySchema,
   getQueryProjectId,
 } from "../utils/project-scope.js";
-import { ensureBuiltinTaxonomy } from "../taxonomy-builtin-seeder.js";
+import { CatalogInputError, ImportTaxonomyYamlInputSchema, importTaxonomy } from "./taxonomies-import.js";
+import { EditTaxonomyPromptSchema, editTaxonomyPrompt, portableElement } from "./taxonomies-prompt.js";
 
-const ImportTaxonomyYamlInputSchema = z
-  .object({
-    name: z.string().trim().min(1).max(256),
-    description: z.string().max(4096).optional(),
-    creator: z.string().optional(),
-    taxonomyYaml: z.string().min(1),
-    elements: z.record(z.string(), z.string()).default({}),
-  })
-  .strict()
-  .openapi("ImportTaxonomyYamlInput");
+/** Do not translate infrastructure failures into input errors. */
+function catalogError(error: unknown, res: Response, next: NextFunction): void {
+  if (error instanceof CatalogInputError || error instanceof TaxonomyConflict) {
+    res.status(error instanceof CatalogInputError ? 400 : 409).json({ error: error.message });
+  } else {
+    next(error);
+  }
+}
 
 const TaxonomyDetailQuerySchema = ProjectIdQuerySchema.extend({
   revisionId: z.string().optional(),
@@ -67,6 +66,10 @@ async function requireTaxonome(ctx: RouteContext, response: {
     response.status(404).json({ error: "Taxonome is not enabled" });
     return false;
   }
+  if (!ctx.taxonomyCatalogReady) {
+    response.status(503).json({ error: "Taxonomy catalog is awaiting migration verification or initialization" });
+    return false;
+  }
   return true;
 }
 
@@ -74,7 +77,7 @@ function assertUserRoot(
   root: TaxonomyDocument | TaxonomyElementDocument,
 ): void {
   if (root.sourceType !== "user") {
-    throw new Error("Built-in taxonomy content is read-only");
+    throw new TaxonomyConflict("Built-in taxonomy content is read-only");
   }
 }
 
@@ -99,17 +102,18 @@ async function validateResolvedTaxonomyElements(
   projectId: string,
   content: PortableTaxonomyDocument,
 ): Promise<string | undefined> {
-  const elementIds = new Set<string>();
+  const refs = [];
   for (const reference of content.elements) {
-    if ("path" in reference) {
-      return `Unresolved element path '${reference.path}'; use the YAML import endpoint`;
-    }
-    const revision = await ctx.taxonomyElementRevisionStore.getByRef(
-      projectId,
-      reference.ref,
-    );
+    if ("path" in reference) return `Unresolved element path '${reference.path}'; use the YAML import endpoint`;
+    refs.push(reference.ref);
+  }
+  const published = await ctx.taxonomyElementRevisionStore.getPublishedByRefs(projectId, refs);
+  const byRef = new Map(published.map(revision => [revision.ref, revision]));
+  const elementIds = new Set<string>();
+  for (const ref of refs) {
+    const revision = byRef.get(ref);
     if (!revision) {
-      return `Element revision '${reference.ref}' was not found in this project`;
+      return `Element revision '${ref}' was not found in this project`;
     }
     if (elementIds.has(revision.id)) {
       return `Duplicate element id '${revision.id}'`;
@@ -159,9 +163,9 @@ export async function resolveTaxonomyDetail(
   revisionId?: string,
 ): Promise<TaxonomyDetail | null> {
   const taxonomy = await ctx.taxonomyStore.get(taxonomyId, true);
-  if (!taxonomy || taxonomy.projectId !== projectId) return null;
+  if (!taxonomy?.latestRevisionId || taxonomy.projectId !== projectId) return null;
 
-  const revisions = await ctx.taxonomyRevisionStore.list(taxonomy._id);
+  const revisions = await ctx.taxonomyRevisionStore.list(taxonomy._id, taxonomy.latestRevision);
   const selectedRevision = revisionId
     ? revisions.find(revision =>
         revision._id === revisionId ||
@@ -170,7 +174,7 @@ export async function resolveTaxonomyDetail(
       )
     : revisions.find(revision =>
         revision._id === taxonomy.latestRevisionId
-      ) ?? revisions[0];
+      );
   if (!selectedRevision) return null;
 
   const refs = selectedRevision.elements.map(reference => {
@@ -238,7 +242,6 @@ export function registerTaxonomyRoutes(ctx: RouteContext): void {
     handler: async (req, res, next) => {
       try {
         if (!(await requireTaxonome(ctx, res))) return;
-        await ensureBuiltinTaxonomy(ctx, getQueryProjectId(req));
         res.json(
           await ctx.taxonomyElementStore.list(getQueryProjectId(req)),
         );
@@ -268,7 +271,7 @@ export function registerTaxonomyRoutes(ctx: RouteContext): void {
           res.status(400).json({ error: "Root id must match content id" });
           return;
         }
-        const root = await ctx.taxonomyElementStore.create({
+        const root = await ctx.taxonomyElementRevisionStore.createRoot({
           projectId: getQueryProjectId(req),
           id: req.body.content.id,
           name: req.body.name,
@@ -277,17 +280,10 @@ export function registerTaxonomyRoutes(ctx: RouteContext): void {
             : {}),
           sourceType: "user",
           ...(req.body.creator ? { creator: req.body.creator } : {}),
-        });
-        await ctx.taxonomyElementRevisionStore.create(
-          root._id,
-          req.body.content,
-          req.body.creator,
-        );
-        res
-          .status(201)
-          .json((await ctx.taxonomyElementStore.get(root._id)) ?? root);
+        }, req.body.content);
+        res.status(201).json(root);
       } catch (error) {
-        next(error);
+        catalogError(error, res, next);
       }
     },
   });
@@ -302,7 +298,6 @@ export function registerTaxonomyRoutes(ctx: RouteContext): void {
     handler: async (req, res, next) => {
       try {
         if (!(await requireTaxonome(ctx, res))) return;
-        await ensureBuiltinTaxonomy(ctx, getQueryProjectId(req));
         res.json(await listTaxonomyRows(ctx, getQueryProjectId(req)));
       } catch (error) {
         next(error);
@@ -354,19 +349,7 @@ export function registerTaxonomyRoutes(ctx: RouteContext): void {
           res.status(404).json({ error: "Taxonomy element revision not found" });
           return;
         }
-        const {
-          _id: _id,
-          elementId: _elementId,
-          projectId: _projectId,
-          sourceType: _sourceType,
-          revision: _revision,
-          ref: _ref,
-          contentSha256: _contentSha256,
-          creator: _creator,
-          createdAt: _createdAt,
-          ...portable
-        } = revision;
-        res.type("application/yaml").send(stringifyYaml(portable));
+        res.type("application/yaml").send(stringifyYaml(portableElement(revision)));
       } catch (error) {
         next(error);
       }
@@ -402,7 +385,7 @@ export function registerTaxonomyRoutes(ctx: RouteContext): void {
           res.status(400).json({ error: elementError });
           return;
         }
-        const root = await ctx.taxonomyStore.create({
+        const root = await ctx.taxonomyRevisionStore.createRoot({
           projectId: getQueryProjectId(req),
           id: req.body.content.id,
           name: req.body.name,
@@ -411,15 +394,10 @@ export function registerTaxonomyRoutes(ctx: RouteContext): void {
             : {}),
           sourceType: "user",
           ...(req.body.creator ? { creator: req.body.creator } : {}),
-        });
-        await ctx.taxonomyRevisionStore.create(
-          root._id,
-          req.body.content,
-          req.body.creator,
-        );
-        res.status(201).json((await ctx.taxonomyStore.get(root._id)) ?? root);
+        }, req.body.content);
+        res.status(201).json(root);
       } catch (error) {
-        next(error);
+        catalogError(error, res, next);
       }
     },
   });
@@ -433,84 +411,42 @@ export function registerTaxonomyRoutes(ctx: RouteContext): void {
     body: ImportTaxonomyYamlInputSchema,
     response: TaxonomyResponseSchema,
     successStatus: 201,
+    errorResponses: { 400: { description: "Invalid YAML, element file, or exact reference" }, 409: { description: "A project catalog name is already in use" } },
     handler: async (req, res, next) => {
       try {
         if (!(await requireTaxonome(ctx, res))) return;
-        const taxonomy = PortableTaxonomySchema.parse(
-          parseYaml(req.body.taxonomyYaml),
-        );
-        const projectId = getQueryProjectId(req);
-        const refs: Array<{ ref: string }> = [];
-        const ids = new Set<string>();
-
-        for (const reference of taxonomy.elements) {
-          if ("ref" in reference) {
-            const resolved = await ctx.taxonomyElementRevisionStore.getByRef(
-              projectId,
-              reference.ref,
-            );
-            if (!resolved) {
-              res.status(400).json({
-                error: `Element revision '${reference.ref}' was not found in this project`,
-              });
-              return;
-            }
-            if (ids.has(resolved.id)) {
-              res.status(400).json({ error: `Duplicate element id '${resolved.id}'` });
-              return;
-            }
-            ids.add(resolved.id);
-            refs.push({ ref: reference.ref });
-            continue;
-          }
-
-          const yaml = req.body.elements[reference.path];
-          if (!yaml) {
-            res.status(400).json({
-              error: `Missing element file '${reference.path}'`,
-            });
-            return;
-          }
-          const content = PortableTaxonomyElementSchema.parse(parseYaml(yaml));
-          if (ids.has(content.id)) {
-            res.status(400).json({ error: `Duplicate element id '${content.id}'` });
-            return;
-          }
-          ids.add(content.id);
-          const element = await ctx.taxonomyElementStore.create({
-            projectId,
-            id: content.id,
-            name: content.label,
-            ...(content.description ? { description: content.description } : {}),
-            sourceType: "user",
-            ...(req.body.creator ? { creator: req.body.creator } : {}),
-          });
-          const created = await ctx.taxonomyElementRevisionStore.create(
-            element._id,
-            content,
-            req.body.creator,
-          );
-          refs.push({ ref: created.revision.ref });
-        }
-
-        const root = await ctx.taxonomyStore.create({
-          projectId,
-          id: taxonomy.id,
-          name: req.body.name,
-          ...(req.body.description
-            ? { description: req.body.description }
-            : {}),
-          sourceType: "user",
-          ...(req.body.creator ? { creator: req.body.creator } : {}),
-        });
-        await ctx.taxonomyRevisionStore.create(
-          root._id,
-          { ...taxonomy, elements: refs },
-          req.body.creator,
-        );
-        res.status(201).json((await ctx.taxonomyStore.get(root._id)) ?? root);
+        res.status(201).json(await importTaxonomy(ctx, getQueryProjectId(req), req.body));
       } catch (error) {
-        next(error);
+        catalogError(error, res, next);
+      }
+    },
+  });
+
+  apiRoute(ctx.app, ctx.registry, {
+    method: "post",
+    path: "/api/v1/taxonomies/:id/elements/:elementId/prompt",
+    tags: ["Taxonomies"],
+    summary: "Edit a pinned user prompt and publish its new exact taxonomy revision",
+    query: ProjectIdQuerySchema,
+    body: EditTaxonomyPromptSchema,
+    response: TaxonomyRevisionResponseSchema,
+    successStatus: 200,
+    errorResponses: {
+      400: { description: "Invalid prompt edit" },
+      404: { description: "Taxonomy or element not found in this project" },
+      409: { description: "Stale pin, conflicting edit, or read-only content" },
+    },
+    handler: async (req, res, next) => {
+      try {
+        if (!(await requireTaxonome(ctx, res))) return;
+        const revision = await editTaxonomyPrompt(ctx, getQueryProjectId(req), req.params.id, req.params.elementId, req.body);
+        if (!revision) {
+          res.status(404).json({ error: "Taxonomy or element not found in this project" });
+          return;
+        }
+        res.json(revision);
+      } catch (error) {
+        catalogError(error, res, next);
       }
     },
   });
@@ -536,7 +472,7 @@ export function registerTaxonomyRoutes(ctx: RouteContext): void {
             ? ctx.taxonomyElementStore
             : ctx.taxonomyStore;
           const root = await rootStore.get(req.params.id);
-          if (!root) {
+          if (!root?.latestRevisionId) {
             res.status(404).json({ error: "Taxonomy root not found" });
             return;
           }
@@ -561,14 +497,14 @@ export function registerTaxonomyRoutes(ctx: RouteContext): void {
             ? ctx.taxonomyElementStore
             : ctx.taxonomyStore;
           const root = await rootStore.get(req.params.id);
-          if (!root) {
+          if (!root?.latestRevisionId) {
             res.status(404).json({ error: "Taxonomy root not found" });
             return;
           }
           assertUserRoot(root);
           res.json(await rootStore.updateMetadata(req.params.id, req.body));
         } catch (error) {
-          next(error);
+          catalogError(error, res, next);
         }
       },
     });
@@ -650,11 +586,11 @@ export function registerTaxonomyRoutes(ctx: RouteContext): void {
             ? ctx.taxonomyElementRevisionStore
             : ctx.taxonomyRevisionStore;
           const root = await rootStore.get(req.params.id, true);
-          if (!root) {
+          if (!root?.latestRevisionId) {
             res.status(404).json({ error: "Taxonomy root not found" });
             return;
           }
-          res.json(await revisionStore.list(root._id));
+          res.json(await revisionStore.list(root._id, root.latestRevision));
         } catch (error) {
           next(error);
         }
@@ -679,7 +615,7 @@ export function registerTaxonomyRoutes(ctx: RouteContext): void {
             ? ctx.taxonomyElementRevisionStore
             : ctx.taxonomyRevisionStore;
           const root = await rootStore.get(req.params.id);
-          if (!root) {
+          if (!root?.latestRevisionId) {
             res.status(404).json({ error: "Taxonomy root not found" });
             return;
           }
@@ -706,7 +642,7 @@ export function registerTaxonomyRoutes(ctx: RouteContext): void {
           );
           res.status(result.deduplicated ? 200 : 201).json(result.revision);
         } catch (error) {
-          next(error);
+          catalogError(error, res, next);
         }
       },
     });
@@ -807,7 +743,7 @@ export function registerTaxonomyRoutes(ctx: RouteContext): void {
         }
         const content = portableTaxonomyRevision(source);
         const id = req.body.id ?? `${source.id}-copy`;
-        const root = await ctx.taxonomyStore.create({
+        const root = await ctx.taxonomyRevisionStore.createRoot({
           projectId: source.projectId,
           id,
           name: req.body.name,
@@ -816,15 +752,10 @@ export function registerTaxonomyRoutes(ctx: RouteContext): void {
             : {}),
           sourceType: "user",
           ...(req.body.creator ? { creator: req.body.creator } : {}),
-        });
-        await ctx.taxonomyRevisionStore.create(
-          root._id,
-          { ...content, id },
-          req.body.creator,
-        );
-        res.status(201).json((await ctx.taxonomyStore.get(root._id)) ?? root);
+        }, { ...content, id });
+        res.status(201).json(root);
       } catch (error) {
-        next(error);
+        catalogError(error, res, next);
       }
     },
   });

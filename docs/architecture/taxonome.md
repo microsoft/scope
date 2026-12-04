@@ -44,6 +44,24 @@ element files seed a per-project **ax-taxonomy** root as `sourceType: builtin`.
 Built-ins are read-only. Copying an exact built-in revision creates a new user
 root at revision 1. User edits always append revisions.
 
+Catalog GETs are read-only. On startup the API waits for the recorded
+`044-verify-taxonomy-indexes.ts` migration, seeds active projects' built-ins,
+and resumes interrupted catalog writes. The startup task retries independently
+of traffic. Until it completes, enabled catalog routes and project creation or
+restore return **503**: no write can implicitly create a Cosmos collection
+before the migration provisions its unique indexes. Project creation/restore
+also seed before returning success. If initialization fails *after* a project
+was created, the 503 includes its `id`: retry `POST /api/v1/projects/:id/restore`,
+not project creation. Seeding never adopts user content under a built-in name.
+
+A YAML import validates the manifest, all submitted element files, exact refs,
+and project names before reserving any root. Invalid bundles (including missing
+or unreferenced files) return **400**; name collisions, including soft-deleted
+names, return **409**. The parent records the import intent, and the taxonomy
+head publishes last. An interrupted write resumes from the same request or at
+API restart; replaying a completed import returns the existing root (**201**)
+without overwriting subsequent edits. Multi-collection transactions are not required.
+
 The API validates explicit element references and rejects ambiguous objects,
 bare IDs, malformed refs, absolute/traversing paths, missing YAML files,
 duplicate element IDs, cross-project refs, and implicit-latest resolution.
@@ -114,7 +132,15 @@ The Portal uses the shared list/table primitives for taxonomy discovery and a
 dedicated detail route for history and exact ordered elements. Prompt editing
 is available only for user-owned prompt elements on the latest active taxonomy
 revision; one edit appends an element revision and then a taxonomy revision
-that pins the new exact element ref. Built-in, deterministic, deleted, and
+that pins the new exact element ref. Both Portal and CLI issue one
+project-scoped `POST /taxonomies/:id/elements/:elementId/prompt` with the
+body `{expectedTaxonomyRevisionId, expectedElementRevisionId, prompt, creator?}`.
+The path uses root database IDs; both expected IDs identify exact database
+revisions. The server claims the expected taxonomy head before appending and
+returns the pinned taxonomy revision (**200**). A competing edit, stale pin or
+read-only target returns **409**. The stored intent and deterministic revision
+IDs let an identical retry or startup recovery finish an interrupted edit.
+Built-in, deterministic, deleted, and
 historical rows remain read-only. `scope taxonomy show` consumes the same detail
 projection, including optional historical revision selection.
 

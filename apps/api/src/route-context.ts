@@ -141,6 +141,8 @@ export interface RouteContext {
   resourceRevisionStore: ResourceRevisionStore;
   resourceResolver: ResourceResolver;
   taxonomyStore: TaxonomyRootStore<TaxonomyDocument>;
+  /** True only after verified index provisioning and startup catalog recovery. */
+  readonly taxonomyCatalogReady: boolean;
   taxonomyRevisionStore: TaxonomyRevisionStore<
     TaxonomyRevisionDocument,
     TaxonomyDocument,
