@@ -82,6 +82,15 @@ Defaults match the `docker-compose.yml` local dev environment, so no configurati
 
 ## How It Works
 
+**037/044 taxonomy indexes:** Fresh Cosmos collections are created with their
+unique project/business-ID or root/revision index before secondary DDL. Native
+Mongo installs the same unique key first. Migration 044 also checks databases
+where 037 was already recorded. Both verify actual index keys, order, options,
+and the single-field sort keys used by catalog lists. An existing collection
+without the full unique key blocks readiness; the migration does not drop it,
+rewrite historical data, or substitute a non-unique index. Repair the identity
+constraint under operator control before retrying.
+
 **035/041 template-version cutover:** drain old template/report writers before
 migrating; start the new API and workers only after 041 succeeds. Fresh 035
 provisions `report-template-versions-v2` with a verified unique root/ordinal
