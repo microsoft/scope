@@ -15,6 +15,11 @@ const mocks = vi.hoisted(() => ({
   getTaxonomyEvaluationJson: vi.fn(),
   getRunReports: vi.fn(),
   listReportTemplates: vi.fn(),
+  flagEnabled: vi.fn(),
+}));
+
+vi.mock("@/contexts/FeatureFlagContext", () => ({
+  useFeatureFlags: () => ({ isFeatureEnabledFailClosed: mocks.flagEnabled }),
 }));
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -76,6 +81,7 @@ function runDocument(resultAvailable = true) {
     workerType: "coder-acp-copilot",
     model: "model",
     createdAt: "2026-10-29T12:00:00.000Z",
+    taxonomyHandler: { status: "done", resultAvailable },
     run: {
       _id: "run-1",
       status: "done",
@@ -101,7 +107,7 @@ function runDocument(resultAvailable = true) {
   };
 }
 
-function renderDetail(options?: { path?: string; state?: unknown }) {
+function renderDetail(options?: { path?: string; search?: string; state?: unknown }) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -111,6 +117,7 @@ function renderDetail(options?: { path?: string; state?: unknown }) {
         initialEntries={[
           {
             pathname: options?.path ?? "/runs/request-1/taxonomy",
+            search: options?.search,
             state: options?.state,
           },
         ]}
@@ -125,6 +132,7 @@ function renderDetail(options?: { path?: string; state?: unknown }) {
 
 describe("RunDetail Taxonomy tab", () => {
   beforeEach(() => {
+    mocks.flagEnabled.mockReturnValue(true);
     mocks.getRun.mockResolvedValue(runDocument());
     mocks.listRunAttempts.mockResolvedValue([]);
     mocks.getTaxonomyEvaluationJson.mockResolvedValue(taxonomyResult);
@@ -171,6 +179,45 @@ describe("RunDetail Taxonomy tab", () => {
     renderDetail();
 
     expect(await screen.findByText("Result unavailable")).toBeTruthy();
+    expect(mocks.getTaxonomyEvaluationJson).not.toHaveBeenCalled();
+  });
+
+  it("hides generic handler bookkeeping on an unassessed attempt", async () => {
+    const request = runDocument(false);
+    mocks.getRun.mockResolvedValue({ ...request, taxonomyHandler: undefined });
+    renderDetail();
+    await screen.findByRole("tab", { name: "Logs" });
+    expect(screen.queryByRole("tab", { name: "Taxonomy" })).toBeNull();
+    expect(screen.queryByText("Result unavailable")).toBeNull();
+    expect(mocks.getTaxonomyEvaluationJson).not.toHaveBeenCalled();
+  });
+
+  it("does not fetch an existing result from a bookmarked tab while the flag is off or unknown", async () => {
+    mocks.flagEnabled.mockReturnValue(false);
+    renderDetail();
+    await screen.findByRole("tab", { name: "Logs" });
+    expect(screen.queryByRole("tab", { name: "Taxonomy" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Download JSON" })).toBeNull();
+    expect(mocks.getTaxonomyEvaluationJson).not.toHaveBeenCalled();
+  });
+
+  it("never fetches or displays current taxonomy data for a missing historical attempt", async () => {
+    renderDetail({ search: "?runId=other-attempt" });
+    expect(await screen.findByText("Run not found")).toBeTruthy();
+    expect(mocks.listRunAttempts).toHaveBeenCalledWith("request-1");
+    expect(mocks.getTaxonomyEvaluationJson).not.toHaveBeenCalled();
+  });
+
+  it("uses the historical summary and withholds an artifact that does not satisfy its pin", async () => {
+    const request = runDocument();
+    mocks.listRunAttempts.mockResolvedValue([{
+      ...request.run,
+      _id: "previous",
+      taxonomyHandler: { status: "pending", resultAvailable: false },
+    }]);
+    renderDetail({ search: "?runId=previous" });
+    expect(await screen.findByText("Pending")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Download JSON" })).toBeNull();
     expect(mocks.getTaxonomyEvaluationJson).not.toHaveBeenCalled();
   });
 });

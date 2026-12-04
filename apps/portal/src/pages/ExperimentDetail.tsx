@@ -519,19 +519,13 @@ export function ExperimentDetail() {
       return 5_000;
     },
   });
-  const taxonomyReadoutQuery = useQuery({
-    queryKey: ["experiment-taxonomy-readout", id],
-    queryFn: () => api.getTaxonomyReadout(id!),
-    enabled: Boolean(id && taxonomeEnabled && !isViewingHistorical),
-    retry: false,
-  });
   const retryTaxonomyReadout = useMutation({
     mutationFn: () => api.retryTaxonomyReadout(id!),
     onSuccess: () => {
       queryClient.invalidateQueries({
         queryKey: ["experiment-taxonomy-readout", id],
       });
-      toast.success("Taxonome readout generated");
+      toast.success("Taxonome readout queued");
     },
     onError: (error) =>
       toast.error(error instanceof Error ? error.message : "Readout failed"),
@@ -751,6 +745,28 @@ export function ExperimentDetail() {
     ? (requestedTab as ExperimentDetailTab)
     : defaultTab;
 
+  // Readout routes address only the current execution. Never substitute the revision's pin.
+  const selectedTaxonomy = activeExecution?.taxonomy;
+  const showTaxonomyReadout = Boolean(taxonomeEnabled && selectedTaxonomy && !isViewingHistorical &&
+    activeExecution?.experimentExecutionId === currentExecutionId);
+  const taxonomyReadoutQuery = useQuery({
+    queryKey: ["experiment-taxonomy-readout", id, activeExecutionId, selectedTaxonomy?.taxonomyRevisionId],
+    queryFn: async () => {
+      const readout = await api.getTaxonomyReadout(id!);
+      if (readout.experimentExecutionId !== activeExecutionId ||
+          readout.taxonomyRevisionId !== selectedTaxonomy?.taxonomyRevisionId) {
+        throw new Error("The current Taxonome execution has changed. Refresh the experiment.");
+      }
+      return readout;
+    },
+    enabled: showTaxonomyReadout && activeTab === "reports",
+    refetchInterval: query => query.state.status === "success" && query.state.data?.status === "processing" ? 5_000 : false,
+    retry: false,
+  });
+  const selectedReadout = taxonomyReadoutQuery.isSuccess ? taxonomyReadoutQuery.data : undefined;
+  const readoutError = taxonomyReadoutQuery.error instanceof ApiError && taxonomyReadoutQuery.error.status === 404
+    ? null : taxonomyReadoutQuery.error;
+
   useEffect(() => {
     const next = new URLSearchParams(searchParams);
 
@@ -864,7 +880,7 @@ export function ExperimentDetail() {
         id: "taxonomy",
         header: "Taxonomy",
         width: "150px",
-        hidden: columnVisibility.isHidden("taxonomy"),
+        hidden: !taxonomeEnabled || columnVisibility.isHidden("taxonomy"),
         cell: (request) => <RunTaxonomyCell item={item(request)} />,
       },
       {
@@ -1039,6 +1055,7 @@ export function ExperimentDetail() {
     location.search,
     navigate,
     runDetailUrl,
+    taxonomeEnabled,
   ]);
 
   const selectExecution = (executionId: string) => {
@@ -1348,7 +1365,7 @@ export function ExperimentDetail() {
                   <div className="flex min-h-0 items-start gap-3">
                     {customizingColumns && (
                       <CustomizeColumnsPanel
-                        columns={RUN_COLUMN_OPTIONS}
+                        columns={RUN_COLUMN_OPTIONS.filter(column => taxonomeEnabled || column.id !== "taxonomy")}
                         hidden={columnVisibility.hidden}
                         onToggle={columnVisibility.toggle}
                         onSetHidden={columnVisibility.setHidden}
@@ -1458,6 +1475,7 @@ export function ExperimentDetail() {
                           <RunPreviewPanel
                             requestId={previewMember.requestId}
                             runId={previewMember.runId}
+                            fullViewUrl={runDetailUrl(previewMember.requestId, previewMember.runId)}
                             onClose={() => setPreviewMember(null)}
                             navigationState={runNavigationState(
                               `${location.pathname}${location.search}`,
@@ -1474,7 +1492,7 @@ export function ExperimentDetail() {
           </TabsContent>
 
           <TabsContent value="reports" className="mt-4 space-y-4">
-            {taxonomeEnabled && !isViewingHistorical && (
+            {showTaxonomyReadout && (
               <Card>
                 <CardHeader>
                   <CardTitle className="flex items-center justify-between gap-4">
@@ -1482,24 +1500,24 @@ export function ExperimentDetail() {
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={retryTaxonomyReadout.isPending}
+                      disabled={retryTaxonomyReadout.isPending || taxonomyReadoutQuery.isLoading || Boolean(readoutError) || selectedReadout?.status === "processing"}
                       onClick={() => retryTaxonomyReadout.mutate()}
                     >
                       <RotateCcw className="mr-2 h-4 w-4" />
-                      {taxonomyReadoutQuery.data ? "Retry" : "Generate"}
+                      {selectedReadout ? "Retry" : "Generate"}
                     </Button>
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3 text-sm">
-                  {taxonomyReadoutQuery.data ? (
+                  {readoutError ? <p role="alert">{readoutError.message}</p> : selectedReadout ? (
                     <>
-                      <Badge variant={taxonomyReadoutQuery.data.status === "done" ? "default" : "secondary"}>
-                        {taxonomyReadoutQuery.data.status}
+                      <Badge variant={selectedReadout.status === "done" ? "default" : "secondary"}>
+                        {selectedReadout.status}
                       </Badge>
-                      {taxonomyReadoutQuery.data.error && (
-                        <p className="text-destructive">{taxonomyReadoutQuery.data.error}</p>
+                      {selectedReadout.error && (
+                        <p className="text-destructive">{selectedReadout.error}</p>
                       )}
-                      {taxonomyReadoutQuery.data.status === "done" && (
+                      {selectedReadout.status === "done" && (
                         <div className="flex gap-2">
                           <Button asChild size="sm" variant="outline">
                             <a href={`/api/v1/experiments/${encodeURIComponent(id!)}/taxonomy-readout/json?projectId=${encodeURIComponent(experiment.projectId)}`}>

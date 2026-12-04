@@ -24,11 +24,18 @@ export interface ExperimentMetadataView {
   createdBy?: string;
 }
 
+export interface ExperimentTaxonomyPin {
+  taxonomyRevisionId: string;
+  ref: string;
+  contentSha256: string;
+}
+
 export interface ExperimentRevisionView {
   experimentRevisionId: string;
   revisionNumber: number;
   memberCount: number;
   reportTemplateIds?: string[];
+  taxonomy?: ExperimentTaxonomyPin;
   membershipFingerprint?: string;
   definitionFingerprint?: string;
   createdAt?: string;
@@ -90,6 +97,7 @@ export interface ExperimentExecutionView {
   version?: number;
   readiness?: string;
   requestCount: number;
+  taxonomy?: ExperimentTaxonomyPin;
   requests: ExperimentRequestSummaryView[];
   handlerProgress: Record<string, unknown>;
   reportTemplates?: Record<string, unknown>;
@@ -286,6 +294,19 @@ function requiredNumber(
   return candidate;
 }
 
+/** Each historical or current execution has its own immutable selection. */
+function parseTaxonomyPin(value: unknown): ExperimentTaxonomyPin | undefined {
+  if (value === undefined) return undefined;
+  const pin = record(value, "experiment taxonomy");
+  const contentSha256 = requiredString(pin, "contentSha256", "experiment taxonomy");
+  if (!/^[a-f0-9]{64}$/.test(contentSha256)) throw new Error("Invalid experiment taxonomy.contentSha256");
+  return {
+    taxonomyRevisionId: requiredString(pin, "taxonomyRevisionId", "experiment taxonomy"),
+    ref: requiredString(pin, "ref", "experiment taxonomy"),
+    contentSha256,
+  };
+}
+
 function parseBlocker(value: unknown): ExperimentBlockerView {
   const item = record(value, "experiment blocker");
   return {
@@ -342,7 +363,8 @@ function parseRequestSummary(value: unknown): ExperimentRequestSummaryView {
           status !== "queued" &&
           status !== "processing" &&
           status !== "done" &&
-          status !== "failed"
+          status !== "failed" &&
+          status !== "not-evaluable"
         ) {
           throw new Error("Invalid experiment request taxonomy handler status");
         }
@@ -453,6 +475,7 @@ export function parseExperimentExecution(
     readiness: optionalString(execution, "readiness"),
     requestCount: typeof execution.requestCount === "number" ? execution.requestCount : vector.requestCount,
     requests: vector.requests,
+    taxonomy: parseTaxonomyPin(execution.taxonomy),
     handlerProgress,
     reportTemplates,
     blocking,
@@ -531,6 +554,7 @@ export function parseExperiment(value: unknown): ExperimentView {
           )
         : [],
       membershipFingerprint: optionalString(revision, "membershipFingerprint"),
+      taxonomy: parseTaxonomyPin(revision.taxonomy),
       definitionFingerprint: optionalString(revision, "definitionFingerprint"),
       createdAt: optionalString(revision, "createdAt"),
     },

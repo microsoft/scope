@@ -9,6 +9,7 @@ export type TaxonomyStatusValue =
   | "pending"
   | "queued"
   | "processing"
+  | "not-evaluable"
   | "done"
   | "failed";
 
@@ -138,7 +139,11 @@ export interface RunState {
   postProcessorStatus?: "queued" | "processing" | "done" | "failed";
   /** Per-handler status keyed by registration ID; absent on legacy attempts. */
   handlerStatus?: Record<string, HandlerRunStatus>;
+  /** Bounded API projection, when present for this exact historical attempt. */
+  taxonomyHandler?: TaxonomyHandlerSummary;
+  taxonomyNotEvaluable?: { taxonomyRevisionId: string; reason: "no-atif" };
   taxonomyEvaluation?: {
+    taxonomyRevisionId?: string;
     url: string;
     schemaVersion: string;
     contentSha256: string;

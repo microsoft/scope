@@ -4,6 +4,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, screen, userEvent } from "storybook/test";
 import { HttpResponse, http } from "msw";
+import { getSelectedProjectId, PROJECT_STORAGE_KEY, setSelectedProjectIdHolder } from "@/lib/project-scope";
 import { TaxonomyDetail } from "./TaxonomyDetail";
 import type { TaxonomyDetailDocument } from "@/types";
 
@@ -124,6 +125,18 @@ export const taxonomyDetailFixture = {
 const meta = {
   component: TaxonomyDetail,
   args: { taxonomyId: "taxonomy-root" },
+  beforeEach: () => {
+    // Both the global ProjectProvider and the scoped API adapter use this fixture.
+    const previous = getSelectedProjectId();
+    const stored = localStorage.getItem(PROJECT_STORAGE_KEY);
+    localStorage.setItem(PROJECT_STORAGE_KEY, "demo-project");
+    setSelectedProjectIdHolder("demo-project");
+    return () => {
+      if (stored === null) localStorage.removeItem(PROJECT_STORAGE_KEY);
+      else localStorage.setItem(PROJECT_STORAGE_KEY, stored);
+      setSelectedProjectIdHolder(previous);
+    };
+  },
   parameters: {
     layout: "fullscreen",
     msw: {
@@ -192,5 +205,25 @@ export const DeletedHistorical: Story = {
     await expect(
       canvas.queryByRole("button", { name: "Edit prompt" }),
     ).not.toBeInTheDocument();
+  },
+};
+
+/** Another taxonomy advanced the shared element. This view must not edit its stale pin. */
+export const NewerElementRevision: Story = {
+  parameters: {
+    msw: {
+      handlers: [
+        http.get("/api/v1/taxonomies/taxonomy-root/detail", () => HttpResponse.json({
+          ...taxonomyDetailFixture,
+          elements: taxonomyDetailFixture.elements.map(element => ({
+            ...element, root: { ...element.root, latestRevisionId: "element-newer" },
+          })),
+        })),
+      ],
+    },
+  },
+  play: async ({ canvas }) => {
+    await expect((await canvas.findAllByText("element-b@r1"))[0]).toBeVisible();
+    await expect(canvas.queryByRole("button", { name: "Edit prompt" })).not.toBeInTheDocument();
   },
 };

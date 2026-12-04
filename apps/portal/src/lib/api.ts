@@ -33,6 +33,13 @@ import {
 
 const BASE = "/api/v1";
 
+interface TaxonomyReadoutStatus {
+  experimentExecutionId: string;
+  taxonomyRevisionId: string;
+  status: "processing" | "done" | "failed";
+  error?: string;
+}
+
 /** Browser-safe response from the Scope identity endpoint (not IdP claims). */
 export interface CurrentUserResponse {
   id: string;
@@ -1480,31 +1487,22 @@ export const api = {
     return request(`/taxonomy-elements/${encodeURIComponent(id)}/revisions`);
   },
 
-  createTaxonomyElementRevision: (
+  editTaxonomyElementPrompt: (
     id: string,
-    content: unknown,
-  ): Promise<TaxonomyElementRevisionDocument> => {
-    return request(`/taxonomy-elements/${encodeURIComponent(id)}/revisions`, {
+    elementId: string,
+    edit: { expectedTaxonomyRevisionId: string; expectedElementRevisionId: string; prompt: string },
+  ): Promise<TaxonomyRevisionDocument> => {
+    return request(`/taxonomies/${encodeURIComponent(id)}/elements/${encodeURIComponent(elementId)}/prompt`, {
       method: "POST",
-      body: JSON.stringify({ content }),
-    });
+      body: JSON.stringify(edit),
+    }, { scoped: true });
   },
 
-  getTaxonomyReadout: (experimentId: string): Promise<{
-    status: "processing" | "done" | "failed";
-    jsonUrl?: string;
-    markdownUrl?: string;
-    error?: string;
-  }> => {
+  getTaxonomyReadout: (experimentId: string): Promise<TaxonomyReadoutStatus> => {
     return request(`/experiments/${encodeURIComponent(experimentId)}/taxonomy-readout`, undefined, { scoped: true });
   },
 
-  retryTaxonomyReadout: (experimentId: string): Promise<{
-    status: "processing" | "done" | "failed";
-    jsonUrl?: string;
-    markdownUrl?: string;
-    error?: string;
-  }> => {
+  retryTaxonomyReadout: (experimentId: string): Promise<TaxonomyReadoutStatus> => {
     return request(`/experiments/${encodeURIComponent(experimentId)}/taxonomy-readout/retry`, {
       method: "POST",
     }, { scoped: true });

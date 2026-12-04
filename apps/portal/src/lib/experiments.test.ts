@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import { describe, expect, it } from "vitest";
-import { experimentDisplayStatus, parseExperimentOperation } from "./experiments";
+import { experimentDisplayStatus, parseExperiment, parseExperimentOperation } from "./experiments";
 
 const resource = {
   experimentId: "experiment-1",
@@ -35,6 +35,15 @@ const progress = {
 };
 
 describe("Experiment operation responses", () => {
+  it("preserves revision and execution pins independently and rejects malformed pins", () => {
+    const taxonomy = { taxonomyRevisionId: "revision-a", ref: "catalog@r1", contentSha256: "a".repeat(64) };
+    const pinnedRevision = { ...resource, revision: { ...resource.revision, taxonomy } };
+    expect(parseExperiment(pinnedRevision).execution.taxonomy).toBeUndefined();
+    const executionPin = { ...taxonomy, taxonomyRevisionId: "revision-b", ref: "catalog@r2" };
+    const input = { ...pinnedRevision, currentExecution: { ...resource.currentExecution, taxonomy: executionPin } };
+    expect(parseExperiment(input)).toMatchObject({ revision: { taxonomy }, execution: { taxonomy: executionPin } });
+    expect(() => parseExperiment({ ...input, currentExecution: { ...resource.currentExecution, taxonomy: {} } })).toThrow();
+  });
   it("parses the normal 200 resource and pending 202 progress independently", () => {
     const active = parseExperimentOperation(resource);
     expect(active).toMatchObject({

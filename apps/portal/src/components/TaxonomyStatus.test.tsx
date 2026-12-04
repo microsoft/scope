@@ -19,6 +19,7 @@ describe("TaxonomyStatus", () => {
     ["queued", false, "Queued"],
     ["processing", false, "Processing"],
     ["failed", false, "Failed"],
+    ["not-evaluable", false, "Not evaluable"],
     ["done", true, "Completed"],
     ["done", false, "Result unavailable"],
   ] as const)("renders %s / result=%s", (status, resultAvailable, label) => {

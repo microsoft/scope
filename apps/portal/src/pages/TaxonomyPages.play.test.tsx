@@ -15,6 +15,7 @@ import taxonomyListMeta, {
 import taxonomyDetailMeta, {
   DeletedHistorical,
   ExactOrderedElements,
+  NewerElementRevision,
   taxonomyDetailFixture,
 } from "./TaxonomyDetail.stories";
 
@@ -120,5 +121,16 @@ describe("taxonomy page stories", () => {
       />,
     );
     await runPlay(DeletedHistorical.play, rendered.container);
+  });
+
+  it("keeps an older element pin read-only even on the latest taxonomy", async () => {
+    vi.mocked(api.getTaxonomyDetail).mockResolvedValue({
+      ...taxonomyDetailFixture,
+      elements: taxonomyDetailFixture.elements.map(element => ({
+        ...element, root: { ...element.root, latestRevisionId: "element-newer" },
+      })),
+    });
+    const { container } = renderStory(<taxonomyDetailMeta.component taxonomyId="taxonomy-root" />);
+    await runPlay(NewerElementRevision.play, container);
   });
 });

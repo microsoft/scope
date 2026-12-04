@@ -38,12 +38,14 @@ export function featureEnabledFailClosed(
 export function FeatureFlagProvider({ children }: { children: ReactNode }) {
   const auth = useContext(AuthContext);
   const enabled = !isAuthEnabled || Boolean(auth?.isReady && auth.isAuthenticated);
-  const { data: flags = [], isLoading } = useQuery({
+  const { data: flags = [], isPending, isError } = useQuery({
     queryKey: ["feature-flags"],
     queryFn: api.listFeatureFlags,
     enabled,
     staleTime: 30_000, // Cache flags for 30s to avoid excessive requests
   });
+  // An auth-gated query is pending even before the first fetch starts.
+  const isLoading = !enabled || isPending;
 
   function isFeatureEnabled(key: string): boolean {
     // Fail-open: if flags haven't loaded yet, assume enabled
@@ -54,7 +56,7 @@ export function FeatureFlagProvider({ children }: { children: ReactNode }) {
   }
 
   function isFeatureEnabledFailClosed(key: string): boolean {
-    return featureEnabledFailClosed(flags, isLoading, key);
+    return !isError && featureEnabledFailClosed(flags, isLoading, key);
   }
 
   return (
