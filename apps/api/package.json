@@ -35,7 +35,7 @@
     "telemetry": "workspace:*",
     "uuid": "^11.1.1",
     "yaml": "^2.8.3",
-    "zod": "^4.3.6"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",
