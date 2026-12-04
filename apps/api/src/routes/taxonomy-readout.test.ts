@@ -1,97 +1,100 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { createHash } from "node:crypto";
-import { gzipSync } from "node:zlib";
-import { describe, expect, it, vi } from "vitest";
-import { buildTaxonomyReadout } from "./taxonomy-readout.js";
+import { Readable } from "node:stream";
+import express from "express";
+import { OpenAPIRegistry } from "@asteasolutions/zod-to-openapi";
+import supertest from "supertest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ExperimentStore, TAXONOMY_LIMITS, taxonomySha256, type ExperimentDocument } from "shared";
+import type { RouteContext } from "../route-context.js";
+import { useTestServer } from "../test-server.js";
+import { registerTaxonomyReadoutRoutes } from "./taxonomy-readout.js";
 
-describe("buildTaxonomyReadout", () => {
-  it("preserves all three exact request/run identities in one readout", async () => {
-    const pairs = [1, 2, 3].map((number) => ({
-      requestId: `request-${number}`,
-      runId: `run-${number}`,
-      dependencies: [],
-      blockers: [],
-    }));
-    const bodies = new Map(
-      pairs.map((pair) => {
-        const body = Buffer.from(
-          JSON.stringify({
-            run: {
-              id: pair.runId,
-              scenario: { id: "scenario", label: "Scenario" },
-              profile: { id: "profile", label: "Profile" },
-            },
-            results: [],
-          }),
-          "utf8",
-        );
-        return [pair.runId, body] as const;
-      }),
-    );
-    const requestCollection = {
-      findOne: vi.fn(async ({ _id }: { _id: string }) => {
-        const pair = pairs.find((candidate) => candidate.requestId === _id)!;
-        const body = bodies.get(pair.runId)!;
-        return {
-          _id,
-          projectId: "project-1",
-          scenario: { task: "Task" },
-          run: {
-            _id: pair.runId,
-            attemptNumber: 1,
-            status: "done",
-            handlerStatus: {
-              "pp-taxonomy": {
-                status: "done",
-                version: 1,
-                updatedAt: new Date(),
-              },
-            },
-            taxonomyEvaluation: {
-              url: `https://blob/${pair.runId}.json.gz`,
-              schemaVersion: "scope/taxonomy-run-result/v1",
-              contentSha256: createHash("sha256").update(body).digest("hex"),
-              sizeBytes: body.byteLength,
-            },
-          },
-        };
-      }),
+describe("typed Taxonome readout routes", () => {
+  const app = express();
+  const server = useTestServer(app);
+  const updateOne = vi.fn();
+  const findOne = vi.fn();
+  const openBlobReadStream = vi.fn();
+  registerTaxonomyReadoutRoutes({
+    app, registry: new OpenAPIRegistry(), featureFlagCollection: { findOne },
+    experimentCollection: { updateOne }, blobStorage: { openBlobReadStream },
+  } as unknown as RouteContext);
+  const route = "/api/v1/experiments/exp/taxonomy-readout";
+  const project = "?projectId=project";
+  const execution = { experimentExecutionId: "exec", version: 5, vectorFingerprint: "vector",
+    taxonomy: { taxonomyRevisionId: "rev" }, requests: { entryCount: 2 } };
+  const mockHead = (overrides = {}) => vi.spyOn(ExperimentStore.prototype, "get").mockResolvedValue({
+    _id: "exp", projectId: "project", execution: { ...execution, ...overrides },
+  } as ExperimentDocument);
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+    findOne.mockResolvedValue({ enabled: true });
+    updateOne.mockResolvedValue({ matchedCount: 1 });
+    mockHead();
+  });
+
+  it.each(["processing", "done"])("lets clients regenerate a legacy %s readout without mutating it on GET", async status => {
+    mockHead({ taxonomyReadout: {
+      status, experimentExecutionId: "exec", taxonomyRevisionId: "rev", updatedAt: new Date(0),
+      jsonUrl: "legacy-json", markdownUrl: "legacy-markdown",
+    } });
+    const response = await supertest(server()).get(route + project);
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ status: "failed", error: expect.stringMatching(/regenerate/i) });
+    expect(response.body).not.toHaveProperty("jsonUrl");
+    expect(updateOne).not.toHaveBeenCalled();
+  });
+
+  it("returns 202 only after accepting the exact durable job, without loading the vector or any blobs", async () => {
+    const read = vi.spyOn(ExperimentStore.prototype, "readExecutionRequests");
+    const response = await supertest(server()).post(`${route}/retry${project}`);
+    expect(response.status).toBe(202);
+    expect(response.body).toMatchObject({ status: "processing", experimentExecutionId: "exec" });
+    expect(response.body).not.toHaveProperty("claimToken");
+    expect(updateOne).toHaveBeenCalledWith(expect.objectContaining({
+      _id: "exp", projectId: "project", "execution.version": 5, "execution.experimentExecutionId": "exec",
+      "execution.vectorFingerprint": "vector", "execution.taxonomy.taxonomyRevisionId": "rev",
+      "execution.frozenAt": { $exists: false }, "execution.rollover": { $exists: false },
+    }), expect.objectContaining({ $set: expect.objectContaining({ "execution.taxonomyReadout": expect.objectContaining({
+      status: "processing", vectorFingerprint: "vector", claimToken: expect.any(String),
+    }) }) }));
+    expect(read).not.toHaveBeenCalled();
+    expect(openBlobReadStream).not.toHaveBeenCalled();
+  });
+
+  it("rejects oversized populations or a lost acceptance race before queueing work", async () => {
+    mockHead({ requests: { entryCount: TAXONOMY_LIMITS.members + 1 } });
+    expect((await supertest(server()).post(`${route}/retry${project}`)).status).toBe(413);
+    expect(updateOne).not.toHaveBeenCalled();
+    mockHead();
+    updateOne.mockResolvedValue({ matchedCount: 0 });
+    expect((await supertest(server()).post(`${route}/retry${project}`)).status).toBe(409);
+  });
+
+  it.each(["json", "markdown"] as const)("downloads only bounded, verified %s as an attachment", async format => {
+    const bytes = Buffer.from(format === "json" ? '{"runs":[]}' : "# Readout\n");
+    const ref = {
+      status: "done", experimentExecutionId: "exec", taxonomyRevisionId: "rev", vectorFingerprint: "vector",
+      [`${format}Url`]: "blob", [`${format}Integrity`]: { sizeBytes: bytes.length, sha256: taxonomySha256(bytes) },
     };
-    const blobStorage = {
-      downloadBuffer: vi.fn(async (url: string) => {
-        const runId = url.match(/(run-\d+)/)?.[1];
-        return gzipSync(bodies.get(runId!)!);
-      }),
-    };
+    mockHead({ taxonomyReadout: ref });
+    openBlobReadStream.mockImplementation(async () => ({ body: Readable.from([bytes]) }));
+    const url = `${route}/${format}${project}`;
+    const ok = await supertest(server()).get(url);
+    expect(ok.status).toBe(200);
+    expect(ok.headers["content-disposition"]).toMatch(/^attachment;/);
+    expect(ok.headers["x-content-type-options"]).toBe("nosniff");
 
-    const readout = await buildTaxonomyReadout(
-      {
-        requestCollection,
-        runsCollection: { findOne: vi.fn() },
-        blobStorage,
-      } as never,
-      {
-        projectId: "project-1",
-        experimentId: "experiment-1",
-        executionId: "execution-1",
-        requests: pairs,
-        taxonomy: {
-          taxonomyRevisionId: "taxonomy-revision-1",
-          ref: "ax-taxonomy@r1",
-          contentSha256: "a".repeat(64),
-        },
-      },
-    );
-
-    expect(readout.runs).toHaveLength(3);
-    expect(
-      readout.runs.map((run) => [run.requestId, run.runId, run.state]),
-    ).toEqual([
-      ["request-1", "run-1", "completed"],
-      ["request-2", "run-2", "completed"],
-      ["request-3", "run-3", "completed"],
-    ]);
+    // Neither a valid prefix with extra bytes nor a same-length substitution may be sent.
+    openBlobReadStream.mockImplementation(async () => ({ body: Readable.from([bytes, Buffer.from("extra")]) }));
+    expect((await supertest(server()).get(url)).status).toBe(413);
+    openBlobReadStream.mockImplementation(async () => ({ body: Readable.from([Buffer.alloc(bytes.length)]) }));
+    expect((await supertest(server()).get(url)).status).toBe(409);
+    mockHead({ taxonomyReadout: { ...ref, experimentExecutionId: "old" } });
+    expect((await supertest(server()).get(url)).status).toBe(404);
   });
 });

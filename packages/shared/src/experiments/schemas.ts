@@ -9,6 +9,10 @@ import {
 
 const IdSchema = z.string().trim().min(1).max(200);
 const ErrorSchema = z.string().max(2_048);
+const ArtifactIntegritySchema = z.object({
+  sizeBytes: z.number().int().positive(),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
 
 export const ExperimentDependencyProjectionSchema = z
   .object({
@@ -208,10 +212,15 @@ const ExperimentExecutionBaseSchema = z
       .object({
         status: z.enum(["processing", "done", "failed"]),
         claimToken: IdSchema.optional(),
+        vectorFingerprint: IdSchema.optional(),
+        ownerToken: IdSchema.optional(),
+        leaseExpiresAt: z.coerce.date().optional(),
         experimentExecutionId: IdSchema,
         taxonomyRevisionId: IdSchema,
         jsonUrl: z.string().min(1).max(2_048).optional(),
         markdownUrl: z.string().min(1).max(2_048).optional(),
+        jsonIntegrity: ArtifactIntegritySchema.optional(),
+        markdownIntegrity: ArtifactIntegritySchema.optional(),
         updatedAt: z.coerce.date(),
         error: ErrorSchema.optional(),
       })

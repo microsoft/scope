@@ -35,9 +35,10 @@ remains valid.
 **Default:** `10485760` (10 MiB)
 **Type:** positive integer bytes
 
-Maximum uncompressed Taxonome result size returned by the API's validated
-exact-run JSON view. The API rejects a larger persisted reference before
-downloading the blob and also enforces the limit while decompressing it.
+Maximum compressed **and** expanded bytes accepted per exact-run Taxonome
+artifact (hard ceiling 32 MiB). The API and typed readout worker reject a
+larger declared result before download and enforce the bound during reads
+and decompression. The verified gzip download is not HTTP-encoded a second time.
 
 ## Docker Development
 

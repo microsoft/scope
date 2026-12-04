@@ -61,15 +61,25 @@ The Compose registration job passes the packaged `handler.taxonome.yaml` and
 `SCHEDULER_CONTROL_TOKEN` to the shared scheduler registrar. The handler and
 its ATIF prerequisite run in the same post-processor image.
 
+Membership publication (and its repair pass) arms the exact request/run with
+the selected revision. Registration alone does not opt ordinary runs into
+backfill. A matching artifact or recorded `no-atif` outcome can be reused;
+a legacy `done` marker without that evidence cannot satisfy a new pin.
+Roll out the opt-in scheduler and post-processor before enabling new pins.
+Admission rejects the legacy v1 always-backfill registration, missing ATIF
+registration, or a Taxonome registration that does not declare `pp-atif`.
+
 ### Resolution and integrity
 
-The handler reads the Experiment execution's bounded pin:
+The handler reads the exact run target derived from the published execution:
 
 ```typescript
 {
   taxonomyRevisionId: string;
   ref: string;
   contentSha256: string;
+  experimentId: string;
+  experimentExecutionId: string;
 }
 ```
 
@@ -109,6 +119,7 @@ The exact run stores only:
 
 ```typescript
 taxonomyEvaluation?: {
+  taxonomyRevisionId?: string; // absent from pre-upgrade references
   url: string;
   schemaVersion: string;
   contentSha256: string;
@@ -117,24 +128,47 @@ taxonomyEvaluation?: {
 ```
 
 The URL is a stable non-SAS blob URL. Publication compares the request, run,
-`pp-taxonomy` processing state, and claim ID in one MongoDB update.
+owning Experiment, target, `pp-taxonomy` processing state, and claim ID in one
+MongoDB update. A delivery from before a detach cannot write into another
+Experiment even when both select the same taxonomy revision. If ATIF completed
+without producing a trajectory, the worker stores
+`taxonomyNotEvaluable: { taxonomyRevisionId, reason: "no-atif" }` instead of a
+blob reference.
 Historical run attempts retain their own references.
 
 ## Typed Experiment readout
 
-The Experiment readout route walks the immutable request/run vector. For every
-pair it verifies the stored evaluation SHA before decoding the compressed
-artifact and records one of:
+`POST …/taxonomy-readout/retry` returns HTTP 202 `processing` after recording
+durable intent on the current pinned execution. Poll `GET …/taxonomy-readout`
+for `done` or `failed`. The dispatcher sends a notice on the registered
+readout queue; the worker claims a renewable two-minute lease and reads the
+verified immutable vector in pages of 16. Lost notices and expired leases
+can be recovered without another POST. For each member it verifies the exact
+request/run, taxonomy pin, expanded size, SHA-256, and result schema before
+including the artifact:
 
 - `completed` — full Taxonome result, preserving passed/negative and
   unknown/indeterminate assessments;
 - `runtime-failure` — handler or artifact integrity failure;
+- `not-evaluable` — ATIF generation completed without a trajectory;
 - `missing` — exact run or result is unavailable.
 
-Generation writes structured JSON and deterministic Markdown blobs. It does
-not invoke a generic LLM synthesizer. A claim ID and exact execution ID guard
-publication, so retrying or rolling an Experiment cannot attach a stale readout
-to a newer execution.
+Readiness is checked without opening result blobs. A live member with a
+pending producer or an old unpinned skip waits for re-evaluation; it is not
+silently published as `missing`. Waiting jobs retry after 30 seconds and fail
+after 24 hours if still waiting. An archived run that cannot be re-armed may
+be `missing`. Generic readout and template jobs never wait for this check.
+
+Generation streams structured JSON and writes a Markdown preview of up to
+32 exact members without invoking a generic LLM synthesizer. Jobs are
+bounded to 4,096 members, 4,096 element results per member, and 32 MiB each
+of compressed input, expanded input, and JSON output; the Markdown limit is
+256 KiB. An oversized population is rejected before enqueue (413). An
+exceeded byte budget fails the job rather than publishing a partial document.
+Stored failure messages have a 2,048-character limit. Both attachment routes
+verify the published size and digest before sending bytes.
+Generation and lease IDs, lifecycle state, pin, and vector guard publication.
+Legacy summaries without integrity metadata must be regenerated to download.
 
 ## User-facing access
 
@@ -154,12 +188,15 @@ page-scoped bulk Experiment, history, and membership-chunk reads; it never
 applies a current taxonomy selection to unrelated historical attempts or issues
 per-row lookups. List pages never read or probe result blobs. The Portal renders:
 
-- no selected/known exact taxonomy expectation: unavailable;
+- disabled or unresolved feature: no taxonomy column or tab;
+- no selected/known exact expectation, artifact or recorded no-input outcome:
+  no assessment (ignore old skip stamps);
 - selected exact taxonomy with no handler entry: pending;
 - `queued`: queued;
 - `processing`: processing;
 - `failed`: failed, with the persisted error available in the tooltip;
 - `done` with a result reference: completed;
+- a pin-matched `no-atif` outcome: not evaluable;
 - `done` without a result reference: result unavailable.
 
 Run Detail loads the typed result only when its Taxonomy tab is active and the
@@ -169,7 +206,8 @@ feature flag and exact request/run ownership, rejects results above
 `TAXONOMY_RESULT_MAX_BYTES`, decompresses the gzip artifact with the same bound,
 verifies the uncompressed size and SHA-256, parses JSON, and validates the full
 Taxonome result schema before returning it. The existing compressed download
-route remains the source for downloading the immutable artifact.
+route returns `application/gzip` without `Content-Encoding`: clients receive a
+gzip file, not already-decoded JSON mislabeled `.gz`.
 
 Phase 1 intentionally exposes persisted coarse state only. Element totals,
 per-element progress, inferred dependency-blocked states, and SDK progress

@@ -3,6 +3,7 @@
 
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
+import { Readable } from "node:stream";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import supertest from "supertest";
 import { app, _injectTestDependencies } from "../../index.js";
@@ -95,12 +96,28 @@ describe("taxonomy evaluation JSON endpoint", () => {
     });
   }
 
+  function serve(bytes: Buffer) {
+    mocks.blobStorage.openBlobReadStream = vi.fn(async () => ({ body: Readable.from([bytes]) }));
+  }
+
+  it("downloads the original gzip bytes, not a transparently decoded JSON file", async () => {
+    const artifact = artifactFor(validResult);
+    mockCurrentRun(artifact.reference);
+    serve(artifact.compressed);
+
+    const response = await fetch(`http://localhost:${(testServer().address() as { port: number }).port}` +
+      "/api/v1/requests/request-1/runs/run-1/taxonomy-evaluation/content");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-encoding")).toBeNull();
+    expect(response.headers.get("content-type")).toMatch(/^application\/gzip\b/);
+    expect(response.headers.get("content-disposition")).toContain("taxonomy-run-1.json.gz");
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(artifact.compressed);
+  });
+
   it("returns a validated exact-run result", async () => {
     const artifact = artifactFor(validResult);
     mockCurrentRun(artifact.reference);
-    (mocks.blobStorage.downloadBuffer as ReturnType<typeof vi.fn>) = vi
-      .fn()
-      .mockResolvedValue(artifact.compressed);
+    serve(artifact.compressed);
 
     const response = await supertest(testServer()).get(
       "/api/v1/requests/request-1/runs/run-1/taxonomy-evaluation/json",
@@ -157,7 +174,7 @@ describe("taxonomy evaluation JSON endpoint", () => {
   it("reports unavailable and invalid compressed artifacts distinctly", async () => {
     const artifact = artifactFor(validResult);
     mockCurrentRun(artifact.reference);
-    (mocks.blobStorage.downloadBuffer as ReturnType<typeof vi.fn>) = vi
+    mocks.blobStorage.openBlobReadStream = vi
       .fn()
       .mockRejectedValue(new Error("missing"));
     const unavailable = await supertest(testServer()).get(
@@ -165,9 +182,7 @@ describe("taxonomy evaluation JSON endpoint", () => {
     );
     expect(unavailable.status).toBe(502);
 
-    (mocks.blobStorage.downloadBuffer as ReturnType<typeof vi.fn>) = vi
-      .fn()
-      .mockResolvedValue(Buffer.from("not gzip"));
+    serve(Buffer.from("not gzip"));
     const invalid = await supertest(testServer()).get(
       "/api/v1/requests/request-1/runs/run-1/taxonomy-evaluation/json",
     );
@@ -177,9 +192,7 @@ describe("taxonomy evaluation JSON endpoint", () => {
   it("rejects size and digest mismatches", async () => {
     const artifact = artifactFor(validResult);
     mockCurrentRun({ ...artifact.reference, sizeBytes: artifact.reference.sizeBytes + 1 });
-    (mocks.blobStorage.downloadBuffer as ReturnType<typeof vi.fn>) = vi
-      .fn()
-      .mockResolvedValue(artifact.compressed);
+    serve(artifact.compressed);
     const sizeMismatch = await supertest(testServer()).get(
       "/api/v1/requests/request-1/runs/run-1/taxonomy-evaluation/json",
     );
@@ -204,9 +217,7 @@ describe("taxonomy evaluation JSON endpoint", () => {
         contentSha256: createHash("sha256").update(body).digest("hex"),
         sizeBytes: body.byteLength,
       });
-      (mocks.blobStorage.downloadBuffer as ReturnType<typeof vi.fn>) = vi
-        .fn()
-        .mockResolvedValue(gzipSync(body));
+      serve(gzipSync(body));
 
       const response = await supertest(testServer()).get(
         "/api/v1/requests/request-1/runs/run-1/taxonomy-evaluation/json",

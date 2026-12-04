@@ -1,165 +1,37 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { createHash, randomUUID } from "node:crypto";
-import { promisify } from "node:util";
-import { gunzip } from "node:zlib";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { ExperimentStore, type ExperimentRequestState } from "shared";
+import {
+  ExperimentStore, TAXONOMY_LIMITS, TaxonomyArtifactError, readTaxonomyBytes, taxonomyExecutionFilter,
+  taxonomySha256, type TaxonomyReadoutJob,
+} from "shared";
 import { apiRoute } from "../openapi/api-route.js";
 import type { RouteContext } from "../route-context.js";
-import {
-  ProjectIdQuerySchema,
-  getQueryProjectId,
-} from "../utils/project-scope.js";
-import { resolveRunForRequest } from "./requests/resolve-run.js";
+import { ProjectIdQuerySchema, getQueryProjectId } from "../utils/project-scope.js";
 
-const gunzipAsync = promisify(gunzip);
+/** Strip internal delivery/ownership tokens from the public job status. */
+const TaxonomyReadoutReferenceSchema = z.object({
+  status: z.enum(["processing", "done", "failed"]),
+  experimentExecutionId: z.string(),
+  taxonomyRevisionId: z.string(),
+  jsonUrl: z.string().optional(),
+  markdownUrl: z.string().optional(),
+  updatedAt: z.coerce.date(),
+  error: z.string().max(2048).optional(),
+}).openapi("TaxonomyReadoutReference");
 
-const TaxonomyReadoutReferenceSchema = z
-  .object({
-    status: z.enum(["processing", "done", "failed"]),
-    experimentExecutionId: z.string(),
-    taxonomyRevisionId: z.string(),
-    jsonUrl: z.string().optional(),
-    markdownUrl: z.string().optional(),
-    updatedAt: z.coerce.date(),
-    error: z.string().optional(),
-  })
-  .openapi("TaxonomyReadoutReference");
-
-function experimentStore(ctx: RouteContext): ExperimentStore {
+function experimentStore(ctx: RouteContext) {
   return new ExperimentStore({
-    experiments: ctx.experimentCollection,
-    executions: ctx.experimentExecutionsCollection,
-    chunks: ctx.experimentChunksCollection,
+    experiments: ctx.experimentCollection, executions: ctx.experimentExecutionsCollection, chunks: ctx.experimentChunksCollection,
   });
 }
 
-async function requireEnabled(ctx: RouteContext): Promise<boolean> {
-  return Boolean(
-    await ctx.featureFlagCollection.findOne({
-      key: "taxonome",
-      enabled: true,
-    }),
-  );
-}
-
-function renderMarkdown(readout: {
-  experimentId: string;
-  experimentExecutionId: string;
-  taxonomyRef: string;
-  runs: Array<{ requestId: string; runId: string; state: string }>;
-}): string {
-  const counts = new Map<string, number>();
-  for (const run of readout.runs) {
-    counts.set(run.state, (counts.get(run.state) ?? 0) + 1);
-  }
-  const lines = [
-    "# Taxonome readout",
-    "",
-    `- Experiment: \`${readout.experimentId}\``,
-    `- Execution: \`${readout.experimentExecutionId}\``,
-    `- Taxonomy: \`${readout.taxonomyRef}\``,
-    `- Runs: ${readout.runs.length}`,
-    "",
-    "## States",
-    "",
-    ...[...counts.entries()].map(([state, count]) => `- ${state}: ${count}`),
-    "",
-    "## Exact runs",
-    "",
-    "| Request | Run | State |",
-    "|---|---|---|",
-    ...readout.runs.map(
-      (run) => `| \`${run.requestId}\` | \`${run.runId}\` | ${run.state} |`,
-    ),
-    "",
-  ];
-  return lines.join("\n");
-}
-
-export async function buildTaxonomyReadout(
-  ctx: RouteContext,
-  input: {
-    projectId: string;
-    experimentId: string;
-    executionId: string;
-    requests: ExperimentRequestState[];
-    taxonomy: {
-      taxonomyRevisionId: string;
-      ref: string;
-      contentSha256: string;
-    };
-  },
-) {
-  const runs: Array<Record<string, unknown>> = [];
-  for (const pair of input.requests) {
-    const resolved = await resolveRunForRequest(
-      ctx,
-      pair.requestId,
-      pair.runId,
-    );
-    if ("error" in resolved) {
-      runs.push({
-        requestId: pair.requestId,
-        runId: pair.runId,
-        state: "missing",
-      });
-      continue;
-    }
-    const handler = resolved.run.handlerStatus?.["pp-taxonomy"];
-    if (handler?.status === "failed") {
-      runs.push({
-        requestId: pair.requestId,
-        runId: pair.runId,
-        state: "runtime-failure",
-        error: handler.error,
-      });
-      continue;
-    }
-    const reference = resolved.run.taxonomyEvaluation;
-    if (!reference) {
-      runs.push({
-        requestId: pair.requestId,
-        runId: pair.runId,
-        state: "missing",
-      });
-      continue;
-    }
-    const compressed = await ctx.blobStorage.downloadBuffer(reference.url);
-    const body = await gunzipAsync(compressed);
-    const hash = createHash("sha256").update(body).digest("hex");
-    if (hash !== reference.contentSha256) {
-      runs.push({
-        requestId: pair.requestId,
-        runId: pair.runId,
-        state: "runtime-failure",
-        error: "Taxonomy evaluation integrity check failed",
-      });
-      continue;
-    }
-    const result: unknown = JSON.parse(body.toString("utf8"));
-    runs.push({
-      requestId: pair.requestId,
-      runId: pair.runId,
-      state: "completed",
-      result,
-    });
-  }
-  return {
-    schemaVersion: "scope/taxonomy-experiment-readout/v1",
-    projectId: input.projectId,
-    experimentId: input.experimentId,
-    experimentExecutionId: input.executionId,
-    taxonomy: input.taxonomy,
-    runs,
-    generatedAt: new Date().toISOString(),
-  };
-}
-
-/** Registers typed Taxonome readout status, generation, content, and download routes. */
+/** Registers the user-facing boundary; hiding the feature never interrupts accepted work. */
 export function registerTaxonomyReadoutRoutes(ctx: RouteContext): void {
+  const enabled = () => ctx.featureFlagCollection.findOne({ key: "taxonome", enabled: true });
+
   apiRoute(ctx.app, ctx.registry, {
     method: "get",
     path: "/api/v1/experiments/:id/taxonomy-readout",
@@ -169,22 +41,25 @@ export function registerTaxonomyReadoutRoutes(ctx: RouteContext): void {
     response: TaxonomyReadoutReferenceSchema,
     handler: async (req, res, next) => {
       try {
-        if (!(await requireEnabled(ctx))) {
-          res.status(404).json({ error: "Taxonome is not enabled" });
+        if (!(await enabled())) { res.status(404).json({ error: "Taxonome is not enabled" }); return; }
+        const experiment = await experimentStore(ctx).get(getQueryProjectId(req), req.params.id);
+        const ref = experiment?.execution.taxonomyReadout;
+        if (!ref || ref.experimentExecutionId !== experiment?.execution.experimentExecutionId ||
+            ref.taxonomyRevisionId !== experiment.execution.taxonomy?.taxonomyRevisionId) {
+          res.status(404).json({ error: "Taxonome readout not available" }); return;
+        }
+        // Old synchronous jobs cannot be resumed by the dispatcher. Do not leave a
+        // client polling forever or advertise downloads without integrity metadata.
+        if (ref.status !== "failed" && (ref.vectorFingerprint !== experiment.execution.vectorFingerprint ||
+            (ref.status === "processing" ? !ref.claimToken : !ref.jsonIntegrity || !ref.markdownIntegrity))) {
+          res.json(TaxonomyReadoutReferenceSchema.parse({
+            status: "failed", error: "Regenerate this readout using the current execution",
+            updatedAt: ref.updatedAt, experimentExecutionId: ref.experimentExecutionId, taxonomyRevisionId: ref.taxonomyRevisionId,
+          }));
           return;
         }
-        const experiment = await experimentStore(ctx).get(
-          getQueryProjectId(req),
-          req.params.id,
-        );
-        if (!experiment?.execution.taxonomyReadout) {
-          res.status(404).json({ error: "Taxonome readout not available" });
-          return;
-        }
-        res.json(experiment.execution.taxonomyReadout);
-      } catch (error) {
-        next(error);
-      }
+        res.json(TaxonomyReadoutReferenceSchema.parse(ref));
+      } catch (error) { next(error); }
     },
   });
 
@@ -192,118 +67,45 @@ export function registerTaxonomyReadoutRoutes(ctx: RouteContext): void {
     method: "post",
     path: "/api/v1/experiments/:id/taxonomy-readout/retry",
     tags: ["Experiments"],
-    summary: "Generate or retry the typed Taxonome readout",
+    summary: "Queue generation of the typed Taxonome readout",
     query: ProjectIdQuerySchema,
     response: TaxonomyReadoutReferenceSchema,
     successStatus: 202,
+    errorResponses: { 409: { description: "Experiment changed or is frozen" }, 413: { description: "Population exceeds the typed readout limit" } },
     handler: async (req, res, next) => {
-      const projectId = getQueryProjectId(req);
-      const store = experimentStore(ctx);
-      const claimToken = randomUUID();
       try {
-        if (!(await requireEnabled(ctx))) {
-          res.status(404).json({ error: "Taxonome is not enabled" });
-          return;
+        if (!(await enabled())) { res.status(404).json({ error: "Taxonome is not enabled" }); return; }
+        const projectId = getQueryProjectId(req);
+        const experiment = await experimentStore(ctx).get(projectId, req.params.id);
+        const execution = experiment?.execution;
+        if (!execution?.taxonomy) {
+          res.status(404).json({ error: "Taxonomy-enabled Experiment not found" }); return;
         }
-        const experiment = await store.get(projectId, req.params.id);
-        const taxonomy = experiment?.execution.taxonomy;
-        if (!experiment || !taxonomy) {
-          res.status(404).json({ error: "Taxonomy-enabled Experiment not found" });
-          return;
+        if (execution.requests.entryCount > TAXONOMY_LIMITS.members) {
+          res.status(413).json({ error: "Population exceeds the typed readout limit" }); return;
         }
-        const claim = await ctx.experimentCollection.findOneAndUpdate(
-          {
-            _id: experiment._id,
-            projectId,
-            "execution.experimentExecutionId":
-              experiment.execution.experimentExecutionId,
-            "execution.version": experiment.execution.version,
-          },
-          {
-            $set: {
-              "execution.taxonomyReadout": {
-                status: "processing",
-                claimToken,
-                experimentExecutionId:
-                  experiment.execution.experimentExecutionId,
-                taxonomyRevisionId: taxonomy.taxonomyRevisionId,
-                updatedAt: new Date(),
-              },
-            },
-            $inc: { "execution.version": 1 },
-          },
-          { returnDocument: "after" },
-        );
-        if (!claim) {
-          res.status(409).json({ error: "Experiment execution changed" });
-          return;
-        }
-        const requests = await store.readExecutionRequests({
-          projectId,
-          experimentId: experiment.experimentId,
-          experimentExecutionId: experiment.execution.experimentExecutionId,
-        });
-        if (!requests) throw new Error("Experiment request vector is unavailable");
-        const readout = await buildTaxonomyReadout(ctx, {
-          projectId,
-          experimentId: experiment.experimentId,
-          executionId: experiment.execution.experimentExecutionId,
-          requests,
-          taxonomy,
-        });
-        const prefix =
-          `${experiment.experimentId}/executions/` +
-          `${experiment.execution.experimentExecutionId}/taxonomy-readout/${claimToken}`;
-        const jsonUrl = await ctx.blobStorage.uploadJson(
-          `${prefix}/readout.json`,
-          readout,
-        );
-        const markdownUrl = await ctx.blobStorage.uploadText(
-          `${prefix}/readout.md`,
-          renderMarkdown(readout as never),
-          "text/markdown; charset=utf-8",
-        );
-        const completed = {
-          status: "done" as const,
-          experimentExecutionId: experiment.execution.experimentExecutionId,
-          taxonomyRevisionId: taxonomy.taxonomyRevisionId,
-          jsonUrl,
-          markdownUrl,
-          updatedAt: new Date(),
+        const job: TaxonomyReadoutJob = {
+          type: "taxonomy-readout", experimentId: req.params.id, projectId,
+          experimentExecutionId: execution.experimentExecutionId, taxonomyRevisionId: execution.taxonomy.taxonomyRevisionId,
+          vectorFingerprint: execution.vectorFingerprint, claimToken: randomUUID(),
         };
-        const publication = await ctx.experimentCollection.updateOne(
-          {
-            _id: experiment._id,
-            projectId,
-            "execution.experimentExecutionId":
-              experiment.execution.experimentExecutionId,
-            "execution.taxonomyReadout.claimToken": claimToken,
-          },
-          { $set: { "execution.taxonomyReadout": completed } },
-        );
-        if (publication.matchedCount !== 1) {
-          res.status(409).json({ error: "Experiment execution changed" });
-          return;
+        const now = new Date();
+        const ref = {
+          status: "processing" as const, experimentExecutionId: job.experimentExecutionId, taxonomyRevisionId: job.taxonomyRevisionId,
+          vectorFingerprint: job.vectorFingerprint, claimToken: job.claimToken, updatedAt: now,
+        };
+        // This single authoritative write is the outbox. The dispatcher can recover a lost send without another POST.
+        const result = await ctx.experimentCollection.updateOne({
+          ...taxonomyExecutionFilter(job), "execution.version": execution.version,
+        }, {
+          $set: { "execution.taxonomyReadout": ref, "execution.updatedAt": now, updatedAt: now },
+          $inc: { "execution.version": 1, stateVersion: 1 },
+        });
+        if (result.matchedCount !== 1) {
+          res.status(409).json({ error: "Experiment execution changed" }); return;
         }
-        res.status(202).json(completed);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        await ctx.experimentCollection.updateOne(
-          {
-            _id: req.params.id,
-            projectId,
-            "execution.taxonomyReadout.claimToken": claimToken,
-          },
-          {
-            $set: {
-              "execution.taxonomyReadout.status": "failed",
-              "execution.taxonomyReadout.error": message,
-              "execution.taxonomyReadout.updatedAt": new Date(),
-            },
-          },
-        );
-        next(error);
-      }
+        res.status(202).json(TaxonomyReadoutReferenceSchema.parse(ref));
+      } catch (error) { next(error); }
     },
   });
 
@@ -312,31 +114,36 @@ export function registerTaxonomyReadoutRoutes(ctx: RouteContext): void {
       method: "get",
       path: `/api/v1/experiments/:id/taxonomy-readout/${format}`,
       tags: ["Experiments"],
-      summary: `Download Taxonome readout ${format}`,
+      summary: `Download verified Taxonome readout ${format}`,
       query: ProjectIdQuerySchema,
       response: z.any(),
       rawResponse: true,
       handler: async (req, res, next) => {
         try {
-          if (!(await requireEnabled(ctx))) {
-            res.status(404).json({ error: "Taxonome is not enabled" });
-            return;
+          if (!(await enabled())) { res.status(404).json({ error: "Taxonome is not enabled" }); return; }
+          const experiment = await experimentStore(ctx).get(getQueryProjectId(req), req.params.id);
+          const ref = experiment?.execution.taxonomyReadout;
+          const url = format === "json" ? ref?.jsonUrl : ref?.markdownUrl;
+          if (!ref || ref.status !== "done" || !url || ref.experimentExecutionId !== experiment?.execution.experimentExecutionId ||
+              ref.taxonomyRevisionId !== experiment.execution.taxonomy?.taxonomyRevisionId) {
+            res.status(404).json({ error: "Taxonome readout not available" }); return;
           }
-          const experiment = await experimentStore(ctx).get(
-            getQueryProjectId(req),
-            req.params.id,
-          );
-          const reference = experiment?.execution.taxonomyReadout;
-          const url = format === "json" ? reference?.jsonUrl : reference?.markdownUrl;
-          if (!url) {
-            res.status(404).json({ error: "Taxonome readout not available" });
-            return;
+          const integrity = format === "json" ? ref.jsonIntegrity : ref.markdownIntegrity;
+          const limit = format === "json" ? TAXONOMY_LIMITS.totalBytes : TAXONOMY_LIMITS.markdownBytes;
+          if (!integrity || ref.vectorFingerprint !== experiment.execution.vectorFingerprint) {
+            res.status(409).json({ error: "Regenerate this readout to verify its integrity" }); return;
           }
-          const body = await ctx.blobStorage.downloadBuffer(url);
-          res
+          if (integrity.sizeBytes > limit) throw new TaxonomyArtifactError(413, "Readout exceeds the byte limit");
+          // Verify before sending headers or bytes; a corrupt body must not become a successful download.
+          const bytes = await readTaxonomyBytes(ctx.blobStorage, url, integrity.sizeBytes);
+          if (bytes.length !== integrity.sizeBytes || taxonomySha256(bytes) !== integrity.sha256) {
+            throw new TaxonomyArtifactError(409, "Taxonome readout size or SHA-256 mismatch");
+          }
+          res.attachment(`taxonomy-readout.${format === "json" ? "json" : "md"}`)
             .type(format === "json" ? "application/json" : "text/markdown")
-            .send(body);
+            .set("Cache-Control", "private, no-store").set("X-Content-Type-Options", "nosniff").send(bytes);
         } catch (error) {
+          if (error instanceof TaxonomyArtifactError) { res.status(error.status).json({ error: error.message }); return; }
           next(error);
         }
       },

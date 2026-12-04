@@ -1,10 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { createHash } from "node:crypto";
-import { gunzipSync } from "node:zlib";
 import { z } from "zod";
-import { TaxonomyRunResultResponseSchema } from "shared";
+import {
+  TaxonomyRunResultResponseSchema, TaxonomyArtifactError, parseTaxonomyEvaluation, readTaxonomyEvaluation,
+} from "shared";
 import { apiRoute } from "../../openapi/api-route.js";
 import type { RouteContext } from "../../route-context.js";
 import { resolveRunForRequest } from "./resolve-run.js";
@@ -15,14 +15,9 @@ const TaxonomyEvaluationReferenceSchema = z
     schemaVersion: z.string(),
     contentSha256: z.string(),
     sizeBytes: z.number().int().nonnegative(),
+    taxonomyRevisionId: z.string().optional(),
   })
   .openapi("TaxonomyEvaluationReference");
-
-const configuredMaxBytes = Number(process.env.TAXONOMY_RESULT_MAX_BYTES);
-const MAX_TAXONOMY_RESULT_BYTES =
-  Number.isFinite(configuredMaxBytes) && configuredMaxBytes > 0
-    ? Math.floor(configuredMaxBytes)
-    : 10 * 1024 * 1024;
 
 async function enabled(ctx: RouteContext): Promise<boolean> {
   return Boolean(
@@ -95,52 +90,10 @@ export function registerRequestsTaxonomyEvaluationRoutes(
           res.status(404).json({ error: "Taxonomy evaluation not available" });
           return;
         }
-        if (reference.sizeBytes > MAX_TAXONOMY_RESULT_BYTES) {
-          res.status(413).json({ error: "Taxonomy evaluation exceeds the view limit" });
-          return;
-        }
-
-        let compressed: Buffer;
-        try {
-          compressed = await ctx.blobStorage.downloadBuffer(reference.url);
-        } catch {
-          res.status(502).json({ error: "Taxonomy evaluation artifact is unavailable" });
-          return;
-        }
-
-        let body: Buffer;
-        try {
-          body = gunzipSync(compressed, {
-            maxOutputLength: MAX_TAXONOMY_RESULT_BYTES,
-          });
-        } catch {
-          res.status(409).json({ error: "Taxonomy evaluation artifact is invalid" });
-          return;
-        }
-        if (body.byteLength !== reference.sizeBytes) {
-          res.status(409).json({ error: "Taxonomy evaluation size check failed" });
-          return;
-        }
-        const hash = createHash("sha256").update(body).digest("hex");
-        if (hash !== reference.contentSha256) {
-          res.status(409).json({ error: "Taxonomy evaluation integrity check failed" });
-          return;
-        }
-
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(body.toString("utf8"));
-        } catch {
-          res.status(409).json({ error: "Taxonomy evaluation JSON is invalid" });
-          return;
-        }
-        const result = TaxonomyRunResultResponseSchema.safeParse(parsed);
-        if (!result.success) {
-          res.status(409).json({ error: "Taxonomy evaluation schema is invalid" });
-          return;
-        }
-        res.json(result.data);
+        const { bytes } = await readTaxonomyEvaluation(ctx.blobStorage, reference);
+        res.json(parseTaxonomyEvaluation(bytes, req.params.runId));
       } catch (error) {
+        if (error instanceof TaxonomyArtifactError) { res.status(error.status).json({ error: error.message }); return; }
         next(error);
       }
     },
@@ -150,9 +103,10 @@ export function registerRequestsTaxonomyEvaluationRoutes(
     method: "get",
     path: "/api/v1/requests/:id/runs/:runId/taxonomy-evaluation/content",
     tags: ["Requests"],
-    summary: "Download the exact-run compressed Taxonome result",
+    summary: "Download the exact-run Taxonome .json.gz file",
     response: z.any(),
     rawResponse: true,
+    responseDescription: "Verified gzip file (application/gzip, no Content-Encoding)",
     handler: async (req, res, next) => {
       try {
         if (!(await enabled(ctx))) {
@@ -173,16 +127,12 @@ export function registerRequestsTaxonomyEvaluationRoutes(
           res.status(404).json({ error: "Taxonomy evaluation not available" });
           return;
         }
-        const body = await ctx.blobStorage.downloadBuffer(reference.url);
-        res
-          .type("application/json")
-          .set("Content-Encoding", "gzip")
-          .set(
-            "Content-Disposition",
-            `attachment; filename="taxonomy-${req.params.runId}.json.gz"`,
-          )
-          .send(body);
+        const { compressed } = await readTaxonomyEvaluation(ctx.blobStorage, reference);
+        // Gzip is the file format, not a transport encoding. Never ask a client to unwrap it.
+        res.attachment(`taxonomy-${req.params.runId.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 100)}.json.gz`)
+          .type("application/gzip").set("X-Content-Type-Options", "nosniff").send(compressed);
       } catch (error) {
+        if (error instanceof TaxonomyArtifactError) { res.status(error.status).json({ error: error.message }); return; }
         next(error);
       }
     },

@@ -226,10 +226,16 @@ export interface ExperimentExecution {
   taxonomyReadout?: {
     status: "processing" | "done" | "failed";
     claimToken?: string;
+    /** Durable generation identity and optional worker lease (older references omit these). */
+    vectorFingerprint?: string;
+    ownerToken?: string;
+    leaseExpiresAt?: Date;
     experimentExecutionId: string;
     taxonomyRevisionId: string;
     jsonUrl?: string;
     markdownUrl?: string;
+    jsonIntegrity?: { sizeBytes: number; sha256: string };
+    markdownIntegrity?: { sizeBytes: number; sha256: string };
     updatedAt: Date;
     error?: string;
   };
