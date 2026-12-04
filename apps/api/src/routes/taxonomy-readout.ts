@@ -4,12 +4,13 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
-  ExperimentStore, TAXONOMY_LIMITS, TaxonomyArtifactError, readTaxonomyBytes, taxonomyExecutionFilter,
-  taxonomySha256, type TaxonomyReadoutJob,
+  ExperimentStore, TAXONOMY_LIMITS, TaxonomyArtifactError, TaxonomyPartsSummarySchema, TaxonomyRunResultResponseSchema, taxonomyExecutionFilter,
+  type TaxonomyReadoutJob,
 } from "shared";
 import { apiRoute } from "../openapi/api-route.js";
 import type { RouteContext } from "../route-context.js";
 import { ProjectIdQuerySchema, getQueryProjectId } from "../utils/project-scope.js";
+import { loadTaxonomyDownload } from "./taxonomy-readout-download.js";
 
 /** Strip internal delivery/ownership tokens from the public job status. */
 const TaxonomyReadoutReferenceSchema = z.object({
@@ -18,9 +19,24 @@ const TaxonomyReadoutReferenceSchema = z.object({
   taxonomyRevisionId: z.string(),
   jsonUrl: z.string().optional(),
   markdownUrl: z.string().optional(),
+  partCount: z.number().int().min(2).optional(),
   updatedAt: z.coerce.date(),
   error: z.string().max(2048).optional(),
 }).openapi("TaxonomyReadoutReference");
+
+/** A part is a byte slice of this document, not independently parseable JSON. */
+const TaxonomyReadoutSchema = z.object({
+  schemaVersion: z.literal("scope/taxonomy-experiment-readout/v1"),
+  projectId: z.string(), experimentId: z.string(), experimentExecutionId: z.string(),
+  taxonomy: z.object({ taxonomyRevisionId: z.string(), ref: z.string(), contentSha256: z.string() }),
+  generatedAt: z.string().datetime(),
+  runs: z.array(z.object({ requestId: z.string(), runId: z.string() }).and(z.discriminatedUnion("state", [
+    z.object({ state: z.literal("completed"), result: TaxonomyRunResultResponseSchema }),
+    z.object({ state: z.literal("runtime-failure"), error: z.string().optional() }),
+    z.object({ state: z.literal("not-evaluable"), reason: z.literal("no-atif") }),
+    z.object({ state: z.literal("missing") }),
+  ]))),
+}).openapi("TaxonomyExperimentReadout");
 
 function experimentStore(ctx: RouteContext) {
   return new ExperimentStore({
@@ -71,7 +87,7 @@ export function registerTaxonomyReadoutRoutes(ctx: RouteContext): void {
     query: ProjectIdQuerySchema,
     response: TaxonomyReadoutReferenceSchema,
     successStatus: 202,
-    errorResponses: { 409: { description: "Experiment changed or is frozen" }, 413: { description: "Population exceeds the typed readout limit" } },
+    errorResponses: { 409: { description: "Experiment changed or is frozen" }, 413: { description: "Population exceeds the native Experiment limit" } },
     handler: async (req, res, next) => {
       try {
         if (!(await enabled())) { res.status(404).json({ error: "Taxonome is not enabled" }); return; }
@@ -82,7 +98,7 @@ export function registerTaxonomyReadoutRoutes(ctx: RouteContext): void {
           res.status(404).json({ error: "Taxonomy-enabled Experiment not found" }); return;
         }
         if (execution.requests.entryCount > TAXONOMY_LIMITS.members) {
-          res.status(413).json({ error: "Population exceeds the typed readout limit" }); return;
+          res.status(413).json({ error: "Population exceeds the native Experiment member limit" }); return;
         }
         const job: TaxonomyReadoutJob = {
           type: "taxonomy-readout", experimentId: req.params.id, projectId,
@@ -110,38 +126,57 @@ export function registerTaxonomyReadoutRoutes(ctx: RouteContext): void {
   });
 
   for (const format of ["json", "markdown"] as const) {
+    const query = format === "json" ? ProjectIdQuerySchema.extend({
+      part: z.string().regex(/^(0|[1-9]\d{0,6})$/).optional().describe("Zero-based v1 byte fragment; requires generation"),
+      generation: z.string().min(1).max(200).optional().describe("Immutable generation from the parts index; requires part"),
+    }) : ProjectIdQuerySchema;
     apiRoute(ctx.app, ctx.registry, {
       method: "get",
       path: `/api/v1/experiments/:id/taxonomy-readout/${format}`,
       tags: ["Experiments"],
       summary: `Download verified Taxonome readout ${format}`,
-      query: ProjectIdQuerySchema,
+      query,
+      ...(format === "json" && {
+        errorResponses: { 400: { description: "Invalid part/generation pair" }, 409: { description: "Stale generation or corrupt index/part" },
+          416: { description: "Part number outside the published range" } },
+      }),
       response: z.any(),
-      rawResponse: true,
+      rawResponse: format === "json" ? {
+        description: "Ordinary v1 JSON up to 32 MiB, or a parts index. Download ?part=N&generation=... in order " +
+          "and concatenate the verified bytes to recover the complete v1 document with the index's size and SHA-256.",
+        headers: { "X-Taxonome-Parts": { description: "Present only on a multipart index; equals partCount.",
+          schema: { type: "integer", minimum: 2 } } },
+        content: {
+          "application/json": { schema: z.union([TaxonomyReadoutSchema, TaxonomyPartsSummarySchema.openapi("TaxonomyReadoutPartsIndex")]) },
+          "application/octet-stream": { schema: { type: "string", format: "binary" } },
+        },
+      } : true,
       handler: async (req, res, next) => {
         try {
           if (!(await enabled())) { res.status(404).json({ error: "Taxonome is not enabled" }); return; }
+          const { part, generation } = req.query;
+          if ((part !== undefined || generation !== undefined) &&
+              (format !== "json" || typeof part !== "string" || typeof generation !== "string")) {
+            res.status(400).json({ error: "JSON part and generation must be supplied together" }); return;
+          }
           const experiment = await experimentStore(ctx).get(getQueryProjectId(req), req.params.id);
           const ref = experiment?.execution.taxonomyReadout;
+          if (part !== undefined && experiment && (ref?.status !== "done" || ref.jsonGeneration !== generation)) {
+            res.status(409).json({ error: "Readout generation changed" }); return;
+          }
           const url = format === "json" ? ref?.jsonUrl : ref?.markdownUrl;
           if (!ref || ref.status !== "done" || !url || ref.experimentExecutionId !== experiment?.execution.experimentExecutionId ||
               ref.taxonomyRevisionId !== experiment.execution.taxonomy?.taxonomyRevisionId) {
             res.status(404).json({ error: "Taxonome readout not available" }); return;
           }
-          const integrity = format === "json" ? ref.jsonIntegrity : ref.markdownIntegrity;
-          const limit = format === "json" ? TAXONOMY_LIMITS.totalBytes : TAXONOMY_LIMITS.markdownBytes;
-          if (!integrity || ref.vectorFingerprint !== experiment.execution.vectorFingerprint) {
+          if (ref.vectorFingerprint !== experiment.execution.vectorFingerprint) {
             res.status(409).json({ error: "Regenerate this readout to verify its integrity" }); return;
           }
-          if (integrity.sizeBytes > limit) throw new TaxonomyArtifactError(413, "Readout exceeds the byte limit");
-          // Verify before sending headers or bytes; a corrupt body must not become a successful download.
-          const bytes = await readTaxonomyBytes(ctx.blobStorage, url, integrity.sizeBytes);
-          if (bytes.length !== integrity.sizeBytes || taxonomySha256(bytes) !== integrity.sha256) {
-            throw new TaxonomyArtifactError(409, "Taxonome readout size or SHA-256 mismatch");
-          }
-          res.attachment(`taxonomy-readout.${format === "json" ? "json" : "md"}`)
-            .type(format === "json" ? "application/json" : "text/markdown")
-            .set("Cache-Control", "private, no-store").set("X-Content-Type-Options", "nosniff").send(bytes);
+          const artifact = await loadTaxonomyDownload(ctx.blobStorage, ref, experiment.execution.requests.entryCount, format,
+            typeof part === "string" && typeof generation === "string" ? { index: Number(part), generation } : undefined);
+          if (artifact.partCount) res.set("X-Taxonome-Parts", String(artifact.partCount));
+          res.attachment(artifact.filename).type(artifact.type)
+            .set("Cache-Control", "private, no-store").set("X-Content-Type-Options", "nosniff").send(artifact.bytes);
         } catch (error) {
           if (error instanceof TaxonomyArtifactError) { res.status(error.status).json({ error: error.message }); return; }
           next(error);

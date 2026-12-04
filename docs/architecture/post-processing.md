@@ -159,14 +159,27 @@ silently published as `missing`. Waiting jobs retry after 30 seconds and fail
 after 24 hours if still waiting. An archived run that cannot be re-armed may
 be `missing`. Generic readout and template jobs never wait for this check.
 
-Generation streams structured JSON and writes a Markdown preview of up to
-32 exact members without invoking a generic LLM synthesizer. Jobs are
-bounded to 4,096 members, 4,096 element results per member, and 32 MiB each
-of compressed input, expanded input, and JSON output; the Markdown limit is
-256 KiB. An oversized population is rejected before enqueue (413). An
-exceeded byte budget fails the job rather than publishing a partial document.
-Stored failure messages have a 2,048-character limit. Both attachment routes
-verify the published size and digest before sending bytes.
+Generation represents **every exact pair**, up to the Experiment limit of
+250,000, in one logical `scope/taxonomy-experiment-readout/v1` JSON document.
+Each evidence blob still has independent compressed and expanded byte limits
+and at most 4,096 element results. Markdown is a preview of up to 32 members
+(256 KiB); its counts cover the full vector. Stored errors are capped at
+2,048 characters. No synthesis model is invoked.
+
+Up to 32 MiB, `GET …/taxonomy-readout/json` remains an ordinary JSON file.
+For larger output it returns a `scope/taxonomy-readout-parts/v1` index and
+`X-Taxonome-Parts`. The index records `memberCount`, `partCount`, `generation`,
+`totalBytes`, and the SHA-256 of the entire logical document. Append the
+bytes from `GET …/json?projectId=…&part=N&generation=…` for N from zero
+through `partCount - 1`; fragments are **not** standalone JSON and can split
+a UTF-8 character. The CLI performs this reassembly and verification for
+`--format json`. A superseded generation returns 409 instead of mixing parts.
+
+The worker writes 64 KiB blocks into immutable parts of at most 32 MiB.
+The execution holds only the verified root reference, generation and count,
+not per-member or per-part arrays. A bounded two-level index authenticates
+each fragment. Every download verifies its byte count and hash before
+sending bytes; no request needs the entire multipart document in memory.
 Generation and lease IDs, lifecycle state, pin, and vector guard publication.
 Legacy summaries without integrity metadata must be regenerated to download.
 

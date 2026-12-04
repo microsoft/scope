@@ -220,6 +220,8 @@ const ExperimentExecutionBaseSchema = z
         jsonUrl: z.string().min(1).max(2_048).optional(),
         markdownUrl: z.string().min(1).max(2_048).optional(),
         jsonIntegrity: ArtifactIntegritySchema.optional(),
+        jsonGeneration: IdSchema.optional(),
+        partCount: z.number().int().min(2).optional(),
         markdownIntegrity: ArtifactIntegritySchema.optional(),
         updatedAt: z.coerce.date(),
         error: ErrorSchema.optional(),

@@ -5,4 +5,5 @@ export * from "./taxonomy-store.js";
 export * from "./taxonomy-handler-summary.js";
 export * from "./taxonomy-run-result-schema.js";
 export * from "./taxonomy-artifact.js";
+export * from "./taxonomy-readout-parts.js";
 export * from "./taxonomy-revision-store.js";

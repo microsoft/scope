@@ -7,6 +7,7 @@ import { gunzip } from "node:zlib";
 import type { BlobStorage } from "../storage/blob-storage.js";
 import type { RunState } from "../types/types.js";
 import { TaxonomyRunResultResponseSchema } from "./taxonomy-run-result-schema.js";
+import { TAXONOMY_PARTS } from "./taxonomy-readout-parts.js";
 
 const inflate = promisify(gunzip);
 const configured = Number(process.env.TAXONOMY_RESULT_MAX_BYTES);
@@ -15,14 +16,13 @@ const MiB = 1024 * 1024;
 export const TAXONOMY_LIMITS = Object.freeze({
   resultBytes: Number.isSafeInteger(configured) && configured > 0 ? Math.min(configured, 32 * MiB) : 10 * MiB,
   elements: 4096,
-  members: 4096,
+  members: TAXONOMY_PARTS.members,
   page: 16,
-  totalBytes: 32 * MiB,
   markdownBytes: 256 * 1024,
 });
 
 export class TaxonomyArtifactError extends Error {
-  constructor(readonly status: 409 | 413 | 502, message: string) { super(message); }
+  constructor(readonly status: 409 | 413 | 416 | 502, message: string) { super(message); }
 }
 
 export function taxonomySha256(bytes: Buffer): string {
@@ -33,7 +33,7 @@ type BlobReader = Pick<BlobStorage, "openBlobReadStream">;
 
 /** Cap the actual stream as well as Content-Length, and cancel the Azure read on every exit. */
 export async function readTaxonomyBytes(storage: BlobReader, url: string, limit: number): Promise<Buffer> {
-  if (!Number.isSafeInteger(limit) || limit < 0 || limit > TAXONOMY_LIMITS.totalBytes) {
+  if (!Number.isSafeInteger(limit) || limit < 0 || limit > TAXONOMY_PARTS.partBytes) {
     throw new RangeError("Invalid taxonomy artifact byte limit");
   }
   const abort = new AbortController();
@@ -42,7 +42,8 @@ export async function readTaxonomyBytes(storage: BlobReader, url: string, limit:
     try {
       if ((contentLength ?? 0) > limit) throw new TaxonomyArtifactError(413, "Taxonomy artifact exceeds the byte limit");
       // Grow a bounded buffer, not an array of potentially millions of tiny chunks.
-      let bytes = Buffer.alloc(0);
+      let bytes: Buffer = contentLength !== undefined && Number.isSafeInteger(contentLength) && contentLength > 0
+        ? Buffer.allocUnsafe(contentLength) : Buffer.alloc(0);
       let length = 0;
       for await (const chunk of body as AsyncIterable<Buffer>) {
         const next = length + chunk.byteLength;
@@ -67,26 +68,18 @@ export async function readTaxonomyBytes(storage: BlobReader, url: string, limit:
   }
 }
 
-/** A readout charges even corrupt members against its cumulative compressed and expanded budgets. */
-export interface TaxonomyInputBudget { wire: number; expanded: number }
-
 /** Verify the stored (expanded) SHA and size while retaining the original gzip download bytes. */
 export async function readTaxonomyEvaluation(
   storage: BlobReader,
   ref: NonNullable<RunState["taxonomyEvaluation"]>,
-  budget?: TaxonomyInputBudget,
 ) {
   if (!Number.isSafeInteger(ref.sizeBytes) || ref.sizeBytes <= 0) {
     throw new TaxonomyArtifactError(409, "Invalid taxonomy evaluation size");
   }
-  if (ref.sizeBytes > Math.min(TAXONOMY_LIMITS.resultBytes, budget?.expanded ?? Infinity)) {
+  if (ref.sizeBytes > TAXONOMY_LIMITS.resultBytes) {
     throw new TaxonomyArtifactError(413, "Taxonomy evaluation exceeds the expanded byte limit");
   }
-  const compressed = await readTaxonomyBytes(storage, ref.url, Math.min(TAXONOMY_LIMITS.resultBytes, budget?.wire ?? Infinity));
-  if (budget) {
-    budget.wire -= compressed.length;
-    budget.expanded -= ref.sizeBytes;
-  }
+  const compressed = await readTaxonomyBytes(storage, ref.url, TAXONOMY_LIMITS.resultBytes);
   let bytes: Buffer;
   try {
     bytes = await inflate(compressed, { maxOutputLength: ref.sizeBytes });

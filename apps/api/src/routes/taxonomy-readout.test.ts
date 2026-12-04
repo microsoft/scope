@@ -66,7 +66,11 @@ describe("typed Taxonome readout routes", () => {
     expect(openBlobReadStream).not.toHaveBeenCalled();
   });
 
-  it("rejects oversized populations or a lost acceptance race before queueing work", async () => {
+  it("accepts the native population without hydration, but rejects out-of-domain counts and lost races", async () => {
+    mockHead({ requests: { entryCount: 250_000 } });
+    expect((await supertest(server()).post(`${route}/retry${project}`)).status).toBe(202);
+    expect(openBlobReadStream).not.toHaveBeenCalled();
+    updateOne.mockClear();
     mockHead({ requests: { entryCount: TAXONOMY_LIMITS.members + 1 } });
     expect((await supertest(server()).post(`${route}/retry${project}`)).status).toBe(413);
     expect(updateOne).not.toHaveBeenCalled();
@@ -96,5 +100,78 @@ describe("typed Taxonome readout routes", () => {
     expect((await supertest(server()).get(url)).status).toBe(409);
     mockHead({ taxonomyReadout: { ...ref, experimentExecutionId: "old" } });
     expect((await supertest(server()).get(url)).status).toBe(404);
+  });
+
+  /** Stage two authenticated descriptor levels as they would be published by the winning worker. */
+  function multipart() {
+    const bytes = Buffer.from('{"runs":[\n{"requestId":"🌍"},\n{"requestId":"β"}\n]}');
+    const partBytes = 17;
+    const blobs = new Map<string, Buffer>();
+    const integrity = (b: Buffer) => ({ sizeBytes: b.length, sha256: taxonomySha256(b) });
+    const descriptors = [];
+    for (let offset = 0; offset < bytes.length; offset += partBytes) {
+      const b = bytes.subarray(offset, offset + partBytes);
+      blobs.set(descriptors.length ? `root/parts/${descriptors.length}.bin` : "root/readout.json", b);
+      descriptors.push(integrity(b));
+    }
+    const summary = { schemaVersion: "scope/taxonomy-readout-parts/v1", generation: "g1", totalBytes: bytes.length,
+      partCount: descriptors.length, memberCount: execution.requests.entryCount, sha256: taxonomySha256(bytes) };
+    const groups = [];
+    for (let i = 0; i < descriptors.length; i += 2) {
+      const group = Buffer.from(JSON.stringify({ generation: "g1", firstPart: i, parts: descriptors.slice(i, i + 2) }));
+      blobs.set(`root/indexes/${i / 2}.json`, group);
+      groups.push(integrity(group));
+    }
+    const root = Buffer.from(JSON.stringify({ ...summary, partBytes, partsPerGroup: 2, groups }));
+    const ref = { status: "done", updatedAt: new Date(), experimentExecutionId: "exec", taxonomyRevisionId: "rev", vectorFingerprint: "vector",
+      jsonGeneration: "g1", partCount: descriptors.length, jsonUrl: "root/readout-index.json", jsonIntegrity: integrity(root),
+      markdownUrl: "preview.md", markdownIntegrity: integrity(Buffer.from("preview")) };
+    blobs.set(ref.jsonUrl, root);
+    mockHead({ taxonomyReadout: ref });
+    openBlobReadStream.mockImplementation(async (url: string) => ({ body: Readable.from([blobs.get(url)!]) }));
+    return { bytes, blobs, summary, ref };
+  }
+
+  it("serves a constant-size public index and exact byte fragments via verified direct page lookup", async () => {
+    const { bytes, summary } = multipart();
+    const url = `${route}/json${project}`;
+    const status = await supertest(server()).get(route + project);
+    expect(status.body.partCount).toBe(summary.partCount);
+    expect(status.body).not.toHaveProperty("jsonGeneration");
+    const index = await supertest(server()).get(url);
+    expect(index.status).toBe(200);
+    expect(index.headers["x-taxonome-parts"]).toBe(String(summary.partCount));
+    expect(index.body).toEqual(summary);
+    const fragments: Buffer[] = [];
+    for (let part = 0; part < summary.partCount; part++) {
+      openBlobReadStream.mockClear();
+      const response = await supertest(server()).get(`${url}&part=${part}&generation=g1`);
+      expect(response.status).toBe(200);
+      expect(response.headers["content-type"]).toMatch(/^application\/octet-stream/);
+      expect(openBlobReadStream.mock.calls.map(([path]) => path)).toEqual([
+        "root/readout-index.json", `root/indexes/${Math.floor(part / 2)}.json`, !part ? "root/readout.json" : `root/parts/${part}.bin`,
+      ]);
+      fragments.push(response.body as Buffer);
+    }
+    expect(Buffer.concat(fragments)).toEqual(bytes);
+  });
+
+  it("rejects stale generations, bad selectors, and corrupt bytes at each level before sending any attachment", async () => {
+    const { summary } = multipart();
+    const url = `${route}/json${project}`;
+    for (const [selectors, expected] of [["part=0", 400], ["generation=g1", 400], ["part=-1&generation=g1", 400],
+      ["part=0&generation=old", 409], [`part=${summary.partCount}&generation=g1`, 416]] as const) {
+      expect((await supertest(server()).get(`${url}&${selectors}`)).status).toBe(expected);
+    }
+    for (const path of ["root/readout-index.json", "root/indexes/0.json", "root/readout.json"]) {
+      const { blobs } = multipart();
+      blobs.set(path, Buffer.alloc(blobs.get(path)!.length));
+      const response = await supertest(server()).get(`${url}&part=0&generation=g1`);
+      expect(response.status).toBe(409);
+      expect(response.headers["content-disposition"]).toBeUndefined();
+    }
+    const { ref } = multipart();
+    mockHead({ taxonomyReadout: { ...ref, status: "processing" } });
+    expect((await supertest(server()).get(`${url}&part=0&generation=g1`)).status).toBe(409);
   });
 });

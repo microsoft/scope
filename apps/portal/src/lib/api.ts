@@ -37,6 +37,8 @@ interface TaxonomyReadoutStatus {
   experimentExecutionId: string;
   taxonomyRevisionId: string;
   status: "processing" | "done" | "failed";
+  /** Present only when the JSON download is a verified multipart index. */
+  partCount?: number;
   error?: string;
 }
 

@@ -17,20 +17,20 @@ describe("bounded taxonomy artifacts", () => {
     }
   });
 
-  it("charges both byte budgets per member and caps inflation at the declared, not just configured, size", async () => {
+  it("enforces each member's wire and expanded limits and caps inflation at the declared size", async () => {
     const bytes = Buffer.alloc(1024);
     const compressed = gzipSync(bytes);
     const storage = { openBlobReadStream: vi.fn(async () => ({ body: Readable.from([compressed]) })) };
     const ref = { url: "artifact", schemaVersion: "v1", contentSha256: taxonomySha256(bytes), sizeBytes: bytes.length };
-    const budget = { wire: compressed.length, expanded: bytes.length };
-    const verified = await readTaxonomyEvaluation(storage, ref, budget);
+    const verified = await readTaxonomyEvaluation(storage, ref);
     expect(verified.compressed).toEqual(compressed);
-    expect(budget).toEqual({ wire: 0, expanded: 0 });
-    await expect(readTaxonomyEvaluation(storage, ref, budget)).rejects.toMatchObject({ status: 413 });
-    expect(storage.openBlobReadStream).toHaveBeenCalledTimes(1);
-    await expect(readTaxonomyEvaluation(storage, ref, { wire: compressed.length - 1, expanded: bytes.length }))
+    await expect(readTaxonomyEvaluation(storage, { ...ref, sizeBytes: TAXONOMY_LIMITS.resultBytes + 1 }))
       .rejects.toMatchObject({ status: 413 });
+    expect(storage.openBlobReadStream).toHaveBeenCalledTimes(1);
     await expect(readTaxonomyEvaluation(storage, { ...ref, sizeBytes: 1 })).rejects.toMatchObject({ status: 409 });
+    storage.openBlobReadStream.mockResolvedValue(Object.assign({ body: Readable.from([compressed]) },
+      { contentLength: TAXONOMY_LIMITS.resultBytes + 1 }));
+    await expect(readTaxonomyEvaluation(storage, ref)).rejects.toMatchObject({ status: 413 });
   });
 
   it("rejects excessive result counts before trying to validate each item", () => {

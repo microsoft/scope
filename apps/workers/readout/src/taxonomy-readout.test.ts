@@ -56,6 +56,23 @@ function artifact(pair: Pair, overrides = {}) {
 }
 
 describe("typed Taxonome worker", () => {
+  it("publishes an ordinary v1 JSON file and Markdown preview for a two-member execution", async () => {
+    const pairs = [{ requestId: "q0", runId: "r0" }, { requestId: "q1", runId: "r1" }];
+    const f = setup(pairs);
+    const completed = artifact(pairs[0]);
+    f.blobs.set(completed.ref.url, completed.compressed);
+    f.requests.mockResolvedValue([{ _id: "q0", run: completed.run }]);
+    await processTaxonomyReadout(f.reader, job);
+    const ref = f.terminal();
+    expect(ref.status).toBe("done");
+    expect(ref).not.toHaveProperty("partCount");
+    expect(JSON.parse(f.blobs.get(ref.jsonUrl)!.toString())).toMatchObject({
+      schemaVersion: "scope/taxonomy-experiment-readout/v1",
+      runs: [{ ...pairs[0], state: "completed", result: completed.result }, { ...pairs[1], state: "missing" }],
+    });
+    expect(f.blobs.get(ref.markdownUrl)!.toString()).toContain("Exact runs (2 of 2)");
+  });
+
   it("pages project-scoped exact lookup keys, never substitutes a newer attempt, and verifies both staged artifacts", async () => {
     const pairs = Array.from({ length: L.page + 1 }, (_, i) => ({ requestId: `q${i}`, runId: `r${i}` }));
     const f = setup(pairs);
@@ -114,6 +131,36 @@ describe("typed Taxonome worker", () => {
         "execution.taxonomyReadout.ownerToken": expect.any(String), "execution.taxonomyReadout.claimToken": "generation",
       }), { $set: { "execution.taxonomyReadout.leaseExpiresAt": expect.any(Date) }, $unset: { "execution.taxonomyReadout.ownerToken": "" } }]);
     }
+  });
+
+  it("reads more than 32 MiB of valid expanded results and publishes complete v1 bytes in bounded fragments", async () => {
+    const pairs = Array.from({ length: 9 }, (_, i) => ({ requestId: `q${i}`, runId: `r${i}` }));
+    const f = setup(pairs);
+    const padding = "x".repeat(4 * 1024 * 1024);
+    f.requests.mockResolvedValue(pairs.map(pair => {
+      const result = artifact(pair, { padding });
+      f.blobs.set(result.ref.url, result.compressed);
+      return { _id: pair.requestId, run: result.run };
+    }));
+
+    // Measure the real production streams rather than buffering the whole readout in the test.
+    const sizes: number[] = [];
+    let largestWrite = 0;
+    f.storage.uploadJsonStream.mockImplementation(async (url, body) => {
+      let total = 0;
+      for await (const chunk of body as AsyncIterable<Buffer>) {
+        largestWrite = Math.max(chunk.length, largestWrite);
+        total += chunk.length;
+      }
+      sizes.push(total);
+      return url;
+    });
+    await processTaxonomyReadout(f.reader, job);
+    expect(f.terminal()).toMatchObject({ status: "done", partCount: 2, jsonGeneration: expect.any(String) });
+    expect(f.storage.openBlobReadStream).toHaveBeenCalledTimes(pairs.length);
+    expect(sizes[0]).toBe(32 * 1024 * 1024);
+    expect(sizes[1]).toBeGreaterThan(4 * 1024 * 1024);
+    expect(largestWrite).toBeLessThanOrEqual(128 * 1024);
   });
 
   it("fails instead of rescheduling forever when an armed producer never completes", async () => {

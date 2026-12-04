@@ -6311,6 +6311,154 @@
         ],
         "type": "object"
       },
+      "TaxonomyExperimentReadout": {
+        "properties": {
+          "experimentExecutionId": {
+            "type": "string"
+          },
+          "experimentId": {
+            "type": "string"
+          },
+          "generatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "runs": {
+            "items": {
+              "allOf": [
+                {
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "runId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "runId"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "oneOf": [
+                    {
+                      "properties": {
+                        "result": {
+                          "$ref": "#/components/schemas/TaxonomyRunResultResponse"
+                        },
+                        "state": {
+                          "enum": [
+                            "completed"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "state",
+                        "result"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "enum": [
+                            "runtime-failure"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "state"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "reason": {
+                          "enum": [
+                            "no-atif"
+                          ],
+                          "type": "string"
+                        },
+                        "state": {
+                          "enum": [
+                            "not-evaluable"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "state",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "state": {
+                          "enum": [
+                            "missing"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "state"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "array"
+          },
+          "schemaVersion": {
+            "enum": [
+              "scope/taxonomy-experiment-readout/v1"
+            ],
+            "type": "string"
+          },
+          "taxonomy": {
+            "properties": {
+              "contentSha256": {
+                "type": "string"
+              },
+              "ref": {
+                "type": "string"
+              },
+              "taxonomyRevisionId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "taxonomyRevisionId",
+              "ref",
+              "contentSha256"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "schemaVersion",
+          "projectId",
+          "experimentId",
+          "experimentExecutionId",
+          "taxonomy",
+          "generatedAt",
+          "runs"
+        ],
+        "type": "object"
+      },
       "TaxonomyListItemResponse": {
         "allOf": [
           {
@@ -6339,6 +6487,48 @@
           }
         ]
       },
+      "TaxonomyReadoutPartsIndex": {
+        "properties": {
+          "generation": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "memberCount": {
+            "maximum": 250000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "partCount": {
+            "maximum": 1048576,
+            "minimum": 2,
+            "type": "integer"
+          },
+          "schemaVersion": {
+            "enum": [
+              "scope/taxonomy-readout-parts/v1"
+            ],
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "totalBytes": {
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "schemaVersion",
+          "generation",
+          "memberCount",
+          "partCount",
+          "totalBytes",
+          "sha256"
+        ],
+        "type": "object"
+      },
       "TaxonomyReadoutReference": {
         "properties": {
           "error": {
@@ -6353,6 +6543,10 @@
           },
           "markdownUrl": {
             "type": "string"
+          },
+          "partCount": {
+            "minimum": 2,
+            "type": "integer"
           },
           "status": {
             "enum": [
@@ -10370,11 +10564,72 @@
               "minLength": 1,
               "type": "string"
             }
+          },
+          {
+            "description": "Zero-based v1 byte fragment; requires generation",
+            "in": "query",
+            "name": "part",
+            "required": false,
+            "schema": {
+              "description": "Zero-based v1 byte fragment; requires generation",
+              "pattern": "^(0|[1-9]\\d{0,6})$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Immutable generation from the parts index; requires part",
+            "in": "query",
+            "name": "generation",
+            "required": false,
+            "schema": {
+              "description": "Immutable generation from the parts index; requires part",
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Success"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/TaxonomyExperimentReadout"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TaxonomyReadoutPartsIndex"
+                    }
+                  ]
+                }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Ordinary v1 JSON up to 32 MiB, or a parts index. Download ?part=N&generation=... in order and concatenate the verified bytes to recover the complete v1 document with the index's size and SHA-256.",
+            "headers": {
+              "X-Taxonome-Parts": {
+                "description": "Present only on a multipart index; equals partCount.",
+                "schema": {
+                  "minimum": 2,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid part/generation pair"
+          },
+          "409": {
+            "description": "Stale generation or corrupt index/part"
+          },
+          "416": {
+            "description": "Part number outside the published range"
           }
         },
         "summary": "Download verified Taxonome readout json",
@@ -10441,7 +10696,7 @@
             "description": "Experiment changed or is frozen"
           },
           "413": {
-            "description": "Population exceeds the typed readout limit"
+            "description": "Population exceeds the native Experiment limit"
           }
         },
         "summary": "Queue generation of the typed Taxonome readout",

@@ -13,6 +13,7 @@ import {
 import { apiFetch, readApiError, type ApiFetchInit } from "../utils/api-client.js";
 import { requireProjectId } from "../utils/config.js";
 import { errorText, successText } from "../utils/style.js";
+import { downloadPartitionedReadout } from "../utils/taxonomy-readout-download.js";
 
 async function request(
   baseUrl: string,
@@ -64,11 +65,17 @@ export function registerExperimentTaxonomyReadout(experiment: Command): void {
     .action(async (id, options) => {
       try {
         const suffix = options.retry ? "/retry" : options.format ? `/${options.format}` : "";
-        const response = await apiFetch(options.url, `/experiments/${encodeURIComponent(id)}/taxonomy-readout${suffix}`, {
-          projectId: requireProjectId(options.project),
+        const path = `/experiments/${encodeURIComponent(id)}/taxonomy-readout${suffix}`;
+        const projectId = requireProjectId(options.project);
+        const response = await apiFetch(options.url, path, {
+          projectId,
           method: options.retry ? "POST" : "GET",
         });
         if (!response.ok) throw await readApiError(response);
+        if (options.format === "json" && response.headers.has("X-Taxonome-Parts")) {
+          await downloadPartitionedReadout(response, options.url, path, projectId, options.output);
+          return;
+        }
         const content = await response.text();
         if (options.output) writeFileSync(resolve(options.output), content);
         else console.log(content);

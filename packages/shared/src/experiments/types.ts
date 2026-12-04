@@ -235,6 +235,9 @@ export interface ExperimentExecution {
     jsonUrl?: string;
     markdownUrl?: string;
     jsonIntegrity?: { sizeBytes: number; sha256: string };
+    /** Multipart only: pin verified reads to the winning immutable storage tree. */
+    jsonGeneration?: string;
+    partCount?: number;
     markdownIntegrity?: { sizeBytes: number; sha256: string };
     updatedAt: Date;
     error?: string;

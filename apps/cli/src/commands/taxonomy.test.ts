@@ -1,7 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -92,5 +93,33 @@ describe("Scope taxonomy CLI", () => {
       { url: `${url}/alternate/taxonomies/root/elements/element/prompt?projectId=p`, method: "POST",
         body: JSON.stringify({ expectedTaxonomyRevisionId: "tx-r1", expectedElementRevisionId: "el-r3", prompt: "Assess the trace." }) },
     ]);
+  });
+
+  it.each(["complete", "corrupt", "superseded"])("verifies and atomically saves multipart JSON (%s)", async mode => {
+    const body = Buffer.from('{"runs":[{"requestId":"été","runId":"b"}]}');
+    // The part boundary is inside a UTF-8 character, not a row or character boundary.
+    const split = body.indexOf("é") + 1;
+    const index = {
+      schemaVersion: "scope/taxonomy-readout-parts/v1", memberCount: 1, generation: "g1", partCount: 2,
+      sha256: createHash("sha256").update(body).digest("hex"), totalBytes: body.length,
+    };
+    const fetch = vi.fn<(r: Request) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json(index, { headers: { "X-Taxonome-Parts": "2" } }))
+      .mockResolvedValueOnce(new Response(new Uint8Array(body.subarray(0, split)), { headers: { "Content-Type": "application/octet-stream" } }))
+      .mockResolvedValueOnce(mode === "superseded" ? Response.json({ error: "Generation changed" }, { status: 409 }) :
+        new Response(new Uint8Array(mode === "corrupt" ? Buffer.alloc(body.length - split) : body.subarray(split)), {
+          headers: { "Content-Type": "application/octet-stream" },
+        }));
+    vi.stubGlobal("fetch", fetch);
+    const destination = join(directory, "readout.json");
+    await writeFile(destination, "previous complete readout");
+    await run(["experiment", "taxonomy-readout", "exp", "--project", "p", "--format", "json", "-o", destination]);
+
+    expect(fetch.mock.calls.slice(1).map(([r]) => [r.url, r.headers.get("authorization")])).toEqual([0, 1].map(n => [
+      `${url}/alternate/experiments/exp/taxonomy-readout/json?part=${n}&generation=g1&projectId=p`, "Bearer unit-token",
+    ]));
+    expect(await readdir(directory)).toEqual(["readout.json"]);
+    expect(await readFile(destination)).toEqual(mode === "complete" ? body : Buffer.from("previous complete readout"));
+    if (mode !== "complete") expect(process.exitCode).toBe(1);
   });
 });

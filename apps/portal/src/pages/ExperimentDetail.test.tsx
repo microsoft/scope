@@ -570,6 +570,20 @@ describe("ExperimentDetail", { timeout: 30_000 }, () => {
     expect(customize.queryByText("Taxonomy")).toBeNull();
   });
 
+  it.each([undefined, 3])("identifies the JSON download for a completed readout (parts=%s)", async partCount => {
+    const taxonomy = { taxonomyRevisionId: "catalog-r2", ref: "catalog@r2", contentSha256: "a".repeat(64) };
+    flagEnabled.mockReturnValue(true);
+    vi.mocked(api.getTaxonomyReadout).mockResolvedValue({
+      experimentExecutionId: "execution-current", taxonomyRevisionId: taxonomy.taxonomyRevisionId, status: "done", partCount,
+    });
+    renderDetail("/experiments/experiment-1?tab=reports", {
+      ...experiment, execution: { ...currentExecution, taxonomy },
+    });
+    const link = await screen.findByRole("link", { name: partCount ? "JSON index (3 parts)" : "JSON" });
+    expect(link.getAttribute("href")).toBe("/api/v1/experiments/experiment-1/taxonomy-readout/json?projectId=project-1");
+    expect(Boolean(screen.queryByText(/To save the complete JSON file/))).toBe(Boolean(partCount));
+  });
+
   it("opens, switches, and closes the shared Run preview without navigating", async () => {
     renderDetail();
 

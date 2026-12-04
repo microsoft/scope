@@ -1521,7 +1521,7 @@ export function ExperimentDetail() {
                         <div className="flex gap-2">
                           <Button asChild size="sm" variant="outline">
                             <a href={`/api/v1/experiments/${encodeURIComponent(id!)}/taxonomy-readout/json?projectId=${encodeURIComponent(experiment.projectId)}`}>
-                              JSON
+                              {selectedReadout.partCount ? `JSON index (${selectedReadout.partCount} parts)` : "JSON"}
                             </a>
                           </Button>
                           <Button asChild size="sm" variant="outline">
@@ -1530,6 +1530,12 @@ export function ExperimentDetail() {
                             </a>
                           </Button>
                         </div>
+                      )}
+                      {selectedReadout.status === "done" && selectedReadout.partCount && (
+                        <p className="text-muted-foreground">
+                          To save the complete JSON file, use{" "}
+                          <code>scope experiment taxonomy-readout &lt;id&gt; --format json -o readout.json</code>.
+                        </p>
                       )}
                     </>
                   ) : (
