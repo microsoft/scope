@@ -217,8 +217,8 @@ export class TaxonomeHandler implements PostProcessHandler {
               contentSha256,
               sizeBytes: json.byteLength,
             },
-            $unset: { "run.taxonomyNotEvaluable": "" },
           },
+          $unset: { "run.taxonomyNotEvaluable": "" },
         },
       );
       if (publication.matchedCount !== 1) {

@@ -330,16 +330,17 @@ describe("TaxonomeHandler", () => {
       "application/json",
       "gzip",
     );
-    expect(context.collection.updateOne).toHaveBeenCalledWith(
+    expect(context.collection.updateOne).toHaveBeenCalledExactlyOnceWith(
       claimContext("claim-1").ownerFilter,
-      expect.objectContaining({
-        $set: expect.objectContaining({
+      {
+        $set: {
           "run.taxonomyEvaluation": expect.objectContaining({
             taxonomyRevisionId: "taxonomy-revision-1",
             url: "https://blob/result.json.gz",
           }),
-        }),
-      }),
+        },
+        $unset: { "run.taxonomyNotEvaluable": "" },
+      },
     );
   });
 
