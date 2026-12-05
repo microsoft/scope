@@ -229,4 +229,19 @@ describe("check-versions", () => {
       );
     });
   });
+
+  describe("module import", () => {
+    it("does not run the checker when imported", async () => {
+      // The checker is a CLI entry point that fetches from npm and calls
+      // process.exit(); importing it (as these tests do) must not start it.
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(() => new Promise<Response>(() => {}));
+      vi.resetModules();
+
+      await import("./check-versions.js");
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+  });
 });
