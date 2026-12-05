@@ -5,7 +5,8 @@ import { writeFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PostProcessHandler, PostProcessorMessage, HandlerContext } from "../types.js";
-import { readHandlerDocument } from "shared";
+import type { Trajectory } from "atifact/dist/src/types.js";
+import { readHandlerDocument, toolCallObservationSchema, type ToolCall } from "shared";
 
 /**
  * Extracts the blob name (path within the container) from a full blob storage URL.
@@ -20,6 +21,30 @@ function extractBlobName(url: string, container = "snapshots"): string | null {
   const idx = parsed.pathname.indexOf(prefix);
   if (idx === -1) return null;
   return parsed.pathname.substring(idx + prefix.length);
+}
+
+/** Enrich only one-to-one call IDs. Never synthesize calls or treat the HAR timestamp as a start. */
+function applyToolCallTimings(trajectory: Trajectory, rows: ToolCall[]): void {
+  const calls = trajectory.steps.flatMap(step => step.tool_calls ?? []);
+  const candidates = new Map(calls.map(call => [call.tool_call_id, call]));
+  const seen = new Set<string>();
+  for (const { tool_call_id: id } of calls) {
+    if (seen.has(id)) candidates.delete(id);
+    seen.add(id);
+  }
+  seen.clear();
+  for (const { id } of rows) {
+    if (seen.has(id)) candidates.delete(id);
+    seen.add(id);
+  }
+  for (const { id, name, timing } of rows) {
+    const call = candidates.get(id);
+    if (!call || call.function_name !== name || !timing) continue;
+    const parsed = toolCallObservationSchema.safeParse(timing);
+    if (!parsed.success) continue;
+    // atifact currently emits no Scope namespace. Never overwrite another producer's evidence.
+    if (call.extra?.scope === undefined) call.extra = { ...call.extra, scope: parsed.data };
+  }
 }
 
 /**
@@ -51,7 +76,7 @@ export class AtifHandler implements PostProcessHandler {
       return;
     }
 
-    const turns: Array<{ iteration: number; harUrl?: string; atifUrl?: string }> = doc.run.turns;
+    const turns = doc.run.turns;
     const turnsToProcess = iteration
       ? turns.filter((t) => t.iteration === iteration)
       : turns;
@@ -84,6 +109,23 @@ export class AtifHandler implements PostProcessHandler {
 
         // Parse HAR → ATIF trajectory
         const result = await parseHar(tempHarPath);
+
+        // Historical captures can lack a sidecar or use legacy paths. Never join
+        // timing rows from another attempt/iteration, even if its call IDs match.
+        const prefix = `${requestId}/runs/${runId}/iteration-${turn.iteration}/`;
+        if (turn.toolCallsUrl && result.trajectory.steps.some(step => step.tool_calls?.length)) {
+          try {
+            if (blobName.startsWith(prefix) && extractBlobName(turn.toolCallsUrl) === `${prefix}tool-calls.jsonl`) {
+              const rows = await ctx.blobStorage.getToolCalls(requestId, runId, turn.iteration);
+              applyToolCallTimings(result.trajectory, rows);
+            } else {
+              await ctx.log("warn", `Iteration ${turn.iteration}: artifact paths do not match this attempt; omitting tool timing`);
+            }
+          } catch (error) {
+            // Timing is supplemental: a damaged sidecar must not discard a valid HAR trajectory.
+            await ctx.log("warn", `Iteration ${turn.iteration}: unable to read tool timing: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
 
         // Upload trajectory.json
         const trajectoryBlobName = `${requestId}/runs/${runId}/iteration-${turn.iteration}/${ctx.claimId}/atif.trajectory.json`;

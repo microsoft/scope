@@ -31,26 +31,40 @@ function evaluateTimeout(
   for (const [stepIndex, step] of input.atif.steps.entries()) {
     for (const [callIndex, call] of (step.tool_calls ?? []).entries()) {
       const evidence = call.extra?.scope;
+      // Only a positively identified internal call is outside the element's domain.
+      // Missing source attribution or missing timing alone says nothing about eligibility.
+      if (evidence?.tool_role === "agent_internal" && !evidence.source_id) continue;
       const startedAt = evidence?.started_at ? Date.parse(evidence.started_at) : undefined;
       const endedAt = evidence?.ended_at ? Date.parse(evidence.ended_at) : undefined;
       const elapsedMs = startedAt !== undefined && endedAt !== undefined ? endedAt - startedAt : undefined;
+      const status = evidence?.reported_status;
+      const statusAt = status ? Date.parse(status.observed_at) : undefined;
       const durationMs = evidence?.duration_ms ?? elapsedMs;
+      const reportedCompleted = status?.value === "completed";
 
       if (
         (elapsedMs !== undefined && elapsedMs < 0) ||
-        (elapsedMs !== undefined && evidence?.duration_ms !== undefined && Math.abs(elapsedMs - evidence.duration_ms) > 1)
+        (elapsedMs !== undefined && evidence?.duration_ms !== undefined && Math.abs(elapsedMs - evidence.duration_ms) > 1) ||
+        (startedAt !== undefined && statusAt !== undefined && statusAt < startedAt) ||
+        (status && endedAt !== undefined &&
+          (!(reportedCompleted || status.value === "failed") || statusAt !== endedAt)) ||
+        (reportedCompleted && evidence?.outcome !== undefined && evidence.outcome !== "completed") ||
+        (status?.value === "failed" && evidence?.outcome === "completed")
       ) {
         hasUnknownEvidence = true;
         continue;
       }
 
-      const explicitTimeout = evidence?.outcome === "timeout";
+      // Tool output is untrusted even when the provider reported a failure.
+      // Preserve explicitly attributed legacy evidence, but never upgrade that payload to a cause.
+      const outcome = evidence?.outcome ?? (reportedCompleted ? "completed" : undefined);
+      const progressInterrupted = evidence?.progress_interrupted;
+      const explicitTimeout = outcome === "timeout";
       const exceedsPolicy = durationMs !== undefined &&
         config.threshold_ms !== undefined &&
         durationMs >= config.threshold_ms;
-      const interrupted = evidence?.progress_interrupted === true ||
-        evidence?.outcome === "abandoned" ||
-        evidence?.outcome === "pending";
+      const interrupted = progressInterrupted === true || outcome === "abandoned" ||
+        outcome === "pending";
 
       if (explicitTimeout || (exceedsPolicy && interrupted)) {
         occurrences.push({
@@ -61,10 +75,10 @@ function evaluateTimeout(
         });
       } else if (
         durationMs === undefined ||
-        !evidence?.outcome ||
-        evidence.outcome === "pending" ||
-        (config.threshold_ms === undefined && evidence?.progress_interrupted !== false) ||
-        (exceedsPolicy && evidence?.progress_interrupted === undefined)
+        !outcome ||
+        outcome === "pending" ||
+        (config.threshold_ms === undefined && progressInterrupted !== false) ||
+        (exceedsPolicy && progressInterrupted === undefined)
       ) {
         hasUnknownEvidence = true;
       }

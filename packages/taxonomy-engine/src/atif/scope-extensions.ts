@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import { z } from "zod";
+import { toolCallLifecycleSchema } from "shared/schemas/tool-call-observation";
 import { canonicalJsonStringify } from "../canonical-json.js";
 import { originalAtifPath } from "./source-map.js";
 import type {
@@ -55,6 +56,7 @@ const toolCallScopeSchema = z.object({
   started_at: z.string().datetime({ offset: true }).optional(),
   ended_at: z.string().datetime({ offset: true }).optional(),
   progress_interrupted: z.boolean().optional(),
+  ...toolCallLifecycleSchema.shape,
   input_validation: inputValidationSchema.optional(),
   response: z.unknown().optional(),
 }).strict();
