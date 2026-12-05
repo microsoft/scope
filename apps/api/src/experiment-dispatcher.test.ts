@@ -5,6 +5,7 @@ import type { Collection, Db } from "mongodb";
 import type { ExperimentDocument, ExperimentExecutionHistoryDocument, RequestDocument } from "shared";
 import { afterEach, expect, it, vi } from "vitest";
 import { ExperimentCoordinator } from "./experiment-coordinator.js";
+import { ExperimentLifecycleCoordinator } from "./experiment-lifecycle.js";
 import { ExperimentDispatcher, parseExperimentPollInterval } from "./experiment-dispatcher.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -25,6 +26,7 @@ it("reconciles the next project even if an earlier experiment fails", async () =
   const failure = new Error("unreadable vector");
   vi.spyOn(ExperimentCoordinator.prototype, "recoverInterruptedCreations").mockResolvedValue(0);
   vi.spyOn(ExperimentCoordinator.prototype, "recoverInterruptedMemberships").mockResolvedValue(0);
+  vi.spyOn(ExperimentLifecycleCoordinator.prototype, "repairActive").mockResolvedValue(0);
   const reconcile = vi.spyOn(ExperimentCoordinator.prototype, "reconcile")
     .mockRejectedValueOnce(failure).mockResolvedValue(null);
   const log = vi.spyOn(console, "error").mockImplementation(() => {});

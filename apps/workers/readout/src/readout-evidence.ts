@@ -13,7 +13,8 @@ type Member = Pick<ExperimentRequestState, "requestId" | "runId">;
 
 /** Detailed evidence is deliberately distinct from the exhaustive, code-owned manifest. */
 export interface ExactRunEvidence {
-  request: Pick<RequestDocument, "_id" | "scenario" | "gates" | "workerType" | "model" | "profileId" | "profileVersionId">;
+  request: Pick<RequestDocument, "_id" | "scenario" | "gates" | "workerType" | "model" | "profileId" | "profileVersionId"
+    | "reasoningEffort" | "agentVersion" | "mcpServers" | "skillRevisions" | "extensions">;
   run: Pick<RunState, "_id" | "attemptNumber" | "status" | "outcome" | "result" | "error"> & {
     turns: Pick<ConversationTurn, "iteration" | "gate" | "codingAgentResponse" | "judgeFeedback" | "passed" | "criteriaResults">[];
   };
@@ -46,7 +47,8 @@ interface EvidenceReader {
 function projection(archive: boolean, detailed: boolean): Record<string, 1> {
   const fields = archive ? ["requestId"] : [
     "_id", "scenario.task", "workerType", "model", "profileId", "profileVersionId",
-    ...(detailed ? ["scenario.criteria", "gates.gate", "gates.criteria"] : []),
+    ...(detailed ? ["scenario.criteria", "gates.gate", "gates.criteria", "reasoningEffort", "agentVersion",
+      "mcpServers", "skillRevisions", "extensions"] : []),
   ];
   const runFields = [
     "_id", "status", "outcome", "turns.passed", "turns.atifUrl",
@@ -175,6 +177,10 @@ async function sampleAttempt(
     request: {
       _id: member.requestId, workerType: member.workerType, model: member.model,
       profileId: member.profileId, profileVersionId: member.profileVersionId,
+      reasoningEffort: request.reasoningEffort, agentVersion: request.agentVersion && text(request.agentVersion),
+      mcpServers: request.mcpServers && take(request.mcpServers, 12).map(value => text(value)),
+      skillRevisions: request.skillRevisions && take(request.skillRevisions, 12).map(value => text(value)),
+      extensions: request.extensions && take(request.extensions, 12).map(value => text(value)),
       scenario: { task: member.task, criteria: taskCriteria }, gates,
     },
     run: {

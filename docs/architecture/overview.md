@@ -79,7 +79,7 @@ flowchart TB
 | `workers/coder-acp-claude-code` | Claude Code agent via Agent Client Protocol (ACP) |
 | `workers/coder-acp-copilot` | GitHub Copilot agent via Agent Client Protocol (ACP) |
 | `workers/report-generator` | Copilot SDK worker that generates post-run markdown reports |
-| `workers/post-processor` | Runs registered post-processing handlers, including `pp-atif` for trajectory generation |
+| `workers/post-processor` | `pp-atif` produces exact-run ATIF trajectories; `pp-taxonomy` evaluates the Experiment's pinned taxonomy against them using the Taxonome SDK. |
 | `workers/readout` | Copilot SDK handler that generates structured JSON and derived Markdown for an exact Experiment execution |
 | `gateway` | AI Gateway — shared Rust TLS-intercepting proxy with plugin architecture (HAR capture, future: token refresh, rate limiting) |
 | `evaluations/static-prompts` | Developer-run static prompt quality and user-controlled prompt red-team suites |

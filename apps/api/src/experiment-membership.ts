@@ -68,6 +68,7 @@ export class ExperimentMembershipCoordinator {
     metadata: ExperimentMetadata;
     requestIds: readonly string[];
     reportTemplateIds?: readonly string[];
+    taxonomy?: import("shared").ExperimentTaxonomySelection;
     now?: Date;
   }): Promise<ReplaceMembershipResult> {
     const requestIds = uniqueCanonicalRequestIds(input.requestIds);
@@ -95,7 +96,8 @@ export class ExperimentMembershipCoordinator {
           experimentRevisionId: input.experimentRevisionId, revisionNumber: 1, memberCount: requests.length,
           membershipFingerprint: fingerprintExperimentRequestVector(requests),
           reportTemplateIds,
-          definitionFingerprint: fingerprintExperimentPayload({ metadata: input.metadata, requestIds, reportTemplateIds }), createdAt: now,
+          definitionFingerprint: fingerprintExperimentPayload({ metadata: input.metadata, requestIds, reportTemplateIds, taxonomy: input.taxonomy }),
+          ...(input.taxonomy ? { taxonomy: input.taxonomy } : {}), createdAt: now,
         },
       },
     });

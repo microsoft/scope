@@ -501,6 +501,13 @@ export interface RunState {
   reportTemplateIds?: string[];
   /** Per-handler post-processing status. Keys are handler IDs (e.g. "pp-atif"). */
   handlerStatus?: Record<string, HandlerRunStatus>;
+  /** Immutable compressed Taxonome SDK result for this exact run attempt. */
+  taxonomyEvaluation?: {
+    url: string;
+    schemaVersion: string;
+    contentSha256: string;
+    sizeBytes: number;
+  };
   /** Durable DAG-drain intent. Delivery can be retried after the current lease expires. */
   reportTriggerClaim?: { claimId: string; leaseExpiresAt: Date };
   /** Set only after the API confirms publication for all matching templates. */

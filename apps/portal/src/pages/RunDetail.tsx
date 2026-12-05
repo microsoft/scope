@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useParams, Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { experimentDetailUrl } from "@/lib/experiments";
@@ -18,6 +18,8 @@ import {
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { StatusBadge, OutcomeBadge } from "@/components/StatusBadge";
 import { EnrichmentBadge } from "@/components/EnrichmentBadge";
+import { TaxonomyStatus } from "@/components/TaxonomyStatus";
+import { TaxonomeResultView } from "@/components/TaxonomeResultView";
 import { ReportStatusBadge } from "@/components/ReportStatusBadge";
 import { LogViewer } from "@/components/LogViewer";
 import { TurnTimeline } from "@/components/TurnTimeline";
@@ -50,6 +52,7 @@ import { useShiftModifier } from "@/hooks/useShiftModifier";
 import { getRetryButtonState } from "@/components/RetryButton";
 import { deriveEnrichmentStatus } from "@/lib/enrichment";
 import { getRunSkillReferences } from "@/lib/skill-spec";
+import { resolveRunReturnState } from "@/lib/run-navigation";
 
 /** A compact labeled stat: a micro uppercase label above its value. */
 function MetaItem({ label, value, title }: { label: string; value: ReactNode; title?: string }) {
@@ -254,6 +257,7 @@ function CriteriaGateTabs({
 export function RunDetail() {
   const { id, tab } = useParams<{ id: string; tab?: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const selectedRunId = searchParams.get("runId");
@@ -263,12 +267,14 @@ export function RunDetail() {
     ? experimentDetailUrl(fromExperimentId, fromExperimentExecutionId)
     : undefined;
 
+  const runReturn = resolveRunReturnState(location.state ?? (experimentHref ? { returnTo: experimentHref, returnLabel: "Back to experiment" } : undefined));
+
   // Changing the run attempt must not lose the originating Experiment link.
   const selectRunAttempt = (runId?: string) => {
     const next = new URLSearchParams(searchParams);
     if (runId) next.set("runId", runId);
     else next.delete("runId");
-    navigate({ pathname: `/runs/${id}/${tab ?? ""}`, search: next.toString() }, { replace: true });
+    navigate({ pathname: `/runs/${id}/${tab ?? ""}`, search: next.toString() }, { replace: true, state: location.state });
   };
   const [copied, setCopied] = useState(false);
   const [reportsView, setReportsView] = useState<"grid" | "list">("grid");
@@ -363,6 +369,21 @@ export function RunDetail() {
     enabled: !!taskPromptId,
   });
 
+  const taxonomyEvaluation = activeRun?.taxonomyEvaluation;
+  const taxonomyHandlerStatus = activeRun?.handlerStatus?.["pp-taxonomy"];
+  const hasTaxonomyEvaluation = Boolean(taxonomyEvaluation);
+  const hasTaxonomyHandler = Boolean(taxonomyHandlerStatus);
+  const taxonomyResultQuery = useQuery({
+    queryKey: ["taxonomy-evaluation-json", id, activeRun?._id],
+    queryFn: () => api.getTaxonomyEvaluationJson(id!, activeRun!._id),
+    enabled: Boolean(
+      id &&
+      activeRun?._id &&
+      activeRun.taxonomyEvaluation &&
+      tab === "taxonomy",
+    ),
+    retry: false,
+  });
   // Fetch the AGENTS.md body (if this run supplied one) for Markdown rendering.
   // Uses the /content endpoint so blob-backed bodies resolve to plain text.
   const agentsMdPromptId = run?.agentsMdPromptId;
@@ -526,10 +547,10 @@ export function RunDetail() {
   if (error || !run) {
     return (
       <div className="space-y-4">
-        <Link to={experimentHref ?? "/runs"}>
+        <Link to={runReturn.returnTo}>
           <Button variant="ghost" className="gap-1.5">
             <ArrowLeft className="h-4 w-4" />{" "}
-            {experimentHref ? "Back to experiment" : "Back to runs"}
+            {runReturn.returnLabel}
           </Button>
         </Link>
         <div className="text-center py-12 text-destructive">
@@ -626,14 +647,10 @@ export function RunDetail() {
     <div className="space-y-6">
       {/* Back link + header */}
       <div>
-        <Link
-          to={
-            experimentHref ?? "/runs"
-          }
-        >
+        <Link to={runReturn.returnTo}>
           <Button variant="ghost" size="sm" className="gap-1.5 mb-2">
             <ArrowLeft className="h-4 w-4" />{" "}
-            {experimentHref ? "Back to experiment" : "Back to runs"}
+            {runReturn.returnLabel}
           </Button>
         </Link>
 
@@ -978,7 +995,7 @@ export function RunDetail() {
       {/* Tabs */}
       <Tabs
         value={tab || (activeRun?.status === "done" && activeRun?.turns && activeRun.turns.length > 0 ? "turns" : "logs")}
-        onValueChange={(value) => navigate({ pathname: `/runs/${id}/${value}`, search: searchParams.toString() })}
+        onValueChange={(value) => navigate({ pathname: `/runs/${id}/${value}`, search: searchParams.toString() }, { state: location.state })}
       >
         <TabsList>
           <TabsTrigger value="turns">
@@ -990,6 +1007,7 @@ export function RunDetail() {
           {hasHarData && <TabsTrigger value="network">Network</TabsTrigger>}
           {hasHarData && <TabsTrigger value="tool-calls">Tool Calls</TabsTrigger>}
           {hasVideoData && <TabsTrigger value="video"><Video className="h-3.5 w-3.5 mr-1" />Videos ({videoCount})</TabsTrigger>}
+          {(hasTaxonomyHandler || hasTaxonomyEvaluation) && <TabsTrigger value="taxonomy">Taxonomy</TabsTrigger>}
           <TabsTrigger value="logs">Logs</TabsTrigger>
           <TabsTrigger value="reports">
             Reports {reports && reports.length > 0 ? `(${reports.length})` : ""}
@@ -1081,6 +1099,65 @@ export function RunDetail() {
                   ))
                 )}
               </div>
+            )}
+          </TabsContent>
+        )}
+
+        {(hasTaxonomyHandler || hasTaxonomyEvaluation) && (
+          <TabsContent value="taxonomy" className="mt-4 space-y-6">
+            {(hasTaxonomyHandler || taxonomyEvaluation) && (
+              <section className="space-y-3 rounded-lg border p-4">
+                <div>
+                  <h3 className="text-lg font-medium">Taxonome evaluation</h3>
+                  <p className="text-sm text-muted-foreground">
+                    Full SDK result for this exact run attempt.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                  <TaxonomyStatus
+                    summary={
+                      taxonomyHandlerStatus
+                        ? {
+                            status: taxonomyHandlerStatus.status,
+                            updatedAt: taxonomyHandlerStatus.updatedAt,
+                            error: taxonomyHandlerStatus.error,
+                            resultAvailable: Boolean(taxonomyEvaluation),
+                          }
+                        : undefined
+                    }
+                  />
+                  {taxonomyEvaluation && (
+                    <>
+                      <span>{taxonomyEvaluation.schemaVersion}</span>
+                      <span>{taxonomyEvaluation.sizeBytes.toLocaleString()} bytes</span>
+                      <span className="font-mono">{taxonomyEvaluation.contentSha256.slice(0, 12)}</span>
+                      <Button asChild size="sm" variant="outline">
+                        <a href={`/api/v1/requests/${encodeURIComponent(id!)}/runs/${encodeURIComponent(activeRun!._id)}/taxonomy-evaluation/content`}>
+                          Download JSON
+                        </a>
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </section>
+            )}
+            {activeRun?.taxonomyEvaluation && (
+              <TaxonomeResultView
+                result={taxonomyResultQuery.data}
+                loading={taxonomyResultQuery.isLoading}
+                error={
+                  taxonomyResultQuery.error instanceof Error
+                    ? taxonomyResultQuery.error.message
+                    : undefined
+                }
+                readOnlyLabel={
+                  isViewingHistorical
+                    ? "Historical"
+                    : run.deletedAt
+                      ? "Deleted"
+                      : undefined
+                }
+              />
             )}
           </TabsContent>
         )}

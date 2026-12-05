@@ -163,6 +163,7 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
 
       const ctx: HandlerContext = {
         blobStorage: this.blobStorage,
+        db: this.db,
         collection: this.collection,
         ownerFilter,
         claimId,

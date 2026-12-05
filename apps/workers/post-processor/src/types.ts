@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import type { Collection, Filter } from "mongodb";
+import type { Collection, Db, Filter } from "mongodb";
 import type { BlobStorage, DependencyClaims, LogEvent, RequestDocument } from "shared";
 
 /** Queue message dispatched by the PostProcessorDispatcher in the scheduler. */
@@ -21,6 +21,7 @@ export interface PostProcessorMessage {
 export interface HandlerContext {
   blobStorage: BlobStorage;
   collection: Collection<RequestDocument>;
+  db?: Db;
   /** Namespace for immutable artifacts. A takeover must never overwrite another owner's output. */
   claimId: string;
   /** Include in every authoritative result write, not just a pre-write ownership check. */

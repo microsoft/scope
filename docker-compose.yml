@@ -503,10 +503,9 @@ services:
       REDIS_PORT: "6379"
       REDIS_PASSWORD: ""
       # Criteria system configuration
-      # JUDGE_MODEL and FEEDBACK_MODEL both default to gpt-5.4-mini. Override
-      # either locally via .env when the dev token lacks access to a given model.
-      JUDGE_MODEL: ${JUDGE_MODEL:-gpt-5.4-mini}
-      FEEDBACK_MODEL: ${FEEDBACK_MODEL:-gpt-5.4-mini}
+      # Use provider-available model routing unless explicitly pinned.
+      JUDGE_MODEL: ${JUDGE_MODEL:-auto}
+      FEEDBACK_MODEL: ${FEEDBACK_MODEL:-auto}
       JUDGE_STRATEGY: ${JUDGE_STRATEGY:-bundled} # bundled or independent
       JUDGE_MAX_PARALLELISM: ${JUDGE_MAX_PARALLELISM:-3}
       FEEDBACK_MAX_CRITERIA: ${FEEDBACK_MAX_CRITERIA:-1}
@@ -870,7 +869,7 @@ services:
     environment:
       <<: *common-env
       AZURE_STORAGE_QUEUE_REPORT: report-queue
-      REPORT_MODEL: ${REPORT_MODEL:-gpt-5.4-mini}
+      REPORT_MODEL: ${REPORT_MODEL:-auto}
       SCOPE_MT_API_URL: http://api:80
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       TOKEN_MANAGER_URL: http://token-manager:80
@@ -897,7 +896,7 @@ services:
     environment:
       <<: *common-env
       AZURE_STORAGE_QUEUE_READOUT: pp-readout-queue
-      READOUT_MODEL: ${READOUT_MODEL:-gpt-5.4}
+      READOUT_MODEL: ${READOUT_MODEL:-auto}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       TOKEN_MANAGER_URL: http://token-manager:80
       GIT_COMMIT: ${GIT_COMMIT:-development}
@@ -951,6 +950,25 @@ services:
     restart: "no"
     entrypoint: ["node", "/app/packages/shared/dist/scripts/register-handler.js"]
 
+  # Registers Taxonome on the same worker and queue as its pp-atif prerequisite.
+  register-handler-taxonomy:
+    build:
+      context: .
+      dockerfile: apps/workers/post-processor/Dockerfile
+      args:
+        <<: *npm-build-args
+    profiles: [post-processor]
+    environment:
+      <<: *common-env
+      HANDLER_YAML_PATH: /app/apps/workers/post-processor/handler.taxonome.yaml
+      SCHEDULER_URL: http://scheduler:8080
+      SCHEDULER_CONTROL_TOKEN: ${SCHEDULER_CONTROL_TOKEN:-}
+    depends_on:
+      register-handler-post-processor:
+        condition: service_completed_successfully
+    restart: "no"
+    entrypoint: ["node", "/app/packages/shared/dist/scripts/register-handler.js"]
+
   post-processor:
     # Resource limits mirror prod K8s main container
     cpus: "1"
@@ -966,6 +984,9 @@ services:
       AZURE_STORAGE_QUEUE_POSTPROCESSOR: post-processor-queue
       SCOPE_MT_API_URL: http://api:80
       SCHEDULER_URL: http://scheduler:8080
+      # Taxonome resolves this lazily only for prompt-based elements.
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      TAXONOME_MODEL: ${TAXONOME_MODEL:-claude-haiku-4.5}
       SCHEDULER_CONTROL_TOKEN: ${SCHEDULER_CONTROL_TOKEN:-}
     depends_on:
       mongodb:
@@ -978,6 +999,9 @@ services:
       api:
         condition: service_started
       register-handler-post-processor:
+        condition: service_completed_successfully
+
+      register-handler-taxonomy:
         condition: service_completed_successfully
 
 volumes:

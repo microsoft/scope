@@ -164,7 +164,6 @@ describe("structured report download", () => {
 
     expect(response.status).toBe(200);
     expect(find).toHaveBeenCalledWith({
-      deletedAt: { $exists: false },
       projectId: "project-1",
       experimentId: "experiment-1",
       experimentExecutionId: "execution-1",

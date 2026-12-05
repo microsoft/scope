@@ -56,6 +56,7 @@ const CreateExperimentInputSchema = z
     requests: z.array(ExperimentRequestInputSchema).max(MAX_EXPERIMENT_MEMBERS).default([]),
     requestIds: z.array(z.string().min(1)).max(MAX_EXPERIMENT_MEMBERS).default([]),
     reportTemplateIds: z.array(z.string().min(1)).max(1_000).default([]),
+    taxonomyRevisionId: z.string().min(1).optional(),
   })
   .superRefine((value, ctx) => {
     const total = expandedMemberCount(value.requests);
@@ -116,16 +117,6 @@ const MemberPageQuery = ProjectIdQuerySchema.extend({
   requestLimit: z.coerce.number().int().min(0).max(100).default(25),
 });
 
-const MemberFields = {
-  requestCount: z.number().int().nonnegative(),
-  requestOffset: z.number().int().nonnegative().optional(),
-  requests: z.array(z.object({
-    requestId: z.string(), runId: z.string(), status: z.string(), outcome: z.string().optional(),
-    task: z.string().describe("Task preview, up to 256 Unicode code points").optional(),
-    workerType: z.string().optional(), model: z.string().optional(), profileId: z.string().optional(),
-  })).max(100).optional(),
-};
-
 const ReadinessSchema = z.enum([
   "empty",
   "waiting",
@@ -141,6 +132,48 @@ const ExperimentReportReferenceSchema = z.object({
   url: z.string(),
   updatedAt: z.coerce.date(),
 });
+
+const ExperimentRequestSummarySchema = z.object({
+  requestId: z.string(),
+  runId: z.string(),
+  task: z.string().optional(),
+  criteria: z.array(z.string()).optional(),
+  taskPromptId: z.string().optional(),
+  status: z.string().optional(),
+  outcome: z.string().optional(),
+  workerType: z.string().optional(),
+  model: z.string().optional(),
+  reasoningEffort: z.string().optional(),
+  agentVersion: z.string().optional(),
+  os: z.object({
+    platform: z.string(),
+    release: z.string(),
+    arch: z.string(),
+  }).optional(),
+  mcpServers: z.array(z.string()).optional(),
+  skillRevisions: z.array(z.string()).optional(),
+  extensions: z.array(z.string()).optional(),
+  profileId: z.string().optional(),
+  priority: z.number().optional(),
+  attemptNumber: z.number().int().positive().optional(),
+  worker: z.object({
+    instanceId: z.string(),
+    podName: z.string().optional(),
+  }).optional(),
+  lastHeartbeatAt: z.coerce.date().optional(),
+  startedAt: z.coerce.date().optional(),
+  taxonomyHandler: z.object({
+    status: z.enum(["pending", "queued", "processing", "done", "failed"]),
+    updatedAt: z.coerce.date().optional(),
+    error: z.string().optional(),
+    resultAvailable: z.boolean(),
+  }).strict().optional(),
+});
+
+const MemberFields = {
+  requestCount: z.number().int().nonnegative(), requestOffset: z.number().int().nonnegative().optional(),
+  requests: z.array(ExperimentRequestSummarySchema).max(100).optional(),
+};
 
 const ExperimentTemplateReportSummarySchema = z.object({
   templateId: z.string(),
@@ -188,12 +221,20 @@ const ExperimentResponseSchema = z
       revisionNumber: z.number().int(),
       memberCount: z.number().int(),
       reportTemplateIds: z.array(z.string()),
+      taxonomy: z
+        .object({
+          taxonomyRevisionId: z.string(),
+          ref: z.string(),
+          contentSha256: z.string(),
+        })
+        .optional(),
       createdAt: z.coerce.date(),
     }),
     currentExecution: z.object({
       ...MemberFields,
       experimentExecutionId: z.string(),
       attemptNumber: z.number().int(),
+      version: z.number().int().optional(),
       readiness: ReadinessSchema,
       blockers: z.array(
         z.object({
@@ -286,6 +327,7 @@ const ExecutionResponseSchema = z
     ...MemberFields,
     experimentExecutionId: z.string(),
     attemptNumber: z.number().int(),
+    version: z.number().int().optional(),
     readiness: ReadinessSchema,
     blockers: z.array(z.object({
       requestId: z.string().optional(),
@@ -432,9 +474,12 @@ function sendLifecycleError(res: Response, error: unknown): boolean {
   return true;
 }
 
-function membershipResponse(result: ReplaceMembershipResult) {
+async function membershipResponse(
+  ctx: RouteContext,
+  result: ReplaceMembershipResult,
+) {
   return {
-    experiment: experimentResponse(result.experiment),
+    experiment: await resolvedExperimentResponse(ctx, result.experiment),
     attachedRequestIds: result.attachedRequestIds,
     detachedRequestIds: result.detachedRequestIds,
   };
@@ -511,10 +556,11 @@ function readiness(execution: ExperimentExecution): Readiness {
 
 function executionResponse(execution: ExperimentExecution) {
   return {
-    requestCount: execution.requests.entryCount,
     experimentExecutionId: execution.experimentExecutionId,
     attemptNumber: execution.attemptNumber,
+    version: execution.version,
     readiness: readiness(execution),
+    requestCount: execution.requests.entryCount,
     blockers: execution.reportTemplateOverflow
       ? [...execution.blocking, { handlerId: "report-templates", reason: "report-template-capacity",
           error: `${execution.reportTemplateOverflow} report templates need slots; the execution limit is 64` }]
@@ -713,6 +759,7 @@ function experimentResponse(experiment: ExperimentDocument) {
       revisionNumber: experiment.revision.revisionNumber,
       memberCount: experiment.revision.memberCount,
       reportTemplateIds: experiment.revision.reportTemplateIds,
+      taxonomy: experiment.revision.taxonomy,
       createdAt: experiment.revision.createdAt,
     },
     currentExecution: executionResponse(experiment.execution),
@@ -738,6 +785,13 @@ function experimentResponse(experiment: ExperimentDocument) {
         }
       : {}),
   };
+}
+
+/** Publication responses use the same bounded first member page as detail reads. */
+async function resolvedExperimentResponse(ctx: RouteContext, experiment: ExperimentDocument) {
+  const page = await readMemberPage(ctx, experiment.projectId, experiment.experimentId, experiment.execution, { requestLimit: 25, requestOffset: 0 }, false);
+  const response = experimentResponse(experiment);
+  return { ...response, currentExecution: { ...response.currentExecution, ...page } };
 }
 
 function encodeExecutionCursor(attemptNumber: number): string {
@@ -792,6 +846,39 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
       const reportTemplateIds = canonicalTemplateIds(
         req.body.reportTemplateIds,
       );
+      let taxonomy:
+        | {
+            taxonomyRevisionId: string;
+            ref: string;
+            contentSha256: string;
+          }
+        | undefined;
+      if (req.body.taxonomyRevisionId) {
+        const enabled = await ctx.featureFlagCollection.findOne({
+          key: "taxonome",
+          enabled: true,
+        });
+        if (!enabled) {
+          res.status(404).json({ error: "Taxonome is not enabled" });
+          return;
+        }
+        const revision = await ctx.taxonomyRevisionStore.get(
+          req.body.taxonomyRevisionId,
+        );
+        if (!revision) {
+          res.status(400).json({ error: "Taxonomy revision not found" });
+          return;
+        }
+        if (revision.projectId !== projectId) {
+          res.status(400).json({ error: "Taxonomy revision project mismatch" });
+          return;
+        }
+        taxonomy = {
+          taxonomyRevisionId: revision._id,
+          ref: revision.ref,
+          contentSha256: revision.contentSha256,
+        };
+      }
       const invalidReportTemplateIds =
         await invalidManualExperimentTemplateIds(
           ctx,
@@ -820,10 +907,14 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
             metadata: req.body.metadata,
             requestIds: req.body.requestIds,
             reportTemplateIds,
+            taxonomy,
             now,
           });
           res.status(201).json({
-            experiment: experimentResponse(result.experiment),
+            experiment: await resolvedExperimentResponse(
+              ctx,
+              result.experiment,
+            ),
             requestIds: result.attachedRequestIds,
           });
         } catch (error) {
@@ -841,8 +932,8 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
       }
       const { metadata } = req.body;
       const finalized = await publishExperimentCreation({
-        experimentId, projectId, experimentRevisionId, experimentExecutionId, metadata, reportTemplateIds, now, requestDocs,
-        definitionFingerprint: fingerprintExperimentPayload({ metadata, requests: req.body.requests, reportTemplateIds }),
+        experimentId, projectId, experimentRevisionId, experimentExecutionId, metadata, reportTemplateIds, taxonomy, now, requestDocs,
+        definitionFingerprint: fingerprintExperimentPayload({ metadata, requests: req.body.requests, reportTemplateIds, taxonomy }),
         intents: creationIntents(ctx.db), requests: ctx.requestCollection, store: store(ctx),
       });
       if (!finalized) {
@@ -850,7 +941,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         return;
       }
       res.status(201).json({
-        experiment: experimentResponse(finalized),
+        experiment: await resolvedExperimentResponse(ctx, finalized),
         requestIds: requestDocs.map((doc) => doc._id),
       });
     },
@@ -878,7 +969,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
             req.body.expectedExperimentRevisionId,
           requestIds: req.body.requestIds,
         });
-        res.status(201).json(membershipResponse(result));
+        res.status(201).json(await membershipResponse(ctx, result));
       } catch (error) {
         if (!sendMembershipError(res, error)) throw error;
       }
@@ -907,7 +998,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
             req.body.expectedExperimentRevisionId,
           requestIds: req.body.requestIds,
         });
-        res.status(201).json(membershipResponse(result));
+        res.status(201).json(await membershipResponse(ctx, result));
       } catch (error) {
         if (!sendMembershipError(res, error)) throw error;
       }
@@ -1146,7 +1237,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         });
         return;
       }
-      res.json(experimentResponse(updated));
+      res.json(await resolvedExperimentResponse(ctx, updated));
     },
   });
 

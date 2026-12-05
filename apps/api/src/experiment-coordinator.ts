@@ -94,8 +94,9 @@ interface RequiredProducer {
 function requiredProducers(
   consumers: readonly ExperimentHandlerServiceDocument[],
   registrations: readonly HandlerServiceDocument[],
+  additional: readonly string[],
 ): RequiredProducer[] {
-  const ids = [...new Set(consumers.flatMap((handler) => handler.dependsOn))].sort();
+  const ids = [...new Set([...consumers.flatMap((handler) => handler.dependsOn), ...additional])].sort();
   if (!ids.length) return [];
   const registeredIds = new Set(registrations.map((handler) => handler._id));
   const missing = new Set(
@@ -258,7 +259,7 @@ export class ExperimentCoordinator {
         type: { $in: ["post-process-handler", "experiment-handler"] },
       }).toArray();
       const consumers = registrations.filter((doc) => doc.type === "experiment-handler");
-      const producers = requiredProducers(consumers, registrations.filter((doc) => doc.type === "post-process-handler"));
+      const producers = requiredProducers(consumers, registrations.filter((doc) => doc.type === "post-process-handler"), experiment.execution.taxonomy ? ["pp-taxonomy"] : []);
 
       if (runVectorChanged) {
         const nextRequests = requests.map((request) => {
