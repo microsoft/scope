@@ -188,7 +188,15 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err) => {
-  console.error("Fatal:", err);
-  process.exit(2);
-});
+// Run only when executed directly (`tsx src/check-versions.ts`), not when the
+// module is imported by tests: main() fetches from npm and calls process.exit().
+const isEntrypoint =
+  process.argv[1] !== undefined &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isEntrypoint) {
+  main().catch((err) => {
+    console.error("Fatal:", err);
+    process.exit(2);
+  });
+}
