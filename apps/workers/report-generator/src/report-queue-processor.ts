@@ -96,6 +96,7 @@ export class ReportQueueProcessor extends BaseQueueProcessor<ReportDocument> {
     // work; a pending row or an expired generation is the only eligible state.
     const claimed = await this.collection.findOneAndUpdate({
       _id: doc._id, projectId: doc.projectId, requestId: doc.requestId, deletedAt: { $exists: false },
+      manualApprovalPending: { $exists: false },
       $or: [{ status: "pending" }, { status: "generating", "generationLease.expiresAt": { $not: { $gt: now } } }],
     }, { $set: { status: "generating", updatedAt: now,
       generationLease: { claimId, expiresAt: new Date(now.getTime() + PROCESSING_LEASE_MS) } } },

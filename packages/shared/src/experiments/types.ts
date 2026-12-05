@@ -33,8 +33,7 @@ export type FixedPayload<T> =
 export type ExperimentLifecyclePhase =
   | "deleting"
   | "deleted"
-  | "restoring"
-  | "restored";
+  | "restoring";
 
 export type ExperimentLifecycleTargetKind = "request" | "report";
 
@@ -68,7 +67,8 @@ export interface ExperimentLifecycleState {
   deleteRequestedAt: Date;
   deleteCompletedAt?: Date;
   restoreRequestedAt?: Date;
-  restoreCompletedAt?: Date;
+  /** Explicit restore of a blocked, partially applied delete; untouched targets need a stale-writer fence. */
+  undoPartialDelete?: true;
 }
 
 export type ExperimentDependencyState =

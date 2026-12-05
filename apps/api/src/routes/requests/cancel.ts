@@ -20,15 +20,16 @@ async function cancelRequest(
   if (currentStatus === "done") {
     return { success: false, previousStatus: currentStatus, error: `Cannot cancel request in terminal status "done".` };
   }
-  if (currentStatus === "paused") {
-    return { success: false, previousStatus: currentStatus, error: `Cannot cancel a paused request. Resume it first or delete it.` };
+  if (!doc.run || !currentStatus) {
+    return { success: false, error: "Cannot cancel a request without a current attempt" };
   }
 
   const finishedAt = new Date();
   const result = await ctx.requestCollection.updateOne(
     {
       _id: id,
-      "run.status": { $in: ["pending", "queued", "processing"] },
+      "run._id": doc.run._id,
+      "run.status": currentStatus,
       deletedAt: { $exists: false },
     },
     {
@@ -36,6 +37,7 @@ async function cancelRequest(
         "run.status": "done",
         "run.outcome": "failed",
         "run.error": "Run cancelled by user",
+        ...(currentStatus === "paused" && { "run.errorCode": "cancelled-while-paused" }),
         "run.finishedAt": finishedAt,
         // Denormalize duration for server-side sort (no-op if never started).
         ...durationSetFields(doc.run?.startedAt, finishedAt),

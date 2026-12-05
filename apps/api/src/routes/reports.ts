@@ -26,7 +26,7 @@ import type {
 import { subscribeClient, unsubscribeClient } from "../utils/sse.js";
 import type { SSEClient } from "../utils/sse.js";
 import { getQueryProjectId } from "../utils/project-scope.js";
-import { createVersionedRunReport, ReportTriggerError, triggerReports } from "./report-trigger.js";
+import { publishRunReport, createVersionedRunReport, ReportTriggerError, triggerReports } from "./report-trigger.js";
 import { sendStructuredReport } from "./structured-report.js";
 
 export function registerReportsRoutes(ctx: RouteContext): void {
@@ -46,6 +46,7 @@ apiRoute(ctx.app, ctx.registry, {
   errorResponses: {
     400: { description: "Invalid input" },
     404: { description: "Run or template not found" },
+    409: { description: "Request attempt changed, was deleted, or its Experiment has a lifecycle operation" },
   },
   handler: async (req, res, next) => {
     try {
@@ -86,11 +87,7 @@ apiRoute(ctx.app, ctx.registry, {
         return;
       }
 
-      await ctx.reportCollection.insertOne(reportDoc);
-
-      // Queue the report for processing
-      const messageContent = Buffer.from(JSON.stringify({ reportId })).toString("base64");
-      await ctx.reportQueueClient.sendMessage(messageContent);
+      await publishRunReport(ctx, run, reportDoc);
 
       console.log(`Created report ${reportId} for run ${requestId}${templateId ? ` (template: ${templateId})` : ""} and queued for processing`);
 
@@ -134,7 +131,7 @@ apiRoute(ctx.app, ctx.registry, {
       const experimentIdFilter = req.query.experimentId as string;
       const experimentExecutionIdFilter =
         req.query.experimentExecutionId as string;
-      const filter: Record<string, unknown> = {};
+      const filter: Record<string, unknown> = { manualApprovalPending: { $exists: false } };
       if (req.query.includeDeleted !== "true") {
         filter.deletedAt = { $exists: false };
       }
@@ -189,6 +186,7 @@ apiRoute(ctx.app, ctx.registry, {
   successStatus: 201,
   errorResponses: {
     400: { description: "Invalid input" },
+    409: { description: "A request attempt changed, was deleted, or its Experiment has a lifecycle operation" },
   },
   handler: async (req, res, next) => {
     try {
@@ -207,6 +205,7 @@ apiRoute(ctx.app, ctx.registry, {
       // Create reports only for runs that exist
       const validIds = requestIds.filter(id => foundIds.has(id));
       const projectByRequestId = new Map(runs.map(r => [r._id, r.projectId]));
+      const requestById = new Map(runs.map(run => [run._id, run]));
       const created: { reportId: string; requestId: string }[] = [];
 
       for (const requestId of validIds) {
@@ -215,13 +214,11 @@ apiRoute(ctx.app, ctx.registry, {
           _id: reportId,
           projectId: projectByRequestId.get(requestId)!,
           requestId,
+          runId: requestById.get(requestId)!.run?._id,
           status: "pending",
           createdAt: new Date(),
         };
-        await ctx.reportCollection.insertOne(reportDoc);
-
-        const messageContent = Buffer.from(JSON.stringify({ reportId })).toString("base64");
-        await ctx.reportQueueClient.sendMessage(messageContent);
+        await publishRunReport(ctx, requestById.get(requestId)!, reportDoc);
 
         created.push({ reportId, requestId });
       }
@@ -287,7 +284,7 @@ apiRoute(ctx.app, ctx.registry, {
 
       // Find the latest report for each requestId
       const reports = await ctx.reportCollection
-        .find({ requestId: { $in: requestIds }, deletedAt: { $exists: false } })
+        .find({ requestId: { $in: requestIds }, deletedAt: { $exists: false }, manualApprovalPending: { $exists: false } })
         .sort({ createdAt: -1 })
         .toArray();
 
@@ -332,7 +329,7 @@ apiRoute(ctx.app, ctx.registry, {
       // Aggregation: group by (requestId, templateId), keep latest status per
       // template, then roll up into per-requestId status counts.
       const pipeline = [
-        { $match: { requestId: { $in: requestIds }, deletedAt: { $exists: false } } },
+        { $match: { requestId: { $in: requestIds }, deletedAt: { $exists: false }, manualApprovalPending: { $exists: false } } },
         { $sort: { createdAt: -1 as const } },
         // Keep only the latest report per (requestId, templateId)
         {
@@ -388,7 +385,7 @@ apiRoute(ctx.app, ctx.registry, {
     try {
       const { id } = req.params;
 
-      const report = await ctx.reportCollection.findOne({ _id: id, deletedAt: { $exists: false } });
+      const report = await ctx.reportCollection.findOne({ _id: id, deletedAt: { $exists: false }, manualApprovalPending: { $exists: false } });
 
       if (!report) {
         res.status(404).json({ error: "Report not found" });
@@ -420,7 +417,7 @@ apiRoute(ctx.app, ctx.registry, {
       const { id } = req.params;
       const fromStart = req.query.fromStart === "true";
 
-      const report = await ctx.reportCollection.findOne({ _id: id, deletedAt: { $exists: false } });
+      const report = await ctx.reportCollection.findOne({ _id: id, deletedAt: { $exists: false }, manualApprovalPending: { $exists: false } });
 
       if (!report) {
         res.status(404).json({ error: "Report not found" });
@@ -554,6 +551,7 @@ apiRoute(ctx.app, ctx.registry, {
     400: { description: "Invalid input" },
     404: { description: "Request or completed attempt not found in project" },
     503: { description: "Report delivery in progress; retry the same attempt" },
+    409: { description: "Exact run ID changed, request was deleted, or Experiment lifecycle conflicts with publication" },
   },
   handler: async (req, res, next) => {
     try {
@@ -579,6 +577,7 @@ apiRoute(ctx.app, ctx.registry, {
   successStatus: 201,
   errorResponses: {
     400: { description: "Invalid input" },
+    409: { description: "A request attempt changed, was deleted, or its Experiment has a lifecycle operation" },
   },
   handler: async (req, res, next) => {
     try {
@@ -629,9 +628,7 @@ apiRoute(ctx.app, ctx.registry, {
               reportId,
             });
             if (!reportDoc) continue;
-            await ctx.reportCollection.insertOne(reportDoc);
-            const messageContent = Buffer.from(JSON.stringify({ reportId })).toString("base64");
-            await ctx.reportQueueClient.sendMessage(messageContent);
+            await publishRunReport(ctx, run, reportDoc);
             created.push({ reportId, requestId: run._id, templateId: template.id });
           }
         }
@@ -667,7 +664,7 @@ apiRoute(ctx.app, ctx.registry, {
   handler: async (req, res, next) => {
     try {
       const { id } = req.params;
-      const report = await ctx.reportCollection.findOne({ _id: id, deletedAt: { $exists: false } });
+      const report = await ctx.reportCollection.findOne({ _id: id, deletedAt: { $exists: false }, manualApprovalPending: { $exists: false } });
       if (!report) {
         res.status(404).json({ error: "Report not found" });
         return;
@@ -731,7 +728,7 @@ apiRoute(ctx.app, ctx.registry, {
         return;
       }
 
-      const report = await ctx.reportCollection.findOne({ _id: id, deletedAt: { $exists: false } });
+      const report = await ctx.reportCollection.findOne({ _id: id, deletedAt: { $exists: false }, manualApprovalPending: { $exists: false } });
       if (!report) {
         res.status(404).json({ error: "Report not found" });
         return;

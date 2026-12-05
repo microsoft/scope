@@ -271,6 +271,8 @@ export interface OsInfo {
 
 // Request document stored in MongoDB
 export interface RequestDocument {
+  /** Revocable authorization for a member retry; deletion preflight may invalidate it. */
+  retryReservation?: string;
   _id: string;  // UUID as _id (for CosmosDB sharding compatibility)
   projectId: string;             // FK → ProjectDocument._id (immutable scope; set at submit)
   scenario: Scenario;            // The task + criteria (source of truth)
@@ -284,6 +286,9 @@ export interface RequestDocument {
   personaInstructions?: string;  // Resolved persona prose (from traits.yaml)
   persona?: Persona;             // Original persona object for traceability
   deletedAt?: Date;              // Soft-delete timestamp (null/absent = active)
+  /** Last cascade tombstone applied; retained across restoration to fence
+   * delayed writers from that completed operation. Not a processing state. */
+  lastDeletionOperationId?: string;
   deletionProvenance?: {
     kind: "experiment";
     experimentId: string;
@@ -502,6 +507,15 @@ export interface RunState {
   reportTriggerClaim?: { claimId: string; leaseExpiresAt: Date };
   /** Set only after the API confirms publication for all matching templates. */
   reportsTriggeredAt?: Date;
+  /** Automatic report publication finished for this exact attempt, including
+   * zero matching templates. Older or trigger-ineligible attempts may lack this marker. */
+  reportsTriggerCompletedAt?: Date;
+  /** Exact report IDs being published. Claims compete with deletion on this
+   * embedded attempt and are released only after the report is durable. */
+  reportPublicationIds?: string[];
+  /** Monotonic report-publication fence; prevents an insert/release ABA race
+   * from making an old deletion preflight appear current. */
+  reportPublicationVersion?: number;
   /** First automatic trigger's project-scoped template slugs; [] is a decided empty match. */
   reportTriggerTemplateIds?: string[];
   /** Immutable template revisions captured with the automatic report plan. */
@@ -830,11 +844,17 @@ export interface ReportDocument {
   experimentGeneration?: { claimToken: string; version: number };
   /** Written only after the queue acknowledges the send for this logical report. */
   enqueuedAt?: Date;
+  /** Manual report outbox retry time; absent after delivery or worker progress. */
+  manualDeliveryAfter?: Date;
+  /** The durable pending row exists, but its exact attempt has not authorized delivery. */
+  manualApprovalPending?: boolean;
   error?: string;
   insightReferences?: InsightReference[];  // Insights discovered/referenced by this report
   createdAt: Date;
   updatedAt?: Date;
   deletedAt?: Date;
+  /** Idempotency fence against delayed writes from a completed cascade. */
+  lastDeletionOperationId?: string;
   deletionProvenance?: {
     kind: "experiment";
     experimentId: string;

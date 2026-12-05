@@ -48,7 +48,7 @@ function collection(rows: Row[] = []) {
     updateOne: vi.fn(async (filter: Row, update: { $set: Row; $unset?: Row }) => {
       const row = rows.find(candidate => matches(candidate, filter));
       if (!row) return { matchedCount: 0 };
-      for (const [path, value] of Object.entries(update.$set)) {
+      for (const [path, value] of Object.entries(update.$set ?? {})) {
         const parts = path.split(".");
         const key = parts.pop()!;
         const parent = parts.length ? field(row, parts.join(".")) as Row : row;
@@ -91,7 +91,7 @@ describe("POST /api/v1/reports/trigger", () => {
   it("does not trigger scheduled or manual reports for a soft-deleted request", async () => {
     const f = fixture();
     Object.assign(f.parent, { deletedAt: new Date() });
-    await f.post().expect(404);
+    await f.post().expect(409);
     await f.post({ requestId: attempt.requestId }).expect(404);
     expect(f.reports.rows).toHaveLength(0);
     expect(f.send).not.toHaveBeenCalled();
@@ -102,7 +102,7 @@ describe("POST /api/v1/reports/trigger", () => {
     await f.post({ requestId: attempt.requestId, projectId: attempt.projectId }).expect(400);
     await f.post({ requestId: attempt.requestId, runId: attempt.runId }).expect(400);
     await f.post({ ...attempt, projectId: "other" }).expect(404);
-    await f.post({ ...attempt, runId: "old" }).expect(404);
+    await f.post({ ...attempt, runId: "old" }).expect(409);
     f.run.status = "processing";
     await f.post().expect(404);
     expect(f.templates.find).not.toHaveBeenCalled();
