@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { zipSync, strToU8 } from "fflate";
 import { afterEach, describe, expect, it } from "vitest";
 import { createHandlerRegistry, createInputIdentity, ingestAtifJson, loadTaxonomy } from "taxonomy-engine";
-import { prepareLegacyZip, readPrepared, stagedDirectory } from "./report.js";
+import { prepareLegacyZip, readPrepared, readPresentation, stagedDirectory } from "./report.js";
 
 const temporary: string[] = [];
 const exec = promisify(execFile);
@@ -84,6 +84,20 @@ describe("deterministic report CLI and output", () => {
     expect(theme).toContain("--font-sans:");
     expect(theme).toContain("--status-success:");
     expect(theme).not.toMatch(/@import|portal\/src|--cp-/);
+    // Display configuration is separate from the unchanged, complete measured dataset.
+    const config = join(directory, "presentation.json");
+    const presentation = { primary_outcome: { kind: "imported-criterion", metric_key: "Criterion", label: "Success" },
+      profile_surfaces: { profile: [{ kind: "cli", id: "fixture-tool", label: "Fixture tool" }] } };
+    await writeFile(config, JSON.stringify(presentation));
+    expect(await readPresentation(config, report)).toEqual(presentation);
+    expect(await readFile(join(output, "source/presentation.json"), "utf8")).not.toContain("fixture-tool");
+    expect(await readFile(join(output, "source/comparison.js"), "utf8")).toContain("Declared extension combination");
+    await writeFile(config, JSON.stringify({ ...presentation, profile_surfaces: { absent: [] } }));
+    await expect(readPresentation(config, report)).rejects.toThrow("Unknown presentation profile identity");
+    await writeFile(config, JSON.stringify({ primary_outcome: { ...presentation.primary_outcome, metric_key: "guessed" } }));
+    await expect(readPresentation(config, report)).rejects.toThrow("exact report metric");
+    await writeFile(config, JSON.stringify({ profile_surfaces: { profile: [{ label: "looks like a CLI" }] } }));
+    await expect(readPresentation(config, report)).rejects.toThrow();
     // A forged version alone must not permit a build with broken nested records.
     const invalid = join(directory, "broken-record.json");
     await writeFile(invalid, JSON.stringify({ ...report, members: [{ ...report.members[0], coverage: [{}] }] }));

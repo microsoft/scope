@@ -8,12 +8,13 @@ toc: false
 import {renderReport} from "./report-ui.js";
 import * as vega from "./vega.js";
 const report = await FileAttachment("./report.json").json();
+const presentation = await FileAttachment("./presentation.json").json();
 ```
 
 ```js
 const surface = document.createElement("div");
 display(surface);
-const dispose = await renderReport(surface, report, vega);
+const dispose = await renderReport(surface, report, vega, presentation);
 invalidation.then(dispose);
 ```
 

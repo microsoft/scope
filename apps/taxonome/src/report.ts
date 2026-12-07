@@ -16,6 +16,7 @@ import {
   type InteractiveReport, type NormalizedTaxonomy, type ReportMember, type ReportProfile,
 } from "taxonomy-engine";
 import type { Command } from "commander";
+import { metricIdentity, profileGrouping, type ReportPresentation } from "./report-comparison.js";
 
 const MAX_BYTES = 128 * 1024 * 1024;
 const templates = fileURLToPath(new URL("../report/", import.meta.url));
@@ -26,6 +27,13 @@ const directionSchema = z.enum(["higher", "lower", "undirected"]);
 const metricKindSchema = z.enum(["taxonomy", "imported-criterion", "imported-gate"]);
 const verdictSchema = z.enum(["Lift", "Drag", "No change", "Mixed", "Not comparable", "Difference"]);
 const countSchema = z.number().int().nonnegative();
+const presentationSchema: z.ZodType<ReportPresentation> = z.object({
+  schema_version: z.literal("taxonome/report-presentation/v1").optional(),
+  primary_outcome: z.object({ kind: metricKindSchema, metric_key: id, label: id }).strict().optional(),
+  profile_surfaces: z.record(id, z.array(z.object({
+    kind: z.enum(["mcp-server", "skill", "cli", "other"]), id, label: id,
+  }).strict()).max(100)).optional(),
+}).strict();
 const measureSchema = z.object({
   id, kind: metricKindSchema, scenario_id: id, profile_id: id,
   label: z.string(), metric_key: id, direction: directionSchema,
@@ -267,7 +275,8 @@ export async function readPrepared(path: string): Promise<InteractiveReport> {
 }
 
 /** Copies trusted executable templates; report text enters only the JSON attachment. */
-async function presentationSource(root: string, data: string, live: boolean) {
+async function presentationSource(root: string, data: string, live: boolean,
+  presentation: ReportPresentation = { schema_version: "taxonome/report-presentation/v1" }) {
   await mkdir(root, { recursive: true });
   for (const name of ["index.md", "report-ui.js"]) {
     if (live) await symlink(join(templates, name), join(root, name));
@@ -279,10 +288,30 @@ async function presentationSource(root: string, data: string, live: boolean) {
     outfile: join(root, "theme.css"),
   });
   await cp(data, join(root, "report.json"));
+  await writeFile(join(root, "presentation.json"), JSON.stringify(presentation));
+  await build({
+    entryPoints: [fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "./report-comparison.ts" : "./report-comparison.js", import.meta.url))],
+    bundle: true, platform: "browser", format: "esm", outfile: join(root, "comparison.js"),
+  });
   await build({
     entryPoints: [require.resolve("vega")], bundle: true, platform: "browser",
     format: "esm", minify: true, outfile: join(root, "vega.js"),
   });
+}
+
+/** Validates presentation-only identities before staging, without modifying prepared measurements. */
+export async function readPresentation(path: string | undefined, report: InteractiveReport): Promise<ReportPresentation> {
+  const presentation = path ? presentationSchema.parse(JSON.parse((await boundedRead(path)).toString("utf8")) as unknown)
+    : { schema_version: "taxonome/report-presentation/v1" as const };
+  const primary = presentation.primary_outcome;
+  if (primary && !report.comparisons.some(item => metricIdentity(item) === metricIdentity(primary))) {
+    throw new Error("Presentation primary_outcome does not match an exact report metric kind/key");
+  }
+  for (const profileId of Object.keys(presentation.profile_surfaces ?? {})) {
+    if (!report.profiles.some(profile => profile.id === profileId)) throw new Error(`Unknown presentation profile identity '${profileId}'`);
+  }
+  for (const profile of report.profiles) profileGrouping(profile, presentation);
+  return presentation;
 }
 
 /** Runs Framework with logs on stderr, retaining machine-readable CLI stdout. */
@@ -398,11 +427,13 @@ export function registerReportCommands(cli: Command, loadTaxonomy: (options: { t
       .requiredOption("--output <directory>", command === "build" ? "Portable static-site directory" : "Owned watch workspace directory")
       .option("--base <path>", "Deployment base path", "/")
       .option("--port <port>", "Loopback preview port", "3047")
+      .option("--presentation <path>", "Optional primary-outcome label and explicit surface identities; never changes report data")
       .action(async options => {
-        await readPrepared(options.data);
+        const data = await readPrepared(options.data);
+        const presentation = await readPresentation(options.presentation, data);
         if (command === "build") {
           await stagedDirectory(options.output, async stage => {
-            await presentationSource(join(stage, "source"), resolve(options.data), false);
+            await presentationSource(join(stage, "source"), resolve(options.data), false, presentation);
             await configuration(join(stage, "observablehq.config.js"), join(stage, "source"), join(stage, "site"), options.base);
             await observable("build", join(stage, "observablehq.config.js"));
             await cp(join(stage, "site"), stage, { recursive: true });
@@ -415,7 +446,7 @@ export function registerReportCommands(cli: Command, loadTaxonomy: (options: { t
         } else {
           if (!/^\d+$/.test(options.port) || Number(options.port) < 1024 || Number(options.port) > 65535) throw new Error("--port must be 1024..65535");
           await stagedDirectory(options.output, async stage => {
-            await presentationSource(join(stage, "source"), resolve(options.data), true);
+            await presentationSource(join(stage, "source"), resolve(options.data), true, presentation);
             await configuration(join(stage, "observablehq.config.js"),
               resolve(options.output, "source"), resolve(options.output, "unused"), options.base);
             await writeFile(join(stage, ".taxonome-report"), "preview/v1\n");
