@@ -1013,6 +1013,22 @@ result, assessed/population counts, signed percentage-point delta, median
 coding seconds and median reported tokens with their own recorded n.
 Missing measurements stay explicit. Baseline identity never depends on a
 group name or sort order.
+
+Duration/token cells also render compact horizontal distributions in overview
+and expanded variant rows, never a pooled group plot. Native SVG projects the
+existing R-7 quartiles, median and observed 1.5-IQR whiskers without recomputing
+statistics. Every retained tail gets a dot; equal-valued tails stack vertically
+at the same measured x coordinate. One or two observations use actual dots
+and a range rather than an IQR box; constant cohorts use one position with
+their real n. Unavailable cohorts have no plot. Partial attempts stay excluded
+from complete-token distributions and are labeled explicitly.
+
+Each metric uses one full-range linear scale across the profiles selected by
+the current scenario/profile filters, including every tail. Expanded variants
+use that same scale, not row autoscaling. No duration types or units are mixed.
+Median/n text remains visible; each SVG exposes units, all summary values and
+whisker/scale semantics as accessible text. Full-size charts and evidence
+remain available. This is a presentation-only projection of frozen JSON.
 Compact up/down arrows encode the existing Lift/Drag verdict, not the sign
 of the delta: a lower-is-better behavior can have a negative delta and an
 upward Lift arrow. Verdict text and signed pp remain; neutral/reference

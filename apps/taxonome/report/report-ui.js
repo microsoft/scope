@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { comparisonGroups, comparisonSelection, metricIdentity, variantEffects } from "./comparison.js";
+import { comparisonGroups, comparisonSelection, inlineDistributions, metricIdentity, variantEffects } from "./comparison.js";
 
 /** Text-only DOM construction: report strings never become HTML or executable cells. */
 function node(tag, text, className) {
@@ -41,6 +41,57 @@ function table(headers, rows, caption) {
   element.append(head, body);
   wrapper.append(element);
   return wrapper;
+}
+
+/** Trusted SVG attributes contain only fixed geometry and validated numeric projections. */
+function svgNode(tag, attributes) {
+  const element = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, String(value));
+  return element;
+}
+
+/** Compact geometry reuses the JSON's summaries and retains a readable median/count. */
+function inlineMetricCell(model, profileId, definition) {
+  const projected = model.profiles.get(profileId);
+  if (!projected) return node("span", "No recorded metric summary", "muted");
+  const { summary, mode, positions, dots } = projected;
+  const cell = node("div", undefined, "inline-distribution");
+  cell.dataset.inlineMetric = definition.id;
+  cell.dataset.profileId = profileId;
+  cell.dataset.mode = mode;
+  if (model.domain) [cell.dataset.domainMin, cell.dataset.domainMax] = model.domain.map(String);
+  const format = value => Number.isInteger(value) ? value.toLocaleString("en-US") : String(value);
+  if (mode !== "unavailable") {
+    const description = `${definition.label}, ${definition.unit}; n=${summary.n}/${summary.population}. Minimum ${summary.min}; Q1 ${summary.q1}; median ${summary.median}; Q3 ${summary.q3}; maximum ${summary.max}. Observed 1.5-IQR whiskers ${summary.whisker_low} to ${summary.whisker_high}; ${summary.outlier_sample_ids.length} tail samples. Shared full-range linear scale ${model.domain[0]} to ${model.domain[1]}. ${mode === "constant" ? "All recorded values are equal." : summary.n < 3 ? "Actual observations, not an IQR box." : "Box is Q1 to Q3; vertical stroke is the median."}${summary.partial ? ` ${summary.partial} partial attempts excluded from this complete-token distribution.` : ""}`;
+    const svg = svgNode("svg", { viewBox: "0 0 144 24", width: 144, height: 24, role: "img", "aria-label": description });
+    const title = svgNode("title", {});
+    title.textContent = description;
+    svg.append(title);
+    if (mode === "box") {
+      svg.append(svgNode("line", { x1: positions.low, x2: positions.high, y1: 12, y2: 12, class: "inline-whisker" }),
+        ...[positions.low, positions.high].map(x => svgNode("line", { x1: x, x2: x, y1: 8, y2: 16, class: "inline-whisker" })),
+        svgNode("rect", { x: positions.q1, y: 7, width: positions.q3 - positions.q1, height: 10, class: "inline-box" }),
+        svgNode("line", { x1: positions.median, x2: positions.median, y1: 5, y2: 19, class: "inline-median" }));
+    } else if (mode === "sparse") {
+      svg.append(svgNode("line", { x1: positions.min, x2: positions.max, y1: 12, y2: 12, class: "inline-range" }));
+    } else if (mode === "constant") {
+      svg.append(svgNode("line", { x1: positions.median, x2: positions.median, y1: 6, y2: 18, class: "inline-constant" }));
+    }
+    for (const point of dots) {
+      const circle = svgNode("circle", { cx: point.x, cy: point.y, r: point.radius,
+        class: mode === "box" ? "inline-dot inline-tail" : "inline-dot", "data-sample-id": point.id });
+      const tooltip = svgNode("title", {});
+      tooltip.textContent = `${point.value} ${definition.unit} · ${point.id}`;
+      circle.append(tooltip);
+      svg.append(circle);
+    }
+    cell.append(svg);
+  }
+  cell.append(node("span", summary.n
+    ? `${format(summary.median)}${definition.unit === "seconds" ? " s" : ""} (n=${summary.n}/${summary.population})`
+    : `— (n=0/${summary.population})`, "inline-metric-label"));
+  if (summary.partial) cell.append(node("small", `${summary.partial} partial; excluded`, "muted"));
+  return cell;
 }
 
 function rate(measure) {
@@ -352,18 +403,16 @@ export async function renderReport(surface, report, vega, presentation = {}) {
     const durationMetric = ["coding_seconds", "elapsed_seconds"].find(id => report.run_metrics?.summaries.some(item =>
       item.metric_id === id && item.scenario_id === scenario.value && item.n > 0)) ?? "coding_seconds";
     const headers = ["Surface combination / variants", "Baseline → profile", "Lift / drag", "Assessed / population",
-      durationMetric === "elapsed_seconds" ? "Median elapsed (s)" : "Median coding (s)", "Median tokens"];
-    const grouped = table(headers, [], "Per-variant comparison · no pooled rates or medians");
+      durationMetric === "elapsed_seconds" ? "Elapsed distribution (s)" : "Coding distribution (s)", "Token distribution"];
+    const grouped = table(headers, [], "Per-variant comparison · shared full-range distributions; no pooled rates or medians");
     grouped.classList.add("surface-comparison");
     const groupTable = grouped.querySelector("table");
     groupTable.querySelector("tbody").remove();
+    const distributions = new Map([durationMetric, "total_tokens"].map(id => [id,
+      inlineDistributions(report.run_metrics, scenario.value, id, comparisons.map(item => item.profile_id))]));
     const metricSummary = (profileId, metricId) => {
-      const values = report.run_metrics?.summaries.find(item => item.scenario_id === scenario.value && item.profile_id === profileId && item.metric_id === metricId);
-      if (!values) return "No recorded metric summary";
-      if (!values.n) return `— (n=0/${values.population})`;
-      if (!Number.isFinite(values.median)) throw new Error(`Missing finite median for ${profileId}/${metricId}`);
-      const value = Number.isInteger(values.median) ? values.median.toLocaleString("en-US") : String(values.median);
-      return `${value}${report.run_metrics.definitions.find(item => item.id === metricId)?.unit === "seconds" ? " s" : ""} (n=${values.n}/${values.population})`;
+      const definition = report.run_metrics?.definitions.find(item => item.id === metricId);
+      return definition ? inlineMetricCell(distributions.get(metricId), profileId, definition) : "No recorded metric summary";
     };
     const values = item => {
       const effect = node("span", undefined, `compact-effect ${item.verdict.toLowerCase().replaceAll(" ", "-")}`);
@@ -436,7 +485,9 @@ export async function renderReport(surface, report, vega, presentation = {}) {
       groupTable.append(body);
     }
     grouped.setAttribute("aria-label", "Surface comparison table; horizontally scrollable with Left and Right arrow keys");
-    summary.append(grouped, node("p", "On narrow screens, scroll the table horizontally; focus it and use Left/Right arrow keys.", "table-scroll-hint muted"));
+    summary.append(grouped,
+      node("p", "Boxes: Q1–Q3 · stroke: median · whiskers: observed 1.5-IQR range · dots: all tails, or actual observations when n<3. Constants show one position. Shared full-range linear scale per metric; labels retain median and n.", "inline-plot-legend muted"),
+      node("p", "On narrow screens, scroll the table horizontally; focus it and use Left/Right arrow keys.", "table-scroll-hint muted"));
     if (!comparisons.length || !comparisons.some(item => item.profile_id !== report.baseline_profile_id && item.delta_pp !== null)) {
       summary.append(node("p", "Not comparable for this outcome/cohort: a complete compatible baseline and assessed variant are required. Missing assessments are not zero or favorable lift.", "notice"));
     }

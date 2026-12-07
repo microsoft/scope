@@ -11,6 +11,84 @@ export interface ReportPresentation {
 
 type Comparison = InteractiveReport["comparisons"][number];
 type Metric = Pick<Comparison, "kind" | "metric_key" | "label">;
+type RunMetrics = InteractiveReport["run_metrics"];
+type MetricSummary = RunMetrics["summaries"][number];
+
+/** Fixed SVG geometry keeps every comparison cell on the same pixel scale. */
+export interface InlineDistribution {
+  summary: MetricSummary;
+  mode: "unavailable" | "singleton" | "constant" | "sparse" | "box";
+  positions?: { min: number; q1: number; median: number; q3: number; max: number; low: number; high: number };
+  dots: Array<{ id: string; value: number; x: number; y: number; radius: number }>;
+}
+
+/**
+ * Projects retained summaries onto one full-range 144x24 linear scale for the
+ * visible profiles. Statistics and sample membership are never recomputed.
+ */
+export function inlineDistributions(
+  metrics: RunMetrics | undefined, scenarioId: string, metricId: string, profileIds: readonly string[],
+) {
+  const selected = new Set(profileIds);
+  const summaries = metrics?.summaries.filter(item => item.scenario_id === scenarioId &&
+    item.metric_id === metricId && selected.has(item.profile_id)) ?? [];
+  const measured = summaries.filter(item => item.n > 0);
+  for (const summary of measured) {
+    if (!Number.isFinite(summary.min) || !Number.isFinite(summary.max)) throw new Error("Inline distribution requires retained finite limits");
+  }
+  const domain: [number, number] | undefined = measured.length
+    ? [Math.min(...measured.map(item => item.min!)), Math.max(...measured.map(item => item.max!))] : undefined;
+  const profiles = new Map<string, InlineDistribution>();
+  const samples = new Map(metrics?.samples.map(sample => [sample.id, sample]));
+  for (const summary of summaries) {
+    if (!summary.n) {
+      profiles.set(summary.profile_id, { summary, mode: "unavailable", dots: [] });
+      continue;
+    }
+    const position = (value: number | undefined): number => {
+      if (value === undefined || !Number.isFinite(value) || !domain || value < domain[0] || value > domain[1]) {
+        throw new Error(`Missing or out-of-range retained distribution value for ${summary.profile_id}/${metricId}`);
+      }
+      return domain[0] === domain[1] ? 72 : 6 + (value - domain[0]) / (domain[1] - domain[0]) * 132;
+    };
+    const valid = summary.valid_sample_ids.map(id => {
+      const sample = samples.get(id);
+      if (!sample || sample.state !== "available" || sample.metric_id !== metricId ||
+          sample.scenario_id !== scenarioId || sample.profile_id !== summary.profile_id || sample.value === undefined) {
+        throw new Error(`Inline distribution sample '${id}' does not match its retained cohort`);
+      }
+      return { id, value: sample.value };
+    });
+    const validById = new Map(valid.map(item => [item.id, item]));
+    if (valid.length !== summary.n || validById.size !== summary.n) {
+      throw new Error(`Inline distribution sample count does not reconcile for ${summary.profile_id}/${metricId}`);
+    }
+    const mode = summary.n === 1 ? "singleton" : summary.min === summary.max ? "constant" : summary.n < 3 ? "sparse" : "box";
+    const outliers = summary.outlier_sample_ids.map(id => {
+      const sample = validById.get(id);
+      if (!sample) throw new Error(`Inline distribution tail '${id}' is not a valid cohort sample`);
+      return sample;
+    });
+    const points = mode === "box" ? outliers : mode === "constant" ? [] : valid;
+    const counts = new Map<number, number>();
+    const seen = new Map<number, number>();
+    for (const point of points) counts.set(point.value, (counts.get(point.value) ?? 0) + 1);
+    // Equal-valued tails stack vertically, without shifting their measured x coordinate.
+    const dots = points.map(point => {
+      const count = counts.get(point.value)!;
+      const index = seen.get(point.value) ?? 0;
+      seen.set(point.value, index + 1);
+      return { ...point, x: position(point.value), y: count === 1 ? 12 : 4 + index / (count - 1) * 16,
+        radius: count === 1 ? 2 : Math.min(2, 6 / count) };
+    });
+    profiles.set(summary.profile_id, { summary, mode, dots, positions: {
+      min: position(summary.min), q1: position(summary.q1), median: position(summary.median),
+      q3: position(summary.q3), max: position(summary.max),
+      low: position(summary.whisker_low), high: position(summary.whisker_high),
+    } });
+  }
+  return { domain, profiles };
+}
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)

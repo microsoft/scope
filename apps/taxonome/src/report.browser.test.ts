@@ -8,7 +8,7 @@ import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { expect, it } from "vitest";
-import { aggregateAttemptTokenUsage, buildInteractiveReport, createHandlerRegistry, createInputIdentity, ingestAtifJson, loadTaxonomy, type ReportMember } from "taxonomy-engine";
+import { aggregateAttemptTokenUsage, buildInteractiveReport, createHandlerRegistry, createInputIdentity, ingestAtifJson, loadTaxonomy, type InteractiveReport, type ReportMember } from "taxonomy-engine";
 
 /** Explicit real-data acceptance check; ordinary unit tests do not need a browser build. */
 it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a non-root base with charts, filters and readable evidence, without external assets", async () => {
@@ -91,7 +91,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await page.waitForSelector("#methodology");
     expect(await page.locator("html").getAttribute("lang")).toBe("en");
     expect(await page.locator('meta[name="viewport"]').getAttribute("content")).not.toContain("maximum-scale");
-    expect(await page.locator("#comparison svg").count()).toBe(1);
+    expect(await page.locator("#comparison .vega-chart svg").count()).toBe(1);
     expect(await page.locator(".group-overview").count()).toBe(10);
     expect(await page.locator(".surface-comparison").evaluate(element => element.scrollHeight <= element.clientHeight + 1)).toBe(true);
     expect(await page.locator(".profile-card").count()).toBe(0);
@@ -103,6 +103,33 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.locator(".measurement-availability summary").textContent()).toBe("Unavailable measurements (39)");
     expect(await page.locator(".group-overview").first().innerText()).toContain("255 s (n=5/5)");
     expect(await page.locator(".group-overview").first().innerText()).toContain("940,665 (n=5/5)");
+
+    // Native mini plots use the same full-range domain and retained statistics in every row.
+    const packaged: InteractiveReport = JSON.parse(await readFile(join(root, "source/report.json"), "utf8"));
+    for (const metric of ["coding_seconds", "total_tokens"]) {
+      const plots = page.locator(`.group-overview .inline-distribution[data-inline-metric="${metric}"]`);
+      const summaries = packaged.run_metrics.summaries.filter(item => item.metric_id === metric);
+      const measured = summaries.filter(item => item.n > 0);
+      const low = Math.min(...measured.map(item => item.min!));
+      const high = Math.max(...measured.map(item => item.max!));
+      expect(await plots.count()).toBe(10);
+      expect(await plots.evaluateAll(nodes => [...new Set(nodes.map(node =>
+        `${(node as HTMLElement).dataset.domainMin}/${(node as HTMLElement).dataset.domainMax}`))])).toEqual([`${low}/${high}`]);
+      for (const plot of await plots.all()) {
+        const profileId = await plot.getAttribute("data-profile-id");
+        const values = summaries.find(item => item.profile_id === profileId)!;
+        if (!values.n) {
+          expect(await plot.locator("svg").count()).toBe(0);
+          expect(await plot.innerText()).toContain(`— (n=0/${values.population})`);
+          continue;
+        }
+        expect(await plot.locator("svg").getAttribute("aria-label")).toContain(`n=${values.n}/${values.population}. Minimum`);
+        expect(await plot.locator(".inline-median").getAttribute("x1")).toBe(String(6 + (values.median! - low) / (high - low) * 132));
+        expect(Number(await plot.locator(".inline-box").getAttribute("width"))).toBeCloseTo((values.q3! - values.q1!) / (high - low) * 132);
+        expect(await plot.locator(".inline-tail").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-sample-id"))))
+          .toEqual(values.outlier_sample_ids);
+      }
+    }
 
     // Opaque legacy strings remain exact inventories; no manual classification is needed.
     const storageBefore = await page.locator("html").getAttribute("data-storage-writes");
@@ -300,6 +327,11 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await page.waitForSelector("#methodology");
     await page.getByLabel("Profile", { exact: true }).selectOption("6a16eaf2e315e6ee91a2051b");
     await page.waitForSelector("#methodology");
+    const filteredTokens = page.locator('.group-overview .inline-distribution[data-inline-metric="total_tokens"]');
+    const filteredSummary = packaged.run_metrics.summaries.find(item => item.profile_id === "6a16eaf2e315e6ee91a2051b" && item.metric_id === "total_tokens")!;
+    expect(await filteredTokens.getAttribute("data-domain-min")).toBe(String(filteredSummary.min));
+    expect(await filteredTokens.getAttribute("data-domain-max")).toBe(String(filteredSummary.max));
+    expect(await page.locator('.group-overview .inline-distribution[data-inline-metric="coding_seconds"] svg').count()).toBe(0);
     expect(await seconds.locator("svg").count()).toBe(0);
     expect(await seconds.innerText()).toContain("No recorded duration measurements");
     expect(await tokens.locator(".mark-symbol path").count()).toBe(5);
@@ -423,7 +455,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.locator(".group-overview").first().innerText()).toContain(`${baselineTokens} (n=1/1)`);
     expect(await page.locator("#metrics .mark-area path").count()).toBe(0);
     expect(await page.locator("#metrics").innerText()).toContain("constant; small n");
-    expect(await page.locator("#comparison th").allTextContents()).toContain("Median elapsed (s)");
+    expect(await page.locator("#comparison th").allTextContents()).toContain("Elapsed distribution (s)");
     expect(await page.locator('#metrics [data-metric="elapsed_seconds"]').innerText()).toContain("attempt.durationMs");
     expect(await page.locator("#evidence").innerText()).toContain("Imported attempt criteria and gates");
     expect(await page.locator(".group-overview").count()).toBe(2);
@@ -433,6 +465,9 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await automatic.getByRole("button", { name: /Show variants/ }).click();
     expect(await automatic.innerText()).toContain("-100.0 pp");
     expect(await automatic.locator(".group-variants table tbody tr").count()).toBe(2);
+    expect(await automatic.locator('.group-variants .inline-distribution[data-inline-metric="elapsed_seconds"] .inline-dot')
+      .evaluateAll(nodes => nodes.map(node => Number(node.getAttribute("cx"))))).toEqual([72, 138]);
+    expect(await automatic.locator(".group-variants .inline-box").count()).toBe(0);
     expect((await automatic.locator(".compact-effect.lift .effect-indicator").allTextContents())).toEqual(["↑", "↑"]);
     for (const row of await automatic.locator(".group-variants table tbody tr").all()) {
       expect(await row.innerText()).toContain("1/1 (100%) → 0/1 (0%)");
@@ -452,7 +487,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await page.waitForSelector("#methodology");
     expect(await page.locator("#comparison").innerText()).toContain("Not comparable");
     expect(await page.locator("#comparison .effect-indicator").count()).toBe(0);
-    expect(await page.locator("#comparison svg").count()).toBe(0);
+    expect(await page.locator("#comparison .vega-chart svg").count()).toBe(0);
     expect(await page.getByLabel("Evidence trajectory").locator("option").count()).toBe(1);
     expect(external).toEqual([]);
     expect(errors).toEqual([]);

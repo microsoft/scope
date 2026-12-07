@@ -40,6 +40,15 @@ section { scroll-margin-top: 24px; border-top: 1px solid hsl(var(--input)); padd
 .surface-comparison > table { min-width: 1060px; }
 .group-overview > td { font-variant-numeric: tabular-nums; }
 .group-overview > td:first-child { width: 28%; min-width: 260px; }
+.inline-distribution { display: grid; width: max-content; min-width: 144px; font-variant-numeric: tabular-nums; }
+.inline-distribution svg { display: block; width: 144px; height: 24px; color: hsl(var(--primary)); }
+.inline-whisker, .inline-range, .inline-constant { stroke: currentColor; stroke-width: 1.25; }
+.inline-box { fill: hsl(var(--accent)); stroke: currentColor; stroke-width: 1; }
+.inline-median { stroke: hsl(var(--foreground)); stroke-width: 1.75; }
+.inline-dot { fill: currentColor; stroke: hsl(var(--card)); stroke-width: 0.4; }
+.inline-metric-label { font-size: 11px; line-height: 16px; white-space: nowrap; }
+.inline-distribution small, .inline-plot-legend { font-size: 11px; line-height: 16px; }
+.inline-plot-legend { margin: -12px 0 20px; }
 .surface-label { font-size: 12px; font-weight: 600; }
 .group-overview button { padding: 2px 4px; margin-left: 6px; border: 0; font-size: 11px; text-align: left; white-space: nowrap; }
 .compact-effect { display: inline-flex; gap: 5px; align-items: center; white-space: nowrap; font-size: 12px; }

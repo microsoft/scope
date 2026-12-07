@@ -2,7 +2,59 @@
 // Licensed under the MIT License.
 
 import { describe, expect, it } from "vitest";
-import { comparisonGroups, comparisonSelection, metricIdentity, profileGrouping, variantEffects } from "./report-comparison.js";
+import { comparisonGroups, comparisonSelection, inlineDistributions, metricIdentity, profileGrouping, variantEffects } from "./report-comparison.js";
+import { buildRunMetricData } from "../../../packages/taxonomy-engine/src/interactive-report-metrics.js";
+import type { ReportMember } from "taxonomy-engine";
+
+/** Real summary computation supplies the geometry fixture; rendering must not recalculate it. */
+function distributionFixture() {
+  const cohorts = { tail: [0, 1, 2, 3, 100], sparse: [2, 100], constant: [2, 2, 2], singleton: [2], missing: [null],
+    repeatedTails: [0, 0, 0, 0, 0, 0, 0, 100, 100] };
+  const members: ReportMember[] = Object.entries(cohorts).flatMap(([profile, values]) => values.map((_, index) => ({
+    id: `${profile}-${index}`, run: { id: `${profile}-${index}`,
+      profile: { id: profile, label: profile }, scenario: { id: "s", label: "S" } },
+    input: { kind: "invalid", root: "fixture", source: "fixture", error: "Only imported metrics are needed" },
+  })));
+  return buildRunMetricData(members, Object.entries(cohorts).flatMap(([profile, values]) => values.map((tokens, index) => ({
+    id: `${profile}-${index}`, profileId: profile, scenarioId: "s", status: "done", gates: {}, criteria: {},
+    source_metrics: { tokens },
+  }))));
+}
+
+describe("inline distribution projection", () => {
+  it("uses retained quartiles/whiskers and one full tail-inclusive scale across all rows", () => {
+    const metrics = distributionFixture();
+    const before = JSON.stringify(metrics);
+    const projected = inlineDistributions(metrics, "s", "total_tokens", ["tail", "sparse", "constant", "singleton", "missing"]);
+    expect(projected.domain).toEqual([0, 100]);
+    const tail = projected.profiles.get("tail")!;
+    expect(tail.mode).toBe("box");
+    expect(tail.positions).toMatchObject({ min: 6, max: 138, low: 6 });
+    expect(tail.positions?.median).toBeCloseTo(8.64);
+    expect(tail.positions?.high).toBeCloseTo(9.96);
+    expect(tail.dots).toEqual([{ id: expect.any(String), value: 100, x: 138, y: 12, radius: 2 }]);
+    expect(projected.profiles.get("sparse")?.dots.map(dot => dot.x)).toEqual([8.64, 138]);
+    expect(projected.profiles.get("singleton")?.positions?.median).toBeCloseTo(tail.positions!.median);
+    expect(projected.profiles.get("constant")).toMatchObject({ mode: "constant", dots: [], summary: { n: 3 } });
+    expect(projected.profiles.get("missing")).toMatchObject({ mode: "unavailable", dots: [], summary: { n: 0, population: 1 } });
+    expect(JSON.stringify(metrics)).toBe(before);
+    const repeated = inlineDistributions(metrics, "s", "total_tokens", ["repeatedTails"]).profiles.get("repeatedTails")!;
+    expect(repeated.dots.map(dot => [dot.value, dot.x, dot.y])).toEqual([[100, 138, 4], [100, 138, 20]]);
+  });
+
+  it("updates the domain on profile/scenario filters without row autoscaling or fabricated empty marks", () => {
+    const metrics = distributionFixture();
+    const selected = inlineDistributions(metrics, "s", "total_tokens", ["constant", "singleton"]);
+    expect(selected.domain).toEqual([2, 2]);
+    expect(selected.profiles.get("constant")?.positions?.median).toBe(72);
+    expect(selected.profiles.get("singleton")?.dots[0].x).toBe(72);
+    expect(inlineDistributions(metrics, "other", "total_tokens", ["tail"]).profiles.size).toBe(0);
+    expect(inlineDistributions(metrics, "s", "total_tokens", ["missing"]).domain).toBeUndefined();
+    const broken = structuredClone(metrics);
+    broken.summaries.find(item => item.profile_id === "tail" && item.metric_id === "total_tokens")!.valid_sample_ids.pop();
+    expect(() => inlineDistributions(broken, "s", "total_tokens", ["tail"])).toThrow("sample count");
+  });
+});
 
 describe("surface comparison presentation", () => {
   it("groups only recorded product capabilities and preserves opaque legacy descriptions", () => {
