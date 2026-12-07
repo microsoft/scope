@@ -22,6 +22,10 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 600px; overflo
 .section-nav a:hover { color: hsl(var(--primary)); }
 .filters { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 16px; margin-bottom: 32px; }
 .filters label { font-size: 12px; font-weight: 600; color: hsl(var(--muted-foreground)); }
+.filters .simulator-grouping { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 44px; }
+.simulator-grouping input { width: 18px; height: 18px; min-height: 18px; margin: 0; padding: 0; flex: 0 0 18px; accent-color: hsl(var(--primary)); }
+.simulator-grouping small { font-weight: 400; }
+.simulator-revision { display: block; font-family: var(--font-mono); }
 select, input { display: block; width: 100%; min-width: 0; margin-top: 6px; min-height: 44px; background: hsl(var(--background)); color: hsl(var(--foreground)); border: 1px solid hsl(var(--input)); border-radius: var(--radius); padding: 10px; font: inherit; }
 button { background: hsl(var(--background)); color: hsl(var(--primary)); border: 1px solid hsl(var(--input)); border-radius: var(--radius); padding: 8px 12px; cursor: pointer; font: inherit; }
 button:hover { background: hsl(var(--accent)); }

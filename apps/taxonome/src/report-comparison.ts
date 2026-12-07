@@ -105,6 +105,26 @@ function canonical(value: unknown): string {
   return `{${Object.keys(object).sort().map(key => `${JSON.stringify(key)}:${canonical(object[key])}`).join(",")}}`;
 }
 
+/** Only the documented resource ref boundary for this exact simulator is eligible. */
+function simulatorRef(value: unknown): string | undefined {
+  const ref = record(value)?.ref;
+  if (typeof ref !== "string") return undefined;
+  const [slug, revision, ...rest] = ref.split("@r");
+  return slug === "github-simulator" && !rest.length && /^[1-9]\d*$/.test(revision ?? "") &&
+    Number.isSafeInteger(Number(revision)) ? ref : undefined;
+}
+
+function configurationLabel(configuration: Record<string, unknown>) {
+  return Object.entries(configuration).flatMap(([kind, values]) => {
+    if (!Array.isArray(values)) throw new Error(`Invalid product configuration ${kind}`);
+    return values.map((value: unknown) => {
+      const object = record(value);
+      const identity = typeof value === "string" ? value : object?.ref ?? object?.id ?? object?.name;
+      return typeof identity === "string" ? `${kind}: ${identity}` : `${kind}: recorded configuration`;
+    });
+  }).join(" + ");
+}
+
 const surfaceFields = {
   tools: "tools", resources: "resources", skills: "skills", skillRevisions: "skills",
   mcpServers: "mcp_servers", mcp_servers: "mcp_servers", extensions: "extensions",
@@ -137,23 +157,25 @@ export function profileGrouping(profile: ReportProfile) {
     return { key: `unknown:${profile.id}`, label: "Product configuration unavailable",
       source: "Surface metadata unavailable; profiles are not merged", configuration: undefined, context };
   }
-  const labels = Object.entries(configuration).flatMap(([kind, values]) => {
-    if (!Array.isArray(values)) throw new Error(`Invalid product configuration ${kind}`);
-    return values.map((value: unknown) => {
-      const object = record(value);
-      const identity = typeof value === "string" ? value : object?.ref ?? object?.id ?? object?.name;
-      return typeof identity === "string" ? `${kind}: ${identity}` : `${kind}: recorded configuration`;
-    });
-  });
+  const label = configurationLabel(configuration);
   // Empty/missing optional capability lists are equivalent on full Scope versions.
   const identity = knownVersion ? Object.fromEntries(Object.entries(configuration).filter(([, value]) =>
     !Array.isArray(value) || value.length > 0)) : configuration;
   return {
-    key: `configuration:${canonical(identity)}`, label: labels.join(" + ") ||
+    key: `configuration:${canonical(identity)}`, label: label ||
       (knownVersion ? "No added product capabilities" : "No additions in recorded capability inventory"),
     source: knownVersion ? "Recorded profile-version product configuration" : "Recorded capability inventory; opaque labels are not interpreted",
     configuration, context,
   };
+}
+
+/** Reads exact simulator revisions from existing report metadata without interpreting labels. */
+export function simulatorVersions(profile: ReportProfile): string[] {
+  const resources = profileGrouping(profile).configuration?.resources;
+  return Array.isArray(resources) ? resources.flatMap(value => {
+    const ref = simulatorRef(value);
+    return ref ? [ref] : [];
+  }) : [];
 }
 
 /** Retains the configured primary even when unavailable; alternatives need a real variant comparison. */
@@ -195,7 +217,8 @@ export function variantEffects(variants: readonly { verdict: string }[]) {
 
 /** Baseline identity remains separate even if its surfaces match another profile. */
 export function comparisonGroups<C extends Pick<Comparison, "profile_id" | "verdict">>(
-  report: Pick<InteractiveReport, "profiles" | "baseline_profile_id">, comparisons: readonly C[]) {
+  report: Pick<InteractiveReport, "profiles" | "baseline_profile_id">, comparisons: readonly C[],
+  groupSimulatorVersions = false) {
   const groups = new Map<string, { key: string; label: string; baseline: boolean; variants: Array<{
     profile: ReportProfile; comparison: C; grouping: ReturnType<typeof profileGrouping>;
   }> }>();
@@ -204,8 +227,21 @@ export function comparisonGroups<C extends Pick<Comparison, "profile_id" | "verd
     if (!profile) throw new Error(`Missing profile identity ${comparison.profile_id}`);
     const grouping = profileGrouping(profile);
     const baseline = profile.id === report.baseline_profile_id;
-    const key = baseline ? `baseline:${profile.id}` : grouping.key;
-    const group = groups.get(key) ?? { key, label: grouping.label, baseline, variants: [] };
+    let shell = { key: grouping.key, label: grouping.label };
+    const resources = grouping.configuration?.resources;
+    if (groupSimulatorVersions && Array.isArray(resources) && resources.some(value => simulatorRef(value))) {
+      // Only the visual shell loses this revision; all parameters, other capabilities,
+      // variant measurements, source configuration and baseline compatibility stay exact.
+      const configuration = { ...grouping.configuration, resources: resources.map(value =>
+        simulatorRef(value) ? { ...record(value), ref: "github-simulator" } : value) };
+      const metadata = record(profile.metadata);
+      const projectId = record(metadata?.version)?.projectId ?? metadata?.projectId;
+      shell = { key: `simulator-versions:${canonical({
+        ...(typeof projectId === "string" ? { projectId } : {}), configuration,
+      })}`, label: configurationLabel(configuration) };
+    }
+    const key = baseline ? `baseline:${profile.id}` : shell.key;
+    const group = groups.get(key) ?? { key, label: baseline ? grouping.label : shell.label, baseline, variants: [] };
     group.variants.push({ profile, comparison, grouping });
     groups.set(key, group);
   }

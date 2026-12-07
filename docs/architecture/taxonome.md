@@ -1064,6 +1064,18 @@ unchanged when refreshing only taxonomy assessments.
 
 ### Primary comparison and surface groups
 
+The report's **Group simulator versions** checkbox is off by default and appears
+only when existing profile resource metadata contains canonical
+`github-simulator@rN` refs (the documented resource slug/revision boundary).
+It changes visual group shells only: simulator revisions stay visible beside
+exact profile variants, with their original rates, denominators, medians,
+mini/full-size distributions, evidence and comparison-context decisions.
+The pinned baseline remains separate. Only that exact resource's revision is
+ignored for the shell key; all resource parameters, other identities/revisions,
+tools, skills, MCP servers and extensions remain exact. Opaque labels are never
+parsed. No report JSON, source metadata, inference, CLI or ingestion contract
+changes when toggling; switching it off restores the original grouping.
+
 The first section is a compact table, not a grid of profile cards. It leads
 with the configured primary outcome and retains its exact kind/key next to
 any friendly display label. Each variant keeps its baseline-to-profile

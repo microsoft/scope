@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { comparisonGroups, comparisonSelection, inlineDistributions, metricIdentity, variantEffects } from "./comparison.js";
+import { comparisonGroups, comparisonSelection, inlineDistributions, metricIdentity, simulatorVersions, variantEffects } from "./comparison.js";
 
 /** Text-only DOM construction: report strings never become HTML or executable cells. */
 function node(tag, text, className) {
@@ -339,6 +339,16 @@ export async function renderReport(surface, report, vega, presentation = {}) {
   const scenario = select("Scenario", report.scenarios.map(item => [item.id, item.label]));
   const profile = select("Profile", [["", "All profiles"], ...report.profiles.map(item => [item.id, item.label])]);
   const behavior = select("Behavior", [["", "All taxonomy elements"], ...report.taxonomy.elements.map(item => [item.id, item.label])]);
+  const groupSimulatorVersions = node("input");
+  groupSimulatorVersions.type = "checkbox";
+  groupSimulatorVersions.setAttribute("aria-label", "Group simulator versions");
+  if (report.profiles.some(item => simulatorVersions(item).length)) {
+    const control = node("label", undefined, "simulator-grouping");
+    const label = node("span", "Group simulator versions");
+    control.append(groupSimulatorVersions, label,
+      node("small", "Visual grouping only. Exact revisions and variant measurements stay separate; no pooling.", "muted"));
+    filters.append(control);
+  }
   const importedLabel = report.imported_results.kind === "scope-attempts" ? "Imported attempt" : "Legacy";
   const metricKind = kind => kind === "taxonomy" ? "Taxonomy behavior" : `${importedLabel} ${kind === "imported-gate" ? "gate" : "criterion"}`;
   surface.append(filters);
@@ -429,7 +439,7 @@ export async function renderReport(surface, report, vega, presentation = {}) {
         metricSummary(item.profile_id, durationMetric), metricSummary(item.profile_id, "total_tokens"),
       ];
     };
-    for (const [index, group] of comparisonGroups(report, comparisons).entries()) {
+    for (const [index, group] of comparisonGroups(report, comparisons, groupSimulatorVersions.checked).entries()) {
       const body = node("tbody");
       body.dataset.surfaceGroup = String(index);
       const overview = node("tr", undefined, "group-overview");
@@ -458,7 +468,11 @@ export async function renderReport(surface, report, vega, presentation = {}) {
       detailCell.colSpan = headers.length;
       detailCell.append(table(["Variant / identity / grouping source", ...headers.slice(1), "Inspect"], group.variants.map(variant => {
         const identity = node("div");
+        identity.dataset.profileId = variant.profile.id;
         identity.append(node("strong", variant.profile.label), node("code", variant.profile.id), node("small", variant.grouping.source, "muted"));
+        if (groupSimulatorVersions.checked) {
+          for (const ref of simulatorVersions(variant.profile)) identity.append(node("small", ref, "simulator-revision"));
+        }
         const context = node("details", undefined, "variant-context");
         context.append(node("summary", "Model, harness & instructions"),
           node("pre", JSON.stringify(variant.grouping.context, null, 2)));
@@ -744,7 +758,7 @@ export async function renderReport(surface, report, vega, presentation = {}) {
       content.replaceChildren(node("p", `Report render failed: ${error.message}`, "notice"));
     });
   }
-  for (const input of [scenario, profile, behavior]) input.addEventListener("change", refresh);
+  for (const input of [scenario, profile, behavior, groupSimulatorVersions]) input.addEventListener("change", refresh);
   await render();
   return () => { ++generation; for (const view of views) view.finalize(); };
 }

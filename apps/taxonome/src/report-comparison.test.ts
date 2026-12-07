@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import { describe, expect, it } from "vitest";
-import { comparisonGroups, comparisonSelection, inlineDistributions, metricIdentity, profileGrouping, variantEffects } from "./report-comparison.js";
+import { comparisonGroups, comparisonSelection, inlineDistributions, metricIdentity, profileGrouping, simulatorVersions, variantEffects } from "./report-comparison.js";
 import { buildRunMetricData } from "../../../packages/taxonomy-engine/src/interactive-report-metrics.js";
 import type { ReportMember } from "taxonomy-engine";
 
@@ -57,6 +57,59 @@ describe("inline distribution projection", () => {
 });
 
 describe("surface comparison presentation", () => {
+  it("optionally groups only simulator revision shells, preserving every exact variant and baseline", () => {
+    const profiles = ["base", "a", "b"].map((id, index) => ({ id, label: id, metadata: {
+      resources: [{ ref: `github-simulator@r${index + 1}`, params: { START_MCP: "false", REPO: "demo/example" } },
+        { ref: "github-cli@r1", params: { GH_VERSION: "2.100.0" } }],
+    } }));
+    const comparisons = profiles.map((profile, index) => ({
+      profile_id: profile.id, verdict: index ? "Not comparable" : "No change", denominator: index + 1,
+    }));
+    const report = { profiles, baseline_profile_id: "base" };
+    const before = JSON.stringify({ report, comparisons });
+    const separated = comparisonGroups(report, comparisons);
+    expect(separated).toHaveLength(3);
+    const grouped = comparisonGroups(report, comparisons, true);
+    expect(grouped).toHaveLength(2);
+    expect(grouped[0]).toMatchObject({ baseline: true, key: "baseline:base" });
+    expect(grouped[1].label).toBe("resources: github-simulator + resources: github-cli@r1");
+    expect(grouped[1].variants.map(item => simulatorVersions(item.profile))).toEqual([
+      ["github-simulator@r2"], ["github-simulator@r3"],
+    ]);
+    expect(grouped[1].variants[0].comparison).toBe(comparisons[1]);
+    expect(grouped[1].variants[1].comparison).toBe(comparisons[2]);
+    expect(grouped[1].variants[1].grouping.configuration).toEqual(profiles[2].metadata);
+    expect(comparisonGroups(report, comparisons, false)).toEqual(separated);
+    expect(JSON.stringify({ report, comparisons })).toBe(before);
+  });
+
+  it("does not coalesce simulator parameters, other resource revisions, capabilities or opaque names", () => {
+    const original = { id: "original", label: "github-simulator@r1", metadata: {
+      resources: [{ ref: "github-simulator@r1", params: { START_MCP: "false" } }, { ref: "github-cli@r1" }],
+    } };
+    const alternatives = [
+      { resources: [{ ref: "github-simulator@r2", params: { START_MCP: "true" } }, { ref: "github-cli@r1" }] },
+      { resources: [{ ref: "github-simulator@r2", params: { START_MCP: "false" } }, { ref: "github-cli@r2" }] },
+      { ...original.metadata, mcpServers: ["github"] },
+      { ...original.metadata, tools: ["other"] },
+      { ...original.metadata, skills: ["other"] },
+      { ...original.metadata, extensions: ["github-simulator@r2"] },
+      { ...original.metadata, projectId: "different-resource-scope" },
+      { resources: [{ ref: "other-simulator@r2", params: { START_MCP: "false" } }, { ref: "github-cli@r1" }] },
+      { resources: [{ ref: "github-simulator@r2", id: "different-resource", params: { START_MCP: "false" } }, { ref: "github-cli@r1" }] },
+      { resources: [{ ref: "github-simulator@r2-preview", params: { START_MCP: "false" } }, { ref: "github-cli@r1" }] },
+    ];
+    for (const metadata of alternatives) {
+      const report = { profiles: [original, { id: "other", label: "Other", metadata }], baseline_profile_id: "absent" };
+      expect(comparisonGroups(report, report.profiles.map(profile => ({ profile_id: profile.id, verdict: "Not comparable" })), true)).toHaveLength(2);
+    }
+    for (const ref of ["github-simulator", "github-simulator@r01", "github-simulator@r0",
+      "github-simulator@r9007199254740992", "github-simulator@r1@r2", "github-simulator@r1-preview"]) {
+      expect(simulatorVersions({ id: "p", label: "github-simulator@r1", metadata: { resources: [{ ref }] } })).toEqual([]);
+    }
+    expect(simulatorVersions({ id: "p", label: "github-simulator@r1", metadata: { extensions: ["github-simulator@r1"] } })).toEqual([]);
+  });
+
   it("groups only recorded product capabilities and preserves opaque legacy descriptions", () => {
     const declared = { id: "p", label: "MCP skill CLI invented name", metadata: { extensions: ["context7 MCP", "anti-hallucination skill"] } };
     expect(profileGrouping(declared).source).toContain("opaque labels");

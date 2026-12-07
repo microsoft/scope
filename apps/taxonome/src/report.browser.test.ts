@@ -491,6 +491,85 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.getByLabel("Evidence trajectory").locator("option").count()).toBe(1);
     expect(external).toEqual([]);
     expect(errors).toEqual([]);
+
+    // Report-only simulator grouping retains exact measurements and evidence across off/on/off.
+    const simulatorReport = structuredClone(report);
+    simulatorReport.title = "Simulator revision fixture";
+    for (const [index, profile] of simulatorReport.profiles.entries()) {
+      if (profile.id === "base") continue;
+      profile.metadata = { version: {
+        model: `model-${index}`, instructions: `instructions ${index}`,
+        mcpServers: ["fixture-server"], resources: [
+          { ref: `github-simulator@r${index}`, params: { START_MCP: "true" } },
+        ],
+      } };
+    }
+    await page.evaluate(report => {
+      const shell = document.createElement("main");
+      shell.id = "observablehq-center";
+      const surface = document.createElement("div");
+      surface.id = "simulator-fixture";
+      shell.append(surface);
+      document.body.replaceChildren(shell);
+      const data = document.createElement("script");
+      data.id = "simulator-fixture-data";
+      data.type = "application/json";
+      data.textContent = JSON.stringify(report);
+      document.body.append(data);
+    }, simulatorReport);
+    await page.addScriptTag({ type: "module", content: `
+      import { renderReport } from ${JSON.stringify(`/spfx/_import/${ui}`)};
+      import * as runtime from ${JSON.stringify(`/spfx/_import/${vega}`)};
+      await renderReport(document.querySelector("#simulator-fixture"),
+        JSON.parse(document.querySelector("#simulator-fixture-data").textContent), runtime);
+    ` });
+    await page.waitForSelector("#methodology");
+    const toggle = page.getByRole("checkbox", { name: "Group simulator versions", exact: true });
+    const variantMeasurements = () => page.locator(".group-variants table tbody tr").evaluateAll(rows =>
+      rows.map(row => ({
+        profile: row.querySelector<HTMLElement>("[data-profile-id]")!.dataset.profileId,
+        values: [...row.querySelectorAll("td")].slice(1, -1).map(cell => cell.textContent),
+        plots: [...row.querySelectorAll(".inline-distribution")].map(plot => plot.outerHTML),
+      })).sort((a, b) => a.profile!.localeCompare(b.profile!)));
+    const reportHash = () => page.locator("#methodology a[download]").evaluate(async link => {
+      const bytes = await (await fetch((link as HTMLAnchorElement).href)).arrayBuffer();
+      return [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
+        .map(value => value.toString(16).padStart(2, "0")).join("");
+    });
+    expect(await toggle.isChecked()).toBe(false);
+    const beforeMeasurements = await variantMeasurements();
+    const beforeHash = await reportHash();
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate(theme => document.documentElement.classList.toggle("dark", theme === "dark"), theme);
+      expect(await page.locator(".group-overview").count()).toBe(3);
+      await toggle.check();
+      await page.waitForSelector("#methodology");
+      expect(await page.locator(".group-overview").count()).toBe(2);
+      expect(await variantMeasurements()).toEqual(beforeMeasurements);
+      expect(await reportHash()).toBe(beforeHash);
+      expect(await page.locator("#metrics .mark-symbol path").count()).toBe(6);
+      expect(await page.getByLabel("Evidence trajectory").locator("option").count()).toBe(3);
+      const simulatorGroup = page.locator(".surface-comparison > table > tbody").filter({ hasText: "resources: github-simulator" });
+      await simulatorGroup.getByRole("button", { name: /Show variants/ }).click();
+      expect(await simulatorGroup.locator(".simulator-revision").allTextContents()).toEqual([
+        "github-simulator@r1", "github-simulator@r2",
+      ]);
+      expect(await simulatorGroup.locator(".group-variants table tbody tr").count()).toBe(2);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator(".surface-comparison").focus();
+      await page.keyboard.press("ArrowRight");
+      await expect.poll(() => page.locator(".surface-comparison").evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
+      expect(await page.locator(".surface-comparison").evaluate(element => element.clientWidth <= innerWidth)).toBe(true);
+      expect(await toggle.evaluate(element => element.getBoundingClientRect().right <= innerWidth)).toBe(true);
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await toggle.uncheck();
+      await page.waitForSelector("#methodology");
+      expect(await page.locator(".group-overview").count()).toBe(3);
+      expect(await variantMeasurements()).toEqual(beforeMeasurements);
+      expect(await reportHash()).toBe(beforeHash);
+    }
+    expect(external).toEqual([]);
+    expect(errors).toEqual([]);
   } finally {
     await browser.close();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
