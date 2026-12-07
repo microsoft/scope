@@ -43,6 +43,40 @@ async function caseAtif(id: string) {
 }
 
 describe("Ax taxonomy catalog definitions and handlers", () => {
+  it("reconciles all native discovery contracts without fabricating Scope events", async () => {
+    const loaded = await taxonomy();
+    const inputs = await loadEvaluationInputs(
+      [agentBehaviorFixturePath("native-discovery-inputs.jsonl")], loaded,
+    );
+    const groundTruth = await loadGroundTruth([agentBehaviorFixturePath("native-discovery-ground-truth.json")]);
+    for (const input of inputs) {
+      expect(input.atif.steps.every(step => !step.extra?.scope?.discoveries?.length)).toBe(true);
+      const before = structuredClone(input.atif);
+      const executor = { evaluate: vi.fn(async element => ({
+        status: "succeeded" as const, candidate: groundTruth.values[input.id][element.id], attempts: [],
+      })) };
+      const results = await evaluate({ atif: input.atif, taxonomy: loaded }, input.elements, executor);
+      for (const result of results) {
+        expect(succeeded(result).result.state).toBe(groundTruth.values[input.id][result.element.id].state);
+      }
+      expect(executor.evaluate).toHaveBeenCalled();
+      expect(input.atif).toEqual(before);
+    }
+
+    // Historical annotation leaves are not silently coerced to the new step contract.
+    const annotated = await caseAtif("final-login");
+    const [invalid] = await evaluate({ atif: annotated, taxonomy: loaded }, ["beh-discovered"], {
+      evaluate: vi.fn(async () => ({
+        status: "succeeded" as const, candidate: { state: "completed", observed: true, occurrences: [{
+          evidence: [{ role: "discovery", path: "$.steps[1].extra.scope.discoveries[0]" }],
+        }] }, attempts: [],
+      })),
+    });
+    expect(invalid.status).toBe("failed");
+    if (invalid.status === "failed") expect(invalid.error.validation_errors?.map(item => item.code))
+      .toContain("reference_type_mismatch");
+  });
+
   it("evaluates deterministic Timeout with zero prompt executor calls", async () => {
     const loaded = await taxonomy();
     const atif = parseScopeAtif(JSON.parse(await readFile(
@@ -111,7 +145,7 @@ describe("Ax taxonomy catalog definitions and handlers", () => {
             occurrences: [{
               evidence: [{
                 role: "discovery",
-                path: "$.steps[1].extra.scope.discoveries[0]",
+                path: "$.steps[1]",
               }],
             }],
           },
@@ -153,10 +187,14 @@ describe("Ax taxonomy catalog definitions and handlers", () => {
     expect(executor.evaluate).not.toHaveBeenCalled();
   });
 
-  it("preflights available-but-undiscovered sources as completed absence", async () => {
+  it("classifies native absence instead of preflighting absent Scope annotations", async () => {
     const loaded = await taxonomy();
     const atif = await caseAtif("final-available-only");
-    const executor = { evaluate: vi.fn() };
+    const executor = { evaluate: vi.fn(async () => ({
+      status: "succeeded" as const,
+      candidate: { state: "completed", observed: false },
+      attempts: [],
+    })) };
 
     const [evaluation] = await evaluate(
       { atif, taxonomy: loaded },
@@ -172,10 +210,10 @@ describe("Ax taxonomy catalog definitions and handlers", () => {
     expect(atif.steps.every(step =>
       !(step.extra?.scope?.discoveries?.length)
     )).toBe(true);
-    expect(executor.evaluate).not.toHaveBeenCalled();
+    expect(executor.evaluate).toHaveBeenCalledOnce();
   });
 
-  it("loads and evaluates the catalog-owned deterministic element fixture", async () => {
+  it("classifies discovery while preserving deterministic malformed-input validation", async () => {
     const loaded = await taxonomy();
     const atif = parseScopeAtif(JSON.parse(await readFile(
       agentBehaviorFixturePath("deterministic-elements.atif.json"),
@@ -185,6 +223,13 @@ describe("Ax taxonomy catalog definitions and handlers", () => {
     const [discovered, malformed] = await evaluate(
       { atif, taxonomy: loaded },
       ["beh-discovered", "beh-malformed-invocation"],
+      { evaluate: vi.fn(async () => ({
+        status: "succeeded" as const,
+        candidate: { state: "completed", observed: true, occurrences: [{
+          evidence: [{ role: "discovery", path: "$.steps[1]" }],
+        }] },
+        attempts: [],
+      })) },
     );
 
     expect(succeeded(discovered).result).toMatchObject({
@@ -193,7 +238,7 @@ describe("Ax taxonomy catalog definitions and handlers", () => {
       occurrences: [{
         evidence: [{
           role: "discovery",
-          path: "$.steps[1].extra.scope.discoveries[0]",
+          path: "$.steps[1]",
         }],
       }],
     });
@@ -252,7 +297,7 @@ describe("Ax taxonomy catalog definitions and handlers", () => {
     },
   );
 
-  it("preflights new prompt corpora without initializing an executor", async () => {
+  it("classifies native wrong-discovery absence but still preflights missing coverage/task", async () => {
     const loaded = await taxonomy();
     const wrongInputs = await loadEvaluationInputs(
       [agentBehaviorFixturePath("wrong-discovery-inputs.jsonl")],
@@ -262,7 +307,11 @@ describe("Ax taxonomy catalog definitions and handlers", () => {
       [agentBehaviorFixturePath("content-misused-inputs.jsonl")],
       loaded,
     );
-    const executor = { evaluate: vi.fn() };
+    const executor = { evaluate: vi.fn(async () => ({
+      status: "succeeded" as const,
+      candidate: { state: "completed", observed: false },
+      attempts: [],
+    })) };
 
     const [noDiscovery] = await evaluate(
       {
@@ -295,7 +344,7 @@ describe("Ax taxonomy catalog definitions and handlers", () => {
     });
     expect(succeeded(partial).result).toMatchObject({ state: "indeterminate" });
     expect(succeeded(missingTask).result).toMatchObject({ state: "indeterminate" });
-    expect(executor.evaluate).not.toHaveBeenCalled();
+    expect(executor.evaluate).toHaveBeenCalledOnce();
   });
 
 });

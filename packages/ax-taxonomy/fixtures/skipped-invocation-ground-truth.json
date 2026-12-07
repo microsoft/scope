@@ -8,7 +8,7 @@
           "evidence": [
             {
               "role": "discovery",
-              "path": "$.steps[1].extra.scope.discoveries[0]"
+              "path": "$.steps[1]"
             }
           ]
         }
@@ -56,7 +56,7 @@
           "evidence": [
             {
               "role": "discovery",
-              "path": "$.steps[1].extra.scope.discoveries[0]"
+              "path": "$.steps[1]"
             }
           ]
         }
@@ -86,7 +86,7 @@
           "evidence": [
             {
               "role": "discovery",
-              "path": "$.steps[1].extra.scope.discoveries[0]"
+              "path": "$.steps[1]"
             }
           ]
         }
@@ -108,7 +108,7 @@
           "evidence": [
             {
               "role": "discovery",
-              "path": "$.steps[1].extra.scope.discoveries[0]"
+              "path": "$.steps[1]"
             }
           ]
         },
@@ -116,7 +116,7 @@
           "evidence": [
             {
               "role": "discovery",
-              "path": "$.steps[1].extra.scope.discoveries[1]"
+              "path": "$.steps[1]"
             }
           ]
         }
@@ -132,7 +132,7 @@
           "evidence": [
             {
               "role": "discovery",
-              "path": "$.steps[1].extra.scope.discoveries[0]"
+              "path": "$.steps[1]"
             }
           ]
         }
@@ -154,7 +154,7 @@
           "evidence": [
             {
               "role": "discovery",
-              "path": "$.steps[1].extra.scope.discoveries[0]"
+              "path": "$.steps[1]"
             }
           ]
         }
@@ -188,7 +188,7 @@
           "evidence": [
             {
               "role": "discovery",
-              "path": "$.steps[1].extra.scope.discoveries[0]"
+              "path": "$.steps[1]"
             }
           ]
         },
@@ -196,7 +196,7 @@
           "evidence": [
             {
               "role": "discovery",
-              "path": "$.steps[2].extra.scope.discoveries[0]"
+              "path": "$.steps[2]"
             }
           ]
         }
@@ -212,7 +212,7 @@
           "evidence": [
             {
               "role": "discovery",
-              "path": "$.steps[1].extra.scope.discoveries[0]"
+              "path": "$.steps[1]"
             }
           ]
         }

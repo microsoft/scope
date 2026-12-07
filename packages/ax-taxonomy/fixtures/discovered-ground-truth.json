@@ -8,7 +8,7 @@
           "evidence": [
             {
               "role": "discovery",
-              "path": "$.steps[1].extra.scope.discoveries[0]"
+              "path": "$.steps[1]"
             }
           ]
         }

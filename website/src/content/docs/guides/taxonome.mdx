@@ -29,7 +29,7 @@ The [CLI reference](/reference/taxonome-cli/) lists options and defaults. The [e
 
 ## Run code elements without a model
 
-The shipped Discovered, Malformed Invocation, and Timeout elements use deterministic handlers. Select them to run without model credentials:
+The shipped Malformed Invocation and Timeout elements use deterministic handlers. Select them to run without model credentials:
 
 ```bash
 export TAXONOMY="packages/ax-taxonomy/taxonomy/taxonomy.yaml"
@@ -37,7 +37,7 @@ export ATIF="packages/ax-taxonomy/fixtures/deterministic-elements.atif.json"
 
 pnpm --silent taxonome run "$ATIF" \
   --taxonomy "$TAXONOMY" \
-  --elements beh-discovered,beh-malformed-invocation,beh-timeout
+  --elements beh-malformed-invocation,beh-timeout
 ```
 
 Read each assessment alongside its evidence. `completed` with `observed: false` means the detector returned a negative. `indeterminate` means the available evidence cannot support a decision. A failed evaluation means execution or validation failed; do not count it as a negative.
@@ -46,6 +46,19 @@ Plain inputs must declare a supported ATIF version and satisfy that version's sc
 
 Use the [ATIF Scope extension schemas](/reference/taxonome-atif-scope/) to
 interpret recorded run context, step discoveries, and tool-call evidence.
+
+Discovered, Skipped Invocation and Wrong Discovery use the LLM evaluator and
+inspect native ATIF evidence, including CLI help/results and MCP calls or tool
+listings. Each finding cites the exact containing step. Configuration or a user
+mention alone is not discovery; successful invocation establishes encounter by
+that call, not an earlier event. Uncertain evidence remains indeterminate.
+Skipped/Wrong are assessed independently and do not require Scope discovery
+annotations. Scope's HAR exporter does not currently calculate those annotations;
+Taxonome preserves supplied annotations and never writes LLM findings into source ATIF.
+
+To evaluate all six canonical elements, omit `--elements` and provide an evaluator
+model with `--model`. This makes real model calls; report refreshes only consume
+the saved evaluations and do not rerun inference.
 
 ## Process a Scope archive
 

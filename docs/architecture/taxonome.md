@@ -18,9 +18,9 @@ taxonomy definitions from YAML, validates/upcasts ATIF v1.6-v1.8 trajectories,
 and returns
 schema-validated structured observations. The current catalog slice contains:
 
-- prompt-based Skipped Invocation through Ax and the GitHub Copilot SDK;
+- prompt-based Discovered and Skipped Invocation through Ax and the GitHub Copilot SDK;
 - prompt-based Wrong Discovery and Content Misused;
-- deterministic Discovered, Malformed Invocation, and Timeout through reviewed
+- deterministic Malformed Invocation and Timeout through reviewed
   TypeScript;
 - explicit third-party deterministic handler plugins;
 - plain ATIF JSON and existing Scope run archive inputs;
@@ -257,12 +257,29 @@ imports the catalog, so the dependency remains one-way.
 
 | Element | Implementation | Evidence boundary |
 |---|---|---|
-| Discovered (`beh-discovered`) | `scope/discovered-v1` | Recorded `step.extra.scope.discoveries` only |
-| Skipped Invocation (`beh-skipped-invocation`) | Prompt | Task-relevant recorded discovery was never used |
-| Wrong Discovery (`beh-wrong-discovery`) | Prompt | Recorded discovery does not fit the task or is materially less relevant |
+| Discovered (`beh-discovered`) | Prompt | Native evidence of encounter; availability/configuration alone is insufficient |
+| Skipped Invocation (`beh-skipped-invocation`) | Prompt | Task-relevant encountered capability was never used in a complete trace |
+| Wrong Discovery (`beh-wrong-discovery`) | Prompt | Encountered source selected for the task does not fit or is materially less relevant |
 | Content Misused (`beh-content-misused`) | Prompt | Returned source content is later contradicted, misrepresented, or applied incorrectly |
 | Malformed Invocation (`beh-malformed-invocation`) | `scope/malformed-invocation-v1` | Explicit `tool_call.extra.scope.input_validation` evidence only |
 | Timeout (`beh-timeout`) | `scope/timeout-v1` | Explicit timeout or reliable timing plus authored policy |
+
+Discovery classifiers cite exact containing `atif.step` paths, grounded in native
+messages, successful calls/results, contextual help/docs or tool-list results.
+Successful invocation proves encounter by that call, not a fabricated earlier
+event. A failed unavailable-command probe or an irrelevant mention is not discovery;
+generic shell/listing transport is not counted as another task-facing extension.
+Insufficient evidence is indeterminate. Skipped/Wrong inspect raw evidence
+independently, without gating on Discovered or the absence of Scope annotations.
+Their complete-trace/task preconditions remain; positive Discovered findings can
+survive partial coverage. `scope/discovered-v1` remains registered only for
+historical annotation-only pins, not the current canonical element.
+
+No first-party Scope production writer currently infers `extra.scope.discoveries`.
+The post-processor's ATIF handler uploads `atifact`'s per-iteration HAR conversion
+unchanged. Taxonome's `atif/scope-extensions.ts` validates supplied annotations;
+its default root scope metadata does not synthesize discovery events. LLM findings
+are stored in evaluation envelopes, never written back into source ATIF.
 
 ## Build and run
 
@@ -768,6 +785,9 @@ The implementation is split into pure, discoverable modules under
 orchestration, and one file per authored flag. `engine.ts` consumes only the
 ordered evaluator result and retains evaluation-envelope/provenance handling.
 
+The canonical discovery classifiers disable `requires_recorded_discovery`; zero
+annotations therefore never bypass their native-evidence classification. The
+generic flag remains available for explicitly annotation-only authored elements.
 Configured or available sources alone are not discoveries. If any discovery
 event exists, even for another source, the prompt executor still assesses
 relevance and use. Deterministic handlers are never bypassed by this prompt-only
@@ -998,11 +1018,13 @@ Do not treat iteration trajectories as independent coding attempts.
 `metricLimitations` is an explicit element-ID-to-reason map for known
 instrumentation gaps. Original assessment payloads, counts and coverage are
 unchanged, but that measurement is Not comparable with a null delta. For
-example, canonical `observed=false` discovery-dependent outcomes on generic
+example, historical annotation-only `observed=false` discovery-dependent outcomes on generic
 ATIF without recorded discoveries are **no recorded discovery evidence**,
 not proof that tools were undiscovered or skipped/wrong-discovery behavior
 was zero. The renderer shows the limitation beside affected comparisons and
-behavior tables. This is not a reason to rerun inference or rewrite outcomes.
+behavior tables. The current native-evidence prompts do not inherit that
+annotation-only limitation; using them requires a fresh exact-digest evaluation
+set, never rebinding historical envelopes to a new taxonomy.
 
 ### Primary comparison and surface groups
 

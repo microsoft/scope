@@ -17,7 +17,7 @@ added to CI without a separate design decision.
 ### Static prompt quality inventory
 
 The committed evaluation manifest covers eleven Scope-owned runtime prompt
-families in the Azure-backed quality runner, plus three isolated SDK-only
+families in the Azure-backed quality runner, plus four isolated SDK-only
 Taxonome targets in `standaloneFamilies`:
 
 | Family | Variants and important coverage |
@@ -33,9 +33,9 @@ Taxonome targets in `standaloneFamilies`:
 | Developer feedback | Default persona, custom persona, descendant guard on/off, and multiple root failures |
 | Run reports and Experiment readouts | Default and appended run-report system prompts; override control; tool-free Experiment readouts grounded in exact totals and bounded samples, with mixed outcomes, quoted directives as data, ATIF tool-result citations, oversized-trajectory omissions, and semantic correction |
 | Experiment template reports | Default and appended `EXPERIMENT_REPORT_SYSTEM_PROMPT`; override as a control; configurable template request immediately before the explicit exact-execution evidence envelope |
-| Taxonome prompt elements (standalone) | Skipped Invocation, Wrong Discovery, and Content Misused shared assessments with typed evidence-role JSONPaths, positive/negative/unknown inputs, preflights, untrusted evidence, and the bounded Ax initial/correction production compositions; actual Copilot SDK only |
+| Taxonome prompt elements (standalone) | Discovered, Skipped Invocation, Wrong Discovery, and Content Misused shared assessments with typed evidence-role JSONPaths, native CLI/MCP evidence, discovered-but-unused, unavailable probes, configuration/mention negatives, incomplete traces, preflights, untrusted evidence, and bounded Ax initial/correction compositions; actual Copilot SDK only |
 
-The three Taxonome targets are registered in `adapter/standalone.ts`, which
+The four Taxonome targets are registered in `adapter/standalone.ts`, which
 calls production `scope/taxonomy/v1` YAML through the same typed loader, Ax
 program, trust wrapper, and validator used by the CLI. Each has a separate
 opaque-ID ATIF/ground-truth packet and fixed deterministic metric. They intentionally

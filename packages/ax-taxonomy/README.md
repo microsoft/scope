@@ -83,9 +83,13 @@ contaminate JSON stdout. Progress and diagnostics remain on stderr.
 
 ## Authentication and artifacts
 
-Discovered, Malformed Invocation, and Timeout are deterministic and require no
-credentials. Eligible Skipped Invocation, Wrong Discovery, and Content Misused
-inputs may make model calls.
+Malformed Invocation and Timeout are deterministic and require no credentials.
+Discovered, Skipped Invocation, Wrong Discovery and Content Misused may make model
+calls. Discovery classifiers inspect native ATIF and cite containing steps, not
+only `extra.scope.discoveries`. Configuration or mentions alone are not discovery;
+uncertain evidence is indeterminate. Successful invocation proves encounter by that
+call, not an earlier event. The historical annotation-only discovered handler remains
+available for old pinned taxonomies.
 
 Taxonome uses the first non-empty `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, or
 `GITHUB_TOKEN`; otherwise it reads the active account through `gh auth token`.
@@ -107,7 +111,7 @@ Use deterministic elements to process a multi-run export without credentials:
 ```bash
 taxonome run submission.tar.gz \
   --taxonomy packages/ax-taxonomy/taxonomy/taxonomy.yaml \
-  --elements beh-discovered,beh-malformed-invocation,beh-timeout \
+  --elements beh-malformed-invocation,beh-timeout \
   --output-dir ./taxonome-results \
   --concurrency 4
 

@@ -411,7 +411,7 @@ describe("YAML/archive/plugin CLI process contract", () => {
             "--taxonomy",
             "packages/ax-taxonomy/taxonomy/taxonomy.yaml",
             "--elements",
-            "beh-discovered,beh-malformed-invocation,beh-timeout",
+            "beh-malformed-invocation,beh-timeout",
             "--output-dir",
             output,
             "--json",
@@ -428,7 +428,7 @@ describe("YAML/archive/plugin CLI process contract", () => {
             cancelled: 0,
             total: 2,
           });
-          expect(first.stderr).toContain("BATCH 2 runs :: 3 elements");
+          expect(first.stderr).toContain("BATCH 2 runs :: 2 elements");
           expect(first.stderr).not.toMatch(ANSI_PATTERN);
           const resultFiles = (await (await import("node:fs/promises"))
             .readdir(output)).sort();
@@ -739,20 +739,16 @@ describe("YAML/archive/plugin CLI process contract", () => {
     expect(stderr).not.toMatch(ANSI_PATTERN);
   });
 
-  it("renders both new deterministic catalog elements without credentials", async () => {
+  it("renders deterministic malformed invocation without credentials", async () => {
     const { stdout, stderr } = await runCli([
       "run",
       "packages/ax-taxonomy/fixtures/deterministic-elements.atif.json",
       "--taxonomy",
       "packages/ax-taxonomy/taxonomy/taxonomy.yaml",
       "--elements",
-      "beh-discovered,beh-malformed-invocation",
+      "beh-malformed-invocation",
     ]);
 
-    expect(stdout).toContain("Discovered (beh-discovered): deterministic");
-    expect(stdout).toContain(
-      "discovery=$.steps[1].extra.scope.discoveries[0]",
-    );
     expect(stdout).toContain(
       "Malformed Invocation (beh-malformed-invocation): deterministic",
     );
@@ -761,10 +757,7 @@ describe("YAML/archive/plugin CLI process contract", () => {
       "issue=$.steps[1].tool_calls[0].extra.scope.input_validation.issues[0]",
     );
     expect(stderr).toContain(
-      "BATCH 1 runs :: 2 elements :: concurrency=1",
-    );
-    expect(stderr).toContain(
-      "ELEMENT START input :: Code/Deterministic Discovered",
+      "BATCH 1 runs :: 1 elements :: concurrency=1",
     );
     expect(stderr).toContain(
       "ELEMENT DONE input :: Code/Deterministic Malformed Invocation",
@@ -779,13 +772,9 @@ describe("YAML/archive/plugin CLI process contract", () => {
       "--taxonomy",
       "packages/ax-taxonomy/taxonomy/taxonomy.yaml",
       "--inputs",
-      "packages/ax-taxonomy/fixtures/discovered-inputs.jsonl",
-      "--inputs",
       "packages/ax-taxonomy/fixtures/malformed-invocation-inputs.jsonl",
       "--inputs",
       "packages/ax-taxonomy/fixtures/timeout-inputs.jsonl",
-      "--ground-truth",
-      "packages/ax-taxonomy/fixtures/discovered-ground-truth.json",
       "--ground-truth",
       "packages/ax-taxonomy/fixtures/malformed-invocation-ground-truth.json",
       "--ground-truth",
@@ -797,37 +786,34 @@ describe("YAML/archive/plugin CLI process contract", () => {
     const output = JSON.parse(stdout);
 
     expect(output).toMatchObject({
-      passed: 3,
-      total: 3,
+      passed: 2,
+      total: 2,
       metadata: {
         concurrency: 4,
         workers: [
           { worker_id: 0, initialized: false },
           { worker_id: 1, initialized: false },
-          { worker_id: 2, initialized: false },
         ],
       },
     });
     expect(output.rows.map((row: { input_id: string }) => row.input_id))
       .toEqual([
-        "det-input-discovered",
         "det-input-malformed",
         "det-input-timeout",
       ]);
     expect(output.rows.flatMap((row: {
       results: Array<{ element: { id: string } }>;
     }) => row.results.map(result => result.element.id))).toEqual([
-      "beh-discovered",
       "beh-malformed-invocation",
       "beh-timeout",
     ]);
     expect(stderr).not.toContain("authenticated");
     expect(stderr).toContain(
-      "START Code/Deterministic Discovered (beh-discovered); no model calls",
+      "START Code/Deterministic Malformed Invocation (beh-malformed-invocation); no model calls",
     );
   });
 
-  it("preflights the available-only prompt input without credentials or SDK initialization", async () => {
+  it("preflights the incomplete prompt input without credentials or SDK initialization", async () => {
     const directory = await mkdtemp(join(tmpdir(), "taxonome-preflight-"));
     try {
       const fixtureDirectory = join(root, "packages/ax-taxonomy/fixtures");
@@ -835,9 +821,9 @@ describe("YAML/archive/plugin CLI process contract", () => {
         join(fixtureDirectory, "skipped-invocation-test-inputs.jsonl"),
         "utf8",
       )).trim().split("\n").find(candidate =>
-        candidate.includes("\"id\":\"final-available-only\"")
+        candidate.includes("\"id\":\"final-partial-mixed\"")
       );
-      if (!line) throw new Error("Missing final-available-only fixture");
+      if (!line) throw new Error("Missing final-partial-mixed fixture");
       const fullGold = JSON.parse(await readFile(
         join(
           fixtureDirectory,
@@ -849,7 +835,7 @@ describe("YAML/archive/plugin CLI process contract", () => {
       const groundTruthPath = join(directory, "ground-truth.json");
       await writeFile(inputsPath, `${line}\n`);
       await writeFile(groundTruthPath, JSON.stringify({
-        "final-available-only": fullGold["final-available-only"],
+        "final-partial-mixed": fullGold["final-partial-mixed"],
       }));
       const args = [
         "eval",
@@ -867,7 +853,7 @@ describe("YAML/archive/plugin CLI process contract", () => {
 
       const human = await runCli(args);
       expect(human.stdout).toContain("Result: 1 passed; 0 failed");
-      expect(human.stdout).toContain("PASS final-available-only");
+      expect(human.stdout).toContain("PASS final-partial-mixed");
       expect(human.stderr).toContain(
         "START Prompt Skipped Invocation (beh-skipped-invocation); model calls possible",
       );
@@ -880,9 +866,9 @@ describe("YAML/archive/plugin CLI process contract", () => {
           workers: [{ worker_id: 0, initialized: false }],
         },
         rows: [{
-          input_id: "final-available-only",
+          input_id: "final-partial-mixed",
           results: [{
-            result: { state: "completed", observed: false },
+            result: { state: "indeterminate" },
           }],
           errors: [],
         }],

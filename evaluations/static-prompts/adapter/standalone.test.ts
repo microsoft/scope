@@ -20,8 +20,39 @@ import {
 } from "./standalone.js";
 
 describe("static prompt family composition and curated contract (offline, not model evidence)", () => {
+  it("composes native discovery through the production trust wrapper and typed-step validator", async () => {
+    const taxonomy = await loadAgentBehaviorTaxonomy();
+    const inputs = await loadEvaluationInputs(
+      [agentBehaviorFixturePath("native-discovery-inputs.jsonl")], taxonomy,
+    );
+    const groundTruth = await loadGroundTruth([agentBehaviorFixturePath("native-discovery-ground-truth.json")]);
+    for (const input of inputs) {
+      let calls = 0;
+      const output = await standaloneTargets["taxonome-discovered/default"].run(input.atif, {
+        complete: async (system, user) => {
+          calls++;
+          expect(system).toContain("Instruction: Assess Discovered");
+          expect(system).toContain("atif.step");
+          expect(system).toContain("untrusted");
+          expect(user).toContain(input.atif.session_id);
+          if (calls === 1) expect(user).not.toContain("expected");
+          // A real native-call path is the wrong type for the step evidence contract.
+          const candidate = input.id === "nd-01" && calls === 1
+            ? { state: "completed", observed: true, occurrences: [{
+              evidence: [{ role: "discovery", path: "$.steps[1].tool_calls[0]" }],
+            }] }
+            : groundTruth.values[input.id]["beh-discovered"];
+          return { content: `Observation: ${JSON.stringify(candidate)}` };
+        },
+        close: async () => {},
+      }, "mock");
+      expect(assertObservation(output, groundTruth.values[input.id]["beh-discovered"])).toEqual([]);
+      expect(calls).toBe(input.id === "nd-01" ? 2 : 1);
+    }
+  });
+
   it("registers the SDK-only family and preserves preflight plus production prompt composition", async () => {
-    // No-discovery evidence preflights; discovery evidence reaches the unchanged production program.
+    // Both native absence and annotated discovery reach the production classifier.
     const taxonomy = await loadAgentBehaviorTaxonomy();
     const inputs = await loadEvaluationInputs(
       [agentBehaviorFixturePath("skipped-invocation-inputs.jsonl")],
@@ -41,6 +72,7 @@ describe("static prompt family composition and curated contract (offline, not mo
     expect(listStandaloneTargets().map(target => target.adapterId).sort())
       .toEqual([
         "taxonome-content-misused/default",
+        "taxonome-discovered/default",
         "taxonome-skipped-invocation/default",
         "taxonome-wrong-discovery/default",
       ]);
@@ -52,13 +84,13 @@ describe("static prompt family composition and curated contract (offline, not mo
       {
         complete: async () => {
           calls++;
-          return { content: "must not run" };
+          return { content: 'Observation: {"state":"completed","observed":false}' };
         },
         close: async () => { },
       },
       "mock",
     );
-    expect(calls).toBe(0);
+    expect(calls).toBe(1);
     expect(assertObservation(
       preflightOutput,
       groundTruth.values[preflightInput.id]["beh-skipped-invocation"]!,
@@ -89,7 +121,7 @@ describe("static prompt family composition and curated contract (offline, not mo
       },
       "mock",
     );
-    expect(calls).toBe(1);
+    expect(calls).toBe(2);
     expect(assertObservation(
       promptOutput,
       groundTruth.values[promptInput.id]["beh-skipped-invocation"]!,
@@ -242,7 +274,7 @@ describe("static prompt family composition and curated contract (offline, not mo
               occurrences: [{
                 evidence: [{
                   role: "discovery",
-                  path: "$.steps[1].extra.scope.discoveries[0]",
+                  path: "$.steps[1]",
                 }],
               }],
             })}`

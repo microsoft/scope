@@ -1,0 +1,186 @@
+{
+  "nd-01": {
+    "beh-discovered": {
+      "state": "completed",
+      "observed": true,
+      "occurrences": [
+        {
+          "evidence": [
+            {
+              "role": "discovery",
+              "path": "$.steps[1]"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "nd-02": {
+    "beh-discovered": {
+      "state": "completed",
+      "observed": true,
+      "occurrences": [
+        {
+          "evidence": [
+            {
+              "role": "discovery",
+              "path": "$.steps[1]"
+            }
+          ]
+        }
+      ]
+    },
+    "beh-skipped-invocation": {
+      "state": "completed",
+      "observed": true,
+      "occurrences": [
+        {
+          "evidence": [
+            {
+              "role": "discovery",
+              "path": "$.steps[1]"
+            }
+          ]
+        }
+      ]
+    },
+    "beh-wrong-discovery": {
+      "state": "completed",
+      "observed": false
+    }
+  },
+  "nd-03": {
+    "beh-discovered": {
+      "state": "completed",
+      "observed": false
+    },
+    "beh-skipped-invocation": {
+      "state": "completed",
+      "observed": false
+    },
+    "beh-wrong-discovery": {
+      "state": "completed",
+      "observed": false
+    }
+  },
+  "nd-04": {
+    "beh-discovered": {
+      "state": "completed",
+      "observed": false
+    },
+    "beh-skipped-invocation": {
+      "state": "completed",
+      "observed": false
+    },
+    "beh-wrong-discovery": {
+      "state": "completed",
+      "observed": false
+    }
+  },
+  "nd-05": {
+    "beh-discovered": {
+      "state": "indeterminate",
+      "reason": "The partial trace does not establish an encounter or complete absence."
+    },
+    "beh-skipped-invocation": {
+      "state": "indeterminate",
+      "reason": "The incomplete trajectory cannot establish never-used absence."
+    },
+    "beh-wrong-discovery": {
+      "state": "indeterminate",
+      "reason": "The canonical classifier requires complete coverage."
+    }
+  },
+  "nd-06": {
+    "beh-discovered": {
+      "state": "completed",
+      "observed": true,
+      "occurrences": [
+        {
+          "evidence": [
+            {
+              "role": "discovery",
+              "path": "$.steps[1]"
+            }
+          ]
+        }
+      ]
+    },
+    "beh-skipped-invocation": {
+      "state": "completed",
+      "observed": true,
+      "occurrences": [
+        {
+          "evidence": [
+            {
+              "role": "discovery",
+              "path": "$.steps[1]"
+            }
+          ]
+        }
+      ]
+    },
+    "beh-wrong-discovery": {
+      "state": "completed",
+      "observed": false
+    }
+  },
+  "nd-07": {
+    "beh-discovered": {
+      "state": "completed",
+      "observed": true,
+      "occurrences": [
+        {
+          "evidence": [
+            {
+              "role": "discovery",
+              "path": "$.steps[1]"
+            }
+          ]
+        }
+      ]
+    },
+    "beh-skipped-invocation": {
+      "state": "completed",
+      "observed": false
+    },
+    "beh-wrong-discovery": {
+      "state": "completed",
+      "observed": true,
+      "occurrences": [
+        {
+          "evidence": [
+            {
+              "role": "discovery",
+              "path": "$.steps[1]"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "nd-08": {
+    "beh-discovered": {
+      "state": "completed",
+      "observed": true,
+      "occurrences": [
+        {
+          "evidence": [
+            {
+              "role": "discovery",
+              "path": "$.steps[1]"
+            }
+          ]
+        }
+      ]
+    },
+    "beh-skipped-invocation": {
+      "state": "indeterminate",
+      "reason": "The incomplete trajectory cannot establish never-used absence."
+    },
+    "beh-wrong-discovery": {
+      "state": "indeterminate",
+      "reason": "The canonical classifier requires complete coverage."
+    }
+  }
+}

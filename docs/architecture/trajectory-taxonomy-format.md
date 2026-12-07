@@ -142,6 +142,17 @@ config: {} # optional, validated by the selected handler
 | `requires_complete_trajectory` | A partial or unknown trajectory blocks the entire element evaluation and returns `indeterminate` before task/discovery checks or classifier execution. Missing trajectory state defaults to complete. |
 | `requires_task` | Task-context presence is required to assess relevance. Taxonome currently treats `extra.scope.task` or any nonempty user-step message text as task context. This is a presence heuristic, not a Scope Task ID lookup or semantic task extraction. |
 
+The canonical Ax catalog's Discovered, Skipped Invocation and Wrong Discovery
+are prompt elements with `requires_recorded_discovery: false`. They inspect native
+ATIF as well as authored annotations and declare `discovery: atif.step` (one
+step per occurrence). This is an explicit catalog role-contract change, not an
+alias or coercion from `scope.discovery`. A native call/result or help/listing
+is cited through its containing step; deterministic resolution still rejects
+call/result/annotation paths where `atif.step` is required. Historical pinned
+annotation-only contracts remain valid with their original handlers and digest.
+The generic opt-in `requires_recorded_discovery` shortcut is unchanged and MUST
+NOT be applied to these native-evidence classifiers.
+
 An authored `output_schema` field is invalid and MUST produce an actionable
 diagnostic directing the author to `output.evidence_roles`.
 An authored element-level `evidence` field is obsolete and MUST direct the

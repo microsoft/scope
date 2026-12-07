@@ -23,6 +23,14 @@ qualityFamilies:
   - id: experiment-report
     variants: [default, append, override-control]
 standaloneFamilies:
+  - id: taxonome-discovered
+    variants: [default]
+    transport: copilot-sdk
+    adapter: adapter/standalone.ts
+    inputs: ../../packages/ax-taxonomy/fixtures/native-discovery-inputs.jsonl
+    ground-truth: ../../packages/ax-taxonomy/fixtures/native-discovery-ground-truth.json
+    command: pnpm --dir packages/ax-taxonomy eval -- --element beh-discovered --split test --json
+    rubric: native CLI/MCP encounter versus configuration, mention or unavailable probe; successful invocation establishes encounter but not a prior event; exact state/polarity and occurrence grouping, atif.step discovery cardinality and deterministic JSONPath validity; partial evidence uncertainty
   - id: taxonome-skipped-invocation
     variants: [default]
     transport: copilot-sdk

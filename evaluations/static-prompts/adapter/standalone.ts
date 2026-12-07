@@ -57,6 +57,12 @@ function createStandaloneTarget(
 
 /** JSONL target registry for standalone SDK-only families (not the Azure runner). */
 export const standaloneTargets = {
+  "taxonome-discovered/default": createStandaloneTarget(
+    "taxonome-discovered",
+    "beh-discovered",
+    "packages/ax-taxonomy/fixtures/native-discovery-inputs.jsonl",
+    "packages/ax-taxonomy/fixtures/native-discovery-ground-truth.json",
+  ),
   "taxonome-skipped-invocation/default": createStandaloneTarget(
     "taxonome-skipped-invocation",
     "beh-skipped-invocation",

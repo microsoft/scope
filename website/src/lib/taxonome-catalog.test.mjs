@@ -60,8 +60,8 @@ test('canonical catalog preserves Ax identity, order, references and full source
 		assert.equal(item.label, authored.label);
 		assert.equal(item.type, authored.implementation.type);
 	}
-	assert.equal(loaded.elements.filter(item => item.type === 'prompt').length, 3);
-	assert.equal(loaded.elements.filter(item => item.type === 'deterministic').length, 3);
+	assert.equal(loaded.elements.filter(item => item.type === 'prompt').length, 4);
+	assert.equal(loaded.elements.filter(item => item.type === 'deterministic').length, 2);
 });
 
 test('inline display does not require resolving or executing a handler', async t => {
