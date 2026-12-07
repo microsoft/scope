@@ -949,6 +949,7 @@ a list of links to evaluation files.
 | `envelopes` | Original run metadata and exact evaluation ID lists. Multiple physical roots can belong to the same run without duplicating assessments. |
 | `failures`, `failure_records` | Full persisted root failures plus explicit member associations. A root failure does not fabricate failed assessments for elements that never ran. Members reference these through `failure_ids`. |
 | `imported_results` | Separately typed `legacy-criteria-gates` run records. Sparse/unknown/skipped verdicts are retained, never converted into taxonomy findings. |
+| `run_metrics` | Unit-bearing definitions, one available/missing/invalid sample per distinct selected run and metric, exact source paths/member IDs, and complete deterministic box/KDE summaries with contributing sample IDs. Original tokens/duration objects remain in `imported_results.runs[].source_metrics`. |
 | `aggregates` | Shared readout behavior/source aggregates over retained member records. Here `distinct_runs` and source evidence `run_id` use member IDs (trajectory grain), not independent physical-run evaluations. Its missing count includes unavailable members; consult member coverage to distinguish `missing` from `not-evaluable`. |
 | `comparisons` | Per-scenario/profile/metric counts, direction, population and numerator/denominator/population record references, exact baseline values, `delta_pp` and verdict. Taxonomy references are evaluation/member IDs; legacy references are original run IDs. |
 | `summaries` | Per-scenario/profile/kind verdicts and contributing comparison IDs, with comparable/incomparable dimension counts; no weighted quality score. |
@@ -975,6 +976,45 @@ only); `--directions` accepts an explicit element-ID JSON map to `higher`,
 `lower`. Mixed dimensions remain Mixed rather than being averaged; any missing
 dimension prevents a blanket favorable summary. These are unpaired,
 descriptive comparisons, not causal or significance claims.
+
+### Run metric distributions
+
+The duration violin uses only `results.durations.codingSeconds` and is
+labeled **Coding duration (seconds)**, not elapsed wall-clock time. Evaluation
+seconds are not added. The token violin uses `results.tokens`, labeled as the
+reported total, not dollar cost or billable-token accounting. Raw duration
+objects remain inspectable: unqualified `coding`/`evaluation` aliases do not
+establish units and are not assumed to be seconds.
+
+The SPFx export contains 50 token measurements and 20 explicitly
+unit-bearing coding durations. Its other 30 coding-duration slots are
+missing, not zero. Each sample retains original run/profile/scenario and
+member IDs, source path/value and available/missing/invalid state. Zero is
+valid. Non-finite, negative, unsafe-range values and non-integer token counts
+are invalid, retained explicitly and excluded from statistics; non-finite
+source numbers use a `non_finite_number` tag rather than silently becoming
+JSON null. Distinct trajectories sharing a run do not multiply its samples.
+
+Summaries use all valid samples: R-7 linearly interpolated quartiles, median,
+range and observed whiskers within 1.5 IQR. Tail sample IDs remain explicit,
+and **no outliers are excluded** from dots, density or statistics. For
+example, the baseline's 668-second/4,175,020-token observations and CLI's
+752-second observation remain visible.
+
+The deterministic Gaussian KDE uses robust Silverman bandwidth and 64
+points over the observed range. Native Vega renders a symmetric filled
+violin, individual run dots, IQR box/whiskers and median label; width is
+normalized per profile, not sample count. Every profile reports n and its
+missing/invalid counts. Fewer than three or constant samples get points and
+box statistics without an invented density; n<10 is explicitly sparse.
+Unsupported numerical precision fails preparation rather than emitting
+non-finite density values. Entirely unmeasured metric selections show an
+explicit empty state and missing-count table, not a fictional numeric axis.
+
+Profile/scenario filters apply to both plots. Every dot and keyboard-usable
+run-table action selects its exact packaged trajectory/evidence. Full-value
+statistics and every raw/missing metric have accessible table equivalents.
+The other behavior filter does not redefine the run-level metric population.
 
 ### Prepare once, iterate presentation
 

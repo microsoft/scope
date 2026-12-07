@@ -198,6 +198,7 @@ The schema identifier is `taxonome/interactive-report/v1`.
 | `evaluations`, `envelopes` | Full validated evaluation payloads, implementation provenance and exact original envelope/member associations, plus pre-resolved readable evidence nodes. An assessment is retained once, never replicated across trajectories. |
 | `failures`, `failure_records` | Original persisted root errors and exact member associations, without inventing element assessments. |
 | `imported_results` | Separately typed structured legacy run criteria/gates; no imported AI narrative measurements. |
+| `run_metrics` | Complete run-level coding-seconds/token samples with source paths, raw values, member IDs and available/missing/invalid states; deterministic quartiles, whiskers, density and exact contributing sample IDs. Raw source fields also remain in `imported_results.runs[].source_metrics`. |
 | `aggregates` | Shared behavior/source readout aggregates at trajectory/member grain; its source `run_id` references member IDs. |
 | `comparisons`, `summaries` | Counts, explicit units/direction, exact baseline values, percentage-point deltas, verdicts and contributing record references. |
 | `provenance`, `methodology` | Source inventory/hash and denominator/interpretation definitions. |
@@ -216,6 +217,19 @@ statistical significance or unsupported paired-A/B claim is computed.
 
 Every chart has a table equivalent. Filters affect only the view;
 record/evidence navigation uses packaged data without Scope downloads.
+Run-metric violins use `results.durations.codingSeconds` and
+`results.tokens`: coding-stage seconds are not elapsed wall-clock time, and
+reported tokens are not money. Unqualified duration aliases are retained
+without inferring units. Zero values are valid; non-finite, negative,
+unsafe-range values and fractional token counts are explicitly invalid.
+The SPFx example has 20 valid seconds samples, 30 missing seconds fields
+and 50 token samples. All valid samples and tails remain plotted; no
+outliers are excluded. R-7 quartiles and observed 1.5 IQR whiskers accompany
+a 64-point Gaussian KDE with robust Silverman bandwidth. Width is
+normalized per profile. Fewer than three or constant samples omit density;
+empty metric views show a missing-count table without an invented axis.
+Plot dots and native run-table actions select exact packaged evidence.
+
 The implementation is intentionally in-memory: ZIP/prepared-file reads,
 serialized complete JSON and ZIP retained JSON are bounded at 128 MiB;
 members/result envelopes and

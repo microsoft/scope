@@ -172,6 +172,27 @@ For other datasets, use repeatable `--inputs` and `--results` selections.
 See the [report CLI contract](/reference/taxonome-cli/#report) for options,
 complete JSON fields, output layout and resource boundaries.
 
+### Read the duration and token violins
+
+The report also shows profile-grouped violins with every valid run dot,
+an IQR box, 1.5 IQR observed whiskers, median labels and n. **No outliers
+are excluded.** Click a dot or use its run-table action to inspect the exact
+trajectory and original source field. Scenario/profile filters apply to
+both plots; full statistics and all missing values remain in tables.
+
+Duration means the explicitly recorded `results.durations.codingSeconds`,
+not end-to-end wall-clock elapsed time or coding plus evaluation time.
+The SPFx archive has 20 such measurements and 30 missing seconds-specific
+fields; unqualified `coding` values are preserved but not guessed to be
+seconds. All 50 runs have reported `results.tokens`; this is not dollar
+cost or billable-token accounting.
+
+All samples, including the baseline's 668-second/4,175,020-token tail, stay
+visible. Width is normalized separately per profile, not proportional to n.
+Small n is disclosed; fewer than three or constant samples do not get an
+invented density. An entirely unmeasured metric selection shows a clear
+empty state, never a zero-valued axis.
+
 ## Run prompt elements
 
 Authenticate GitHub CLI using an account entitled to the chosen Copilot model:
