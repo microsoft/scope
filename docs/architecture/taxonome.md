@@ -948,10 +948,11 @@ a list of links to evaluation files.
 | `evaluations` | Every supplied validated evaluation, once, in full: original result/error, implementation/attempt provenance and input identity. Each has a stable local ID, envelope/member associations and engine-resolved evidence nodes with occurrence, role and original normalized reference path. |
 | `envelopes` | Original run metadata and exact evaluation ID lists. Multiple physical roots can belong to the same run without duplicating assessments. |
 | `failures`, `failure_records` | Full persisted root failures plus explicit member associations. A root failure does not fabricate failed assessments for elements that never ran. Members reference these through `failure_ids`. |
-| `imported_results` | Separately typed `legacy-criteria-gates` run records. Sparse/unknown/skipped verdicts are retained, never converted into taxonomy findings. |
+| `imported_results` | Separately typed `legacy-criteria-gates` or `scope-attempts` records. A modern coding attempt is retained once, not once per iteration. Sparse/unknown/skipped verdicts and supplied structured verdict histories are retained, never converted into taxonomy findings. |
 | `run_metrics` | Unit-bearing definitions, one available/missing/invalid sample per distinct selected run and metric, exact source paths/member IDs, and complete deterministic box/KDE summaries with contributing sample IDs. Original tokens/duration objects remain in `imported_results.runs[].source_metrics`. |
 | `aggregates` | Shared readout behavior/source aggregates over retained member records. Here `distinct_runs` and source evidence `run_id` use member IDs (trajectory grain), not independent physical-run evaluations. Its missing count includes unavailable members; consult member coverage to distinguish `missing` from `not-evaluable`. |
-| `comparisons` | Per-scenario/profile/metric counts, direction, population and numerator/denominator/population record references, exact baseline values, `delta_pp` and verdict. Taxonomy references are evaluation/member IDs; legacy references are original run IDs. |
+| `comparisons` | Per-scenario/profile/metric counts, direction, population and numerator/denominator/population record references, exact baseline values, `delta_pp` and verdict. Optional `measurement_limitation` and `not_comparable_reason` explain suppressed deltas. Taxonomy references are evaluation/member IDs; imported references are original run/attempt IDs. |
+| `comparison_contexts` | Optional exact recorded model/harness/instruction context per profile. When supplied, every profile and the baseline require a context; unequal canonical JSON contexts cannot yield a baseline delta. Product resources/tools are intentionally not context-equality requirements. |
 | `summaries` | Per-scenario/profile/kind verdicts and contributing comparison IDs, with comparable/incomparable dimension counts; no weighted quality score. |
 | `provenance`, `methodology` | Source ZIP hash/inventory and imported structured metadata when relevant; explicit units, denominator and interpretation rules. |
 
@@ -976,6 +977,24 @@ only); `--directions` accepts an explicit element-ID JSON map to `higher`,
 `lower`. Mixed dimensions remain Mixed rather than being averaged; any missing
 dimension prevents a blanket favorable summary. These are unpaired,
 descriptive comparisons, not causal or significance claims.
+
+Programmatic complete-source adapters use `buildInteractiveReport` rather
+than a parallel evaluator or aggregator. `importedResultKind: "scope-attempts"`
+labels contemporary attempt records. Preserve exact historical profile
+versions, request/attempt/iteration associations, original envelope metadata
+and input hashes; associate generic ATIF files through a retained exact-source
+manifest when their own run/profile metadata is absent. Unavailable artifacts
+remain explicit `not-evaluable` members, without fabricated assessments.
+Do not treat iteration trajectories as independent coding attempts.
+
+`metricLimitations` is an explicit element-ID-to-reason map for known
+instrumentation gaps. Original assessment payloads, counts and coverage are
+unchanged, but that measurement is Not comparable with a null delta. For
+example, canonical `observed=false` discovery-dependent outcomes on generic
+ATIF without recorded discoveries are **no recorded discovery evidence**,
+not proof that tools were undiscovered or skipped/wrong-discovery behavior
+was zero. The renderer shows the limitation beside affected comparisons and
+behavior tables. This is not a reason to rerun inference or rewrite outcomes.
 
 ### Primary comparison and surface groups
 
@@ -1016,32 +1035,47 @@ replace measurements in authoritative `report.json`:
 }
 ```
 
-The primary kind/key must exist in the report. Authors may also supply
-`profile_surfaces`, keyed by exact report profile ID, whose values are arrays
-of `{ "kind": "cli", "id": "explicit-product-id", "label": "Product name" }`.
-Kinds are `cli`, `mcp-server`, `skill` or `other`; an explicit empty array
-declares no added surfaces. Unknown profile IDs, duplicate type/identity
-pairs, malformed identities and unsupported configuration fail explicitly.
-At most 100 surfaces per profile are accepted in this file. Without this
-configuration, the renderer also recognizes explicit
-`profiles[].metadata.surface_configuration.surfaces` using the same identity
-shape. Neither source infers identities from profile names.
+The primary kind/key must exist in the report. Display configuration no
+longer accepts `profile_surfaces`; unsupported fields fail explicitly.
+There is no classification or manual-assignment editor.
 
-Legacy `metadata.extensions` arrays establish only **declared untyped
-combinations**. In the SPFx ZIP these strings do not establish typed
-skill/MCP/CLI identities or a shared product across differently named CLI
-variants. They are preserved as untyped; unknown configurations remain
-separate rather than being guessed or merged.
+Grouping is automatic from the **recorded product configuration** in
+`profiles[].metadata`. It supports flat version snapshots, actual Scope
+`ProfileWithVersion` responses with a nested `version`, legacy profiles,
+and explicit `configured_capabilities` inventory. Surface keys include
+`tools`, `resources`, `skills`/`skillRevisions`,
+`mcpServers`/`mcp_servers` and `extensions`. Model configuration,
+harness/runtime settings, instructions and bookkeeping IDs/display names
+are not surface keys; expanded variants retain their recorded context.
+The baseline remains a separate reference even when its configuration
+matches another variant.
 
-The in-report **Classify surfaces / adjust grouping** editor lets the user
-create explicit identities, select multiple existing variants and assign
-the same surface combination. Its maps exist only inside the current
-renderer: no save/export, local/session storage or other persistence.
-Assignments do not mutate source profiles, prepared JSON or the JSON
-download. Reload restores source grouping; reset controls also restore it.
-This interactive state is never written back to authored presentation
-configuration. Baseline remains a separate reference even if manually
-assigned the same surfaces as another variant.
+Complete resource bindings, revisions and parameters are significant.
+Nested resource parameters named `model` or `instructions` are not
+recursively erased: they configure the resource, not root profile settings.
+Object-key order is canonicalized; recorded array order is preserved.
+Only structurally complete Scope version snapshots may interpret omitted
+optional capability lists as empty. Missing inventory or a partial version
+snapshot without capability fields stays unclassified and separate, rather
+than becoming an empty product surface. A supplied partial capability inventory
+is labeled as recorded inventory, not claimed to be a complete profile.
+Generic preparation retains ATIF `configured_capabilities`; conflicting
+inventories under one profile identity fail before output replacement and
+require distinct exact version identities.
+
+Legacy extension strings remain opaque recorded values. In the SPFx ZIP,
+some CLI strings embed variant/instruction descriptions. Without original
+separate settings those substrings cannot be reliably separated: do not
+regex-merge them or infer typed products from names. Historical versions
+with changed resource bindings/parameters likewise remain different
+configurations, even when their human product names match. Expand a variant
+to inspect complete recorded configuration and excluded context; no rates,
+populations or medians are pooled.
+
+A source adapter may provide a plain-text `metadata.report_reference`
+explanation on the selected baseline. It appears beside the headline so a
+report-default historical revision is not confused with an experimental pin.
+Current and total trajectory/attempt counts are shown separately.
 
 ### Shared Scope presentation theme
 
@@ -1066,6 +1100,15 @@ seconds are not added. The token violin uses `results.tokens`, labeled as the
 reported total, not dollar cost or billable-token accounting. Raw duration
 objects remain inspectable: unqualified `coding`/`evaluation` aliases do not
 establish units and are not assumed to be seconds.
+
+Modern attempt adapters may retain exact `source_metrics.durationMs`. This
+adds a distinct **Attempt elapsed duration (seconds)** metric, converting
+`attempt.durationMs / 1000` and preserving raw milliseconds and source path.
+It is not renamed coding duration, and no coding/evaluation split is
+inferred. The comparison table uses the elapsed median only when that
+scenario has no measured coding-stage seconds. Multiple iterations of one
+attempt contribute one elapsed sample. Absent run-level token totals remain
+missing; iteration token totals are not silently summed into run totals.
 
 The SPFx export contains 50 token measurements and 20 explicitly
 unit-bearing coding durations. Its other 30 coding-duration slots are

@@ -171,16 +171,18 @@ variants. Multi-variant groups describe consistent/mixed effects but
 measurements live in secondary details; unavailable measurements have a
 coverage explanation instead of a blank picker option.
 
-The SPFx export has extension display strings, not typed product identities.
-Default combinations are explicitly untyped; names are not guessed to be
-skills, MCP servers or CLI products. Open **Classify surfaces / adjust
-grouping** to create an explicit product identity, select multiple variants
-and assign their combination. For example, you can deliberately assign
-the seven CLI variants to one CLI identity. This changes only the view:
-assignments are **in memory only**, are never saved/exported, do not change
-the JSON download and disappear on reload. The baseline stays separate.
-Authors with verified identities can instead supply explicit source
-configuration; see the [presentation contract](/reference/taxonome-cli/#report-build-and-report-preview).
+Groups come automatically from recorded **tools, resources, skills, MCP
+servers and extensions**. Model settings, harness settings and instructions
+are variant context, not product surface. Expand a variant to inspect both
+its excluded context and complete recorded resource bindings/parameters.
+There is no manual classification form, and the baseline stays separate.
+
+The SPFx export has opaque extension strings rather than original separate
+product and instruction settings. Those exact strings are preserved, not
+parsed into guessed skill/MCP/CLI identities or merged by display name.
+Likewise, historical resource revisions or parameter changes remain distinct
+configurations. Missing source configuration is not treated as an empty
+surface. See the [presentation contract](/reference/taxonome-cli/#report-build-and-report-preview).
 
 Scenario/profile/behavior controls and chart selections lead
 to the contributing manifest, full retained assessments, readable trajectory
@@ -196,6 +198,19 @@ frequency is not inherently good or bad; leave it undirected, or supply an
 explicit direction map before interpreting it as lift/drag. Mixed dimensions
 are not averaged into an overall quality score. Comparisons are unpaired
 and descriptive, not causal or statistically significant.
+
+Modern complete-source reports distinguish **coding attempts** from
+**trajectory slots**: an attempt may contain several iteration trajectories.
+Criteria/gates and attempt metrics count each attempt once; taxonomy coverage
+counts the selected trajectories. Exact profile revisions and diagnostic
+tasks stay separate. A report-default baseline revision is labeled as such,
+not presented as a user-authored experimental pin.
+
+Generic ATIF can lack discovery, validation or timing annotations. Known
+instrumentation gaps stay visible without changing persisted assessments:
+discovery-dependent zeroes mean **no recorded discovery evidence**, not
+proof that tools were undiscovered or skipped/wrong-discovery behavior was
+absent. Such measurements are Not comparable, not favorable lift.
 
 The SPFx ZIP contains 50 trajectories and 10 profiles, but **no persisted
 taxonomy evaluations**. Its report therefore retains all **300 missing
@@ -227,6 +242,14 @@ The SPFx archive has 20 such measurements and 30 missing seconds-specific
 fields; unqualified `coding` values are preserved but not guessed to be
 seconds. All 50 runs have reported `results.tokens`; this is not dollar
 cost or billable-token accounting.
+
+When a modern source supplies exact `attempt.durationMs`, the report adds a
+separate **Attempt elapsed duration (seconds)** distribution. It divides the
+recorded milliseconds by 1000, counts each attempt once and does not invent
+a coding/evaluation stage breakdown. The first table uses elapsed medians
+only when coding-stage seconds are unavailable for the scenario. Missing
+run-level token totals remain missing; iteration totals are not assumed to
+be independent values that can be summed.
 
 All samples, including the baseline's 668-second/4,175,020-token tail, stay
 visible. Width is normalized separately per profile, not proportional to n.

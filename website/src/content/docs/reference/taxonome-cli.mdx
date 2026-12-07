@@ -167,19 +167,14 @@ retained in full, not fetched later from Scope.
 | `--output <directory>` | Required static-site destination (`build`) or watch workspace (`preview`). |
 | `--base <path>` | Deployment prefix: `/` or slash-separated URL-safe segments ending in `/`, e.g. `/spfx/`. Default `/`. |
 | `--port <port>` | Preview port, integer 1024–65535; default 3047. Preview binds `127.0.0.1`. |
-| `--presentation <path>` | Optional authored primary-outcome label and explicit product-surface configuration; separate from measurements. |
+| `--presentation <path>` | Optional authored primary-outcome label, separate from measurements; grouping always uses recorded profile configuration. |
 
 Presentation files optionally declare
 `"schema_version": "taxonome/report-presentation/v1"`. `primary_outcome`
 contains `kind` (`taxonomy`, `imported-criterion` or `imported-gate`),
 `metric_key` and a friendly `label`; the exact kind/key must already exist
-in the report. `profile_surfaces` maps exact report profile IDs to arrays
-of `{ kind, id, label }`, where kind is `cli`, `mcp-server`, `skill` or
-`other`. An empty array explicitly declares no added surfaces. Unknown
-profiles, malformed/duplicate type-ID pairs and more than 100 surfaces per
-profile fail. The same surface shape may be supplied in source profile
-`metadata.surface_configuration.surfaces` when no authored display mapping
-is present.
+in the report. Other fields, including the former `profile_surfaces`
+configuration, are rejected.
 
 Prepared/build/preview source packages include a separate
 `presentation.json` and the trusted comparison helper; measured values
@@ -187,14 +182,40 @@ still come only from complete `report.json`. With no display configuration,
 the original primary label remains. Legacy extension strings stay untyped;
 profile names never establish product identities.
 
-The first table groups visually without pooling rates, populations or
-medians. Every variant preserves its original denominator and metric n.
+The first table groups automatically by recorded `tools`, `resources`,
+`skills`/`skillRevisions`, `mcpServers`/`mcp_servers` and `extensions` in
+profile metadata, supporting flat snapshots, nested Scope profile versions
+and `configured_capabilities`. Complete resource bindings/parameters remain
+significant; object-key order is canonicalized and array order preserved.
+Model configuration, harness settings, instructions and bookkeeping
+IDs/names do not enter surface identity. Expanded variants show their
+recorded context and full product configuration. Missing inventories stay
+separate; supplied partial inventories are labeled as recorded, not complete.
+Omitted optional capabilities count as empty only on
+structurally complete Scope version snapshots. Generic preparation retains
+declared ATIF inventory and rejects conflicting inventories under one
+profile identity rather than overwriting them.
+
+Visual groups never pool rates, populations or medians. Every variant
+preserves its original denominator and metric n.
 Charts and the secondary measurement picker are under expandable details.
 Only actual comparable non-baseline alternatives appear; unavailable
 measurements remain documented, and a missing primary stays Not comparable.
-In-report manual surface assignment is renderer-local memory only:
-no storage, save/export or JSON mutation; reload/reset restores source
-grouping and keeps the original baseline identity.
+There is no manual assignment editor or saved grouping state. Opaque legacy
+strings are not parsed into product identities or instruction fragments;
+different recorded configurations remain distinct. The exact baseline stays
+separate.
+
+The programmatic complete-source contract additionally supports
+`importedResultKind: "scope-attempts"` (one record per actual attempt),
+`comparisonContexts` (complete per-profile recorded contexts; unequal model,
+harness or instruction contexts suppress deltas), and `metricLimitations`
+(element-ID reasons for known telemetry gaps). These are builder/data fields,
+not additional CLI flags. Original assessments and counts remain intact;
+affected comparisons retain `measurement_limitation`/`not_comparable_reason`
+and null deltas. Exact `source_metrics.durationMs` adds an elapsed-seconds
+distribution with original source values, distinct from coding seconds.
+Current/total trajectory and attempt denominators are shown separately.
 
 `build` stages Framework output before replacing an owned destination. Its
 portable directory contains the HTML entry point, hashed local data/modules/
