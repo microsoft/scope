@@ -133,6 +133,35 @@ describe("complete interactive report", () => {
     expect(() => buildInteractiveReport({ ...fixture.options, results: [], members: Array(10_001).fill(fixture.members[0]) })).toThrow("exceeds 10000");
   });
 
+  it("retains original assessments but prevents telemetry-limited and context-incompatible rate deltas", async () => {
+    const fixture = await setup();
+    fixture.members[0].run.profile = { id: "base", label: "Base" };
+    const options = { ...fixture.options, members: fixture.members.slice(0, 2),
+      profiles: [{ id: "base", label: "Base" }, { id: "profile", label: "Profile" }], baselineProfileId: "base",
+      results: [
+        { run: fixture.members[0].run, results: [fixture.evaluation(0, positive)] },
+        { run: fixture.members[1].run, results: [fixture.evaluation(1, { state: "completed" as const, observed: false })] },
+      ], directions: { malformed: "lower" as const },
+    };
+    // Both cohorts are completely assessed: only the explicit context/telemetry
+    // boundary may suppress this otherwise valid -100 percentage-point delta.
+    const contexts = { base: { model: "same", harness: "same", instructions: "same" },
+      profile: { model: "different", harness: "same", instructions: "same" } };
+    const different = buildInteractiveReport({ ...options, comparisonContexts: contexts });
+    expect(different.comparisons.find(item => item.profile_id === "profile" && item.metric_key === "malformed"))
+      .toMatchObject({ denominator: 1, population: 1, delta_pp: null, verdict: "Not comparable", not_comparable_reason: expect.stringContaining("context differs") });
+    const same = buildInteractiveReport({ ...options, comparisonContexts: { ...contexts, profile: contexts.base } });
+    expect(same.comparisons.find(item => item.profile_id === "profile" && item.metric_key === "malformed"))
+      .toMatchObject({ delta_pp: -100, verdict: "Lift" });
+    const limited = buildInteractiveReport({ ...options, metricLimitations: { malformed: "No recorded validation telemetry" } });
+    expect(limited.evaluations.map(item => item.evaluation)).toEqual(options.results.flatMap(item => item.results));
+    expect(limited.comparisons.find(item => item.profile_id === "profile" && item.metric_key === "malformed"))
+      .toMatchObject({ numerator: 0, denominator: 1, population: 1, delta_pp: null, verdict: "Not comparable",
+        measurement_limitation: "No recorded validation telemetry" });
+    expect(() => buildInteractiveReport({ ...options, comparisonContexts: { base: {} } })).toThrow("Missing comparison context");
+    expect(() => buildInteractiveReport({ ...options, metricLimitations: { guessed: "Unknown" } })).toThrow("Invalid metric limitation");
+  });
+
   it("binds root failures explicitly without fabricating failed element assessments", async () => {
     const fixture = await setup();
     const failure = {

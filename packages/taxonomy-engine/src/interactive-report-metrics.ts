@@ -78,17 +78,21 @@ export function summarizeRunMetric(values: readonly number[]): {
 
 /** Complete run-level samples, missing/invalid slots and exact member/source associations. */
 export function buildRunMetricData(members: readonly ReportMember[], imported: readonly ImportedReportRun[]) {
+  const selectedDefinitions = imported.some(run => run.source_metrics && Object.hasOwn(run.source_metrics, "durationMs"))
+    ? [...definitions, { id: "elapsed_seconds", label: "Attempt elapsed duration", unit: "seconds", source_path: "attempt.durationMs",
+      description: "Recorded attempt.durationMs divided by 1000. This is reported attempt elapsed time, not coding-stage duration; no coding/evaluation stage breakdown is inferred." } as const]
+    : definitions;
   const runs = [...new Map(members.map(member => [
     JSON.stringify([member.run.scenario.id, member.run.profile.id, member.run.id]), member.run,
   ])).values()];
-  const samples = runs.flatMap(run => definitions.map(definition => {
+  const samples = runs.flatMap(run => selectedDefinitions.map(definition => {
     const source = imported.find(item => item.id === run.id)?.source_metrics;
     const durations = source?.durations;
-    const raw = definition.id === "total_tokens" ? source?.tokens
+    const raw = definition.id === "elapsed_seconds" ? source?.durationMs : definition.id === "total_tokens" ? source?.tokens
       : durations !== null && typeof durations === "object" && !Array.isArray(durations) && "codingSeconds" in durations
         ? durations.codingSeconds : undefined;
     const numeric = typeof raw === "number" && Number.isFinite(raw) && raw >= 0 && raw <= Number.MAX_SAFE_INTEGER &&
-      (definition.unit !== "tokens" || Number.isSafeInteger(raw)) ? raw : undefined;
+      (definition.unit !== "tokens" || Number.isSafeInteger(raw)) ? raw / (definition.id === "elapsed_seconds" ? 1000 : 1) : undefined;
     const state = raw === undefined || raw === null ? "missing" as const
       : numeric !== undefined ? "available" as const : "invalid" as const;
     return {
@@ -105,7 +109,7 @@ export function buildRunMetricData(members: readonly ReportMember[], imported: r
   const cohorts = [...new Map(runs.map(run => [
     JSON.stringify([run.scenario.id, run.profile.id]), { scenario_id: run.scenario.id, profile_id: run.profile.id },
   ])).values()];
-  const summaries = cohorts.flatMap(cohort => definitions.map(definition => {
+  const summaries = cohorts.flatMap(cohort => selectedDefinitions.map(definition => {
     const selected = samples.filter(sample => sample.scenario_id === cohort.scenario_id &&
       sample.profile_id === cohort.profile_id && sample.metric_id === definition.id);
     const valid = selected.filter(sample => sample.state === "available");
@@ -122,7 +126,7 @@ export function buildRunMetricData(members: readonly ReportMember[], imported: r
     };
   }));
   return {
-    definitions, samples, summaries,
+    definitions: selectedDefinitions, samples, summaries,
     methodology: "All valid samples, including tails, are retained. R-7 quartiles; whiskers end at observed values within 1.5 IQR. Gaussian KDE uses robust Silverman bandwidth, 64 points trimmed to the observed range, only for at least 3 nonconstant samples. Violin widths are normalized per profile, not sample counts; each axis label reports n. Densities with n<10 are illustrative, not reliable population estimates. No outliers excluded.",
   };
 }

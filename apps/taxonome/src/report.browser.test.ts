@@ -359,10 +359,11 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       ],
       baselineProfileId: "base", directions: { malformed: "lower" },
       headlineMetric: { kind: "taxonomy", metric_key: "malformed" },
+      importedResultKind: "scope-attempts",
       importedRuns: members.map((member, index) => ({
         id: member.run.id, scenarioId: member.run.scenario.id, profileId: member.run.profile.id,
         status: "Done", gates: {}, criteria: {},
-        source_metrics: { tokens: 100, durations: { codingSeconds: index + 1 } },
+        source_metrics: { durationMs: (index + 1) * 1000 },
       })),
       results: members.map((member, index) => {
         if (member.input.kind === "invalid") throw new Error("Invalid conformance fixture");
@@ -408,9 +409,12 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.evaluate(() => "injected" in window)).toBe(false);
     expect(await page.locator("#behavior svg").count()).toBe(1);
     expect(await page.locator("#sources svg").count()).toBe(1);
-    expect(await page.locator("#metrics .mark-symbol path").count()).toBe(6);
+    expect(await page.locator("#metrics .mark-symbol path").count()).toBe(3);
     expect(await page.locator("#metrics .mark-area path").count()).toBe(0);
     expect(await page.locator("#metrics").innerText()).toContain("constant; small n");
+    expect(await page.locator("#comparison th").allTextContents()).toContain("Median elapsed (s)");
+    expect(await page.locator('#metrics [data-metric="elapsed_seconds"]').innerText()).toContain("attempt.durationMs");
+    expect(await page.locator("#evidence").innerText()).toContain("Imported attempt criteria and gates");
     expect(await page.locator(".group-overview").count()).toBe(2);
     const automatic = page.locator(".surface-comparison > table > tbody").filter({ hasText: "mcp_servers: fixture-server" });
     expect(await automatic.locator(".group-overview").innerText()).toContain("2 separate variants");

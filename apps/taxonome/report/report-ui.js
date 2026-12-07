@@ -288,7 +288,8 @@ export async function renderReport(surface, report, vega, presentation = {}) {
   const scenario = select("Scenario", report.scenarios.map(item => [item.id, item.label]));
   const profile = select("Profile", [["", "All profiles"], ...report.profiles.map(item => [item.id, item.label])]);
   const behavior = select("Behavior", [["", "All taxonomy elements"], ...report.taxonomy.elements.map(item => [item.id, item.label])]);
-  const metricKind = kind => kind === "taxonomy" ? "Taxonomy behavior" : kind === "imported-gate" ? "Legacy gate" : "Legacy criterion";
+  const importedLabel = report.imported_results.kind === "scope-attempts" ? "Imported attempt" : "Legacy";
+  const metricKind = kind => kind === "taxonomy" ? "Taxonomy behavior" : `${importedLabel} ${kind === "imported-gate" ? "gate" : "criterion"}`;
   surface.append(filters);
   const content = node("div");
   surface.append(content);
@@ -333,14 +334,25 @@ export async function renderReport(surface, report, vega, presentation = {}) {
       await view.runAsync();
       if (current !== generation) view.finalize();
     };
-    const summary = section("comparison", "01 / Baseline-relative comparison", "Unpaired descriptive rates, not causal effects. Lift and drag use an explicit direction; legacy pass rate is higher-is-better.");
+    const summary = section("comparison", "01 / Baseline-relative comparison", "Unpaired descriptive rates, not causal effects. Lift and drag use an explicit direction; imported pass rate is higher-is-better.");
     const selection = comparisonSelection(report, presentation, scenario.value, profile.value, selectedMetricKey);
     const selectedDefinition = selection.selected;
     const comparisons = selection.comparisons;
     summary.append(node("h3", selectedDefinition?.label ?? "No configured primary outcome", "selected-metric"));
+    const reference = report.profiles.find(item => item.id === report.baseline_profile_id);
+    if (typeof reference?.metadata?.report_reference === "string") {
+      summary.append(node("p", reference.metadata.report_reference, "notice"));
+    }
+    summary.append(node("p", `${members.length} of ${report.members.length} trajectory slots selected across ${new Set(members.map(member => member.run.id)).size} of ${new Set(report.members.map(member => member.run.id)).size} distinct ${report.imported_results.kind === "scope-attempts" ? "coding attempts" : "runs"}. Taxonomy uses trajectory slots; imported criteria, gates and run metrics use distinct attempts/runs.`, "muted"));
     if (selectedDefinition) summary.append(node("p", `${metricKind(selectedDefinition.kind)} · Exact metric identity: ${selectedDefinition.metric_key}`, "metric-identity"));
+    for (const reason of new Set(comparisons.map(item => item.not_comparable_reason).filter(Boolean))) {
+      summary.append(node("p", reason, "notice"));
+    }
     summary.append(node("p", "Grouped automatically by recorded tools, resources, skills, MCP servers and extensions. Model, harness settings and instructions are variant context, not product surface. Rates and medians stay per variant; nothing is pooled. Opaque extension labels are preserved, not interpreted. — means no valid recorded measurement.", "muted"));
-    const headers = ["Surface combination / variants", "Baseline → profile", "Lift / drag", "Assessed / population", "Median coding (s)", "Median tokens"];
+    const durationMetric = ["coding_seconds", "elapsed_seconds"].find(id => report.run_metrics?.summaries.some(item =>
+      item.metric_id === id && item.scenario_id === scenario.value && item.n > 0)) ?? "coding_seconds";
+    const headers = ["Surface combination / variants", "Baseline → profile", "Lift / drag", "Assessed / population",
+      durationMetric === "elapsed_seconds" ? "Median elapsed (s)" : "Median coding (s)", "Median tokens"];
     const grouped = table(headers, [], "Per-variant comparison · no pooled rates or medians");
     grouped.classList.add("surface-comparison");
     const groupTable = grouped.querySelector("table");
@@ -351,7 +363,7 @@ export async function renderReport(surface, report, vega, presentation = {}) {
       if (!values.n) return `— (n=0/${values.population})`;
       if (!Number.isFinite(values.median)) throw new Error(`Missing finite median for ${profileId}/${metricId}`);
       const value = Number.isInteger(values.median) ? values.median.toLocaleString("en-US") : String(values.median);
-      return `${value}${metricId === "coding_seconds" ? " s" : ""} (n=${values.n}/${values.population})`;
+      return `${value}${report.run_metrics.definitions.find(item => item.id === metricId)?.unit === "seconds" ? " s" : ""} (n=${values.n}/${values.population})`;
     };
     const values = item => {
       const effect = node("span", undefined, `compact-effect ${item.verdict.toLowerCase().replaceAll(" ", "-")}`);
@@ -365,7 +377,7 @@ export async function renderReport(surface, report, vega, presentation = {}) {
       return [
         `${rate(item.baseline)} → ${rate(item)}`, effect,
         `${item.denominator}/${item.population} (base ${item.baseline?.denominator ?? 0}/${item.baseline?.population ?? 0})`,
-        metricSummary(item.profile_id, "coding_seconds"), metricSummary(item.profile_id, "total_tokens"),
+        metricSummary(item.profile_id, durationMetric), metricSummary(item.profile_id, "total_tokens"),
       ];
     };
     for (const [index, group] of comparisonGroups(report, comparisons).entries()) {
@@ -406,6 +418,7 @@ export async function renderReport(surface, report, vega, presentation = {}) {
           node("pre", variant.grouping.configuration === undefined
             ? "Unavailable; this profile is not merged with others." : JSON.stringify(variant.grouping.configuration, null, 2)));
         identity.append(context, configuration);
+        if (variant.comparison.not_comparable_reason) identity.append(node("p", variant.comparison.not_comparable_reason, "muted"));
         const inspect = node("button", "Inspect variant");
         inspect.type = "button";
         inspect.addEventListener("click", () => { profile.value = variant.profile.id; refresh(); });
@@ -470,8 +483,8 @@ export async function renderReport(surface, report, vega, presentation = {}) {
     if (current !== generation) return;
     coverage.append(table(["Imported run status", "Run count"], outcomes.map(item => [item.status, item.count]), "Imported outcome coverage"));
 
-    const metricSection = section("metrics", "03 / Coding duration & token distributions",
-      "All valid recorded samples are retained; full-range view shows every tail. Coding-stage seconds are not wall-clock elapsed time; reported tokens are not dollar cost. Small-sample densities are descriptive only.");
+    const metricSection = section("metrics", "03 / Duration & token distributions",
+      "All valid recorded samples are retained; full-range view shows every tail. Coding-stage and attempt elapsed seconds are distinct measurements; reported tokens are not dollar cost. Small-sample densities are descriptive only.");
     if (report.run_metrics) {
       const metricGrid = node("div", undefined, "distribution-grid");
       metricSection.append(metricGrid, node("p", report.run_metrics.methodology, "muted"));
@@ -565,13 +578,17 @@ export async function renderReport(surface, report, vega, presentation = {}) {
     const behaviors = section("behavior", "04 / Behaviors & compatible cohorts", "Prevalence = observed / (observed + negative). Missing and non-positive states remain available in coverage and evidence. Undirected frequencies are differences, never lift.");
     const behaviorRows = report.comparisons.filter(item => item.scenario_id === scenario.value && item.kind === "taxonomy" &&
       (!profile.value || item.profile_id === profile.value) && (!behavior.value || item.metric_key === behavior.value));
+    for (const reason of new Set(behaviorRows.map(item => item.measurement_limitation).filter(Boolean))) {
+      behaviors.append(node("p", reason, "notice"));
+    }
     await chart(behaviors, behaviorRows.filter(item => item.denominator > 0).map(item => ({
       ...item, cohort: `${report.profiles.find(entry => entry.id === item.profile_id)?.label} / ${item.label}`,
       prevalence: 100 * item.numerator / item.denominator, annotation: rate(item),
     })), { x: "prevalence", label: "cohort", title: "Taxonomy behavior prevalence (%)" });
     if (current !== generation) return;
     behaviors.append(table(["Profile / behavior", "Observed / assessed", "Selected trajectories", "Direction", "Delta", "Interpretation"],
-      behaviorRows.map(item => [`${report.profiles.find(entry => entry.id === item.profile_id)?.label} / ${item.label}`, rate(item), item.population, item.direction, delta(item), item.verdict]), "Taxonomy behavior prevalence and baseline comparisons"));
+      behaviorRows.map(item => [`${report.profiles.find(entry => entry.id === item.profile_id)?.label} / ${item.label}`, rate(item), item.population, item.direction, delta(item),
+        item.not_comparable_reason ? `${item.verdict} · ${item.not_comparable_reason}` : item.verdict]), "Taxonomy behavior prevalence and baseline comparisons"));
     const allDetails = node("details");
     allDetails.append(node("summary", "Every imported criterion and gate comparison"));
     const allComparisons = report.comparisons.filter(item => item.scenario_id === scenario.value && item.kind !== "taxonomy" && (!profile.value || item.profile_id === profile.value));
@@ -593,7 +610,7 @@ export async function renderReport(surface, report, vega, presentation = {}) {
     sources.append(table(["Profile / behavior / source", "Occurrences", "Distinct trajectories", "Evidence references"],
       sourceRows.map(item => [item.label, item.count, item.runs, JSON.stringify(item.evidence)]), "Source attribution with exact contributing references"));
 
-    const evidence = section("evidence", "06 / Contributing records & readable evidence", "Choose any trajectory to inspect original normalized steps, complete assessment envelopes, non-positive states and separately typed legacy verdicts.");
+    const evidence = section("evidence", "06 / Contributing records & readable evidence", "Choose any trajectory to inspect original normalized steps, complete assessment envelopes, non-positive states and separately typed imported verdicts.");
     const picker = node("select");
     picker.setAttribute("aria-label", "Evidence trajectory");
     for (const member of members) {
@@ -632,7 +649,9 @@ export async function renderReport(surface, report, vega, presentation = {}) {
         }
       }
       const imported = report.imported_results.runs.find(run => run.id === member.run.id);
-      if (imported) details("Imported legacy criteria and gates (not taxonomy assessments)", imported, true);
+      if (imported) details(report.imported_results.kind === "scope-attempts"
+        ? "Imported attempt criteria and gates (not taxonomy assessments)"
+        : "Imported legacy criteria and gates (not taxonomy assessments)", imported, true);
       for (const failure of report.failure_records ?? []) {
         if (failure.member_id === member.id) details(`Persisted root failure · ${failure.id}`, failure.failure, true);
       }

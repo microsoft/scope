@@ -10,7 +10,7 @@ import type { Evaluation } from "./engine.js";
 import type { NormalizedTaxonomy } from "./taxonomy.js";
 import { buildRunMetricData, retainMetricSource } from "./interactive-report-metrics.js";
 
-/** Imported legacy verdicts are not Taxonome assessments. Unknown states stay visible. */
+/** Imported structured verdicts are not Taxonome assessments. Unknown states stay visible. */
 export const importedRunSchema = z.object({
   id: z.string().min(1),
   profileId: z.string().min(1),
@@ -21,7 +21,9 @@ export const importedRunSchema = z.object({
     result: z.string(),
     reason: z.string().optional(),
   }).passthrough()),
-  source_metrics: z.object({ tokens: z.unknown().optional(), durations: z.unknown().optional() }).optional(),
+  source_metrics: z.object({
+    tokens: z.unknown().optional(), durations: z.unknown().optional(), durationMs: z.unknown().optional(),
+  }).optional(),
 });
 export type ImportedReportRun = z.infer<typeof importedRunSchema>;
 
@@ -58,11 +60,14 @@ export interface ReportMeasure {
   positive_refs: string[];
   denominator_refs: string[];
   population_refs: string[];
+  /** Known instrumentation gap; raw assessments remain retained, but rate deltas are not interpreted. */
+  measurement_limitation?: string;
 }
 
 /** Compares rates in percentage points only when both full cohorts are assessed. */
 export function compareMeasure(profile: ReportMeasure, baseline?: ReportMeasure) {
   const comparable = baseline !== undefined &&
+    profile.measurement_limitation === undefined && baseline.measurement_limitation === undefined &&
     profile.scenario_id === baseline.scenario_id &&
     profile.kind === baseline.kind && profile.metric_key === baseline.metric_key &&
     profile.direction === baseline.direction &&
@@ -99,9 +104,15 @@ export function buildInteractiveReport(options: {
   profiles: readonly ReportProfile[];
   baselineProfileId: string;
   importedRuns?: readonly ImportedReportRun[];
+  /** Identifies contemporary Scope attempts separately from imported legacy ZIP verdicts. */
+  importedResultKind?: "legacy-criteria-gates" | "scope-attempts";
   importedCriterionNames?: readonly string[];
   directions?: Readonly<Record<string, MetricDirection>>;
   headlineMetric?: { kind: ReportMeasure["kind"]; metric_key: string };
+  /** Explicit known telemetry gaps, keyed by exact taxonomy element identity. */
+  metricLimitations?: Readonly<Record<string, string>>;
+  /** Recorded model/harness/instruction context per profile; unequal contexts cannot yield a delta. */
+  comparisonContexts?: Readonly<Record<string, unknown>>;
   provenance?: unknown;
 }) {
   const { taxonomy, members } = options;
@@ -110,6 +121,16 @@ export function buildInteractiveReport(options: {
   if (options.results.length > 10_000) throw new Error("Report exceeds 10000 result envelopes; split the selection explicitly");
   for (const id of Object.keys(options.directions ?? {})) {
     if (!taxonomy.elementById.has(id)) throw new Error(`Unknown metric direction element '${id}'`);
+  }
+  for (const [id, limitation] of Object.entries(options.metricLimitations ?? {})) {
+    if (!taxonomy.elementById.has(id) || !limitation.trim()) throw new Error(`Invalid metric limitation element '${id}'`);
+  }
+  if (options.comparisonContexts) {
+    for (const profile of options.profiles) {
+      if (!Object.hasOwn(options.comparisonContexts, profile.id)) throw new Error(`Missing comparison context for '${profile.id}'`);
+      canonicalJsonSha256(options.comparisonContexts[profile.id]);
+    }
+    if (!Object.hasOwn(options.comparisonContexts, options.baselineProfileId)) throw new Error("Missing baseline comparison context");
   }
   if (new Set(members.map(member => member.id)).size !== members.length) {
     throw new Error("Report member IDs must be unique");
@@ -243,6 +264,8 @@ export function buildInteractiveReport(options: {
     if (parsed.source_metrics) parsed.source_metrics = {
       tokens: retainMetricSource(parsed.source_metrics.tokens),
       durations: retainMetricSource(parsed.source_metrics.durations),
+      ...(Object.hasOwn(parsed.source_metrics, "durationMs")
+        ? { durationMs: retainMetricSource(parsed.source_metrics.durationMs) } : {}),
     };
     return parsed;
   });
@@ -272,6 +295,7 @@ export function buildInteractiveReport(options: {
           positive_refs: positive.map(item => item.coverage.evaluation_id!),
           denominator_refs: assessed.map(item => item.coverage.evaluation_id!),
           population_refs: cohort.map(member => member.id),
+          ...(options.metricLimitations?.[element.id] ? { measurement_limitation: options.metricLimitations[element.id] } : {}),
         });
       }
       const runs = imported.filter(run => run.scenarioId === scenario.id && run.profileId === profile.id);
@@ -300,7 +324,12 @@ export function buildInteractiveReport(options: {
   const comparisons = measures.map(measure => {
     const baseline = measures.find(other => other.profile_id === options.baselineProfileId &&
       other.scenario_id === measure.scenario_id && other.kind === measure.kind && other.metric_key === measure.metric_key);
-    return { ...measure, baseline, ...compareMeasure(measure, baseline) };
+    const compatible = !options.comparisonContexts ||
+      canonicalJsonSha256(options.comparisonContexts[measure.profile_id]) ===
+        canonicalJsonSha256(options.comparisonContexts[options.baselineProfileId]);
+    const reason = measure.measurement_limitation ?? (!compatible ? "Recorded model, harness or instruction context differs from the reference." : undefined);
+    return { ...measure, baseline, ...compareMeasure(measure, compatible ? baseline : undefined),
+      ...(reason ? { not_comparable_reason: reason } : {}) };
   });
   const summaries = scenarios.flatMap(scenario => options.profiles.flatMap(profile =>
     (["taxonomy", "imported-criterion", "imported-gate"] as const).map(kind => {
@@ -340,7 +369,8 @@ export function buildInteractiveReport(options: {
     })),
     failures: validated.failed_runs,
     failure_records: failureRecords,
-    imported_results: { kind: "legacy-criteria-gates" as const, runs: imported },
+    imported_results: { kind: options.importedResultKind ?? "legacy-criteria-gates", runs: imported },
+    ...(options.comparisonContexts ? { comparison_contexts: structuredClone(options.comparisonContexts) } : {}),
     run_metrics: buildRunMetricData(members, imported),
     aggregates: aggregate,
     comparisons,

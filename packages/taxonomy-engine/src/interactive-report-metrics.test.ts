@@ -43,4 +43,21 @@ describe("complete run metric distributions", () => {
     expect(data.samples).toHaveLength(10);
     expect(JSON.stringify(data)).toContain('"non_finite_number":"Infinity"');
   });
+
+  it("keeps explicit attempt elapsed milliseconds distinct from coding seconds and counts attempts, not iterations", () => {
+    const members: ReportMember[] = [0, 1, 2].map(index => ({
+      id: `m-${index}`, run: { id: index < 2 ? "attempt-a" : "attempt-b",
+        scenario: { id: "s", label: "S" }, profile: { id: "p", label: "P" } },
+      input: { kind: "invalid", root: "input", source: `iteration-${index}`, error: "Artifact unavailable" },
+    }));
+    const data = buildRunMetricData(members, ["attempt-a", "attempt-b"].map((id, index) => ({
+      id, profileId: "p", scenarioId: "s", status: "done", gates: {}, criteria: {},
+      source_metrics: { durationMs: index ? null : 1250 },
+    })));
+    const elapsed = data.samples.filter(item => item.metric_id === "elapsed_seconds");
+    expect(elapsed).toHaveLength(2);
+    expect(elapsed[0]).toMatchObject({ value: 1.25, source_value: 1250, source_path: "attempt.durationMs", member_ids: ["m-0", "m-1"] });
+    expect(data.summaries.find(item => item.metric_id === "elapsed_seconds")).toMatchObject({ n: 1, population: 2, missing: 1 });
+    expect(data.samples.filter(item => item.metric_id === "coding_seconds").every(item => item.state === "missing")).toBe(true);
+  });
 });

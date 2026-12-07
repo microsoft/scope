@@ -36,6 +36,7 @@ const measureSchema = z.object({
   label: z.string(), metric_key: id, direction: directionSchema,
   numerator: countSchema, denominator: countSchema, population: countSchema,
   positive_refs: z.array(id), denominator_refs: z.array(id), population_refs: z.array(id),
+  measurement_limitation: id.optional(),
 });
 
 // Validate the full presentation boundary, reusing canonical payload schemas.
@@ -66,7 +67,7 @@ const preparedSchema = z.object({
   envelopes: z.array(z.object({ id, run: taxonomyRunResultSchema.shape.run, evaluation_ids: z.array(id) })).max(10_000),
   failures: z.array(z.unknown()),
   failure_records: z.array(z.object({ id, member_id: id, failure: z.unknown() })),
-  imported_results: z.object({ kind: z.literal("legacy-criteria-gates"), runs: z.array(importedRunSchema) }),
+  imported_results: z.object({ kind: z.enum(["legacy-criteria-gates", "scope-attempts"]), runs: z.array(importedRunSchema) }),
   run_metrics: z.object({
     definitions: z.array(z.object({ id, label: z.string(), unit: z.enum(["seconds", "tokens"]), source_path: id, description: z.string() })),
     samples: z.array(z.object({
@@ -97,7 +98,9 @@ const preparedSchema = z.object({
   })) }),
   comparisons: z.array(measureSchema.extend({
     baseline: measureSchema.optional(), delta_pp: z.number().finite().nullable(), verdict: verdictSchema,
+    not_comparable_reason: id.optional(),
   })),
+  comparison_contexts: z.record(id, z.unknown()).optional(),
   summaries: z.array(z.object({
     scenario_id: id, profile_id: id, kind: metricKindSchema, verdict: verdictSchema,
     comparison_ids: z.array(id), comparable_dimensions: countSchema, incomparable_dimensions: countSchema,
