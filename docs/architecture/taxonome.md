@@ -977,6 +977,68 @@ only); `--directions` accepts an explicit element-ID JSON map to `higher`,
 dimension prevents a blanket favorable summary. These are unpaired,
 descriptive comparisons, not causal or significance claims.
 
+### Primary comparison and surface groups
+
+The first section is a compact table, not a grid of profile cards. It leads
+with the configured primary outcome and retains its exact kind/key next to
+any friendly display label. Each variant keeps its baseline-to-profile
+result, assessed/population counts, signed percentage-point delta, median
+coding seconds and median reported tokens with their own recorded n.
+Missing measurements stay explicit. Baseline identity never depends on a
+group name or sort order.
+
+Surface combinations expand into individual profile variants. Grouping is
+visual only: multi-variant rows never pool rates, populations or medians.
+Their descriptions count existing verdicts (for example, consistent Lift
+or mixed Lift/Drag), not a newly scored group. Charts, exact comparisons,
+measurement availability and the alternative-measurement picker live in
+secondary details. Alternatives require a numeric non-baseline comparison
+in the current scenario/profile cohort. An unavailable primary remains
+visible as Not comparable; unassessed taxonomy is never offered as a
+blank or favorable comparison.
+
+`--presentation <path>` on build/preview accepts optional versioned display
+configuration, packaged separately as `source/presentation.json`. It cannot
+replace measurements in authoritative `report.json`:
+
+```json
+{
+  "schema_version": "taxonome/report-presentation/v1",
+  "primary_outcome": {
+    "kind": "imported-criterion",
+    "metric_key": "Upgraded to SPFx v1.22.0",
+    "label": "Upgrade success"
+  }
+}
+```
+
+The primary kind/key must exist in the report. Authors may also supply
+`profile_surfaces`, keyed by exact report profile ID, whose values are arrays
+of `{ "kind": "cli", "id": "explicit-product-id", "label": "Product name" }`.
+Kinds are `cli`, `mcp-server`, `skill` or `other`; an explicit empty array
+declares no added surfaces. Unknown profile IDs, duplicate type/identity
+pairs, malformed identities and unsupported configuration fail explicitly.
+At most 100 surfaces per profile are accepted in this file. Without this
+configuration, the renderer also recognizes explicit
+`profiles[].metadata.surface_configuration.surfaces` using the same identity
+shape. Neither source infers identities from profile names.
+
+Legacy `metadata.extensions` arrays establish only **declared untyped
+combinations**. In the SPFx ZIP these strings do not establish typed
+skill/MCP/CLI identities or a shared product across differently named CLI
+variants. They are preserved as untyped; unknown configurations remain
+separate rather than being guessed or merged.
+
+The in-report **Classify surfaces / adjust grouping** editor lets the user
+create explicit identities, select multiple existing variants and assign
+the same surface combination. Its maps exist only inside the current
+renderer: no save/export, local/session storage or other persistence.
+Assignments do not mutate source profiles, prepared JSON or the JSON
+download. Reload restores source grouping; reset controls also restore it.
+This interactive state is never written back to authored presentation
+configuration. Baseline remains a separate reference even if manually
+assigned the same surfaces as another variant.
+
 ### Shared Scope presentation theme
 
 Report HTML and Vega charts use the canonical Portal design tokens from

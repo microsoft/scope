@@ -119,7 +119,21 @@ required, even when the pinned taxonomy contains prompt elements.
 This example runs from the repository root and uses the committed SPFx ZIP.
 The exact baseline ID is intentional, not the first or best-performing
 profile. The explicit headline is a stored **legacy criterion**, not a
-Taxonome behavior:
+Taxonome behavior. For the friendly **Upgrade success** label, save this
+optional display configuration as `/tmp/taxonome-spfx-presentation.json`:
+
+```json
+{
+  "schema_version": "taxonome/report-presentation/v1",
+  "primary_outcome": {
+    "kind": "imported-criterion",
+    "metric_key": "Upgraded to SPFx v1.22.0",
+    "label": "Upgrade success"
+  }
+}
+```
+
+Then prepare once and use that display file when building or previewing:
 
 ```bash
 pnpm --silent taxonome report prepare \
@@ -132,10 +146,12 @@ pnpm --silent taxonome report prepare \
 
 pnpm --silent taxonome report build \
   --data /tmp/taxonome-spfx-data/report.json \
+  --presentation /tmp/taxonome-spfx-presentation.json \
   --output /tmp/taxonome-spfx-site --base /spfx/
 
 pnpm --silent taxonome report preview \
   --data /tmp/taxonome-spfx-data/report.json \
+  --presentation /tmp/taxonome-spfx-presentation.json \
   --output /tmp/taxonome-spfx-preview --port 3047
 ```
 
@@ -147,8 +163,26 @@ the static build directory beneath `/spfx/` on your own HTTP server; its
 generated data and required assets are packaged locally. An ordinary
 Markdown viewer cannot execute the Observable cells.
 
-The report starts with the selected metric, baseline-relative cards and
-denominators. Scenario/profile/behavior controls and chart selections lead
+The report starts with the primary outcome and a compact surface-combination
+table: baseline → profile result, lift/drag, sample counts, median coding
+duration and reported tokens. Expand a combination to inspect its individual
+variants. Multi-variant groups describe consistent/mixed effects but
+**never pool rates or medians**. Charts and comparable alternative
+measurements live in secondary details; unavailable measurements have a
+coverage explanation instead of a blank picker option.
+
+The SPFx export has extension display strings, not typed product identities.
+Default combinations are explicitly untyped; names are not guessed to be
+skills, MCP servers or CLI products. Open **Classify surfaces / adjust
+grouping** to create an explicit product identity, select multiple variants
+and assign their combination. For example, you can deliberately assign
+the seven CLI variants to one CLI identity. This changes only the view:
+assignments are **in memory only**, are never saved/exported, do not change
+the JSON download and disappear on reload. The baseline stays separate.
+Authors with verified identities can instead supply explicit source
+configuration; see the [presentation contract](/reference/taxonome-cli/#report-build-and-report-preview).
+
+Scenario/profile/behavior controls and chart selections lead
 to the contributing manifest, full retained assessments, readable trajectory
 steps and resolved evidence. Accessible tables accompany charts. Filters
 change the view, never the packaged dataset.
