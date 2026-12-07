@@ -8,7 +8,7 @@ import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { expect, it } from "vitest";
-import { buildInteractiveReport, createHandlerRegistry, createInputIdentity, ingestAtifJson, loadTaxonomy, type ReportMember } from "taxonomy-engine";
+import { aggregateAttemptTokenUsage, buildInteractiveReport, createHandlerRegistry, createInputIdentity, ingestAtifJson, loadTaxonomy, type ReportMember } from "taxonomy-engine";
 
 /** Explicit real-data acceptance check; ordinary unit tests do not need a browser build. */
 it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a non-root base with charts, filters and readable evidence, without external assets", async () => {
@@ -343,11 +343,18 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     const fixtures = fileURLToPath(new URL("../../../packages/taxonomy-engine/conformance/trajectory-taxonomy-format/valid/", import.meta.url));
     const taxonomy = await loadTaxonomy(join(fixtures, "taxonomy.yaml"), { handlers: createHandlerRegistry() });
     const raw = await readFile(join(fixtures, "atif-v17.json"), "utf8");
-    const members: ReportMember[] = ["base", "variant", "variant-alt", "other"].map((id, index) => ({
-      id, run: { id, scenario: { id: index === 3 ? "other" : "s", label: index === 3 ? "Other scenario" : "Fixture" },
+    const members: ReportMember[] = ["base", "variant", "variant-alt", "other"].map((id, index) => {
+      const atif = ingestAtifJson(raw.replace("conformance-v17", `fixture-${index}`)).atif;
+      const calls = atif.steps.filter(step => step.source === "agent").length;
+      // Reviewed synthetic counters exercise the full import/render path, not real SPFx data.
+      const measured = { ...atif, steps: atif.steps.map((step, position) => ({ ...step,
+        timestamp: new Date(Date.UTC(2026, 0, 1, index, 0, position)).toISOString(),
+        ...(step.source === "agent" ? { metrics: { prompt_tokens: 10, completion_tokens: 1, cached_tokens: 5 } } : {}) })),
+        final_metrics: { total_prompt_tokens: calls * 10, total_completion_tokens: calls, total_cached_tokens: calls * 5 } };
+      return { id, run: { id, scenario: { id: index === 3 ? "other" : "s", label: index === 3 ? "Other scenario" : "Fixture" },
         profile: { id: index === 3 ? "variant" : id, label: index === 3 ? "variant" : id } },
-      input: { atif: ingestAtifJson(raw.replace("conformance-v17", `fixture-${index}`)).atif, source: id },
-    }));
+        input: { atif: measured, source: id } };
+    });
     const report = buildInteractiveReport({
       title: '<img src="https://invalid/" onerror="window.injected=true"> ${window.injected=true}',
       taxonomy, members, profiles: [
@@ -363,7 +370,8 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       importedRuns: members.map((member, index) => ({
         id: member.run.id, scenarioId: member.run.scenario.id, profileId: member.run.profile.id,
         status: "Done", gates: {}, criteria: {},
-        source_metrics: { durationMs: (index + 1) * 1000 },
+        source_metrics: { durationMs: (index + 1) * 1000,
+          token_usage: aggregateAttemptTokenUsage([member], "session-local/prompt-includes-cached") },
       })),
       results: members.map((member, index) => {
         if (member.input.kind === "invalid") throw new Error("Invalid conformance fixture");
@@ -409,7 +417,10 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.evaluate(() => "injected" in window)).toBe(false);
     expect(await page.locator("#behavior svg").count()).toBe(1);
     expect(await page.locator("#sources svg").count()).toBe(1);
-    expect(await page.locator("#metrics .mark-symbol path").count()).toBe(3);
+    expect(await page.locator("#metrics .mark-symbol path").count()).toBe(6);
+    expect(await page.locator('[data-metric="total_tokens"] .mark-symbol path').count()).toBe(3);
+    const baselineTokens = report.run_metrics.samples.find(sample => sample.metric_id === "total_tokens" && sample.run_id === "base")!.value!;
+    expect(await page.locator(".group-overview").first().innerText()).toContain(`${baselineTokens} (n=1/1)`);
     expect(await page.locator("#metrics .mark-area path").count()).toBe(0);
     expect(await page.locator("#metrics").innerText()).toContain("constant; small n");
     expect(await page.locator("#comparison th").allTextContents()).toContain("Median elapsed (s)");

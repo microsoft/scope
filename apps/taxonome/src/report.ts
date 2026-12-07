@@ -72,11 +72,12 @@ const preparedSchema = z.object({
     definitions: z.array(z.object({ id, label: z.string(), unit: z.enum(["seconds", "tokens"]), source_path: id, description: z.string() })),
     samples: z.array(z.object({
       id, metric_id: id, run_id: id, scenario_id: id, profile_id: id, member_ids: z.array(id),
-      state: z.enum(["available", "missing", "invalid"]), value: z.number().finite().nonnegative().optional(), source_path: id,
+      state: z.enum(["available", "partial", "missing", "invalid"]), value: z.number().finite().nonnegative().optional(), source_path: id,
     })),
     summaries: z.array(z.object({
       id, metric_id: id, scenario_id: id, profile_id: id,
       n: countSchema, population: countSchema, missing: countSchema, invalid: countSchema,
+      partial: countSchema.optional(),
       min: z.number().finite().optional(), max: z.number().finite().optional(),
       q1: z.number().finite().optional(), median: z.number().finite().optional(), q3: z.number().finite().optional(),
       whisker_low: z.number().finite().optional(), whisker_high: z.number().finite().optional(),

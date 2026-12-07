@@ -217,6 +217,15 @@ and null deltas. Exact `source_metrics.durationMs` adds an elapsed-seconds
 distribution with original source values, distinct from coding seconds.
 Current/total trajectory and attempt denominators are shown separately.
 
+For known session-local inclusive-prompt sources, programmatic adapters can
+use `aggregateAttemptTokenUsage` and retain its result in
+`source_metrics.token_usage`. Per-call reconciliation, distinct sessions
+and non-overlapping timestamps guard against cumulative/double-counted
+exports. Prompt plus completion is summed once per session, not cached
+tokens again. Partial attempt subtotals remain inspectable but never enter
+complete-token medians; native counters covering only one turn are not a
+fallback attempt total. This is not an implicit CLI inference rule.
+
 `build` stages Framework output before replacing an owned destination. Its
 portable directory contains the HTML entry point, hashed local data/modules/
 runtime/style assets and retained source. Serve it over HTTP beneath the

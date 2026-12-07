@@ -9,6 +9,7 @@ import { buildReadoutV2, taxonomyRunResultSchema, type ReadoutInput } from "./re
 import type { Evaluation } from "./engine.js";
 import type { NormalizedTaxonomy } from "./taxonomy.js";
 import { buildRunMetricData, retainMetricSource } from "./interactive-report-metrics.js";
+import { attemptTokenUsageSchema } from "./interactive-report-tokens.js";
 
 /** Imported structured verdicts are not Taxonome assessments. Unknown states stay visible. */
 export const importedRunSchema = z.object({
@@ -23,6 +24,7 @@ export const importedRunSchema = z.object({
   }).passthrough()),
   source_metrics: z.object({
     tokens: z.unknown().optional(), durations: z.unknown().optional(), durationMs: z.unknown().optional(),
+    token_usage: attemptTokenUsageSchema.optional(),
   }).optional(),
 });
 export type ImportedReportRun = z.infer<typeof importedRunSchema>;
@@ -266,6 +268,7 @@ export function buildInteractiveReport(options: {
       durations: retainMetricSource(parsed.source_metrics.durations),
       ...(Object.hasOwn(parsed.source_metrics, "durationMs")
         ? { durationMs: retainMetricSource(parsed.source_metrics.durationMs) } : {}),
+      ...(parsed.source_metrics.token_usage ? { token_usage: parsed.source_metrics.token_usage } : {}),
     };
     return parsed;
   });

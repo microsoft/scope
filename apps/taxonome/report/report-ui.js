@@ -508,9 +508,10 @@ export async function renderReport(surface, report, vega, presentation = {}) {
           item.scenario_id === scenario.value && (!profile.value || item.profile_id === profile.value));
         const measured = summaries.filter(item => item.n > 0);
         const missingRuns = summaries.reduce((count, item) => count + item.missing, 0);
+        const partialRuns = summaries.reduce((count, item) => count + (item.partial ?? 0), 0);
         const invalidRuns = summaries.reduce((count, item) => count + item.invalid, 0);
-        if (missingRuns || invalidRuns) block.append(node("p",
-          `${summaries.length - measured.length} of ${summaries.length} profiles have no recorded ${definition.unit === "seconds" ? "duration" : "token"} measurements (n=0). ${missingRuns} missing run values; ${invalidRuns} invalid. Every cohort remains in the statistics table and complete JSON.`,
+        if (missingRuns || partialRuns || invalidRuns) block.append(node("p",
+          `${summaries.length - measured.length} of ${summaries.length} profiles have no ${partialRuns ? "complete" : "recorded"} ${definition.unit === "seconds" ? "duration" : "token"} measurements (n=0). ${missingRuns} missing run values; ${invalidRuns} invalid.${partialRuns ? ` ${partialRuns} partial ${partialRuns === 1 ? "attempt is" : "attempts are"} excluded from complete-token medians; known subtotals remain in the JSON.` : ""} Every cohort remains in the statistics table and complete JSON.`,
           "notice"));
         if (samples.some(sample => sample.state === "available")) {
           const rangeLabel = node("label", `${definition.label} view`, "distribution-controls");
@@ -555,8 +556,8 @@ export async function renderReport(surface, report, vega, presentation = {}) {
           await updateRange();
           if (current !== generation) { view.finalize(); return; }
         } else block.append(node("p", `No recorded ${definition.unit === "seconds" ? "duration" : "token"} measurements for this selection. Missing values are not zero.`, "notice"));
-        block.append(table(["Profile", "n / population", "Missing", "Invalid", "Min", "Q1", "Median", "Q3", "Max", "Whiskers", "Tail samples", "Density"],
-          summaries.map(item => [item.profile_label, `${item.n} / ${item.population}`, item.missing, item.invalid,
+        block.append(table(["Profile", "n / population", "Missing", ...(partialRuns ? ["Partial"] : []), "Invalid", "Min", "Q1", "Median", "Q3", "Max", "Whiskers", "Tail samples", "Density"],
+          summaries.map(item => [item.profile_label, `${item.n} / ${item.population}`, item.missing, ...(partialRuns ? [item.partial ?? 0] : []), item.invalid,
             item.min, item.q1, item.median, item.q3, item.max,
             item.n ? `${item.whisker_low}–${item.whisker_high}` : "—",
             item.outlier_sample_ids.length, item.n > 0 && item.n < 10 ? `${item.density_state}; small n` : item.density_state]),

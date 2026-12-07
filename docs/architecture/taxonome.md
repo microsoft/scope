@@ -949,7 +949,7 @@ a list of links to evaluation files.
 | `envelopes` | Original run metadata and exact evaluation ID lists. Multiple physical roots can belong to the same run without duplicating assessments. |
 | `failures`, `failure_records` | Full persisted root failures plus explicit member associations. A root failure does not fabricate failed assessments for elements that never ran. Members reference these through `failure_ids`. |
 | `imported_results` | Separately typed `legacy-criteria-gates` or `scope-attempts` records. A modern coding attempt is retained once, not once per iteration. Sparse/unknown/skipped verdicts and supplied structured verdict histories are retained, never converted into taxonomy findings. |
-| `run_metrics` | Unit-bearing definitions, one available/missing/invalid sample per distinct selected run and metric, exact source paths/member IDs, and complete deterministic box/KDE summaries with contributing sample IDs. Original tokens/duration objects remain in `imported_results.runs[].source_metrics`. |
+| `run_metrics` | Unit-bearing definitions, one available/partial/missing/invalid sample per distinct selected run and metric, exact source paths/member IDs, and complete deterministic box/KDE summaries with contributing sample IDs. Original tokens/duration objects and audited token components remain in `imported_results.runs[].source_metrics`. |
 | `aggregates` | Shared readout behavior/source aggregates over retained member records. Here `distinct_runs` and source evidence `run_id` use member IDs (trajectory grain), not independent physical-run evaluations. Its missing count includes unavailable members; consult member coverage to distinguish `missing` from `not-evaluable`. |
 | `comparisons` | Per-scenario/profile/metric counts, direction, population and numerator/denominator/population record references, exact baseline values, `delta_pp` and verdict. Optional `measurement_limitation` and `not_comparable_reason` explain suppressed deltas. Taxonomy references are evaluation/member IDs; imported references are original run/attempt IDs. |
 | `comparison_contexts` | Optional exact recorded model/harness/instruction context per profile. When supplied, every profile and the baseline require a context; unequal canonical JSON contexts cannot yield a baseline delta. Product resources/tools are intentionally not context-equality requirements. |
@@ -1115,8 +1115,23 @@ adds a distinct **Attempt elapsed duration (seconds)** metric, converting
 It is not renamed coding duration, and no coding/evaluation split is
 inferred. The comparison table uses the elapsed median only when that
 scenario has no measured coding-stage seconds. Multiple iterations of one
-attempt contribute one elapsed sample. Absent run-level token totals remain
-missing; iteration token totals are not silently summed into run totals.
+attempt contribute one elapsed sample.
+
+An adapter with established inclusive-prompt counter semantics can call
+`aggregateAttemptTokenUsage(members, "session-local/prompt-includes-cached")`.
+The helper reconciles final prompt/completion counters against agent calls,
+requires distinct session identities and non-overlapping call timestamp
+ranges, and rejects copied, continued or nested sessions. It sums prompt
+plus completion once per captured session; cached input is a subset of
+prompt, never an additional term. Retain the returned audit as
+`source_metrics.token_usage`, including member/input identities, counters,
+time ranges and completeness reason. Complete attempts contribute one token
+sample and median denominator each. A missing session produces an explicit
+`partial` sample with a known subtotal but no complete attempt value;
+partial attempts do not enter medians. Ambiguous/cumulative or invalid
+exports stay invalid, not guessed totals. Native attempt counters that
+cover only one iteration are not a complete-total fallback. Without an
+audited source policy, absent run totals remain missing.
 
 The SPFx export contains 50 token measurements and 20 explicitly
 unit-bearing coding durations. Its other 30 coding-duration slots are

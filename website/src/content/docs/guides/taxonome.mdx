@@ -247,9 +247,14 @@ When a modern source supplies exact `attempt.durationMs`, the report adds a
 separate **Attempt elapsed duration (seconds)** distribution. It divides the
 recorded milliseconds by 1000, counts each attempt once and does not invent
 a coding/evaluation stage breakdown. The first table uses elapsed medians
-only when coding-stage seconds are unavailable for the scenario. Missing
-run-level token totals remain missing; iteration totals are not assumed to
-be independent values that can be summed.
+only when coding-stage seconds are unavailable for the scenario. Token
+totals may combine captured iteration sessions only when their per-call
+counters reconcile and their session identities and timestamp ranges prove
+non-overlap. These totals use prompt plus completion; cached input is
+already included in prompt and is not added again. Each complete attempt
+contributes one median sample. Missing artifacts leave a **partial**
+attempt with its known subtotal retained but excluded from complete-token
+medians. Without audited source semantics, missing totals remain missing.
 
 All samples, including the baseline's 668-second/4,175,020-token tail, stay
 visible. Width is normalized separately per profile, not proportional to n.
