@@ -17,6 +17,7 @@ import type { SkillDocument, SkillSearchResult } from "shared";
 import { apiRoute } from "../openapi/api-route.js";
 import type { RouteContext } from "../route-context.js";
 import { ProjectIdQuerySchema, getQueryProjectId, getOptionalQueryProjectId } from "../utils/project-scope.js";
+import { parseQueryLimit } from "../utils/query-limit.js";
 
 export function registerSkillsRoutes(ctx: RouteContext): void {
 
@@ -382,7 +383,7 @@ apiRoute(ctx.app, ctx.registry, {
       }
 
       const limitStr = req.query.limit as string | undefined;
-      const limit = Math.min(Math.max(parseInt(limitStr ?? "20", 10), 1), 100);
+      const limit = parseQueryLimit(limitStr, 20, 100);
 
       const revisions = await ctx.skillRevisionStore.listBySkill(skill.projectId, skill.source, skill.skillName, { limit });
       res.json(revisions);
