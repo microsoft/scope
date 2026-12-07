@@ -104,30 +104,14 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.locator(".group-overview").first().innerText()).toContain("255 s (n=5/5)");
     expect(await page.locator(".group-overview").first().innerText()).toContain("940,665 (n=5/5)");
 
-    // Product identity is a deliberate user assignment, never guessed from these fixture names.
+    // Opaque legacy strings remain exact inventories; no manual classification is needed.
     const storageBefore = await page.locator("html").getAttribute("data-storage-writes");
-    await page.locator(".surface-grouping > summary").click();
-    await page.getByLabel("New surface identity", { exact: true }).fill("manual-cli-m365");
-    await page.getByLabel("New surface label", { exact: true }).fill("CLI for Microsoft 365");
-    await page.getByRole("button", { name: "Add surface identity", exact: true }).click();
-    await page.getByLabel("Variants to assign", { exact: true }).selectOption([
-      "69ea10be9afee8e1b8dd97d2", "6a1010ac19a6e2e4ced5c311", "6a10386d19a6e2e4ced5c319",
-      "6a15470106b8b574e646d65b", "6a1049a819a6e2e4ced5c31a", "6a1594f206b8b574e646d660", "6a16eaf2e315e6ee91a2051b",
-    ]);
-    await page.getByRole("button", { name: "Assign selected combination", exact: true }).click();
-    await page.waitForSelector("#methodology");
-    expect(await page.locator(".group-overview").count()).toBe(4);
-    const manualGroup = page.locator(".surface-comparison > table > tbody").filter({ hasText: "manual-cli-m365" });
-    expect(await manualGroup.locator(".group-overview").innerText()).toContain("Consistent Lift");
-    expect(await manualGroup.locator(".group-overview").innerText()).toContain("7 separate variants");
-    expect(await manualGroup.locator(".group-overview").innerText()).toContain("Not pooled");
-    await manualGroup.getByRole("button", { name: /Show variants/ }).click();
-    const variants = manualGroup.locator(".group-variants table tbody tr");
-    expect(await variants.count()).toBe(7);
-    expect(await variants.nth(0).innerText()).toContain("722,544 (n=5/5)");
-    expect(await variants.nth(6).innerText()).toContain("3,349,464 (n=5/5)");
-    expect(await variants.nth(6).innerText()).toContain("— (n=0/5)");
-    for (const row of await variants.all()) expect(await row.innerText()).toContain("1/5 (20%) → 5/5 (100%)");
+    expect(await page.locator(".surface-grouping").count()).toBe(0);
+    await page.getByRole("button", { name: /Show variants/ }).first().click();
+    const firstVariant = page.locator(".group-variants").first();
+    await firstVariant.getByText("Model, harness & instructions", { exact: true }).click();
+    expect(await firstVariant.locator("pre").first().innerText()).toContain('"harness"');
+    expect(await firstVariant.locator("pre").first().innerText()).toContain('"model"');
     expect(await page.locator("#metrics .mark-symbol path").count()).toBe(70);
     expect(await page.locator("html").getAttribute("data-storage-writes")).toBe(storageBefore);
     const downloadedHash = await page.evaluate(async () => {
@@ -140,10 +124,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await page.reload();
     await page.waitForSelector("#methodology");
     expect(await page.locator(".group-overview").count()).toBe(10);
-    await page.locator(".surface-grouping > summary").click();
-    expect(await page.getByLabel("Surface combination to assign", { exact: true }).locator("option").count()).toBe(0);
-    expect(await page.locator(".surface-grouping [role=status]").innerText()).toContain("0 manually assigned variants");
-    await page.locator(".surface-grouping > summary").click();
+    expect(await page.locator(".surface-grouping").count()).toBe(0);
 
     // Deltas stay a single compact lowercase-pp line, with an explicit keyboard scroll hint.
     const badges = await page.locator(".group-overview .compact-effect").evaluateAll(nodes => nodes.map(node => {
@@ -362,18 +343,19 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     const fixtures = fileURLToPath(new URL("../../../packages/taxonomy-engine/conformance/trajectory-taxonomy-format/valid/", import.meta.url));
     const taxonomy = await loadTaxonomy(join(fixtures, "taxonomy.yaml"), { handlers: createHandlerRegistry() });
     const raw = await readFile(join(fixtures, "atif-v17.json"), "utf8");
-    const members: ReportMember[] = ["base", "variant", "other"].map((id, index) => ({
-      id, run: { id, scenario: { id: index === 2 ? "other" : "s", label: index === 2 ? "Other scenario" : "Fixture" },
-        profile: { id: index === 2 ? "variant" : id, label: index === 2 ? "variant" : id } },
+    const members: ReportMember[] = ["base", "variant", "variant-alt", "other"].map((id, index) => ({
+      id, run: { id, scenario: { id: index === 3 ? "other" : "s", label: index === 3 ? "Other scenario" : "Fixture" },
+        profile: { id: index === 3 ? "variant" : id, label: index === 3 ? "variant" : id } },
       input: { atif: ingestAtifJson(raw.replace("conformance-v17", `fixture-${index}`)).atif, source: id },
     }));
     const report = buildInteractiveReport({
       title: '<img src="https://invalid/" onerror="window.injected=true"> ${window.injected=true}',
       taxonomy, members, profiles: [
-        { id: "base", label: "Base", metadata: { surface_configuration: { surfaces: [] } } },
-        { id: "variant", label: "Variant", metadata: { surface_configuration: { surfaces: [
-          { kind: "mcp-server", id: "fixture-server", label: "Fixture MCP" },
-        ] } } },
+        { id: "base", label: "Base", metadata: { extensions: [] } },
+        ...["variant", "variant-alt"].map((id, index) => ({ id, label: id, metadata: { version: {
+          ref: `${id}@1`, workerType: `harness-${index}`, model: `model-${index}`,
+          instructions: `instructions ${index}`, mcpServers: ["fixture-server"],
+        } } })),
       ],
       baselineProfileId: "base", directions: { malformed: "lower" },
       headlineMetric: { kind: "taxonomy", metric_key: "malformed" },
@@ -426,13 +408,23 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.evaluate(() => "injected" in window)).toBe(false);
     expect(await page.locator("#behavior svg").count()).toBe(1);
     expect(await page.locator("#sources svg").count()).toBe(1);
-    expect(await page.locator("#metrics .mark-symbol path").count()).toBe(4);
+    expect(await page.locator("#metrics .mark-symbol path").count()).toBe(6);
     expect(await page.locator("#metrics .mark-area path").count()).toBe(0);
     expect(await page.locator("#metrics").innerText()).toContain("constant; small n");
-    expect(await page.locator("#comparison").innerText()).toContain("-100.0 pp");
-    expect(await page.locator("#comparison .group-overview .compact-effect.lift").innerText()).toContain("Lift");
-    expect(await page.locator("#comparison .group-overview .compact-effect.lift .effect-indicator").innerText()).toBe("↑");
-    expect(await page.locator("#comparison .surface-label").allTextContents()).toContain("mcp-server: Fixture MCP (fixture-server)");
+    expect(await page.locator(".group-overview").count()).toBe(2);
+    const automatic = page.locator(".surface-comparison > table > tbody").filter({ hasText: "mcp_servers: fixture-server" });
+    expect(await automatic.locator(".group-overview").innerText()).toContain("2 separate variants");
+    expect(await automatic.locator(".group-overview").innerText()).toContain("Not pooled");
+    await automatic.getByRole("button", { name: /Show variants/ }).click();
+    expect(await automatic.innerText()).toContain("-100.0 pp");
+    expect(await automatic.locator(".group-variants table tbody tr").count()).toBe(2);
+    expect((await automatic.locator(".compact-effect.lift .effect-indicator").allTextContents())).toEqual(["↑", "↑"]);
+    for (const row of await automatic.locator(".group-variants table tbody tr").all()) {
+      expect(await row.innerText()).toContain("1/1 (100%) → 0/1 (0%)");
+    }
+    await automatic.getByText("Model, harness & instructions", { exact: true }).first().click();
+    expect(await automatic.locator(".variant-context pre").first().innerText()).toContain('"model": "model-0"');
+    expect(await automatic.locator(".variant-context pre").first().innerText()).toContain('"instructions": "instructions 0"');
     expect(await page.locator("#evidence").innerText()).toContain("Occurrence 1 · call · $.steps[1].tool_calls[0]");
     expect(await page.locator("#evidence").innerText()).toContain('"function_name": "account/query"');
     await page.locator("#sources svg .mark-rect path").first().click();

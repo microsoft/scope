@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { comparisonGroups, comparisonSelection, metricIdentity, profileGrouping, variantEffects } from "./comparison.js";
+import { comparisonGroups, comparisonSelection, metricIdentity, variantEffects } from "./comparison.js";
 
 /** Text-only DOM construction: report strings never become HTML or executable cells. */
 function node(tag, text, className) {
@@ -297,122 +297,7 @@ export async function renderReport(surface, report, vega, presentation = {}) {
   let focusEvidence = false;
   let selectedMetricKey;
   let comparisonDetailsOpen = false;
-  let groupingOpen = false;
-  let focusGrouping = false;
   const expandedGroups = new Set();
-  // These maps are intentionally confined to this renderer. They never enter the
-  // report, downloads, browser storage or a subsequent page load.
-  const surfaceOverrides = new Map();
-  const surfaceCatalog = new Map();
-  for (const definition of report.profiles) {
-    for (const item of profileGrouping(definition, presentation).surfaces ?? []) {
-      surfaceCatalog.set(JSON.stringify([item.kind, item.id]), item);
-    }
-  }
-  const sourceCatalog = new Map(surfaceCatalog);
-
-  /** Assigns an explicit combination to existing variants without interpreting their names. */
-  function groupingEditor(block) {
-    const editor = node("details", undefined, "surface-grouping");
-    editor.open = groupingOpen;
-    const title = node("summary", "Classify surfaces / adjust grouping · this page only");
-    editor.append(title, node("p", "Choose the variants and explicit product identities yourself. Nothing is saved or exported; reloading restores source grouping. Empty extension lists and untyped names are not verified product identities.", "muted"));
-    const fields = node("div", undefined, "grouping-grid");
-    const field = (label, input) => {
-      const wrapper = node("label", label);
-      input.setAttribute("aria-label", label);
-      wrapper.append(input);
-      fields.append(wrapper);
-      return input;
-    };
-    const variants = field("Variants to assign", node("select"));
-    variants.multiple = true;
-    variants.size = Math.min(7, report.profiles.length);
-    for (const definition of report.profiles) {
-      const option = node("option", `${definition.id === report.baseline_profile_id ? "Baseline · " : ""}${definition.label}`);
-      option.value = definition.id;
-      variants.append(option);
-    }
-    const surfaces = field("Surface combination to assign", node("select"));
-    surfaces.multiple = true;
-    surfaces.size = 7;
-    const fillCatalog = () => {
-      const selected = new Set([...surfaces.selectedOptions].map(option => option.value));
-      surfaces.replaceChildren();
-      for (const [key, item] of surfaceCatalog) {
-        const option = node("option", `${item.kind} · ${item.label} (${item.id})`);
-        option.value = key;
-        option.selected = selected.has(key);
-        surfaces.append(option);
-      }
-    };
-    fillCatalog();
-    const kind = field("New surface type", node("select"));
-    for (const [value, label] of [["cli", "CLI"], ["mcp-server", "MCP server"], ["skill", "Skill"], ["other", "Other"]]) {
-      const option = node("option", label);
-      option.value = value;
-      kind.append(option);
-    }
-    const identity = field("New surface identity", node("input"));
-    identity.placeholder = "Stable product ID, not a profile name";
-    const label = field("New surface label", node("input"));
-    label.placeholder = "Human-readable product name";
-    const message = node("p", `${surfaceOverrides.size} manually assigned variants. ${surfaceCatalog.size} explicit surface identities available.`, "muted");
-    message.setAttribute("role", "status");
-    const add = node("button", "Add surface identity");
-    add.type = "button";
-    add.addEventListener("click", () => {
-      if (!identity.value.trim() || !label.value.trim()) {
-        message.textContent = "Enter both a nonempty stable surface identity and its display label.";
-        return;
-      }
-      const item = { kind: kind.value, id: identity.value.trim(), label: label.value.trim() };
-      const key = JSON.stringify([item.kind, item.id]);
-      if (surfaceCatalog.has(key)) {
-        message.textContent = "That type/identity already exists; select it in the combination list.";
-        return;
-      }
-      surfaceCatalog.set(key, item);
-      fillCatalog();
-      surfaces.lastElementChild.selected = true;
-      message.textContent = "Identity added in memory. Select variants and assign the selected combination.";
-    });
-    fields.append(add);
-    const actions = node("div", undefined, "grouping-actions");
-    for (const [text, action] of [
-      ["Assign selected combination", ids => {
-        const combination = [...surfaces.selectedOptions].map(option => surfaceCatalog.get(option.value));
-        if (!combination.length) { message.textContent = "Select at least one explicit identity, or use Mark no added surfaces."; return false; }
-        for (const id of ids) surfaceOverrides.set(id, combination);
-      }],
-      ["Mark no added surfaces", ids => { for (const id of ids) surfaceOverrides.set(id, []); }],
-      ["Restore source grouping for selected variants", ids => { for (const id of ids) surfaceOverrides.delete(id); }],
-    ]) {
-      const button = node("button", text);
-      button.type = "button";
-      button.addEventListener("click", () => {
-        const ids = [...variants.selectedOptions].map(option => option.value);
-        if (!ids.length) { message.textContent = "Select at least one existing variant to assign."; return; }
-        if (action(ids) === false) return;
-        focusGrouping = true;
-        refresh();
-      });
-      actions.append(button);
-    }
-    const reset = node("button", "Reset all manual grouping");
-    reset.type = "button";
-    reset.addEventListener("click", () => {
-      surfaceOverrides.clear();
-      surfaceCatalog.clear();
-      for (const [key, item] of sourceCatalog) surfaceCatalog.set(key, item);
-      focusGrouping = true;
-      refresh();
-    });
-    actions.append(reset);
-    editor.append(fields, actions, message);
-    block.append(editor);
-    if (focusGrouping) { title.focus(); focusGrouping = false; }
-  }
 
   async function render() {
     const current = ++generation;
@@ -454,7 +339,7 @@ export async function renderReport(surface, report, vega, presentation = {}) {
     const comparisons = selection.comparisons;
     summary.append(node("h3", selectedDefinition?.label ?? "No configured primary outcome", "selected-metric"));
     if (selectedDefinition) summary.append(node("p", `${metricKind(selectedDefinition.kind)} · Exact metric identity: ${selectedDefinition.metric_key}`, "metric-identity"));
-    summary.append(node("p", "Visual groups only; rates and medians remain per variant, with no overall score. Extension-only names are untyped. — means no valid recorded measurement.", "muted"));
+    summary.append(node("p", "Grouped automatically by recorded tools, resources, skills, MCP servers and extensions. Model, harness settings and instructions are variant context, not product surface. Rates and medians stay per variant; nothing is pooled. Opaque extension labels are preserved, not interpreted. — means no valid recorded measurement.", "muted"));
     const headers = ["Surface combination / variants", "Baseline → profile", "Lift / drag", "Assessed / population", "Median coding (s)", "Median tokens"];
     const grouped = table(headers, [], "Per-variant comparison · no pooled rates or medians");
     grouped.classList.add("surface-comparison");
@@ -483,9 +368,9 @@ export async function renderReport(surface, report, vega, presentation = {}) {
         metricSummary(item.profile_id, "coding_seconds"), metricSummary(item.profile_id, "total_tokens"),
       ];
     };
-    for (const [index, group] of comparisonGroups(report, presentation, comparisons, surfaceOverrides).entries()) {
+    for (const [index, group] of comparisonGroups(report, comparisons).entries()) {
       const body = node("tbody");
-      body.dataset.surfaceGroup = group.key;
+      body.dataset.surfaceGroup = String(index);
       const overview = node("tr", undefined, "group-overview");
       const name = node("td");
       name.append(node("strong", `${group.baseline ? "Baseline · " : ""}${group.label}`, "surface-label"));
@@ -513,6 +398,14 @@ export async function renderReport(surface, report, vega, presentation = {}) {
       detailCell.append(table(["Variant / identity / grouping source", ...headers.slice(1), "Inspect"], group.variants.map(variant => {
         const identity = node("div");
         identity.append(node("strong", variant.profile.label), node("code", variant.profile.id), node("small", variant.grouping.source, "muted"));
+        const context = node("details", undefined, "variant-context");
+        context.append(node("summary", "Model, harness & instructions"),
+          node("pre", JSON.stringify(variant.grouping.context, null, 2)));
+        const configuration = node("details", undefined, "variant-context");
+        configuration.append(node("summary", "Recorded product configuration"),
+          node("pre", variant.grouping.configuration === undefined
+            ? "Unavailable; this profile is not merged with others." : JSON.stringify(variant.grouping.configuration, null, 2)));
+        identity.append(context, configuration);
         const inspect = node("button", "Inspect variant");
         inspect.type = "button";
         inspect.addEventListener("click", () => { profile.value = variant.profile.id; refresh(); });
@@ -534,7 +427,6 @@ export async function renderReport(surface, report, vega, presentation = {}) {
     if (!comparisons.length || !comparisons.some(item => item.profile_id !== report.baseline_profile_id && item.delta_pp !== null)) {
       summary.append(node("p", "Not comparable for this outcome/cohort: a complete compatible baseline and assessed variant are required. Missing assessments are not zero or favorable lift.", "notice"));
     }
-    groupingEditor(summary);
     const details = node("details", undefined, "comparison-details");
     details.open = comparisonDetailsOpen;
     details.append(node("summary", "Charts, comparable alternatives & measurement coverage"));
@@ -776,9 +668,7 @@ export async function renderReport(surface, report, vega, presentation = {}) {
   function refresh() {
     // Native toggle events are queued: read live state before replacing controls.
     const comparisonPanel = content.querySelector(".comparison-details");
-    const groupingPanel = content.querySelector(".surface-grouping");
     if (comparisonPanel) comparisonDetailsOpen = comparisonPanel.open;
-    if (groupingPanel) groupingOpen = groupingPanel.open;
     void render().catch(error => {
       content.replaceChildren(node("p", `Report render failed: ${error.message}`, "notice"));
     });

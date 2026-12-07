@@ -30,9 +30,6 @@ const countSchema = z.number().int().nonnegative();
 const presentationSchema: z.ZodType<ReportPresentation> = z.object({
   schema_version: z.literal("taxonome/report-presentation/v1").optional(),
   primary_outcome: z.object({ kind: metricKindSchema, metric_key: id, label: id }).strict().optional(),
-  profile_surfaces: z.record(id, z.array(z.object({
-    kind: z.enum(["mcp-server", "skill", "cli", "other"]), id, label: id,
-  }).strict()).max(100)).optional(),
 }).strict();
 const measureSchema = z.object({
   id, kind: metricKindSchema, scenario_id: id, profile_id: id,
@@ -307,10 +304,7 @@ export async function readPresentation(path: string | undefined, report: Interac
   if (primary && !report.comparisons.some(item => metricIdentity(item) === metricIdentity(primary))) {
     throw new Error("Presentation primary_outcome does not match an exact report metric kind/key");
   }
-  for (const profileId of Object.keys(presentation.profile_surfaces ?? {})) {
-    if (!report.profiles.some(profile => profile.id === profileId)) throw new Error(`Unknown presentation profile identity '${profileId}'`);
-  }
-  for (const profile of report.profiles) profileGrouping(profile, presentation);
+  for (const profile of report.profiles) profileGrouping(profile);
   return presentation;
 }
 
@@ -427,7 +421,7 @@ export function registerReportCommands(cli: Command, loadTaxonomy: (options: { t
       .requiredOption("--output <directory>", command === "build" ? "Portable static-site directory" : "Owned watch workspace directory")
       .option("--base <path>", "Deployment base path", "/")
       .option("--port <port>", "Loopback preview port", "3047")
-      .option("--presentation <path>", "Optional primary-outcome label and explicit surface identities; never changes report data")
+      .option("--presentation <path>", "Optional primary-outcome display label; never changes report data or grouping")
       .action(async options => {
         const data = await readPrepared(options.data);
         const presentation = await readPresentation(options.presentation, data);

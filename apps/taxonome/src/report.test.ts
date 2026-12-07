@@ -86,14 +86,13 @@ describe("deterministic report CLI and output", () => {
     expect(theme).not.toMatch(/@import|portal\/src|--cp-/);
     // Display configuration is separate from the unchanged, complete measured dataset.
     const config = join(directory, "presentation.json");
-    const presentation = { primary_outcome: { kind: "imported-criterion", metric_key: "Criterion", label: "Success" },
-      profile_surfaces: { profile: [{ kind: "cli", id: "fixture-tool", label: "Fixture tool" }] } };
+    const presentation = { primary_outcome: { kind: "imported-criterion", metric_key: "Criterion", label: "Success" } };
     await writeFile(config, JSON.stringify(presentation));
     expect(await readPresentation(config, report)).toEqual(presentation);
     expect(await readFile(join(output, "source/presentation.json"), "utf8")).not.toContain("fixture-tool");
-    expect(await readFile(join(output, "source/comparison.js"), "utf8")).toContain("Declared extension combination");
+    expect(await readFile(join(output, "source/comparison.js"), "utf8")).toContain("Recorded capability inventory");
     await writeFile(config, JSON.stringify({ ...presentation, profile_surfaces: { absent: [] } }));
-    await expect(readPresentation(config, report)).rejects.toThrow("Unknown presentation profile identity");
+    await expect(readPresentation(config, report)).rejects.toThrow("Unrecognized key");
     await writeFile(config, JSON.stringify({ primary_outcome: { ...presentation.primary_outcome, metric_key: "guessed" } }));
     await expect(readPresentation(config, report)).rejects.toThrow("exact report metric");
     await writeFile(config, JSON.stringify({ profile_surfaces: { profile: [{ label: "looks like a CLI" }] } }));

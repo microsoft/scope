@@ -3,71 +3,76 @@
 
 import type { InteractiveReport, ReportProfile } from "taxonomy-engine";
 
-/** Explicit product identity, independent of profile or extension display names. */
-export interface ReportSurface {
-  kind: "mcp-server" | "skill" | "cli" | "other";
-  id: string;
-  label: string;
-}
-
-/** Optional author-provided display configuration; interactive overrides never enter it. */
+/** Optional display labels; grouping always comes from recorded profile configuration. */
 export interface ReportPresentation {
   schema_version?: "taxonome/report-presentation/v1";
   primary_outcome?: { kind: "taxonomy" | "imported-criterion" | "imported-gate"; metric_key: string; label: string };
-  profile_surfaces?: Record<string, ReportSurface[]>;
 }
 
 type Comparison = InteractiveReport["comparisons"][number];
 type Metric = Pick<Comparison, "kind" | "metric_key" | "label">;
 
-/** Validates explicitly typed source metadata instead of guessing from its labels. */
-export function sourceSurfaces(value: unknown): ReportSurface[] {
-  if (!Array.isArray(value)) throw new Error("Surface configuration must supply a surfaces array");
-  const seen = new Set<string>();
-  return value.map((surface: unknown) => {
-    if (!surface || typeof surface !== "object" || !("kind" in surface) ||
-      (surface.kind !== "mcp-server" && surface.kind !== "skill" && surface.kind !== "cli" && surface.kind !== "other") ||
-      !("id" in surface) || typeof surface.id !== "string" || !surface.id.trim() ||
-      !("label" in surface) || typeof surface.label !== "string" || !surface.label.trim()) {
-      throw new Error("Each surface requires an explicit kind, nonempty identity and label");
-    }
-    const key = JSON.stringify([surface.kind, surface.id]);
-    if (seen.has(key)) throw new Error(`Duplicate surface identity ${key}`);
-    seen.add(key);
-    return { kind: surface.kind, id: surface.id, label: surface.label };
-  });
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown> : undefined;
 }
 
-/** Resolves only declared identities; legacy extension strings stay explicitly untyped. */
-export function profileGrouping(profile: ReportProfile, presentation: ReportPresentation,
-  overrides: ReadonlyMap<string, readonly ReportSurface[]> = new Map()) {
-  const metadata = profile.metadata && typeof profile.metadata === "object" ? profile.metadata : undefined;
-  const configured = presentation.profile_surfaces && Object.hasOwn(presentation.profile_surfaces, profile.id)
-    ? presentation.profile_surfaces[profile.id] : undefined;
-  const source = metadata && "surface_configuration" in metadata ? metadata.surface_configuration : undefined;
-  if (source !== undefined && (!source || typeof source !== "object" || !("surfaces" in source))) {
-    throw new Error(`Profile '${profile.id}' surface_configuration must contain explicit surfaces`);
+/** Canonical JSON preserves nested binding values and array order, not object key order. */
+function canonical(value: unknown): string {
+  if (value === null || typeof value === "string" || typeof value === "boolean" ||
+    (typeof value === "number" && Number.isFinite(value))) return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  const object = record(value);
+  if (!object) throw new Error("Recorded product configuration must contain only JSON values");
+  return `{${Object.keys(object).sort().map(key => `${JSON.stringify(key)}:${canonical(object[key])}`).join(",")}}`;
+}
+
+const surfaceFields = {
+  tools: "tools", resources: "resources", skills: "skills", skillRevisions: "skills",
+  mcpServers: "mcp_servers", mcp_servers: "mcp_servers", extensions: "extensions",
+} as const;
+const bookkeeping = new Set(["_id", "id", "ref", "profileId", "projectId", "name", "label", "description",
+  "version", "latestVersion", "createdAt", "updatedAt", "deletedAt", "isBaseline", "configured_capabilities"]);
+
+/** Uses actual flat/nested profile snapshots; never infers products from names or calls. */
+export function profileGrouping(profile: ReportProfile) {
+  const metadata = record(profile.metadata);
+  const snapshot = record(metadata?.version) ?? metadata;
+  const capabilities = record(snapshot?.configured_capabilities) ?? snapshot;
+  const configuration: Record<string, unknown> = {};
+  for (const [field, key] of Object.entries(surfaceFields)) {
+    if (!capabilities || !Object.hasOwn(capabilities, field)) continue;
+    const value = capabilities[field];
+    if (value === undefined) continue;
+    if (!Array.isArray(value)) throw new Error(`Profile '${profile.id}' ${field} must be a recorded array`);
+    if (Object.hasOwn(configuration, key)) throw new Error(`Profile '${profile.id}' declares ${key} twice`);
+    configuration[key] = value;
   }
-  const supplied = overrides.get(profile.id) ?? configured ??
-    (source && typeof source === "object" && "surfaces" in source ? sourceSurfaces(source.surfaces) : undefined);
-  if (supplied !== undefined) {
-    const surfaces = sourceSurfaces(supplied).sort((a, b) => JSON.stringify([a.kind, a.id]).localeCompare(JSON.stringify([b.kind, b.id])));
-    return {
-      key: `typed:${JSON.stringify(surfaces.map(surface => [surface.kind, surface.id]))}`,
-      label: surfaces.map(surface => `${surface.kind}: ${surface.label} (${surface.id})`).join(" + ") || "No added surfaces",
-      source: overrides.has(profile.id) ? "Manual assignment · this page only" : "Explicit surface configuration",
-      surfaces,
-    };
+  // Model, harness and instructions remain visible context, never surface keys.
+  const context = Object.fromEntries(Object.entries(snapshot ?? {}).filter(([key]) =>
+    !Object.hasOwn(surfaceFields, key) && !bookkeeping.has(key)));
+  const knownVersion = typeof snapshot?.workerType === "string" && typeof snapshot.model === "string" &&
+    (typeof snapshot.ref === "string" || typeof snapshot.profileId === "string");
+  if (!Object.keys(configuration).length && !knownVersion) {
+    return { key: `unknown:${profile.id}`, label: "Product configuration unavailable",
+      source: "Surface metadata unavailable; profiles are not merged", configuration: undefined, context };
   }
-  const extensions = metadata && "extensions" in metadata ? metadata.extensions : undefined;
-  if (Array.isArray(extensions) && extensions.every((item: unknown) => typeof item === "string")) {
-    const declared: string[] = [...extensions].sort();
-    return {
-      key: `declared:${JSON.stringify(declared)}`, label: declared.join(" + ") || "No declared extensions",
-      source: "Declared extension combination · untyped", surfaces: undefined,
-    };
-  }
-  return { key: `unknown:${profile.id}`, label: "Unclassified surface configuration", source: "Surface metadata unavailable", surfaces: undefined };
+  const labels = Object.entries(configuration).flatMap(([kind, values]) => {
+    if (!Array.isArray(values)) throw new Error(`Invalid product configuration ${kind}`);
+    return values.map((value: unknown) => {
+      const object = record(value);
+      const identity = typeof value === "string" ? value : object?.ref ?? object?.id ?? object?.name;
+      return typeof identity === "string" ? `${kind}: ${identity}` : `${kind}: recorded configuration`;
+    });
+  });
+  // Empty/missing optional capability lists are equivalent on full Scope versions.
+  const identity = knownVersion ? Object.fromEntries(Object.entries(configuration).filter(([, value]) =>
+    !Array.isArray(value) || value.length > 0)) : configuration;
+  return {
+    key: `configuration:${canonical(identity)}`, label: labels.join(" + ") || "No added product capabilities",
+    source: knownVersion ? "Recorded profile-version product configuration" : "Recorded capability inventory; opaque labels are not interpreted",
+    configuration, context,
+  };
 }
 
 /** Retains the configured primary even when unavailable; alternatives need a real variant comparison. */
@@ -109,15 +114,14 @@ export function variantEffects(variants: readonly { verdict: string }[]) {
 
 /** Baseline identity remains separate even if its surfaces match another profile. */
 export function comparisonGroups<C extends Pick<Comparison, "profile_id" | "verdict">>(
-  report: Pick<InteractiveReport, "profiles" | "baseline_profile_id">, presentation: ReportPresentation, comparisons: readonly C[],
-  overrides: ReadonlyMap<string, readonly ReportSurface[]> = new Map()) {
+  report: Pick<InteractiveReport, "profiles" | "baseline_profile_id">, comparisons: readonly C[]) {
   const groups = new Map<string, { key: string; label: string; baseline: boolean; variants: Array<{
     profile: ReportProfile; comparison: C; grouping: ReturnType<typeof profileGrouping>;
   }> }>();
   for (const comparison of comparisons) {
     const profile = report.profiles.find(item => item.id === comparison.profile_id);
     if (!profile) throw new Error(`Missing profile identity ${comparison.profile_id}`);
-    const grouping = profileGrouping(profile, presentation, overrides);
+    const grouping = profileGrouping(profile);
     const baseline = profile.id === report.baseline_profile_id;
     const key = baseline ? `baseline:${profile.id}` : grouping.key;
     const group = groups.get(key) ?? { key, label: grouping.label, baseline, variants: [] };
