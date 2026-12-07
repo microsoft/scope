@@ -9,8 +9,10 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import type { ComponentProps, ReactNode } from "react";
 import type { CreateCriterionDialog } from "@/components/CreateCriterionDialog";
@@ -23,12 +25,16 @@ vi.mock("@/lib/api", () => ({
     listProfileVersions: vi.fn(async () => []),
     listRuns: vi.fn(async () => ({ data: [] })),
     listModels: vi.fn(async () => []),
+    listTaxonomies: vi.fn(async () => []),
     createExperiment: vi.fn(async () => ({ experimentId: "experiment-1" })),
   },
 }));
 
 vi.mock("@/hooks/useVisibleGates", () => ({
   useVisibleGates: () => [],
+}));
+vi.mock("@/contexts/FeatureFlagContext", () => ({
+  useFeatureFlags: () => ({ isFeatureEnabledFailClosed: (key: string) => key === "taxonome" }),
 }));
 vi.mock("@/hooks/useStrictAgentCapabilities", () => ({
   useStrictAgentCapabilities: () => false,
@@ -46,7 +52,7 @@ vi.mock("@/components/ReasoningEffortSelect", () => ({
   ReasoningEffortSelect: () => null,
   useModelCapabilities: () => ({
     capabilitiesMap: new Map(),
-    activeModelIds: [],
+    activeModelIds: ["gpt-6.1-sol"],
     capabilitiesLoaded: true,
   }),
   useReasoningEffort: () => ({
@@ -76,7 +82,6 @@ vi.mock("@/components/CriteriaPicker", () => ({
 vi.mock("@/components/CreateCriterionDialog", () => ({
   CreateCriterionDialog: ({
     open,
-    onCreated,
     defaultGates,
     lockedGates,
   }: ComponentProps<typeof CreateCriterionDialog>) =>
@@ -84,9 +89,6 @@ vi.mock("@/components/CreateCriterionDialog", () => ({
       <div role="dialog">
         <span data-testid="default-gates">{defaultGates?.join(",")}</span>
         <span data-testid="locked-gates">{lockedGates?.join(",")}</span>
-        <button onClick={() => onCreated("new_criterion")}>
-          Complete creation
-        </button>
       </div>
     ) : null,
 }));
@@ -134,6 +136,22 @@ function renderSubmitRun(mode?: "experiment") {
   );
 }
 
+describe("SubmitRun criteria selection", () => {
+  it("keeps requirements creation generic with locked Select gates", async () => {
+    renderSubmitRun();
+
+    expect(screen.queryByTestId("observations")).toBeNull();
+    expect(screen.queryByRole("button", { name: "New Observation" })).toBeNull();
+    fireEvent.click(
+      within(screen.getByTestId("criteria")).getByRole("button", {
+        name: "New…",
+      }),
+    );
+    expect(screen.getByTestId("default-gates").textContent).toBe("select");
+    expect(screen.getByTestId("locked-gates").textContent).toBe("select");
+  });
+});
+
 describe("SubmitRun legacy composition guidance", () => {
   it("keeps neutral guidance beside composition controls", async () => {
     renderSubmitRun();
@@ -156,6 +174,93 @@ describe("SubmitRun legacy composition guidance", () => {
 });
 
 describe("SubmitRun Experiment composition", () => {
+  it("submits an exact taxonomy pin without offering or sending Judge observations", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listTaxonomies).mockResolvedValueOnce([{
+      _id: "root-1",
+      projectId: "project-1",
+      id: "ax-taxonomy",
+      name: "Ax taxonomy",
+      sourceType: "builtin",
+      revisionCounter: 2,
+      latestRevisionId: "revision-2",
+      latestRevision: 2,
+      ref: "ax-taxonomy@r2",
+      version: "1.0.0",
+      elementCount: 1,
+      createdAt: "2026-10-29T00:00:00Z",
+      updatedAt: "2026-10-29T00:00:00Z",
+    }]);
+    vi.mocked(api.listAgents).mockResolvedValue([{
+      _id: "coder-acp-copilot",
+      name: "GitHub Copilot CLI",
+      description: "Copilot worker",
+      modelProvider: "github-copilot",
+      supportedModels: ["gpt-6.1-sol"],
+      defaultModel: "gpt-6.1-sol",
+      available: true,
+      capabilities: {},
+      versions: [{
+        agentVersion: "copilot-dev",
+        workerVersion: "development",
+        components: {},
+        gitCommit: "development",
+        buildTime: new Date().toISOString(),
+        imageTag: "development",
+        status: "active",
+        queueName: "queue-coder-acp-copilot",
+        createdAt: new Date().toISOString(),
+      }],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }]);
+    renderSubmitRun("experiment");
+
+    fireEvent.change(screen.getByLabelText("Name *"), {
+      target: { value: "Copilot comparison" },
+    });
+    fireEvent.change(screen.getByLabelText(/Task/), {
+      target: { value: "Build a hello-world CLI" },
+    });
+    fireEvent.change(screen.getByLabelText("Max iterations"), {
+      target: { value: "1" },
+    });
+    fireEvent.change(screen.getByLabelText("Occurrences"), {
+      target: { value: "1" },
+    });
+    expect(screen.queryByTestId("observations")).toBeNull();
+    expect(screen.queryByRole("button", { name: "New Observation" })).toBeNull();
+    await user.click(screen.getByRole("combobox", { name: "Taxonomy" }));
+    await user.click(await screen.findByRole("option", { name: /ax-taxonomy@r2/ }));
+
+    const submit = await screen.findByRole("button", {
+      name: /Create experiment with 1 run/,
+    });
+    await waitFor(() =>
+      expect((submit as HTMLButtonElement).disabled).toBe(false)
+    );
+    fireEvent.click(submit);
+
+    await waitFor(() => {
+      expect(api.createExperiment).toHaveBeenCalledWith({
+        metadata: { name: "Copilot comparison" },
+        reportTemplateIds: [],
+        taxonomyRevisionId: "revision-2",
+        request: expect.objectContaining({
+          scenario: {
+            task: "Build a hello-world CLI",
+            criteria: [],
+          },
+          worker: "coder-acp-copilot",
+          model: "gpt-6.1-sol",
+          agentVersion: "copilot-dev",
+          maxIterations: 1,
+        }),
+      });
+      expect(vi.mocked(api.createExperiment).mock.calls[0]?.[0].request).not.toHaveProperty("observations");
+    });
+  });
+
   it("keeps the optional description collapsed and retains its value across toggles", async () => {
     renderSubmitRun("experiment");
 

@@ -41,6 +41,7 @@ export async function prepareExperimentRequests(
 ): Promise<RequestDocument[]> {
   const plans = [];
   for (const entry of entries) {
+    const materialize = await prepareSubmissionHarness(ctx, projectId, entry);
     // Keep the base and alternatives independent. Do not copy resolved fields from one to the next.
     const configs = [];
     for (const profileId of [entry.profileId, ...(entry.profileVariations ?? [])]) {
@@ -49,7 +50,6 @@ export async function prepareExperimentRequests(
       );
       configs.push(fields);
     }
-    const materialize = await prepareSubmissionHarness(ctx, projectId, entry);
     plans.push({ count: entry.count, configs, materialize, reportTemplateIds: entry.reportTemplateIds });
   }
 

@@ -3477,7 +3477,8 @@ describe("API Endpoints", () => {
       (mocks.runsCollection.find as any).mockReturnValue({
         sort: vi.fn().mockReturnValue({
           toArray: vi.fn().mockResolvedValue([
-            { _id: "run-1", attemptNumber: 1, status: "done", outcome: "failed", requestId: "req-1" },
+            { _id: "run-1", attemptNumber: 1, status: "done", outcome: "failed", requestId: "req-1",
+              taxonomyNotEvaluable: { taxonomyRevisionId: "pin", reason: "no-atif" } },
           ]),
         }),
       });
@@ -3486,6 +3487,8 @@ describe("API Endpoints", () => {
       expect(res.body).toHaveLength(2);
       expect(res.body[0]._id).toBe("run-2");
       expect(res.body[1]._id).toBe("run-1");
+      expect(res.body[1].taxonomyHandler).toEqual({ status: "not-evaluable", resultAvailable: false });
+      expect(res.body[0]).not.toHaveProperty("taxonomyHandler");
     });
   });
 

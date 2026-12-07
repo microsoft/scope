@@ -14,6 +14,32 @@ and source-mode CLIs fail before making an API request when no URL is configured
 Help, version, and CLI updates do not require a Scope API URL. The CLI no longer
 derives a localhost URL from `SCOPE_API_PORT` or uses `SCOPE_DEFAULT_API_URL`.
 
+## Taxonome post-processing
+
+### TAXONOME_MODEL
+**Default:** `claude-haiku-4.5`
+**Type:** model identifier
+
+Model used by the post-processor's lazy Taxonome prompt executor. The worker
+does not resolve credentials or initialize a Copilot SDK transport for
+deterministic-only taxonomies. Prompt execution uses the taxonomy engine's
+isolated, tool-free Copilot transport and normal credential resolution. This
+setting is independent from the coding run's model and reasoning effort.
+Explicit model IDs are checked against `CopilotClient.listModels()` before
+session creation and fail clearly when unavailable; `auto` remains available
+as an explicit provider-resolved override. The post-processor deliberately
+omits reasoning effort so a model that does not support configurable effort
+remains valid.
+
+### TAXONOMY_RESULT_MAX_BYTES
+**Default:** `10485760` (10 MiB)
+**Type:** positive integer bytes
+
+Maximum compressed **and** expanded bytes accepted per exact-run Taxonome
+artifact (hard ceiling 32 MiB). The API and typed readout worker reject a
+larger declared result before download and enforce the bound during reads
+and decompression. The verified gzip download is not HTTP-encoded a second time.
+
 ## Docker Development
 
 ### NPM_CONFIG_REGISTRY
@@ -475,18 +501,16 @@ a fallback or default.
 **Default:** `gpt-5.4-mini`
 **Type:** string
 
-Model used by the judge to evaluate agent output against criteria. Defaults to
-`gpt-5.4-mini` (set in code, docker-compose, and the K8s manifest). Override via
-`JUDGE_MODEL` (e.g. in `.env`) to use a different model.
+Model used by the judge to evaluate agent output against criteria. Configure a
+different ID if the credential cannot use this model. Model selection does not
+silently fall back to another ID.
 
 ### FEEDBACK_MODEL
 **Default:** `gpt-5.4-mini`
 **Type:** string
 
 Model used by the feedback generator that produces actionable feedback for the
-coding agent between iterations. Defaults to `gpt-5.4-mini` (set in code,
-docker-compose, and the K8s manifest). Override via `FEEDBACK_MODEL` (e.g. in
-`.env`) to use a different model.
+coding agent between iterations. Override independently of `JUDGE_MODEL`.
 
 ### JUDGE_STRATEGY
 **Default:** `bundled`
@@ -916,7 +940,8 @@ Azure Storage Queue name for report generation jobs. The API enqueues messages h
 **Default:** `gpt-5.4-mini`
 **Type:** string
 
-The LLM model used by the report-generator worker (via the Copilot SDK) to generate run analysis reports. Examples: `gpt-5.4-mini`, `gpt-4.1`, `gpt-4o`, `claude-sonnet-4`.
+The LLM model used by the report-generator worker (via the Copilot SDK) to
+generate run analysis reports. An explicit report template model takes precedence.
 
 ### SCOPE_MT_API_URL
 **Default:** `http://localhost:3001` (local), `http://api:80` (Docker)
@@ -994,7 +1019,7 @@ version only after `pp-atif` is done for every exact request/run pair.
 
 The Copilot SDK model used by the dedicated `pp-readout` worker to synthesize a
 schema-validated structured Experiment readout. Markdown is derived from the
-validated structured object.
+validated structured object. This setting does not select `TAXONOME_MODEL`.
 
 ### READOUT_SESSION_TIMEOUT_MS
 **Default:** `300000` (5 minutes)
@@ -1051,7 +1076,7 @@ TTL for the DAG dispatcher's in-memory cache of handler topology (the `services`
 **Default:** `post-processor-queue`
 **Type:** string
 
-Azure Storage Queue name used by both the scheduler (to enqueue post-processing work) and the post-processor worker (to dequeue). Must match between the two services.
+Azure Storage Queue name used by both the scheduler (to enqueue post-processing work) and the post-processor worker (to dequeue). Must match between the two services. `pp-atif` and `pp-taxonomy` share this queue; neither calls the Judge.
 
 ### SCHEDULER_URL
 **Default:** (not set)

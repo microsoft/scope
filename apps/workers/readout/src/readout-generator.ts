@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import { CopilotClient, type PermissionHandler } from "@github/copilot-sdk";
-import type { LogEvent } from "shared";
+import { requireConfiguredModel, type LogEvent } from "shared";
 import { composeReadoutNarrative, parseReadoutOutput, ReadoutOutputError } from "./readout-builder.js";
 import type { ExperimentEvidence } from "./readout-evidence.js";
 import { composeCorrectionPrompt, prepareReadoutPrompt, READOUT_SYSTEM_PROMPT } from "./prompt.js";
@@ -40,6 +40,7 @@ export async function generateReadoutNarrative(input: {
 }) {
   const client = new CopilotClient({ gitHubToken: input.githubToken });
   try {
+    await requireConfiguredModel(client, input.model);
     return await synthesizeReadout(input.evidence, async (prompt) => {
       // Start clean so a malformed/oversized previous response is not replayed unboundedly.
       const session = await client.createSession({

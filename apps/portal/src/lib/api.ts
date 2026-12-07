@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import type { Run, RunState, CriteriaDocument, CriteriaGraphData, GeneratePromptResponse, AnalysisResponse, PromptFeatureDocument, Report, BulkReportStatus, BulkReportSummary, ReportTemplate, ReportTemplateVersion, ReportTrigger, ReportTemplateSystemPrompt, KeyDocument, KeyValidationResult, CreateKeyRequest, UpdateKeyRequest, CodingAgent, AgentVersion, McpServerDocument, CreateMcpServerRequest, UpdateMcpServerRequest, BulkResubmitOverrides, Insight, InsightWithReference, TaskPrompt, TaskPromptFeatureExtractionResult, Model, FeatureFlag, SkillDocument, SkillSearchResult, SkillDiscoveryResult, SkillRevisionDocument, CodebaseDocument, CodebaseRevisionDocument, CodebaseSourceType, ResourceDocument, ResourceRevisionDocument, ResourceBindingSpec, CreateResourceBody, CreateResourceRevisionBody, ExtensionDocument, ExtensionSearchResult, ExtensionVersionInfo, MdpResponse, AccountDocument, CreateAccountRequest, UpdateAccountRequest, ProfileWithVersion, ProfileVersionDocument, ProfileDocument, RunGroup, RunFacetsResponse, CursorPaginatedResponse, IterationOp, GateConfig, GateId, PromptType, RunSortField, RunSortDir } from "@/types";
+import type { Run, RunState, CriteriaDocument, CriteriaGraphData, GeneratePromptResponse, AnalysisResponse, PromptFeatureDocument, Report, BulkReportStatus, BulkReportSummary, ReportTemplate, ReportTemplateVersion, ReportTrigger, ReportTemplateSystemPrompt, KeyDocument, KeyValidationResult, CreateKeyRequest, UpdateKeyRequest, CodingAgent, AgentVersion, McpServerDocument, CreateMcpServerRequest, UpdateMcpServerRequest, BulkResubmitOverrides, Insight, InsightWithReference, TaskPrompt, TaskPromptFeatureExtractionResult, Model, FeatureFlag, SkillDocument, SkillSearchResult, SkillDiscoveryResult, SkillRevisionDocument, CodebaseDocument, CodebaseRevisionDocument, CodebaseSourceType, ResourceDocument, ResourceRevisionDocument, ResourceBindingSpec, CreateResourceBody, CreateResourceRevisionBody, ExtensionDocument, ExtensionSearchResult, ExtensionVersionInfo, MdpResponse, AccountDocument, CreateAccountRequest, UpdateAccountRequest, ProfileWithVersion, ProfileVersionDocument, ProfileDocument, RunGroup, RunFacetsResponse, CursorPaginatedResponse, IterationOp, GateConfig, GateId, PromptType, RunSortField, RunSortDir, TaxonomyDocument, TaxonomyListItem, TaxonomyDetailDocument, TaxonomyRevisionDocument, TaxonomyElementDocument, TaxonomyElementRevisionDocument } from "@/types";
 
 import type { Project, CreateProjectRequest, UpdateProjectRequest, GroupByKey } from "@/types";
 import { qs } from "./url";
@@ -26,8 +26,21 @@ import {
   type ExperimentRevisionIdentityView,
   type ExperimentView,
 } from "./experiments";
+import {
+  parseTaxonomyRunResult,
+  type TaxonomyRunResult,
+} from "./taxonomy-result";
 
 const BASE = "/api/v1";
+
+interface TaxonomyReadoutStatus {
+  experimentExecutionId: string;
+  taxonomyRevisionId: string;
+  status: "processing" | "done" | "failed";
+  /** Present only when the JSON download is a verified multipart index. */
+  partCount?: number;
+  error?: string;
+}
 
 /** Browser-safe response from the Scope identity endpoint (not IdP claims). */
 export interface CurrentUserResponse {
@@ -279,7 +292,7 @@ export const api = {
   },
 
   createExperiment: async (
-    body: { metadata: ExperimentMetadataView; reportTemplateIds?: string[] } & (
+    body: { metadata: ExperimentMetadataView; reportTemplateIds?: string[]; taxonomyRevisionId?: string } & (
       | { request: RunCreateInput; empty?: never }
       | { empty: true; request?: never }
     ),
@@ -295,6 +308,9 @@ export const api = {
           metadata: body.metadata,
           requests: composedRequest ? [{ ...configuration, workerType: worker }] : [],
           reportTemplateIds: body.reportTemplateIds ?? [],
+          ...(body.taxonomyRevisionId
+            ? { taxonomyRevisionId: body.taxonomyRevisionId }
+            : {}),
         }),
       },
       { scoped: true },
@@ -309,6 +325,7 @@ export const api = {
     metadata: ExperimentMetadataView;
     requestIds: string[];
     reportTemplateIds?: string[];
+    taxonomyRevisionId?: string;
   }): Promise<ExistingRunExperimentCreateView> => {
     const value = await request<unknown>(
       "/experiments",
@@ -320,6 +337,9 @@ export const api = {
           requests: [],
           requestIds: body.requestIds,
           reportTemplateIds: body.reportTemplateIds ?? [],
+          ...(body.taxonomyRevisionId
+            ? { taxonomyRevisionId: body.taxonomyRevisionId }
+            : {}),
         }),
       },
       { scoped: true },
@@ -1391,6 +1411,113 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ enabled }),
     });
+  },
+
+  // ─── Taxonomies ────────────────────────────────────────────────────────────
+
+  listTaxonomies: (): Promise<TaxonomyListItem[]> => {
+    return request("/taxonomies", undefined, { scoped: true });
+  },
+
+  getTaxonomyDetail: (
+    id: string,
+    revisionId?: string,
+  ): Promise<TaxonomyDetailDocument> => {
+    const query = revisionId
+      ? `?revisionId=${encodeURIComponent(revisionId)}`
+      : "";
+    return request(
+      `/taxonomies/${encodeURIComponent(id)}/detail${query}`,
+      undefined,
+      { scoped: true },
+    );
+  },
+
+  getTaxonomy: (id: string): Promise<TaxonomyDocument> => {
+    return request(`/taxonomies/${encodeURIComponent(id)}`);
+  },
+
+  listTaxonomyRevisions: (id: string): Promise<TaxonomyRevisionDocument[]> => {
+    return request(`/taxonomies/${encodeURIComponent(id)}/revisions`);
+  },
+
+  createTaxonomyRevision: (
+    id: string,
+    content: unknown,
+  ): Promise<TaxonomyRevisionDocument> => {
+    return request(`/taxonomies/${encodeURIComponent(id)}/revisions`, {
+      method: "POST",
+      body: JSON.stringify({ content }),
+    });
+  },
+
+  createTaxonomy: (input: {
+    name: string;
+    description?: string;
+    content: unknown;
+  }): Promise<TaxonomyDocument> => {
+    return request("/taxonomies", {
+      method: "POST",
+      body: JSON.stringify({ ...input, sourceType: "user" }),
+    }, { scoped: true });
+  },
+
+  copyTaxonomyRevision: (
+    revisionId: string,
+    input: { name: string; id?: string },
+  ): Promise<TaxonomyDocument> => {
+    return request(
+      `/taxonomy-revisions/${encodeURIComponent(revisionId)}/copy`,
+      { method: "POST", body: JSON.stringify(input) },
+      { scoped: true },
+    );
+  },
+
+  deleteTaxonomy: (id: string): Promise<void> => {
+    return request(`/taxonomies/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+
+  listTaxonomyElements: (): Promise<TaxonomyElementDocument[]> => {
+    return request("/taxonomy-elements", undefined, { scoped: true });
+  },
+
+  listTaxonomyElementRevisions: (
+    id: string,
+  ): Promise<TaxonomyElementRevisionDocument[]> => {
+    return request(`/taxonomy-elements/${encodeURIComponent(id)}/revisions`);
+  },
+
+  editTaxonomyElementPrompt: (
+    id: string,
+    elementId: string,
+    edit: { expectedTaxonomyRevisionId: string; expectedElementRevisionId: string; prompt: string },
+  ): Promise<TaxonomyRevisionDocument> => {
+    return request(`/taxonomies/${encodeURIComponent(id)}/elements/${encodeURIComponent(elementId)}/prompt`, {
+      method: "POST",
+      body: JSON.stringify(edit),
+    }, { scoped: true });
+  },
+
+  getTaxonomyReadout: (experimentId: string): Promise<TaxonomyReadoutStatus> => {
+    return request(`/experiments/${encodeURIComponent(experimentId)}/taxonomy-readout`, undefined, { scoped: true });
+  },
+
+  retryTaxonomyReadout: (experimentId: string): Promise<TaxonomyReadoutStatus> => {
+    return request(`/experiments/${encodeURIComponent(experimentId)}/taxonomy-readout/retry`, {
+      method: "POST",
+    }, { scoped: true });
+  },
+
+  getTaxonomyEvaluationJson: async (
+    requestId: string,
+    runId: string,
+  ): Promise<TaxonomyRunResult> => {
+    const value = await request<unknown>(
+      `/requests/${encodeURIComponent(requestId)}/runs/${encodeURIComponent(runId)}/taxonomy-evaluation/json`,
+    );
+    return parseTaxonomyRunResult(value);
   },
 
   // ─── Skills ───────────────────────────────────────────────────────────────

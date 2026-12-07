@@ -15,23 +15,37 @@ interface FeatureFlagContextValue {
   isLoading: boolean;
   /** Check if a feature is enabled. Returns true by default (fail-open) if flags haven't loaded. */
   isFeatureEnabled: (key: string) => boolean;
+  /** Fail-closed check for sensitive preview features. */
+  isFeatureEnabledFailClosed: (key: string) => boolean;
 }
 
 const FeatureFlagContext = createContext<FeatureFlagContextValue>({
   flags: [],
   isLoading: true,
   isFeatureEnabled: () => true,
+  isFeatureEnabledFailClosed: () => false,
 });
+
+export function featureEnabledFailClosed(
+  flags: FeatureFlag[],
+  isLoading: boolean,
+  key: string,
+): boolean {
+  if (isLoading) return false;
+  return flags.find((flag) => flag.key === key)?.enabled === true;
+}
 
 export function FeatureFlagProvider({ children }: { children: ReactNode }) {
   const auth = useContext(AuthContext);
   const enabled = !isAuthEnabled || Boolean(auth?.isReady && auth.isAuthenticated);
-  const { data: flags = [], isLoading } = useQuery({
+  const { data: flags = [], isPending, isError } = useQuery({
     queryKey: ["feature-flags"],
     queryFn: api.listFeatureFlags,
     enabled,
     staleTime: 30_000, // Cache flags for 30s to avoid excessive requests
   });
+  // An auth-gated query is pending even before the first fetch starts.
+  const isLoading = !enabled || isPending;
 
   function isFeatureEnabled(key: string): boolean {
     // Fail-open: if flags haven't loaded yet, assume enabled
@@ -41,8 +55,12 @@ export function FeatureFlagProvider({ children }: { children: ReactNode }) {
     return flag?.enabled ?? true;
   }
 
+  function isFeatureEnabledFailClosed(key: string): boolean {
+    return !isError && featureEnabledFailClosed(flags, isLoading, key);
+  }
+
   return (
-    <FeatureFlagContext.Provider value={{ flags, isLoading, isFeatureEnabled }}>
+    <FeatureFlagContext.Provider value={{ flags, isLoading, isFeatureEnabled, isFeatureEnabledFailClosed }}>
       {children}
     </FeatureFlagContext.Provider>
   );

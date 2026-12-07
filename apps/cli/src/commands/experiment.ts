@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Command } from "commander";
+import { registerExperimentTaxonomyReadout } from "./taxonomy.js";
 import EventSource from "eventsource";
 import { stringify as stringifyYaml } from "yaml";
 import { resolveScenarioAndPersona } from "../config-loader.js";
@@ -710,6 +711,7 @@ export function registerExperimentCommands(program: Command): void {
     .description("Create and inspect benchmark experiments")
     .action(() => experiment.help());
   configureHelp(experiment);
+  registerExperimentTaxonomyReadout(experiment);
 
   const create = addRunConfigurationOptions(
     withProjectOption(
@@ -724,6 +726,10 @@ export function registerExperimentCommands(program: Command): void {
             "Select a manual Experiment report template (repeatable)",
             collectRepeatable,
             [],
+          )
+          .option(
+            "--taxonomy-revision <id>",
+            "Pin one exact taxonomy revision database ID",
           )
           .option("--empty", "Create an explicit empty experiment")
           .option(
@@ -797,6 +803,9 @@ export function registerExperimentCommands(program: Command): void {
             requests: [],
             requestIds: [],
             reportTemplateIds: options.reportTemplate as string[],
+            ...(options.taxonomyRevision
+              ? { taxonomyRevisionId: options.taxonomyRevision as string }
+              : {}),
           }
         : requestIds.length > 0
           ? {
@@ -805,6 +814,9 @@ export function registerExperimentCommands(program: Command): void {
               requests: [],
               requestIds,
               reportTemplateIds: options.reportTemplate as string[],
+              ...(options.taxonomyRevision
+                ? { taxonomyRevisionId: options.taxonomyRevision as string }
+                : {}),
             }
           : {
             mode: "compose" as const,
@@ -812,6 +824,9 @@ export function registerExperimentCommands(program: Command): void {
             requests: [built!.request],
             requestIds: [],
             reportTemplateIds: options.reportTemplate as string[],
+            ...(options.taxonomyRevision
+              ? { taxonomyRevisionId: options.taxonomyRevision as string }
+              : {}),
           };
       const expandedRunCount = built
         ? built.profileCount * built.occurrences

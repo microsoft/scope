@@ -115,7 +115,7 @@ export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument
   protected override readonly deferOnProcessingError = true;
   private readonly readoutConfig: ReadoutQueueProcessorConfig;
   private readonly tokenClient: TokenManagerClient;
-  private readonly blobStorage: BlobStorage;
+  protected readonly blobStorage: BlobStorage;
 
   constructor(config: ReadoutQueueProcessorConfig) {
     super(config, "readout-handler");
@@ -289,7 +289,7 @@ export class ReadoutQueueProcessor extends BaseQueueProcessor<ExperimentDocument
     await this.materializeReport(report);
   }
 
-  private experimentStore(): ExperimentStore {
+  protected experimentStore(): ExperimentStore {
     return new ExperimentStore({
       experiments: this.collection,
       executions: this.db.collection<ExperimentExecutionHistoryDocument>(

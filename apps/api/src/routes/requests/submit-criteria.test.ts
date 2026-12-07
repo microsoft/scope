@@ -51,8 +51,10 @@ function submitHarness() {
     requestCollection,
     profileCollection,
     profileVersionCollection: {
-      findOne: async ({ projectId, profileId, version }: { projectId: string; profileId: string; version: number }) =>
-        ({ _id: `${profileId}@${version}`, projectId, profileId, version, workerType: worker, model: "test-model" }),
+      findOne: async ({ projectId, profileId, version }: { projectId: string; profileId: string; version: number }) => {
+        const ref = `${profileId}@${version}`;
+        return { _id: ref, ref, projectId, profileId, version, workerType: worker, model: "test-model" };
+      },
     },
     modelCollection: { findOne: async () => null },
     agentCollection: {

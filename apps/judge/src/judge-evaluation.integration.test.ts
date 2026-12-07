@@ -26,15 +26,16 @@ import { join } from "path";
 import { resetCriteriaProvider } from "shared/criteria-provider-factory";
 import type { ToolCall } from "shared";
 import { evaluateWorkspace } from "./judge-agent.js";
+import { resolveJudgeModel } from "./model-config.js";
 
 const hasToken = !!process.env.GITHUB_TOKEN;
 
 /**
  * The judge runs real LLM sessions, so the model must be one the test
  * credential is entitled to. Allow CI to override via JUDGE_MODEL and
- * otherwise pick a broadly-available model.
+ * otherwise exercise the same pinned default as production.
  */
-const JUDGE_MODEL = process.env.JUDGE_MODEL || "gpt-5.4-mini";
+const JUDGE_MODEL = resolveJudgeModel(undefined);
 
 describe("judge end-to-end evaluation (integration)", () => {
   let workspaceDir: string;

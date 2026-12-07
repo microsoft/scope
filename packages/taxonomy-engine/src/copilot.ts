@@ -6,12 +6,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CopilotClient } from "@github/copilot-sdk";
+import type { ModelInfo } from "@github/copilot-sdk";
 import type {
   AxAIService,
   AxAIServiceOptions,
   AxChatRequest,
   AxChatResponse,
-  AxSerializedOptimizedProgram,
 } from "@ax-llm/ax";
 import {
   AxAssertionError,
@@ -147,6 +147,29 @@ export interface CopilotCredentialOptions {
   readGhToken?: () => Promise<string | undefined>;
 }
 
+/** Session-level transport settings that callers may deliberately override. */
+export interface OpenCopilotTransportOptions {
+  signal?: AbortSignal;
+  /**
+   * Reasoning effort for standalone Taxonome callers. Pass `false` to let the
+   * provider choose and avoid sending an unsupported effort.
+   */
+  reasoningEffort?: "low" | "medium" | "high" | "xhigh" | false;
+}
+
+/** Rejects an explicit unavailable model while preserving provider `auto`. */
+export function validateConfiguredModel(
+  model: string,
+  availableModels: readonly ModelInfo[],
+): void {
+  if (model === "auto") return;
+  if (availableModels.some((candidate) => candidate.id === model)) return;
+
+  throw new Error(
+    `Configured Taxonome model '${model}' is not available from the Copilot SDK`,
+  );
+}
+
 /** Reads the active GitHub CLI token without using a shell or exposing stderr. */
 async function readActiveGhToken(): Promise<string | undefined> {
   return new Promise(resolve => {
@@ -209,14 +232,15 @@ function copilotRuntimeEnvironment(sessionDirectory: string): Record<string, str
  *
  * @param model - Exact model ID used for session creation and usage verification.
  * @param resolveCredential - Injectable credential resolution for offline tests.
- * @param signal - Optional caller cancellation during initialization.
+ * @param options - Session settings; standalone callers retain low effort by default.
  * @returns Text-only transport. Callers must invoke `close`.
  */
 export async function openCopilotTransport(
   model: string,
   resolveCredential = resolveCopilotCredential,
-  signal?: AbortSignal,
+  options: OpenCopilotTransportOptions = {},
 ): Promise<CopilotTransport> {
+  const { signal } = options;
   const credential = await sdkPhase("credential lookup", resolveCredential, signal);
   const sessionDirectory = await mkdtemp(join(tmpdir(), "taxonome-sdk-"));
   const client = new CopilotClient({
@@ -268,6 +292,7 @@ export async function openCopilotTransport(
         "or set COPILOT_GITHUB_TOKEN, GH_TOKEN, or GITHUB_TOKEN",
       );
     }
+    validateConfiguredModel(model, await sdkPhase("model catalog", () => client.listModels(), signal));
   } catch (error) {
     try {
       await cleanup(error instanceof SdkPhaseInterrupted);
@@ -294,10 +319,16 @@ export async function openCopilotTransport(
         );
       }
 
+      const configuredReasoningEffort =
+        options.reasoningEffort === undefined
+          ? "low"
+          : options.reasoningEffort;
       const createSession = () => client.createSession({
         // Empty mode plus explicit denials prevents ambient tools, instructions, skills, and storage.
         model,
-        reasoningEffort: "low",
+        ...(configuredReasoningEffort === false
+          ? {}
+          : { reasoningEffort: configuredReasoningEffort }),
         availableTools: [],
         tools: [],
         mcpServers: {},
@@ -447,7 +478,7 @@ export function copilotAI(transport: CopilotTransport, model = DEFAULT_MODEL, sy
 
       if (request.modelConfig && Object.keys(request.modelConfig).length && !warnedAboutSampling) {
         warnedAboutSampling = true;
-        process.stderr.write("taxonome: SDK-managed sampling; Ax temperature/token-limit hints cannot be applied by this SDK. Actual settings remain fixed low reasoning; see artifact transport settings.\n");
+        process.stderr.write("taxonome: SDK-managed sampling; Ax temperature/token-limit hints cannot be applied by this SDK. Actual settings remain fixed low reasoning; see optimization manifest transport settings.\n");
       }
       if (request.functions?.length || request.chatPrompt.some(message => message.role === "function" || (message.role === "assistant" && message.functionCalls?.length))) {
         throw new Error("Taxonome's SDK provider does not allow tools");
@@ -477,7 +508,11 @@ export function copilotAI(transport: CopilotTransport, model = DEFAULT_MODEL, sy
           messages.join("\n\n"),
           callOptions?.abortSignal ?? options.abortSignal,
         );
-        if (typeof result.usage?.model === "string" && result.usage.model !== model) {
+        if (
+          model !== "auto" &&
+          typeof result.usage?.model === "string" &&
+          result.usage.model !== model
+        ) {
           throw new Error("SDK usage reports an unexpected model; no silent model substitution is allowed");
         }
 
@@ -508,21 +543,12 @@ export function copilotAI(transport: CopilotTransport, model = DEFAULT_MODEL, sy
 }
 
 /**
- * Restores optional learned components once and executes only the registered prompt element.
- *
- * @param ai - Ax service backed by the Copilot SDK transport.
- * @param artifact - Optional complete serialized optimized program.
- * @returns Prompt executor restricted to Skipped Invocation.
- */
-/**
  * Creates the production executor that builds programs from loaded YAML.
  *
  * @param ai - Ax service backed by the isolated Copilot SDK.
- * @param artifacts - Optional compatible artifact by element ID.
  */
 export function taxonomyPromptExecutor(
   ai: AxAIService,
-  artifacts: ReadonlyMap<string, AxSerializedOptimizedProgram> = new Map(),
 ): PromptExecutor {
   return {
     async evaluate(
@@ -554,7 +580,6 @@ export function taxonomyPromptExecutor(
       });
       const program = createTaxonomyPromptProgram(
         element,
-        artifacts.get(element.id),
         {
           correctionRetries: 1,
           assertion: observation => {

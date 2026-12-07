@@ -2,10 +2,9 @@
 // Licensed under the MIT License.
 
 import "dotenv/config";
-import {
-  ReadoutQueueProcessor,
-  type ReadoutQueueProcessorConfig,
-} from "./readout-queue-processor.js";
+import type { ReadoutQueueProcessorConfig } from "./readout-queue-processor.js";
+import { RegisteredReadoutQueueProcessor } from "./registered-readout-queue-processor.js";
+import { resolveReadoutModel } from "./readout-config.js";
 
 const config: ReadoutQueueProcessorConfig = {
   mongoUri:
@@ -26,13 +25,13 @@ const config: ReadoutQueueProcessorConfig = {
   redisHost: process.env.REDIS_HOST || "localhost",
   redisPort: Number(process.env.REDIS_PORT) || 6379,
   redisPassword: process.env.REDIS_PASSWORD || "",
-  model: process.env.READOUT_MODEL || "gpt-5.4",
+  model: resolveReadoutModel(),
   sessionTimeoutMs:
     Number(process.env.READOUT_SESSION_TIMEOUT_MS) || 5 * 60 * 1000,
   tokenManagerUrl: process.env.TOKEN_MANAGER_URL,
 };
 
-const processor = new ReadoutQueueProcessor(config);
+const processor = new RegisteredReadoutQueueProcessor(config);
 processor.start().catch((error) => {
   console.error("[readout-handler] Fatal error:", error);
   process.exit(1);

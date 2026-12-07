@@ -11,7 +11,7 @@ import {
 } from "@asteasolutions/zod-to-openapi";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import type { RouteContext } from "../route-context.js";
+import type { RequestDocument, RouteContext } from "../route-context.js";
 import { EXPERIMENT_STORAGE_PROFILE_VERSION, ExperimentStore, type ExperimentDocument } from "shared";
 import {
   ExperimentLifecycleCoordinator,
@@ -79,6 +79,55 @@ function generateDocument(registry: OpenAPIRegistry) {
 }
 
 describe("Experiment API contract", () => {
+  it.each([
+    { rollout: "absent", handler: "scope/timeout-v1", threshold: 1, status: 409 },
+    { rollout: "legacy", handler: "scope/timeout-v1", threshold: 1, status: 409 },
+    { rollout: "backfill", handler: "scope/timeout-v1", threshold: 1, status: 409 },
+    { rollout: "no-atif-edge", handler: "scope/timeout-v1", threshold: 1, status: 409 },
+    { rollout: "no-atif-producer", handler: "scope/timeout-v1", threshold: 1, status: 409 },
+    { rollout: "invalid-atif-version", handler: "scope/timeout-v1", threshold: 1, status: 409 },
+    { rollout: "ready", handler: "unknown/handler", threshold: 1, status: 400 },
+    { rollout: "ready", handler: "scope/timeout-v1", threshold: -1, status: 400 },
+    { rollout: "ready", handler: "scope/timeout-v1", threshold: 1, status: 201 },
+  ])("validates the actual producer and executable pin before publication: $rollout $handler $threshold", async ({
+    rollout, handler, threshold, status,
+  }) => {
+    const root = emptyExperimentCollection();
+    const revision = { _id: "pin", projectId: "project-1", ref: "catalog@r1", contentSha256: "a".repeat(64),
+      id: "catalog", version: "1.0.0", schema_version: "scope/taxonomy/v1",
+      surfaces: [{ id: "surface", label: "Surface" }], elements: [{ ref: "timeout@r1" }] };
+    const getElements = vi.fn(async () => [{ projectId: "project-1", ref: "timeout@r1", id: "timeout", label: "Timeout",
+      implementation: { type: "deterministic", handler, config: { threshold_ms: threshold } },
+      preconditions: { requires_task: false, requires_recorded_discovery: false, requires_complete_trajectory: false },
+      output: { evidence_roles: { call: { type: "atif.tool_call", max: 1, description: "Timed out call" } } } }]);
+    const registrations = [
+      ...(rollout === "no-atif-producer" ? [] : [{ _id: "pp-atif", version: rollout === "invalid-atif-version" ? 0 : 1,
+        selector: "atif", dependsOn: [] }]),
+      ...(rollout === "absent" ? [] : [{ _id: "pp-taxonomy", version: rollout === "legacy" ? 1 : 2,
+        autoBackfill: rollout === "backfill" || rollout === "legacy", selector: "taxonomy",
+        dependsOn: rollout === "no-atif-edge" ? [] : ["pp-atif"] }]),
+    ];
+    const registration = vi.fn(() => ({ toArray: async () => registrations }));
+    const journal = { insertOne: vi.fn(), deleteOne: vi.fn() };
+    const { app } = harness({
+      experimentCollection: root, requestCollection: {}, featureFlagCollection: { findOne: async () => ({ enabled: true }) },
+      db: { collection: (name: string) => name === "services" ? { find: registration } : journal },
+      taxonomyRevisionStore: { get: async () => revision }, taxonomyElementRevisionStore: { getByRefs: getElements },
+    } as unknown as Partial<RouteContext>);
+    const response = await request(app).post("/api/v1/experiments?projectId=project-1")
+      .send({ mode: "empty", taxonomyRevisionId: "pin", metadata: { name: "Pinned" } });
+    expect(response.status, JSON.stringify(response.body)).toBe(status);
+    expect(registration).toHaveBeenCalledWith(
+      { _id: { $in: ["pp-taxonomy", "pp-atif"] }, type: "post-process-handler" },
+    );
+    if (rollout === "ready") expect(getElements).toHaveBeenCalledWith("project-1", ["timeout@r1"]);
+    if (status === 201) expect(response.body.experiment.currentExecution.taxonomy.taxonomyRevisionId).toBe("pin");
+    else {
+      expect(journal.insertOne).not.toHaveBeenCalled();
+      expect(response.body.error).toContain(rollout !== "ready" ? "registered pp-taxonomy" :
+        handler === "unknown/handler" ? "Unknown deterministic handler" : "threshold_ms");
+    }
+  });
   it("returns a normal resource for completed and already-active restore, including progress races", async () => {
     const collection = emptyExperimentCollection();
     const createdHarness = harness({ experimentCollection: collection as unknown as RouteContext["experimentCollection"] });
@@ -476,27 +525,49 @@ describe("Experiment API contract", () => {
 
   it("inserts composed requests before publishing their exact revision", async () => {
     const experimentCollection = emptyExperimentCollection();
-    const insertMany = vi.fn().mockResolvedValue({
-      acknowledged: true,
-      insertedCount: 1,
+    let insertedDocuments: RequestDocument[] = [];
+    const insertMany = vi.fn(async (documents: RequestDocument[]) => {
+      insertedDocuments = structuredClone(documents);
+      return {
+        acknowledged: true,
+        insertedCount: documents.length,
+      };
     });
     const updateMany = vi.fn().mockResolvedValue({
       acknowledged: true,
       matchedCount: 1,
       modifiedCount: 1,
     });
+    const find = vi.fn(() => ({
+      toArray: vi.fn(async () => structuredClone(insertedDocuments)),
+    }));
     const { app } = harness({
       experimentCollection,
       experimentExecutionsCollection: {},
       experimentChunksCollection: {},
-      requestCollection: { insertMany, updateMany },
+      requestCollection: { insertMany, updateMany, aggregate: find },
+      runsCollection: { find: vi.fn() },
       criteriaCollection: {
         find: () => ({ toArray: async () => [{ id: "works", projectId: "project-1", kind: "gate" }] }),
       },
       agentCollection: {
         findOne: vi.fn().mockResolvedValue({
-          _id: "coder", available: true, supportedModels: [],
-          versions: [{ agentVersion: "1", status: "active", queueName: "fixture", createdAt: new Date() }],
+          _id: "coder",
+          name: "Coder",
+          available: true,
+          supportedModels: [],
+          versions: [{
+            agentVersion: "coder-v1",
+            workerVersion: "coder-v1-build",
+            components: {},
+            gitCommit: "abcdef0",
+            buildTime: "20261029T000000Z",
+            imageTag: "coder-v1-build",
+            queueName: "queue-coder",
+            status: "active",
+            createdAt: new Date(),
+          }],
+          createdAt: new Date(),
         }),
       },
       taskPromptStore: {
@@ -531,6 +602,7 @@ describe("Experiment API contract", () => {
       experimentExpectedRequestCount: 1,
       experimentRequestIndex: 0,
       experimentInitialRunId: expect.any(String),
+      agentVersion: "coder-v1",
       run: {
         _id: expect.any(String),
         status: "pending",
@@ -543,6 +615,181 @@ describe("Experiment API contract", () => {
       }),
       { $set: { experimentFinalizedAt: expect.any(Date) } },
     );
+  });
+
+  it("resolves and persists every mixed-model profile target before publication", async () => {
+    const experimentCollection = emptyExperimentCollection();
+    let insertedDocuments: RequestDocument[] = [];
+    const insertMany = vi.fn(async (documents: RequestDocument[]) => {
+      insertedDocuments = structuredClone(documents);
+      return {
+        acknowledged: true,
+        insertedCount: documents.length,
+      };
+    });
+    const find = vi.fn(() => ({
+      toArray: vi.fn(async () => structuredClone(insertedDocuments)),
+    }));
+    const findAgent = vi.fn().mockResolvedValue({
+      _id: "coder-acp-copilot",
+      name: "GitHub Copilot CLI",
+      available: true,
+      supportedModels: ["claude-haiku-4.5", "gpt-5.6-sol-fast"],
+      versions: [{
+        agentVersion: "copilot-dev",
+        workerVersion: "copilot-dev-build",
+        components: {},
+        gitCommit: "abcdef0",
+        buildTime: "20261029T000000Z",
+        imageTag: "copilot-dev-build",
+        queueName: "queue-coder-acp-copilot",
+        status: "active",
+        createdAt: new Date(),
+      }],
+      createdAt: new Date(),
+    });
+    const requests = [{ scenario: { task: "Build it", criteria: ["works"] },
+      profileId: "profile-a@1", profileVariations: ["profile-b@2"], count: 3 }];
+    const { app } = harness({
+      experimentCollection,
+      experimentExecutionsCollection: {},
+      experimentChunksCollection: {},
+      requestCollection: {
+        insertMany,
+        updateMany: vi.fn().mockResolvedValue({
+          acknowledged: true,
+          matchedCount: 6,
+          modifiedCount: 6,
+        }),
+        aggregate: find,
+      },
+      criteriaCollection: { find: () => ({ toArray: async () => [{ id: "works" }] }) },
+      mcpServerCollection: { find: () => ({ toArray: async () => [{ slug: "ms-learn" }] }) },
+      skillCollection: { find: () => ({ toArray: async () => [{ slug: "owner/skill" }] }) },
+      skillRevisionStore: { getByRef: async () => ({ ref: "owner/skill@commit" }) },
+      modelCollection: { findOne: async () => null },
+      runsCollection: { find: vi.fn() },
+      profileCollection: {
+        findOne: vi.fn(async (filter: { _id: string }) => ({
+          _id: filter._id,
+          projectId: "project-1",
+          name: filter._id,
+          latestVersion: filter._id === "profile-a" ? 1 : 2,
+          createdAt: new Date(),
+        })),
+      },
+      profileVersionCollection: {
+        findOne: vi.fn(async (filter: { profileId: string; version: number }) =>
+          filter.profileId === "profile-a"
+            ? {
+                _id: "profile-version-a",
+                ref: "profile-a@1",
+                profileId: "profile-a",
+                projectId: "project-1",
+                version: 1,
+                workerType: "coder-acp-copilot",
+                model: "claude-haiku-4.5",
+                agentVersion: "copilot-dev",
+                mcpServers: ["ms-learn"],
+                createdAt: new Date(),
+              }
+            : {
+                _id: "profile-version-b",
+                ref: "profile-b@2",
+                profileId: "profile-b",
+                projectId: "project-1",
+                version: 2,
+                workerType: "coder-acp-copilot",
+                model: "gpt-5.6-sol-fast",
+                agentVersion: "copilot-dev",
+                skillRevisions: ["owner/skill@commit"],
+                createdAt: new Date(),
+              }
+        ),
+      },
+      agentCollection: { findOne: findAgent },
+      taskPromptStore: {
+        findOrCreate: vi.fn().mockResolvedValue({ _id: "prompt-1" }),
+      },
+      blobStorage: {
+        getLogsBlobUrl: vi.fn(
+          (path: string) => `https://storage.invalid/${path}`,
+        ),
+      },
+    } as unknown as Partial<RouteContext>);
+
+    const response = await request(app)
+      .post("/api/v1/experiments?projectId=project-1")
+      .send({
+        mode: "compose",
+        metadata: { name: "Mixed targets" },
+        requests,
+      });
+
+    expect(response.status).toBe(201);
+    expect(response.body.requestIds).toHaveLength(6);
+    expect(insertedDocuments).toHaveLength(6);
+    expect(insertedDocuments.map((document) => document.agentVersion)).toEqual(
+      Array(6).fill("copilot-dev"),
+    );
+    expect(insertedDocuments.map((document) => document.model)).toEqual([
+      "claude-haiku-4.5",
+      "claude-haiku-4.5",
+      "claude-haiku-4.5",
+      "gpt-5.6-sol-fast",
+      "gpt-5.6-sol-fast",
+      "gpt-5.6-sol-fast",
+    ]);
+    expect(insertedDocuments.map((document) => document.profileVersionId)).toEqual([
+      "profile-a@1",
+      "profile-a@1",
+      "profile-a@1",
+      "profile-b@2",
+      "profile-b@2",
+      "profile-b@2",
+    ]);
+    expect(insertedDocuments.map((document) => document.mcpServers)).toEqual([
+      ["ms-learn"],
+      ["ms-learn"],
+      ["ms-learn"],
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(insertedDocuments.map((document) => document.skillRevisions)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      ["owner/skill@commit"],
+      ["owner/skill@commit"],
+      ["owner/skill@commit"],
+    ]);
+    expect(findAgent).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects criterion-free multi-turn composition before inserting requests", async () => {
+    const insertMany = vi.fn();
+    const { app } = harness({
+      experimentCollection: emptyExperimentCollection(),
+      requestCollection: { insertMany },
+    } as unknown as Partial<RouteContext>);
+
+    const response = await request(app)
+      .post("/api/v1/experiments?projectId=project-1")
+      .send({
+        mode: "compose",
+        metadata: { name: "Invalid multi-turn" },
+        requests: [{
+          scenario: { task: "Build it", criteria: [] },
+          workerType: "coder-acp-copilot",
+        }],
+      });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error).toContain(
+      "At least one criterion is required",
+    );
+    expect(insertMany).not.toHaveBeenCalled();
   });
 
   it("publishes only the canonical routes and public execution fields", () => {
@@ -578,6 +825,8 @@ describe("Experiment API contract", () => {
       type: "object",
       properties: {
         experimentExecutionId: { type: "string" },
+        requestCount: { type: "integer", minimum: 0 },
+        requests: { type: "array" },
         readiness: expect.any(Object),
         blockers: expect.any(Object),
         progress: expect.any(Object),
@@ -589,6 +838,315 @@ describe("Experiment API contract", () => {
     expect(JSON.stringify(executionSchema)).not.toMatch(
       /claimToken|stateVersion|vectorFingerprint|storageProfile/,
     );
+  });
+
+  it("hydrates current execution members in exact vector order with bounded reads", async () => {
+    const now = new Date("2026-10-29T21:57:18.488Z");
+    const states = [
+      { requestId: "request-active", runId: "run-active", dependencies: [], blockers: [] },
+      { requestId: "request-deleted", runId: "run-deleted", dependencies: [], blockers: [] },
+      { requestId: "request-missing", runId: "run-missing", dependencies: [], blockers: [] },
+    ];
+    const execution = {
+      experimentExecutionId: "execution-1",
+      attemptNumber: 1,
+      version: 3,
+      requests: {
+        storage: "inline" as const,
+        entryCount: states.length,
+        payloadFingerprint: "payload",
+        payloadVersion: 1,
+        entries: states,
+      },
+      vectorFingerprint: "vector",
+      taxonomy: {
+        taxonomyRevisionId: "taxonomy-revision-1",
+        ref: "ax-taxonomy@r1",
+        contentSha256: "b".repeat(64),
+      },
+      handlerSummary: {},
+      blocking: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    const experiment = {
+      _id: "experiment-1",
+      experimentId: "experiment-1",
+      projectId: "project-1",
+      storageProfileVersion: "cosmos-mongo-2mb-v1",
+      stateVersion: 1,
+      metadata: { name: "Hydration test" },
+      revision: {
+        experimentRevisionId: "revision-1",
+        revisionNumber: 1,
+        memberCount: states.length,
+        membershipFingerprint: "membership",
+        definitionFingerprint: "definition",
+        reportTemplateIds: [],
+        createdAt: now,
+      },
+      execution,
+      createdAt: now,
+      updatedAt: now,
+      finalizedAt: now,
+    } as ExperimentDocument;
+    const findRoot = vi.fn().mockResolvedValue(experiment);
+    const requestToArray = vi.fn().mockResolvedValue([
+      {
+        _id: "request-active",
+        projectId: "project-1",
+        task: "Active task", criteria: [],
+        taskPromptId: "prompt-active",
+        workerType: "coder-acp-copilot",
+        model: "model-a",
+        reasoningEffort: "high",
+        agentVersion: "copilot-dev",
+        mcpServers: ["github"],
+        skillRevisions: ["owner/skill@r1"],
+        extensions: ["ms-python.python@1.0.0"],
+        profileId: "profile-a@1",
+        priority: 5,
+        run: {
+          _id: "run-active",
+          attemptNumber: 1,
+          status: "processing",
+          os: { platform: "linux", release: "6.8", arch: "arm64" },
+          worker: { instanceId: "worker-1", podName: "pod-1" },
+          lastHeartbeatAt: now,
+          startedAt: now,
+          handlerStatus: {
+            "pp-taxonomy": {
+              status: "done",
+              version: "1",
+              updatedAt: now,
+              claimToken: "claim-1",
+            },
+          },
+          taxonomyEvaluation: {
+            taxonomyRevisionId: "taxonomy-revision-1",
+            url: "https://storage.example/result.json.gz",
+            schemaVersion: "2",
+            contentSha256: "a".repeat(64),
+            sizeBytes: 123,
+          },
+        },
+      },
+      {
+        _id: "request-deleted",
+        projectId: "project-1",
+        task: "Deleted task", criteria: [],
+        workerType: "coder-acp-copilot",
+        model: "model-b",
+        deletedAt: now,
+        run: {
+          _id: "run-deleted",
+          attemptNumber: 1,
+          status: "done",
+          outcome: "succeeded",
+        },
+      },
+    ]);
+    const requestFind = vi.fn(() => ({ toArray: requestToArray }));
+    const runsToArray = vi.fn().mockResolvedValue([]);
+    const runsFind = vi.fn(() => ({ toArray: runsToArray }));
+    const { app } = harness({
+      experimentCollection: { findOne: findRoot },
+      requestCollection: { aggregate: requestFind },
+      runsCollection: { find: runsFind },
+    } as unknown as Partial<RouteContext>);
+
+    const response = await request(app).get(
+      "/api/v1/experiments/experiment-1?projectId=project-1",
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.body.currentExecution).toMatchObject({
+      requestCount: 3,
+      requests: [
+        {
+          requestId: "request-active",
+          runId: "run-active",
+          status: "processing",
+          task: "Active task",
+          criteria: [],
+          taskPromptId: "prompt-active",
+          workerType: "coder-acp-copilot",
+          model: "model-a",
+          reasoningEffort: "high",
+          agentVersion: "copilot-dev",
+          os: { platform: "linux", release: "6.8", arch: "arm64" },
+          mcpServers: ["github"],
+          skillRevisions: ["owner/skill@r1"],
+          extensions: ["ms-python.python@1.0.0"],
+          profileId: "profile-a@1",
+          priority: 5,
+          attemptNumber: 1,
+          worker: { instanceId: "worker-1", podName: "pod-1" },
+          taxonomyHandler: {
+            status: "done",
+            updatedAt: now.toISOString(),
+            resultAvailable: true,
+          },
+        },
+        {
+          requestId: "request-deleted",
+          runId: "run-deleted",
+          status: "deleted",
+          outcome: "succeeded",
+          task: "Deleted task",
+          taxonomyHandler: {
+            status: "pending",
+            resultAvailable: false,
+          },
+        },
+        {
+          requestId: "request-missing",
+          runId: "run-missing",
+          status: "missing",
+        },
+      ],
+    });
+    expect(requestFind).toHaveBeenCalledTimes(1);
+    expect(runsFind).not.toHaveBeenCalled();
+    expect(findRoot).toHaveBeenCalledOnce();
+  });
+
+  it("hydrates a historical execution from the exact archived run", async () => {
+    const now = new Date("2026-10-29T20:00:00.000Z");
+    const states = [
+      { requestId: "request-1", runId: "run-historical", dependencies: [], blockers: [] },
+      { requestId: "request-2", runId: "run-historical-unselected", dependencies: [], blockers: [] },
+    ];
+    const execution = {
+      experimentExecutionId: "execution-historical",
+      attemptNumber: 1,
+      version: 2,
+      requests: {
+        storage: "inline" as const,
+        entryCount: states.length,
+        payloadFingerprint: "payload",
+        payloadVersion: 1,
+        entries: states,
+      },
+      vectorFingerprint: "vector",
+      handlerSummary: {},
+      blocking: [],
+      createdAt: now,
+      updatedAt: now,
+      archivedAt: now,
+    };
+    const findOne = vi.fn().mockResolvedValue({
+      execution: { experimentExecutionId: "current" },
+      _id: "experiment-1",
+      experimentId: "experiment-1",
+      projectId: "project-1",
+    });
+    const requestFind = vi.fn(() => ({
+      toArray: vi.fn().mockResolvedValue([
+        {
+          _id: "request-1",
+          projectId: "project-1",
+          task: "Historical task", criteria: [],
+          workerType: "coder-acp-copilot",
+          model: "model-a",
+          run: {
+            _id: "run-current",
+            attemptNumber: 2,
+            status: "queued",
+          },
+        },
+        {
+          _id: "request-2",
+          projectId: "project-1",
+          task: "Historical unselected task", criteria: [],
+          workerType: "coder-acp-copilot",
+          model: "model-a",
+          run: {
+            _id: "run-current-2",
+            attemptNumber: 2,
+            status: "queued",
+          },
+        },
+      ]),
+    }));
+    const runsFind = vi.fn(() => ({
+      toArray: vi.fn().mockResolvedValue([
+        {
+          _id: "run-historical",
+          requestId: "request-1",
+          projectId: "project-1",
+          attemptNumber: 1,
+          status: "done",
+          outcome: "failed",
+          os: { platform: "linux", release: "6.7", arch: "x64" },
+          worker: { instanceId: "worker-history" },
+          startedAt: now,
+          handlerStatus: {
+            "pp-taxonomy": {
+              status: "processing",
+              version: 1,
+              updatedAt: now,
+              claimToken: "claim-history",
+            },
+          },
+        },
+        {
+          _id: "run-historical-unselected",
+          requestId: "request-2",
+          projectId: "project-1",
+          attemptNumber: 1,
+          status: "done",
+          outcome: "succeeded",
+          startedAt: now,
+        },
+      ]),
+    }));
+    const { app } = harness({
+      experimentCollection: { findOne },
+      experimentExecutionsCollection: { findOne: async () => execution },
+      requestCollection: { aggregate: requestFind },
+      runsCollection: { find: runsFind },
+    } as unknown as Partial<RouteContext>);
+
+    const response = await request(app).get(
+      "/api/v1/experiments/experiment-1/executions/execution-historical?projectId=project-1",
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      experimentExecutionId: "execution-historical",
+      requestCount: 2,
+      requests: [
+        {
+          requestId: "request-1",
+          runId: "run-historical",
+          status: "done",
+          outcome: "failed",
+          task: "Historical task",
+          workerType: "coder-acp-copilot",
+          model: "model-a",
+          attemptNumber: 1,
+          os: { platform: "linux", release: "6.7", arch: "x64" },
+          worker: { instanceId: "worker-history" },
+        },
+        {
+          requestId: "request-2",
+          runId: "run-historical-unselected",
+          status: "done",
+          outcome: "succeeded",
+          task: "Historical unselected task",
+          workerType: "coder-acp-copilot",
+          model: "model-a",
+          attemptNumber: 1,
+        },
+      ],
+    });
+    expect(response.body.requests[0]).not.toHaveProperty("taxonomyHandler");
+    expect(response.body.requests[1]).not.toHaveProperty("taxonomyHandler");
+    expect(requestFind).toHaveBeenCalledTimes(1);
+    expect(runsFind).toHaveBeenCalledTimes(1);
+
+    expect(findOne).toHaveBeenCalledOnce();
   });
 
   it("lists reports for one exact current or archived execution", async () => {

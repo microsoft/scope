@@ -15,5 +15,6 @@ export * from "./archive.js";
 export * from "./handlers.js";
 export * from "./json-schema.js";
 export * from "./plugins.js";
+export * from "./pinned-taxonomy.js";
 export * from "./scope-atif.js";
 export * from "./taxonomy.js";

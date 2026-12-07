@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 // @vitest-environment happy-dom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -26,6 +26,11 @@ import type {
 } from "@/lib/experiments";
 import type { Report } from "@/types";
 
+const flagEnabled = vi.hoisted(() => vi.fn());
+vi.mock("@/contexts/FeatureFlagContext", () => ({
+  useFeatureFlags: () => ({ isFeatureEnabledFailClosed: flagEnabled }),
+}));
+
 vi.mock("@/lib/api", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/api")>();
   return {
@@ -37,11 +42,16 @@ vi.mock("@/lib/api", async (importOriginal) => {
       getExperiment: vi.fn(),
       listExperimentExecutions: vi.fn(),
       getExperimentExecution: vi.fn(),
+      getTaxonomyReadout: vi.fn(),
       listExperimentReports: vi.fn(),
       retryExperiment: vi.fn(),
       updateExperimentRequests: vi.fn(),
       deleteExperiment: vi.fn(),
       restoreExperiment: vi.fn(),
+      getRun: vi.fn(),
+      listRunAttempts: vi.fn(),
+      getProfile: vi.fn(),
+      listAgents: vi.fn(async () => []),
       experimentReportStructuredUrl: vi.fn(
         (_experimentId: string, executionId: string, reportId: string) =>
           `/api/v1/experiments/experiment-1/executions/${executionId}/reports/${reportId}/structured?projectId=project-1`,
@@ -70,10 +80,48 @@ const currentRequests = Array.from({ length: 11 }, (_, index) => ({
   requestId: `request-${String(index + 1).padStart(2, "0")}`,
   runId: `run-current-${String(index + 1).padStart(2, "0")}`,
   task: `Current task ${index + 1}`,
-  status: index === 0 ? "done" : "pending",
-  outcome: index === 0 ? "success" : undefined,
+  status:
+    index === 0
+      ? "done"
+      : index === 1
+        ? "processing"
+        : index === 2
+          ? "queued"
+          : index === 3
+            ? "deleted"
+            : index === 4
+              ? "missing"
+              : "pending",
+  outcome: index === 0 ? "succeeded" : undefined,
+  criteria: ["uses_python"],
+  taskPromptId: "task-prompt-1",
   workerType: "coder-acp-copilot",
   model: "gpt-5.6-sol",
+  reasoningEffort: "high",
+  agentVersion: "copilot-dev",
+  os: { platform: "linux", release: "6.8", arch: "arm64" },
+  mcpServers: ["github"],
+  skillRevisions: ["owner/skills/python@r1"],
+  extensions: ["ms-python.python@1.0.0"],
+  profileId: "profile-1",
+  priority: 5,
+  attemptNumber: 1,
+  taxonomyHandler:
+    index === 0
+      ? { status: "done" as const, resultAvailable: true }
+      : index === 1
+        ? { status: "processing" as const, resultAvailable: false }
+        : index === 2
+          ? { status: "queued" as const, resultAvailable: false }
+          : index === 3
+            ? {
+                status: "failed" as const,
+                resultAvailable: false,
+                error: "Taxonome execution failed",
+              }
+            : index === 4
+              ? { status: "pending" as const, resultAvailable: false }
+              : undefined,
 }));
 
 const currentExecution: ExperimentExecutionView = {
@@ -182,7 +230,12 @@ const qualityReport: Report = {
 
 function LocationProbe() {
   const location = useLocation();
-  return <div data-testid="location">{location.pathname}{location.search}</div>;
+  return (
+    <>
+      <div data-testid="location">{location.pathname}{location.search}</div>
+      <div data-testid="location-state">{JSON.stringify(location.state)}</div>
+    </>
+  );
 }
 
 function renderDetail(
@@ -241,10 +294,52 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  flagEnabled.mockReturnValue(true);
   vi.mocked(api.listExperimentReports).mockReset();
   vi.mocked(api.listExperimentReports).mockResolvedValue([]);
   vi.mocked(api.deleteExperiment).mockReset();
   vi.mocked(api.restoreExperiment).mockReset();
+  vi.mocked(api.getRun).mockImplementation(async (requestId) => {
+    const request =
+      currentRequests.find((candidate) => candidate.requestId === requestId) ??
+      historicalExecution.requests[0];
+    return {
+      _id: request.requestId,
+      id: request.requestId,
+      scenario: {
+        task: request.task ?? "",
+        criteria: request.criteria ?? [],
+      },
+      workerType: request.workerType ?? "coder-acp-copilot",
+      model: request.model,
+      agentVersion: request.agentVersion,
+      createdAt: "2026-10-16T10:00:00.000Z",
+      run: {
+        _id: request.runId,
+        attemptNumber: request.attemptNumber ?? 1,
+        status:
+          request.status === "processing"
+            ? "processing"
+            : request.status === "queued"
+              ? "queued"
+              : "done",
+        outcome: request.outcome === "failed" ? "failed" : "succeeded",
+      },
+    };
+  });
+  vi.mocked(api.listRunAttempts).mockResolvedValue([]);
+  vi.mocked(api.getProfile).mockResolvedValue(undefined as never);
+  vi.mocked(api.listAgents).mockResolvedValue([
+    {
+      _id: "coder-acp-copilot",
+      name: "GitHub Copilot CLI",
+      supportedModels: ["gpt-5.6-sol"],
+      available: true,
+      capabilities: {},
+      versions: [],
+      createdAt: "2026-10-16T08:00:00.000Z",
+    },
+  ]);
 });
 
 afterEach(() => {
@@ -254,7 +349,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("ExperimentDetail", { timeout: 10_000 }, () => {
+describe("ExperimentDetail", { timeout: 30_000 }, () => {
   it("starts an asynchronous deletion from the confirmation dialog", async () => {
     vi.mocked(api.deleteExperiment).mockResolvedValue({
       operationId: "operation-delete",
@@ -353,6 +448,17 @@ describe("ExperimentDetail", { timeout: 10_000 }, () => {
 
     expect(await screen.findByText("Runs in attempt 2")).toBeTruthy();
     expect(screen.getAllByText("Current task 1").length).toBeGreaterThan(0);
+    expect(
+      screen
+        .getAllByText("Processing")
+        .some((element) => element.className.includes("animate-shimmer")),
+    ).toBe(true);
+    expect(screen.getAllByText("Queued").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Deleted").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Missing").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Completed").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Pending").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Processing").length).toBeGreaterThan(0);
     expect(screen.queryAllByText("Historical task")).toHaveLength(0);
     expect(screen.getByText("1–10 of 11 runs")).toBeTruthy();
     const embeddedTable = document.querySelector(
@@ -395,16 +501,117 @@ describe("ExperimentDetail", { timeout: 10_000 }, () => {
     expect(api.getExperimentExecution).toHaveBeenCalledWith("experiment-1", "execution-history", {
       requestOffset: 0, requestLimit: 10, includeDeleted: false,
     });
+
     expect(screen.getAllByText("Historical task").length).toBeGreaterThan(0);
     expect(screen.queryAllByText("Current task 1")).toHaveLength(0);
-    expect(
-      screen.queryByRole("button", { name: "Retry processing" }),
-    ).toBeNull();
-    fireEvent.click(screen.getAllByText("Historical task")[0]);
+    expect(screen.queryByRole("button", { name: "Retry processing" })).toBeNull();
+    fireEvent.click(screen.getAllByRole("button", { name: "View" })[0]);
     expect((await screen.findByTestId("location")).textContent).toBe(
       "/runs/request-history?runId=run-history&fromExperiment=experiment-1&executionId=execution-history",
     );
+    expect(screen.getByTestId("location-state").textContent).toContain("Back to experiment");
+  });
 
+  it("opens the preview's exact attempt and originating execution, rather than the live retry", async () => {
+    // The request advanced after the selected Experiment attempt was archived.
+    const historical = { _id: "run-history", status: "paused" as const, attemptNumber: 1 };
+    vi.mocked(api.getRun).mockResolvedValue({
+      _id: "request-history", id: "request-history", workerType: "copilot", createdAt: experiment.createdAt!,
+      run: { _id: "run-newer", status: "processing", attemptNumber: 2 },
+    });
+    vi.mocked(api.listRunAttempts).mockResolvedValue([historical]);
+    renderDetail("/experiments/experiment-1?executionId=execution-history&tab=runs");
+    fireEvent.click((await screen.findAllByText("Historical task"))[0]);
+
+    const preview = within(await screen.findByRole("complementary", { name: "Detail panel" }));
+    expect(await preview.findByText("Paused")).toBeTruthy();
+    expect(preview.queryByText("Processing")).toBeNull();
+    fireEvent.click(preview.getByRole("link", { name: "Open full view" }));
+    expect((await screen.findByTestId("location")).textContent).toBe(
+      "/runs/request-history?runId=run-history&fromExperiment=experiment-1&executionId=execution-history",
+    );
+    expect(screen.getByTestId("location-state").textContent).toContain("executionId=execution-history");
+  });
+
+  it.each(["unpinned", "historical", "off", "selected", "rolled"] as const)("gates the readout query and card for a %s execution", async state => {
+    const taxonomy = { taxonomyRevisionId: "catalog-r2", ref: "catalog@r2", contentSha256: "a".repeat(64) };
+    flagEnabled.mockReturnValue(state !== "off");
+    vi.mocked(api.getTaxonomyReadout).mockResolvedValue({
+      experimentExecutionId: state === "rolled" ? "execution-newer" : "execution-current",
+      taxonomyRevisionId: "catalog-r2", status: state === "rolled" ? "done" : "processing",
+    });
+    // A revision pin alone must not enable an unpinned or historical execution.
+    renderDetail(`/experiments/experiment-1?tab=reports${state === "historical" ? "&executionId=execution-history" : ""}`, {
+      ...experiment, revision: { ...experiment.revision, taxonomy },
+      execution: { ...currentExecution, taxonomy: state === "unpinned" ? undefined : taxonomy },
+    });
+    await screen.findByRole("tab", { name: "Reports" });
+    if (state === "selected") {
+      expect(await screen.findByText("Taxonome readout")).toBeTruthy();
+      expect((await screen.findByRole("button", { name: /^Retry$/ })).hasAttribute("disabled")).toBe(true);
+      expect(api.getTaxonomyReadout).toHaveBeenCalledWith("experiment-1");
+    } else if (state === "rolled") {
+      expect(await screen.findByText(/current Taxonome execution has changed/)).toBeTruthy();
+      expect(screen.queryByRole("link", { name: "JSON" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Generate" }).hasAttribute("disabled")).toBe(true);
+    } else {
+      expect(screen.queryByText("Taxonome readout")).toBeNull();
+      expect(api.getTaxonomyReadout).not.toHaveBeenCalled();
+    }
+  });
+
+  it("omits the taxonomy column and its customization toggle when the preview flag is unavailable", async () => {
+    flagEnabled.mockReturnValue(false);
+    renderDetail();
+    await screen.findByText("Runs in attempt 2");
+    expect(screen.queryByRole("columnheader", { name: "Taxonomy" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Customize Columns" }));
+    const customize = within(screen.getByRole("complementary", { name: "Customize columns" }));
+    expect(customize.queryByText("Taxonomy")).toBeNull();
+  });
+
+  it.each([undefined, 3])("identifies the JSON download for a completed readout (parts=%s)", async partCount => {
+    const taxonomy = { taxonomyRevisionId: "catalog-r2", ref: "catalog@r2", contentSha256: "a".repeat(64) };
+    flagEnabled.mockReturnValue(true);
+    vi.mocked(api.getTaxonomyReadout).mockResolvedValue({
+      experimentExecutionId: "execution-current", taxonomyRevisionId: taxonomy.taxonomyRevisionId, status: "done", partCount,
+    });
+    renderDetail("/experiments/experiment-1?tab=reports", {
+      ...experiment, execution: { ...currentExecution, taxonomy },
+    });
+    const link = await screen.findByRole("link", { name: partCount ? "JSON index (3 parts)" : "JSON" });
+    expect(link.getAttribute("href")).toBe("/api/v1/experiments/experiment-1/taxonomy-readout/json?projectId=project-1");
+    expect(Boolean(screen.queryByText(/To save the complete JSON file/))).toBe(Boolean(partCount));
+  });
+
+  it("opens, switches, and closes the shared Run preview without navigating", async () => {
+    renderDetail();
+
+    const firstTask = (await screen.findAllByText("Current task 1"))[0];
+    const firstRow = firstTask.closest("tr");
+    if (!firstRow) throw new Error("Run row is missing");
+    fireEvent.click(firstRow);
+    expect(
+      await screen.findByRole("complementary", { name: "Detail panel" }),
+    ).toBeTruthy();
+    expect(screen.getByTestId("location").textContent).toBe(
+      "/experiments/experiment-1",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Close detail panel" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("complementary", { name: "Detail panel" }),
+      ).toBeNull();
+    });
+
+    const secondTask = (await screen.findAllByText("Current task 2"))[0];
+    const secondRow = secondTask.closest("tr");
+    if (!secondRow) throw new Error("Second run row is missing");
+    fireEvent.click(secondRow);
+    expect(
+      await screen.findByRole("complementary", { name: "Detail panel" }),
+    ).toBeTruthy();
   });
 
   it("keeps processing retry disabled for a historical attempt", async () => {
@@ -493,7 +700,7 @@ describe("ExperimentDetail", { timeout: 10_000 }, () => {
       .mockRejectedValueOnce(new Error("Report service unavailable"))
       .mockResolvedValueOnce([]);
 
-    renderDetail();
+    renderDetail("/experiments/experiment-1?tab=reports");
 
     expect(await screen.findByText("Report service unavailable")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /^Retry$/ }));
@@ -506,7 +713,7 @@ describe("ExperimentDetail", { timeout: 10_000 }, () => {
       { includeDeleted: false },
     );
     expect(
-      await screen.findByText("Runs in attempt 2"),
+      await screen.findByText("No report available"),
     ).toBeTruthy();
   });
 

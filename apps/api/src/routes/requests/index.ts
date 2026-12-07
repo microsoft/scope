@@ -31,7 +31,9 @@ import {
   normalizeGates,
   computeTaskPromptId,
   ExperimentStore,
+  TaxonomyExpectationStore,
   LEGACY_REQUEST_COMPOSITION_DEPRECATION_ID,
+  taxonomyHandlerSummary,
 } from "shared";
 import { trackMetric } from "telemetry";
 import type {
@@ -583,7 +585,13 @@ apiRoute(ctx.app, ctx.registry, {
     }
 
     // Map _id back to id for API response
-    res.json({ ...resource, id: resource._id });
+    res.json({
+      ...resource,
+      id: resource._id,
+      ...(taxonomyHandlerSummary(resource.run)
+        ? { taxonomyHandler: taxonomyHandlerSummary(resource.run) }
+        : {}),
+    });
   },
 });
 
@@ -946,7 +954,40 @@ apiRoute(ctx.app, ctx.registry, {
       resources.reverse();
     }
 
-    const data = resources.map((r) => ({ ...r, id: r._id }));
+    const experimentRunPairs = resources.flatMap((resource) =>
+      resource.experimentId && resource.run?._id
+        ? [{
+            experimentId: resource.experimentId,
+            requestId: resource._id,
+            runId: resource.run._id,
+          }]
+        : []
+    );
+    const expectedTaxonomyPairs = await new TaxonomyExpectationStore({
+      experiments: ctx.experimentCollection,
+      executions: ctx.experimentExecutionsCollection,
+      chunks: ctx.experimentChunksCollection,
+    }).findExpectedPairs(projectId, experimentRunPairs);
+    const data = resources.map((resource) => {
+      const exactPair = resource.experimentId && resource.run?._id
+        ? {
+            experimentId: resource.experimentId,
+            requestId: resource._id,
+            runId: resource.run._id,
+          }
+        : undefined;
+      const taxonomyHandler = taxonomyHandlerSummary(
+        resource.run,
+        exactPair
+          ? expectedTaxonomyPairs.get(TaxonomyExpectationStore.key(exactPair))
+          : false,
+      );
+      return {
+        ...resource,
+        id: resource._id,
+        ...(taxonomyHandler ? { taxonomyHandler } : {}),
+      };
+    });
 
     // Enrich `processing` runs with the latest liveness heartbeat from
     // Redis. The store's mget is cluster-safe (a pipeline of single-key GETs,
@@ -2346,6 +2387,13 @@ apiRoute(ctx.app, ctx.registry, {
 
 // ─── Run-retry-attempts endpoints (issue #658) ────────────────────────────
 
+// Never reuse the latest attempt's taxonomy status when presenting an archived run.
+const exactAttemptResponse = RunStateSchema.extend({ taxonomyHandler: RequestResponseSchema.shape.taxonomyHandler });
+function withAttemptTaxonomy<T extends Pick<RunState, "handlerStatus" | "taxonomyEvaluation" | "taxonomyNotEvaluable">>(run: T) {
+  const summary = taxonomyHandlerSummary(run);
+  return summary ? { ...run, taxonomyHandler: summary } : run;
+}
+
 // List all attempts for a request — current run (inline) + history (runs col),
 // newest first.
 apiRoute(ctx.app, ctx.registry, {
@@ -2354,7 +2402,7 @@ apiRoute(ctx.app, ctx.registry, {
   tags: ["Requests"],
   summary: "List attempts for a request",
   params: z.object({ id: z.string() }),
-  response: z.array(RunStateSchema),
+  response: z.array(exactAttemptResponse),
   errorResponses: { 404: { description: "Request not found" } },
   handler: async (req, res) => {
     const { id } = req.params;
@@ -2366,7 +2414,7 @@ apiRoute(ctx.app, ctx.registry, {
     const history = await listHistoricalRuns({ runsCollection: ctx.runsCollection }, id);
     const current = request.run ? [request.run] : [];
     // Combine current + history; current is always the highest attemptNumber
-    res.json([...current, ...history]);
+    res.json([...current, ...history].map(withAttemptTaxonomy));
   },
 });
 
@@ -2377,7 +2425,7 @@ apiRoute(ctx.app, ctx.registry, {
   tags: ["Requests"],
   summary: "Get a single attempt",
   params: z.object({ id: z.string(), runId: z.string() }),
-  response: RunStateSchema,
+  response: exactAttemptResponse,
   errorResponses: { 404: { description: "Request or run not found" } },
   handler: async (req, res) => {
     const { id, runId } = req.params;
@@ -2387,7 +2435,7 @@ apiRoute(ctx.app, ctx.registry, {
       return;
     }
     if (request.run?._id === runId) {
-      res.json(request.run);
+      res.json(withAttemptTaxonomy(request.run));
       return;
     }
     const historical = await getHistoricalRun({ runsCollection: ctx.runsCollection }, runId);
@@ -2395,7 +2443,7 @@ apiRoute(ctx.app, ctx.registry, {
       res.status(404).json({ error: "Run not found for this request" });
       return;
     }
-    res.json(historical);
+    res.json(withAttemptTaxonomy(historical));
   },
 });
 
