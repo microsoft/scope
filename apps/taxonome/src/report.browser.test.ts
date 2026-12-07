@@ -80,6 +80,54 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.locator("#coverage svg").count()).toBe(1);
     expect(await page.locator("#behavior").innerText()).toContain("No comparable measurements");
     expect(await page.locator("#sources").innerText()).toContain("No comparable measurements");
+    expect(await page.locator("#metrics svg").count()).toBe(2);
+    const seconds = page.locator('[data-metric="coding_seconds"]');
+    const tokens = page.locator('[data-metric="total_tokens"]');
+    expect(await seconds.locator(".mark-symbol path").count()).toBe(20);
+    expect(await tokens.locator(".mark-symbol path").count()).toBe(50);
+    expect(await seconds.innerText()).toContain("(n=0)");
+    expect(await seconds.innerText()).toContain("255 s");
+    expect(await tokens.innerText()).toContain("940.67K");
+    const values = await page.locator("#metrics .mark-symbol path").evaluateAll(paths => paths.map(path =>
+      (path as SVGPathElement & { __data__: { datum: { value: number } } }).__data__.datum.value));
+    expect(values).toEqual(expect.arrayContaining([668, 752, 4175020]));
+
+    // Measure the rendered closed polygons, not merely the presence of Vega area nodes.
+    const geometry = await page.locator("#metrics .mark-area path").evaluateAll(paths => paths.map(path => {
+      const points = [...path.getAttribute("d")!.matchAll(/[ML](-?[\d.]+),(-?[\d.]+)/g)]
+        .map(match => [Number(match[1]), Number(match[2])]);
+      const center = (Math.min(...points.map(point => point[0])) + Math.max(...points.map(point => point[0]))) / 2;
+      const area = Math.abs(points.reduce((sum, point, index) => {
+        const next = points[(index + 1) % points.length];
+        return sum + point[0] * next[1] - next[0] * point[1];
+      }, 0)) / 2;
+      const symmetric = points.every((point, index) => {
+        const opposite = points[points.length - 1 - index];
+        return Math.abs((point[0] + opposite[0]) / 2 - center) < 0.01 && Math.abs(point[1] - opposite[1]) < 0.01;
+      });
+      return { area, symmetric };
+    }));
+    expect(geometry).toHaveLength(14);
+    expect(geometry.every(shape => shape.area > 1 && shape.symmetric)).toBe(true);
+
+    // Clicking an actual run dot selects its original trajectory, not a surrogate.
+    const firstDot = seconds.locator(".mark-symbol path").first();
+    const selectedRun = await firstDot.evaluate(path =>
+      (path as SVGPathElement & { __data__: { datum: { run_id: string } } }).__data__.datum.run_id);
+    await firstDot.click();
+    await page.waitForSelector("#methodology");
+    expect(await page.locator("#evidence h3").innerText()).toContain(selectedRun);
+    expect(await page.locator("#metrics .mark-symbol path").count()).toBe(10);
+    await page.getByLabel("Profile", { exact: true }).selectOption("");
+    await page.waitForSelector("#methodology");
+    await page.getByLabel("Profile", { exact: true }).selectOption("6a16eaf2e315e6ee91a2051b");
+    await page.waitForSelector("#methodology");
+    expect(await seconds.locator("svg").count()).toBe(0);
+    expect(await seconds.innerText()).toContain("No recorded duration measurements");
+    expect(await tokens.locator(".mark-symbol path").count()).toBe(5);
+    expect(await tokens.innerText()).toContain("3349464");
+    await page.getByLabel("Profile", { exact: true }).selectOption("");
+    await page.waitForSelector("#methodology");
 
     // A real chart mark selects a cohort, while native selects provide keyboard parity.
     await page.locator("#comparison svg .mark-rect path").first().click();
@@ -94,6 +142,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await evidence.selectOption({ index: 4 });
     expect(await page.locator("#evidence").innerText()).toContain("Step 1");
     expect(await page.locator("#evidence").innerText()).toContain("Imported legacy criteria and gates");
+    expect(await page.locator("#evidence pre").first().getAttribute("tabindex")).toBe("0");
     await evidence.focus();
     await page.keyboard.press("ArrowUp");
     await page.keyboard.press("Tab");
@@ -126,6 +175,11 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       taxonomy, members, profiles: [{ id: "base", label: "Base" }, { id: "variant", label: "Variant" }],
       baselineProfileId: "base", directions: { malformed: "lower" },
       headlineMetric: { kind: "taxonomy", metric_key: "malformed" },
+      importedRuns: members.map((member, index) => ({
+        id: member.run.id, scenarioId: member.run.scenario.id, profileId: member.run.profile.id,
+        status: "Done", gates: {}, criteria: {},
+        source_metrics: { tokens: 100, durations: { codingSeconds: index + 1 } },
+      })),
       results: members.map((member, index) => {
         if (member.input.kind === "invalid") throw new Error("Invalid conformance fixture");
         return { run: member.run, results: [{
@@ -170,6 +224,9 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.evaluate(() => "injected" in window)).toBe(false);
     expect(await page.locator("#behavior svg").count()).toBe(1);
     expect(await page.locator("#sources svg").count()).toBe(1);
+    expect(await page.locator("#metrics .mark-symbol path").count()).toBe(4);
+    expect(await page.locator("#metrics .mark-area path").count()).toBe(0);
+    expect(await page.locator("#metrics").innerText()).toContain("constant; small n");
     expect(await page.locator("#comparison").innerText()).toContain("-100.0 pp");
     expect(await page.locator("#comparison").innerText()).toContain("LIFT");
     expect(await page.locator("#evidence").innerText()).toContain("Occurrence 1 · call · $.steps[1].tool_calls[0]");

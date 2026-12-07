@@ -6,6 +6,7 @@ function node(tag, text, className) {
   const element = document.createElement(tag);
   if (text !== undefined) element.textContent = text;
   if (className) element.className = className;
+  if (tag === "pre") element.tabIndex = 0;
   return element;
 }
 
@@ -101,6 +102,96 @@ function barSpec(rows, { x, label, title, zero = false, width = 620 }) {
   };
 }
 
+/** Native Vega violins with every run dot, an IQR box, observed whiskers and median. */
+function violinSpec(summaries, samples, definition, width) {
+  const color = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  const rows = summaries.map((summary, index) => ({
+    ...summary, profile_index: index,
+    axis_label: `${summary.profile_label.length > 22 ? `${summary.profile_label.slice(0, 20)}…` : summary.profile_label} (n=${summary.n})`,
+    annotation: summary.median === undefined ? "" : `${new Intl.NumberFormat("en-US", {
+      notation: definition.unit === "tokens" ? "compact" : "standard", maximumFractionDigits: 2,
+    }).format(summary.median)}${definition.unit === "seconds" ? " s" : ""}`,
+  }));
+  const stats = rows.filter(row => row.n > 0);
+  const points = samples.filter(sample => sample.state === "available").map(sample => {
+    const summary = rows.find(row => row.profile_id === sample.profile_id);
+    const index = summary.valid_sample_ids.indexOf(sample.id);
+    return { ...sample, profile_index: summary.profile_index, offset: summary.n === 1 ? 0 : (index / (summary.n - 1) - 0.5) * 0.45 };
+  });
+  const density = rows.flatMap(row => {
+    const peak = Math.max(0, ...row.density.map(point => point.density));
+    return row.density.map(point => ({ ...point, profile_index: row.profile_index, relative_width: point.density / peak }));
+  });
+  const min = stats.length ? Math.min(...stats.map(row => row.min)) : 0;
+  const max = stats.length ? Math.max(...stats.map(row => row.max)) : 1;
+  const span = max - min || Math.max(1, max * 0.1);
+  return {
+    $schema: "https://vega.github.io/schema/vega/v6.json",
+    description: `${definition.label} by profile; all valid run samples, IQR box, median and 1.5 IQR whiskers.`,
+    width, height: 480, padding: { left: 8, right: 28, top: 24, bottom: 8 },
+    autosize: { type: "fit", contains: "padding" },
+    data: [
+      { name: "summaries", values: rows }, { name: "stats", values: stats },
+      { name: "samples", values: points }, { name: "density", values: density },
+    ],
+    signals: [{ name: "selected_run", value: null, on: [{ events: "@run_points:click", update: "datum" }] }],
+    scales: [
+      { name: "profile", type: "band", domain: { data: "summaries", field: "profile_index" }, range: "width", padding: 0.15 },
+      { name: "value", type: "linear", domain: [Math.max(0, min - span * 0.08), max + span * 0.12], range: "height", zero: false, nice: true },
+    ],
+    axes: [
+      { orient: "left", scale: "value", title: definition.unit, grid: true, format: definition.unit === "tokens" ? "~s" : "~g" },
+      { orient: "bottom", scale: "profile", labelAngle: -40, labelAlign: "right", labelLimit: 160, labelFontSize: 10,
+        encode: { labels: { update: {
+          text: { signal: "data('summaries')[datum.value].axis_label" },
+          tooltip: { signal: "data('summaries')[datum.value].profile_label + ' (n=' + data('summaries')[datum.value].n + ')'" },
+        } } } },
+    ],
+    marks: [
+      { type: "group", aria: false, from: { facet: { data: "density", name: "profile_density", groupby: "profile_index" } },
+        encode: { enter: { x: { scale: "profile", field: "profile_index" }, width: { scale: "profile", band: 1 }, height: { signal: "height" } } },
+        marks: [{ type: "area", aria: false, from: { data: "profile_density" },
+          encode: { update: {
+            orient: { value: "horizontal" },
+            x: { signal: "bandwidth('profile') * (0.5 - datum.relative_width * 0.45)" },
+            width: { signal: "bandwidth('profile') * datum.relative_width * 0.9" },
+            y: { scale: "value", field: "value" },
+            fill: { value: color("--cp-accent-soft") }, stroke: { value: color("--cp-accent") },
+          } } }] },
+      { type: "rule", aria: false, from: { data: "stats" }, encode: { enter: {
+        x: { scale: "profile", field: "profile_index", band: 0.5 },
+        y: { scale: "value", field: "whisker_low" }, y2: { scale: "value", field: "whisker_high" },
+        stroke: { value: color("--cp-text") },
+      } } },
+      ...["whisker_low", "whisker_high"].map(field => ({ type: "rule", aria: false, from: { data: "stats" }, encode: { enter: {
+        x: { scale: "profile", field: "profile_index", band: 0.36 }, x2: { scale: "profile", field: "profile_index", band: 0.64 },
+        y: { scale: "value", field }, stroke: { value: color("--cp-text") },
+      } } })),
+      { type: "rect", aria: false, from: { data: "stats" }, encode: { enter: {
+        x: { scale: "profile", field: "profile_index", band: 0.35 }, x2: { scale: "profile", field: "profile_index", band: 0.65 },
+        y: { scale: "value", field: "q3" }, y2: { scale: "value", field: "q1" },
+        fill: { value: color("--cp-surface") }, stroke: { value: color("--cp-text") },
+      } } },
+      { type: "rule", aria: false, from: { data: "stats" }, encode: { enter: {
+        x: { scale: "profile", field: "profile_index", band: 0.35 }, x2: { scale: "profile", field: "profile_index", band: 0.65 },
+        y: { scale: "value", field: "median" }, stroke: { value: color("--cp-text") }, strokeWidth: { value: 2 },
+      } } },
+      { type: "symbol", name: "run_points", aria: false, from: { data: "samples" }, encode: { enter: {
+        x: { signal: "scale('profile', datum.profile_index) + bandwidth('profile') * (0.5 + datum.offset)" },
+        y: { scale: "value", field: "value" }, size: { value: 28 },
+        fill: { value: color("--cp-accent") }, stroke: { value: color("--cp-surface") }, strokeWidth: { value: 0.75 },
+        cursor: { value: "pointer" }, tooltip: { signal: "datum" },
+      } } },
+      { type: "text", aria: false, interactive: false, from: { data: "stats" }, encode: { enter: {
+        x: { scale: "profile", field: "profile_index", band: 0.5 }, y: { scale: "value", field: "median", offset: -12 },
+        text: { field: "annotation" }, align: { value: "center" }, fontWeight: { value: "bold" }, fontSize: { value: 11 },
+        fill: { value: color("--cp-text") },
+      } } },
+    ],
+    config: { axis: { labelColor: color("--cp-text-soft"), titleColor: color("--cp-text"), gridColor: color("--cp-border") } },
+  };
+}
+
 /** Renders a self-contained data view; filtering never changes packaged records. */
 export async function renderReport(surface, report, vega) {
   // Framework's default shell omits language and restricts zoom; fix both
@@ -123,7 +214,7 @@ export async function renderReport(surface, report, vega) {
   surface.append(heading);
   const navigation = node("nav", undefined, "section-nav");
   navigation.setAttribute("aria-label", "Report sections");
-  for (const [id, label] of [["comparison", "01 Comparison"], ["coverage", "02 Coverage"], ["behavior", "03 Behaviors"], ["sources", "04 Sources"], ["evidence", "05 Evidence"], ["methodology", "06 Methodology"]]) {
+  for (const [id, label] of [["comparison", "01 Comparison"], ["coverage", "02 Coverage"], ["metrics", "03 Run metrics"], ["behavior", "04 Behaviors"], ["sources", "05 Sources"], ["evidence", "06 Evidence"], ["methodology", "07 Methodology"]]) {
     const link = node("a", label);
     link.href = `#${id}`;
     navigation.append(link);
@@ -157,6 +248,8 @@ export async function renderReport(surface, report, vega) {
   const content = node("div");
   surface.append(content);
   let generation = 0;
+  let selectedMemberId;
+  let focusEvidence = false;
 
   async function render() {
     const current = ++generation;
@@ -238,7 +331,63 @@ export async function renderReport(surface, report, vega) {
     if (current !== generation) return;
     coverage.append(table(["Imported run status", "Run count"], outcomes.map(item => [item.status, item.count]), "Imported outcome coverage"));
 
-    const behaviors = section("behavior", "03 / Behaviors & compatible cohorts", "Prevalence = observed / (observed + negative). Missing and non-positive states remain available in coverage and evidence. Undirected frequencies are differences, never lift.");
+    const metricSection = section("metrics", "03 / Coding duration & token distributions",
+      "All valid recorded samples are shown, including tails. Coding-stage seconds are not wall-clock elapsed time; reported tokens are not dollar cost. Small-sample densities are descriptive only.");
+    if (report.run_metrics) {
+      const metricGrid = node("div", undefined, "distribution-grid");
+      metricSection.append(metricGrid, node("p", report.run_metrics.methodology, "muted"));
+      const inspect = sample => {
+        profile.value = sample.profile_id;
+        selectedMemberId = sample.member_ids[0];
+        focusEvidence = true;
+        refresh();
+      };
+      for (const definition of report.run_metrics.definitions) {
+        const block = node("article", undefined, "distribution");
+        block.dataset.metric = definition.id;
+        block.append(node("h3", `${definition.label}${definition.unit === "seconds" ? " (seconds)" : ""}`), node("p", definition.description, "muted"));
+        metricGrid.append(block);
+        const summaries = report.run_metrics.summaries.filter(item => item.metric_id === definition.id &&
+          item.scenario_id === scenario.value && (!profile.value || item.profile_id === profile.value))
+          .map(item => ({ ...item, profile_label: `${item.profile_id === report.baseline_profile_id ? "Baseline · " : ""}${report.profiles.find(entry => entry.id === item.profile_id)?.label ?? item.profile_id}` }))
+          .sort((a, b) => a.profile_id === report.baseline_profile_id ? -1 : b.profile_id === report.baseline_profile_id ? 1 :
+            report.profiles.findIndex(item => item.id === a.profile_id) - report.profiles.findIndex(item => item.id === b.profile_id));
+        const samples = report.run_metrics.samples.filter(item => item.metric_id === definition.id &&
+          item.scenario_id === scenario.value && (!profile.value || item.profile_id === profile.value));
+        if (samples.some(sample => sample.state === "available")) {
+          const target = node("div", undefined, "vega-chart");
+          target.tabIndex = 0;
+          target.setAttribute("role", "region");
+          target.setAttribute("aria-label", `${definition.label} violin plot; scroll horizontally on narrow screens`);
+          block.append(target);
+          const view = new vega.View(vega.parse(violinSpec(summaries, samples, definition,
+            Math.max(640, Math.min(1100, target.clientWidth)))), { renderer: "svg" }).initialize(target).hover();
+          views.push(view);
+          view.addSignalListener("selected_run", (_name, sample) => { if (sample) inspect(sample); });
+          await view.runAsync();
+          if (current !== generation) { view.finalize(); return; }
+        } else block.append(node("p", `No recorded ${definition.unit === "seconds" ? "duration" : "token"} measurements for this selection. Missing values are not zero.`, "notice"));
+        block.append(table(["Profile", "n / population", "Missing", "Invalid", "Min", "Q1", "Median", "Q3", "Max", "Whiskers", "Tail samples", "Density"],
+          summaries.map(item => [item.profile_label, `${item.n} / ${item.population}`, item.missing, item.invalid,
+            item.min, item.q1, item.median, item.q3, item.max,
+            item.n ? `${item.whisker_low}–${item.whisker_high}` : "—",
+            item.outlier_sample_ids.length, item.n > 0 && item.n < 10 ? `${item.density_state}; small n` : item.density_state]),
+          `${definition.label}: complete descriptive statistics; no samples excluded`));
+        const details = node("details");
+        details.append(node("summary", "Every run, missing value and source field"));
+        details.append(table(["Profile", "Run", definition.unit, "State / reason", "Original source field", "Evidence"],
+          samples.map(sample => {
+            const button = node("button", "Inspect run");
+            button.type = "button";
+            button.addEventListener("click", () => inspect(sample));
+            return [report.profiles.find(item => item.id === sample.profile_id)?.label, sample.run_id,
+              sample.value, sample.reason ?? sample.state, sample.source_path, button];
+          }), `${definition.label}: every retained run metric and evidence association`));
+        block.append(details);
+      }
+    } else metricSection.append(node("p", "Run-metric data is not packaged; refresh prepared data to enable these plots.", "notice"));
+
+    const behaviors = section("behavior", "04 / Behaviors & compatible cohorts", "Prevalence = observed / (observed + negative). Missing and non-positive states remain available in coverage and evidence. Undirected frequencies are differences, never lift.");
     const behaviorRows = report.comparisons.filter(item => item.scenario_id === scenario.value && item.kind === "taxonomy" &&
       (!profile.value || item.profile_id === profile.value) && (!behavior.value || item.metric_key === behavior.value));
     await chart(behaviors, behaviorRows.filter(item => item.denominator > 0).map(item => ({
@@ -255,7 +404,7 @@ export async function renderReport(surface, report, vega) {
       allComparisons.map(item => [report.profiles.find(entry => entry.id === item.profile_id)?.label, item.kind, item.label, rate(item), rate(item.baseline), delta(item), item.verdict]), "Full criteria/gate comparisons; no averages"));
     behaviors.append(allDetails);
 
-    const sources = section("sources", "04 / Source attribution", "Attribution is derived only from validated taxonomy occurrence evidence and normalized available_sources, not legacy AI conclusions.");
+    const sources = section("sources", "05 / Source attribution", "Attribution is derived only from validated taxonomy occurrence evidence and normalized available_sources, not legacy AI conclusions.");
     const sourceRows = report.aggregates.groups.filter(group => group.scenario.id === scenario.value && (!profile.value || group.profile.id === profile.value)).flatMap(group =>
       group.behaviors.filter(item => !behavior.value || item.element_id === behavior.value).flatMap(item =>
         item.sources.map(source => ({
@@ -269,7 +418,7 @@ export async function renderReport(surface, report, vega) {
     sources.append(table(["Profile / behavior / source", "Occurrences", "Distinct trajectories", "Evidence references"],
       sourceRows.map(item => [item.label, item.count, item.runs, JSON.stringify(item.evidence)]), "Source attribution with exact contributing references"));
 
-    const evidence = section("evidence", "05 / Contributing records & readable evidence", "Choose any trajectory to inspect original normalized steps, complete assessment envelopes, non-positive states and separately typed legacy verdicts.");
+    const evidence = section("evidence", "06 / Contributing records & readable evidence", "Choose any trajectory to inspect original normalized steps, complete assessment envelopes, non-positive states and separately typed legacy verdicts.");
     const picker = node("select");
     picker.setAttribute("aria-label", "Evidence trajectory");
     for (const member of members) {
@@ -277,6 +426,7 @@ export async function renderReport(surface, report, vega) {
       option.value = member.id;
       picker.append(option);
     }
+    if (members.some(member => member.id === selectedMemberId)) picker.value = selectedMemberId;
     const evidenceBody = node("div");
     evidence.append(picker, evidenceBody);
     function showEvidence() {
@@ -317,13 +467,14 @@ export async function renderReport(surface, report, vega) {
       }
       details("Input identity and normalization provenance", { source: member.source, identity: member.identity, origin: member.origin, provenance: member.provenance });
     }
-    picker.addEventListener("change", showEvidence);
+    picker.addEventListener("change", () => { selectedMemberId = picker.value; showEvidence(); });
     showEvidence();
+    if (focusEvidence) { focusEvidence = false; picker.focus(); picker.scrollIntoView({ block: "start" }); }
     evidence.append(table(["Packaged member", "Run", "Profile", "Input state", "Evaluation records"], members.map(member => [
       member.id, member.run.id, member.run.profile.label, member.input_state,
       report.evaluations.filter(record => record.member_id === member.id).map(record => record.id).join(", ") || "Missing",
     ]), "Complete filtered manifest (no sampling)"));
-    const methodology = section("methodology", "06 / Methodology, definitions & provenance", "Phase 1 is a complete deterministic product. No report-generation AI, credentials, reevaluation or narrative dependency.");
+    const methodology = section("methodology", "07 / Methodology, definitions & provenance", "Phase 1 is a complete deterministic product. No report-generation AI, credentials, reevaluation or narrative dependency.");
     methodology.append(table(["Definition", "Contract"], Object.entries(report.methodology), "Measurement definitions"));
     const provenance = node("pre", JSON.stringify({
       schema_version: report.schema_version, taxonomy: report.taxonomy, provenance: report.provenance,
