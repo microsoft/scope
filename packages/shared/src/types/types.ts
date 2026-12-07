@@ -6,6 +6,7 @@ import type { SkillConfig } from './skill.js';
 import type { ExtensionConfig } from './extension.js';
 import type { ResourceBinding, ResourceConfig, ResourceRunOutcome } from './resource.js';
 import type { ToolCall } from '../har/types.js';
+import type { ToolCallObservation } from './tool-call-observation.js';
 import type { ExperimentTaxonomySelection } from '../experiments/types.js';
 
 // Re-export ToolCall so consumers can import from types
@@ -630,6 +631,11 @@ export interface WorkerProcessorOptions {
   /** Current iteration number (1-based) for multi-turn runs. Used by the
    *  proxy HAR rotation logic so each iteration gets its own HAR file. */
   iteration?: number;
+  /** Per-call observations and, if known, reserved internal tools this adapter omits from its lifecycle stream. */
+  onToolCallTimings?: (
+    timings: ReadonlyMap<string, ToolCallObservation>,
+    isHarOnlyInternal?: (id: string, name: string) => boolean,
+  ) => void;
 }
 
 // Result returned by a worker processor

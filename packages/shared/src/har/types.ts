@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+import type { ToolCallObservation } from "../types/tool-call-observation.js";
+
 /**
  * Tool call extracted from a HAR file.
  * Represents a single tool invocation captured during a coding agent session.
@@ -16,6 +18,8 @@ export interface ToolCall {
   response?: string;
   /** ISO timestamp of the HTTP request */
   timestamp?: string;
+  /** Optional execution evidence; never derived from the HAR timestamp. */
+  timing?: ToolCallObservation;
 }
 
 /**

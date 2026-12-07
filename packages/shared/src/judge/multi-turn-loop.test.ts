@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import type { WorkerResult } from "../types/types.js";
+import type { WorkerProcessorOptions, WorkerResult } from "../types/types.js";
 // Resolves to the mocked class defined in vi.mock("./judge-client.js") below.
 import { JudgeInfrastructureError } from "./judge-client.js";
 
@@ -320,6 +320,25 @@ describe("runMultiTurnLoop — tool call extraction", () => {
     expect(result.turns[0].toolCallCount).toBeUndefined();
     expect(mockExtractToolCalls).not.toHaveBeenCalled();
     expect((config.blobStorage as any).writeToolCalls).not.toHaveBeenCalled();
+  });
+
+  it("keeps collected timing with the failed iteration's partial HAR", async () => {
+    mockSanitizeHarFile.mockResolvedValue({ log: { entries: [] } });
+    mockExtractToolCalls.mockReturnValue([{ id: "open", name: "query", arguments: {} }]);
+    const config = makeConfig();
+    const timing = { started_at: "2026-01-01T00:00:00.000Z" };
+    config.processor.processMessage.mockImplementation(async (_prompt, _log, options: WorkerProcessorOptions) => {
+      // An unexpected exit has no per-call terminal event; do not invent one.
+      options.onToolCallTimings?.(new Map([["open", timing]]));
+      throw Object.assign(new Error("worker exited"), { harFilePath: "/tmp/partial.har" });
+    });
+
+    const result = await runMultiTurnLoop(config);
+    expect(result.hadError).toBe(true);
+    expect(result.turns[0].toolCallsUrl).toBe("https://blob/tool-calls.jsonl");
+    expect(config.blobStorage.writeToolCalls).toHaveBeenCalledWith("req1", "attempt-1", 1, [
+      { id: "open", name: "query", arguments: {}, timing },
+    ]);
   });
 
   it("does not record toolCallsUrl but warns when extraction returns empty array", async () => {

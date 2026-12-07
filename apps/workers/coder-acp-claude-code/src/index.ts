@@ -218,6 +218,7 @@ class ClaudeCodeProcessor implements WorkerProcessor {
         args: [],
         env,
         cwd: this.workspacePath!,
+        onToolCallTimings: options?.onToolCallTimings,
         onLog: async (msg) => {
           lastProtocolEventTime = Date.now();
           if (!firstAiCallTracked && isFirstAiCallSignal(msg)) {

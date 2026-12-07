@@ -15,6 +15,11 @@
       "types": "./dist/types/index.d.ts",
       "import": "./dist/types/index.js"
     },
+    "./acp/tool-call-timings": {
+      "source": "./src/acp/tool-call-timings.ts",
+      "types": "./dist/acp/tool-call-timings.d.ts",
+      "import": "./dist/acp/tool-call-timings.js"
+    },
     "./gates": {
       "source": "./src/gates/index.ts",
       "types": "./dist/gates/index.d.ts",
@@ -54,6 +59,11 @@
       "source": "./src/schemas/request.ts",
       "types": "./dist/schemas/request.d.ts",
       "import": "./dist/schemas/request.js"
+    },
+    "./schemas/tool-call-observation": {
+      "source": "./src/types/tool-call-observation.ts",
+      "types": "./dist/types/tool-call-observation.d.ts",
+      "import": "./dist/types/tool-call-observation.js"
     },
     "./taxonomy-readout-parts": {
       "source": "./src/taxonomies/taxonomy-readout-parts.ts",

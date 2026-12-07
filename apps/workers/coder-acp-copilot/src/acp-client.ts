@@ -10,7 +10,8 @@
 
 import { spawn, ChildProcess } from "node:child_process";
 import * as acp from "@agentclientprotocol/sdk";
-import type { McpServerConfig } from "shared";
+import type { McpServerConfig, WorkerProcessorOptions } from "shared";
+import { AcpToolCallTimings } from "shared/acp/tool-call-timings";
 
 /** Default ACP session timeout: 60 minutes */
 const DEFAULT_SESSION_TIMEOUT_MS = 60 * 60 * 1000;
@@ -124,6 +125,7 @@ export interface ACPClientOptions {
   env?: Record<string, string>;
   cwd: string;
   onLog?: (message: string) => void;
+  onToolCallTimings?: WorkerProcessorOptions["onToolCallTimings"];
   mcpServers?: McpServerConfig[];
   /** Session timeout in milliseconds (default: 30 min). Set to 0 to disable. */
   sessionTimeoutMs?: number;
@@ -228,6 +230,7 @@ export function selectFirstAvailableNonDefaultModel(
  * ACP Client implementation that handles permission requests and session updates
  */
 class ACPClientHandler implements acp.Client {
+  timings?: AcpToolCallTimings;
   private responseChunks: string[] = [];
   private onLog: (message: string) => void;
   /** Maps a tool call id to its title and kind so updates can show the
@@ -268,6 +271,7 @@ class ACPClientHandler implements acp.Client {
   }
 
   async sessionUpdate(params: acp.SessionNotification): Promise<void> {
+    this.timings?.record(params);
     const update = params.update;
 
     switch (update.sessionUpdate) {
@@ -599,6 +603,7 @@ export async function runACPSession(
     acpStream
   );
 
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
   try {
     // Build the actual ACP session work as a promise
     const sessionWork = async (): Promise<ACPSessionResult> => {
@@ -689,6 +694,7 @@ export async function runACPSession(
 
     // Send prompt
     onLog(`Sending prompt...`);
+    clientHandler.timings = new AcpToolCallTimings(sessionResult.sessionId);
     const promptResult = await connection.prompt({
       sessionId: sessionResult.sessionId,
       prompt: [
@@ -699,6 +705,7 @@ export async function runACPSession(
       ],
     });
 
+    if (promptResult.stopReason === "cancelled") clientHandler.timings.recordPromptBoundary({ scope: "turn", reason: "cancelled" });
     onLog(`Agent completed with: ${promptResult.stopReason}`);
 
     return {
@@ -712,10 +719,10 @@ export async function runACPSession(
     // Race the session work against subprocess exit and optional timeout
     const racers: Promise<ACPSessionResult>[] = [sessionWork(), exitPromise];
 
-    let timeoutId: ReturnType<typeof setTimeout> | undefined;
     if (sessionTimeoutMs > 0) {
       racers.push(new Promise<never>((_, reject) => {
         timeoutId = setTimeout(() => {
+          clientHandler.timings?.recordPromptBoundary({ scope: "session", reason: "deadline" });
           reject(new Error(`ACP session timed out after ${sessionTimeoutMs}ms`));
         }, sessionTimeoutMs);
       }));
@@ -723,7 +730,6 @@ export async function runACPSession(
 
     const result = await Promise.race(racers);
     sessionCompleted = true;
-    if (timeoutId) clearTimeout(timeoutId);
     return result;
   } catch (error) {
     // Better error serialization
@@ -733,8 +739,10 @@ export async function runACPSession(
     throw new Error(JSON.stringify(error, null, 2));
   } finally {
     sessionCompleted = true;
+    if (timeoutId) clearTimeout(timeoutId);
     // Cleanup
     stdinStream.end();
     agentProcess.kill();
+    if (clientHandler.timings) options.onToolCallTimings?.(clientHandler.timings.evidence());
   }
 }

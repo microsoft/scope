@@ -18,6 +18,91 @@ import {
 } from "./acp-client.js";
 import type * as acp from "@agentclientprotocol/sdk";
 import os from "node:os";
+import { AcpToolCallTimings } from "shared/acp/tool-call-timings";
+
+describe("ACP tool call timing evidence", () => {
+  it("retains a bounded, source-qualified projection, not a cause or arbitrary raw output", () => {
+    const calls = new AcpToolCallTimings("s");
+    for (const [id, rawOutput] of [
+      ["code", { error: { code: "ETIMEDOUT", message: "private-message" }, token: "private-token" }],
+      ["number", { error: { code: -32603 } }],
+      ["text", "private-message with ETIMEDOUT"],
+      ["unknown", { error: { code: "PRIVATE_CREDENTIAL" } }],
+      ["embedded", [{ error: { code: "ETIMEDOUT" } }]],
+      ["oversized", { error: { code: "x".repeat(100_000) } }],
+    ] as const) {
+      calls.record({ sessionId: "s", update: { sessionUpdate: "tool_call", toolCallId: id, title: "query" } });
+      calls.record({ sessionId: "s", update: { sessionUpdate: "tool_call_update", toolCallId: id, status: "failed", rawOutput } });
+    }
+    const outputs = [...calls.evidence().values()].map(call => call.raw_output);
+    const origin = { phase: "update", observed_at: expect.any(String) };
+    expect(outputs).toEqual([
+      { ...origin, kind: "object", error: { code: "ETIMEDOUT" } },
+      { ...origin, kind: "object", error: { code: -32603 } },
+      { ...origin, kind: "string" }, { ...origin, kind: "object" },
+      { ...origin, kind: "array" }, { ...origin, kind: "object" },
+    ]);
+  });
+
+  it("never fills a missing endpoint from another session or a contradictory/reused ID", () => {
+    const calls = new AcpToolCallTimings("s");
+    const start = (id: string) => calls.record({
+      sessionId: "s", update: { sessionUpdate: "tool_call", toolCallId: id, title: "query" },
+    });
+    const end = (id: string, sessionId = "s", status: acp.ToolCallStatus = "completed") =>
+      calls.record({ sessionId, update: { sessionUpdate: "tool_call_update", toolCallId: id, status } });
+
+    start("open"); end("open", "other-session"); end("orphan");
+    start("reused"); start("reused"); end("reused");
+    start("conflict"); end("conflict"); end("conflict", "s", "failed");
+
+    const evidence = calls.evidence();
+    expect([...evidence.keys()]).toEqual(["open", "orphan"]);
+    expect(evidence.get("open")).toEqual({ announced_at: expect.any(String) });
+    expect(evidence.get("orphan")).toEqual({
+      ended_at: expect.any(String), reported_status: { value: "completed", observed_at: expect.any(String) },
+    });
+  });
+
+  it("keeps a worker deadline separate from provider-reported pending and a later terminal", () => {
+    const calls = new AcpToolCallTimings("s");
+    calls.record({ sessionId: "s", update: {
+      sessionUpdate: "tool_call", toolCallId: "open", title: "query", status: "in_progress",
+    } });
+    calls.recordPromptBoundary({ scope: "session", reason: "deadline" });
+    const snapshot = calls.evidence();
+    calls.record({ sessionId: "s", update: { sessionUpdate: "tool_call_update", toolCallId: "open", status: "failed" } });
+    expect(snapshot.get("open")).toEqual({
+      announced_at: expect.any(String),
+      started_at: expect.any(String),
+      reported_status: { value: "running", observed_at: expect.any(String) },
+      open_at_boundary: { scope: "session", reason: "deadline", observed_at: expect.any(String) },
+    });
+  });
+
+  it("measures from first observed running, never from a pending announcement or a later progress update", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const calls = new AcpToolCallTimings("s");
+      vi.setSystemTime(0);
+      calls.record({ sessionId: "s", update: { sessionUpdate: "tool_call", toolCallId: "id", status: "pending" } });
+      const report = (ms: number, status: acp.ToolCallStatus) => {
+        vi.setSystemTime(ms);
+        calls.record({ sessionId: "s", update: { sessionUpdate: "tool_call_update", toolCallId: "id", status } });
+      };
+      report(30_000, "pending");
+      expect(calls.evidence().get("id")).not.toHaveProperty("started_at");
+      report(40_000, "in_progress");
+      report(40_009, "in_progress");
+      report(40_010, "completed");
+      expect(calls.evidence().get("id")).toMatchObject({
+        announced_at: new Date(0).toISOString(), started_at: new Date(40_000).toISOString(), duration_ms: 10,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("formatToolContent", () => {
   it("returns an empty string for non-array or empty input", () => {

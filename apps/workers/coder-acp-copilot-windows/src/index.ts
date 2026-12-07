@@ -211,6 +211,7 @@ class CopilotWindowsProcessor implements WorkerProcessor {
           certPath,
         ),
         cwd: this.workspacePath!,
+        onToolCallTimings: options?.onToolCallTimings,
         // Use shell: true on Windows so spawn resolves .cmd shims (e.g. copilot.cmd)
         shell: true,
         onLog: async (msg: string) => {

@@ -13,7 +13,8 @@ import { Duplex } from "node:stream";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, resolve, isAbsolute } from "node:path";
 import * as acp from "@agentclientprotocol/sdk";
-import type { McpServerConfig } from "shared";
+import type { McpServerConfig, WorkerProcessorOptions } from "shared";
+import { AcpToolCallTimings } from "shared/acp/tool-call-timings";
 
 /**
  * Argument keys whose values are redacted in log previews to avoid leaking
@@ -118,12 +119,18 @@ export function formatToolContent(content: unknown, maxLength = 160): string {
   return truncate(formatted, maxLength);
 }
 
+// claude-agent-acp 0.52.0 maps these exact built-ins to plan updates or suppresses
+// them in toAcpNotifications. This list is not a naming heuristic for MCP tools.
+const HAR_ONLY_PLAN_TOOLS: ReadonlySet<string> = new Set(["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]);
+const VERIFIED_PLAN_TOOL_VERSION = "0.52.0";
+
 export interface ACPClientOptions {
   command: string;
   args?: string[];
   env?: Record<string, string>;
   cwd: string;
   onLog?: (message: string) => void;
+  onToolCallTimings?: WorkerProcessorOptions["onToolCallTimings"];
   mcpServers?: McpServerConfig[];
   /** Reasoning effort level to apply via ACP config option (e.g. "low", "medium", "high"). */
   reasoningEffort?: string;
@@ -138,6 +145,7 @@ export interface ACPSessionResult {
  * ACP Client implementation that handles permission requests and session updates
  */
 export class ACPClientHandler implements acp.Client {
+  timings?: AcpToolCallTimings;
   private responseChunks: string[] = [];
   private onLog: (message: string) => void;
   private workspacePath: string;
@@ -180,6 +188,7 @@ export class ACPClientHandler implements acp.Client {
   }
 
   async sessionUpdate(params: acp.SessionNotification): Promise<void> {
+    this.timings?.record(params);
     const update = params.update;
 
     switch (update.sessionUpdate) {
@@ -320,9 +329,10 @@ export async function runACPSession(
   onLog(`Starting ACP agent: ${command} ${args.join(" ")}`);
 
   // Spawn the agent process
+  const subprocessEnv = { ...process.env, ...env };
   const agentProcess: ChildProcess = spawn(command, args, {
     cwd,
-    env: { ...process.env, ...env },
+    env: subprocessEnv,
     stdio: ["pipe", "pipe", "pipe"],
   });
 
@@ -363,6 +373,7 @@ export async function runACPSession(
     acpStream
   );
 
+  let verifiedPlanToolContract = false;
   try {
     // Initialize the connection
     const initResult = await connection.initialize({
@@ -376,6 +387,10 @@ export async function runACPSession(
     });
 
     onLog(`Connected to agent (protocol v${initResult.protocolVersion})`);
+    // Both the worker's install pin and the running adapter must match the source we verified.
+    verifiedPlanToolContract = subprocessEnv.CLAUDE_CODE_ACP_VERSION === VERIFIED_PLAN_TOOL_VERSION &&
+      initResult.agentInfo?.name === "@agentclientprotocol/claude-agent-acp" &&
+      initResult.agentInfo.version === VERIFIED_PLAN_TOOL_VERSION;
 
     // Skip authentication for Claude Code - it uses ANTHROPIC_API_KEY env var
     // The agent reports auth methods but doesn't implement the authenticate RPC
@@ -428,6 +443,7 @@ export async function runACPSession(
 
     // Send prompt
     onLog(`Sending prompt...`);
+    clientHandler.timings = new AcpToolCallTimings(sessionResult.sessionId);
     const promptResult = await connection.prompt({
       sessionId: sessionResult.sessionId,
       prompt: [
@@ -438,6 +454,7 @@ export async function runACPSession(
       ],
     });
 
+    if (promptResult.stopReason === "cancelled") clientHandler.timings.recordPromptBoundary({ scope: "turn", reason: "cancelled" });
     onLog(`Agent completed with: ${promptResult.stopReason}`);
 
     return {
@@ -454,5 +471,12 @@ export async function runACPSession(
     // Cleanup
     stdinStream.end();
     agentProcess.kill();
+    const timings = clientHandler.timings;
+    if (timings) {
+      options.onToolCallTimings?.(
+        timings.evidence(),
+        verifiedPlanToolContract ? (id, name) => HAR_ONLY_PLAN_TOOLS.has(name) && !timings.hasObserved(id) : undefined,
+      );
+    }
   }
 }
