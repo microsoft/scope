@@ -977,6 +977,21 @@ only); `--directions` accepts an explicit element-ID JSON map to `higher`,
 dimension prevents a blanket favorable summary. These are unpaired,
 descriptive comparisons, not causal or significance claims.
 
+### Shared Scope presentation theme
+
+Report HTML and Vega charts use the canonical Portal design tokens from
+`apps/portal/src/styles/scope-theme.css`: Ink surfaces/text, Action
+interactions, semantic verdict colors, shared radius and default sans/mono
+font stacks. This replaces the earlier report-specific warm/crimson theme.
+Portal imports the same source; reports do not import the Portal runtime.
+
+Prepare/build bundle that stylesheet into `source/theme.css` so packaged
+sources and static HTML do not depend on Portal paths or remote fonts.
+Watch preview resolves the source import relative to its real template
+path, including when the template is symlinked. Light/dark and existing
+theme overrides are preserved. See [palette roles](../design/palette.md)
+before changing these shared values.
+
 ### Run metric distributions
 
 The duration violin uses only `results.durations.codingSeconds` and is

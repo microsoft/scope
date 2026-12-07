@@ -217,6 +217,10 @@ statistical significance or unsupported paired-A/B claim is computed.
 
 Every chart has a table equivalent. Filters affect only the view;
 record/evidence navigation uses packaged data without Scope downloads.
+HTML and Vega share Scope Portal's canonical light/dark palette and font
+stacks. Prepare/build bundle the shared stylesheet locally, without a
+Portal runtime or remote font dependency. Presentation-only changes do not
+regenerate report JSON or taxonomy evaluations.
 Run-metric violins use `results.durations.codingSeconds` and
 `results.tokens`: coding-stage seconds are not elapsed wall-clock time, and
 reported tokens are not money. Unqualified duration aliases are retained
