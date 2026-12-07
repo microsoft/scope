@@ -907,6 +907,168 @@ invalid roots are retained as evidence diagnostics; valid siblings can still
 produce a partial report only when the corresponding persisted parse-error
 record is present.
 
+## Deterministic interactive reports (phase 1)
+
+`taxonome report` is standalone presentation tooling, not Scope's report
+worker. A successful phase-1 report needs no Copilot narration, model
+configuration, credentials, or evaluation call. The original `readout`
+command and its output/exit behavior remain unchanged.
+
+The neutral engine's `buildInteractiveReport` retains complete records and
+reuses `buildReadoutV2` for digest/input/assessment/evidence validation and
+behavior/source aggregation. `apps/taxonome/src/report.ts` owns local input
+preparation, the bounded legacy ZIP adapter, staged publication and Framework
+processes. Trusted templates in `apps/taxonome/report/` own executable
+Observable cells, DOM construction, Vega grammar and styling.
+
+```mermaid
+flowchart LR
+    Inputs[Selected inputs and stored results] --> Prepare[Explicit data refresh]
+    Prepare --> JSON[Complete authoritative JSON]
+    JSON --> Attachment[Observable FileAttachment]
+    Template[Trusted Markdown and Vega templates] --> Framework[Framework build or watch preview]
+    Attachment --> Framework
+    Framework --> Site[Portable static site]
+```
+
+### Complete JSON contract
+
+The version is `taxonome/interactive-report/v1`; the exported TypeScript
+contract is `InteractiveReport`. JSON is the sole source of all displayed
+measurements, including filterable records, not an aggregate-only readout or
+a list of links to evaluation files.
+
+| Field | Contract |
+|---|---|
+| `title`, `baseline_profile_id`, `headline_metric` | Display title, exact reference profile and selected metric kind/key/label. `--headline-criterion` selects an imported criterion explicitly; it is not hardcoded into templates. |
+| `taxonomy` | Pinned ID, version, semantic digest and all element IDs/labels/categories/directions. |
+| `profiles`, `scenarios` | Explicit identities and available metadata; a legacy ZIP requires the caller's scenario ID. |
+| `members` | Every selected physical trajectory/root, original run/scenario/profile association, locator/origin, normalized identity/hash, ingestion provenance/diagnostics and full normalized local ATIF evidence. Invalid inputs stay `not-evaluable`. |
+| `members[].coverage` | One slot per pinned element: `observed`, `negative`, `indeterminate`, `inapplicable`, `failed`, `missing` or `not-evaluable`, with a retained evaluation ID only when one exists. |
+| `evaluations` | Every supplied validated evaluation, once, in full: original result/error, implementation/attempt provenance and input identity. Each has a stable local ID, envelope/member associations and engine-resolved evidence nodes with occurrence, role and original normalized reference path. |
+| `envelopes` | Original run metadata and exact evaluation ID lists. Multiple physical roots can belong to the same run without duplicating assessments. |
+| `failures`, `failure_records` | Full persisted root failures plus explicit member associations. A root failure does not fabricate failed assessments for elements that never ran. Members reference these through `failure_ids`. |
+| `imported_results` | Separately typed `legacy-criteria-gates` run records. Sparse/unknown/skipped verdicts are retained, never converted into taxonomy findings. |
+| `aggregates` | Shared readout behavior/source aggregates over retained member records. Here `distinct_runs` and source evidence `run_id` use member IDs (trajectory grain), not independent physical-run evaluations. Its missing count includes unavailable members; consult member coverage to distinguish `missing` from `not-evaluable`. |
+| `comparisons` | Per-scenario/profile/metric counts, direction, population and numerator/denominator/population record references, exact baseline values, `delta_pp` and verdict. Taxonomy references are evaluation/member IDs; legacy references are original run IDs. |
+| `summaries` | Per-scenario/profile/kind verdicts and contributing comparison IDs, with comparable/incomparable dimension counts; no weighted quality score. |
+| `provenance`, `methodology` | Source ZIP hash/inventory and imported structured metadata when relevant; explicit units, denominator and interpretation rules. |
+
+Preparation checks every supplied evaluation against an exact selected input
+and revalidates its pinned taxonomy and typed evidence. Orphan, ambiguous and
+duplicate member/element assessments fail explicitly. All members remain
+present even with no supplied evaluation. A single assessment is never copied
+onto multiple trajectories. Full local normalized evidence and pre-resolved
+nodes allow inspection without Scope downloads or a second JSONPath parser.
+
+For imported criteria/gates, pass rate is `pass / (pass + fail)`. Absent,
+skipped and other verdicts are not failures and do not enter that denominator.
+For taxonomy behavior, prevalence is `observed / (observed + negative)`.
+Comparisons require the same scenario, metric kind/key and direction, with
+nonempty fully assessed cohorts on both sides. Otherwise they are **Not
+comparable**, never zero or favorable lift.
+
+`delta_pp = 100 * (profile_rate - baseline_rate)`. Pass rate is explicitly
+higher-is-better. Taxonomy direction defaults to **undirected** (difference
+only); `--directions` accepts an explicit element-ID JSON map to `higher`,
+`lower` or `undirected`. Fewer adverse observations can be lift only with
+`lower`. Mixed dimensions remain Mixed rather than being averaged; any missing
+dimension prevents a blanket favorable summary. These are unpaired,
+descriptive comparisons, not causal or significance claims.
+
+### Prepare once, iterate presentation
+
+Run from the repository root; choose local ignored or session output:
+
+```bash
+pnpm --silent taxonome report prepare \
+  --taxonomy packages/ax-taxonomy/taxonomy/taxonomy.yaml \
+  --legacy-zip docs/ax-playbook/assets/SPFx_upgrade_to_v1220_April-2026.zip \
+  --scenario-id spfx-upgrade-v1.22.0 \
+  --baseline-profile 690dce549e549cecbbe58b2e \
+  --headline-criterion 'Upgraded to SPFx v1.22.0' \
+  --output /tmp/taxonome-spfx-data
+
+pnpm --silent taxonome report build \
+  --data /tmp/taxonome-spfx-data/report.json \
+  --output /tmp/taxonome-spfx-site --base /spfx/
+
+pnpm --silent taxonome report preview \
+  --data /tmp/taxonome-spfx-data/report.json \
+  --output /tmp/taxonome-spfx-preview --port 3047
+```
+
+Alternatively use repeatable `--inputs` selections with repeatable `--results`
+files/directories/globs. Results are optional: omitted evaluations remain
+explicitly missing. `prepare` is the only data-refresh command; `build` and
+`preview` consume the saved JSON without evaluating or regenerating it.
+Preview binds `127.0.0.1`; its trusted templates are symlinked for
+watch/reload, while the dataset is copied once. Edit those templates for fast
+iterations at the same URL. Restart preview only to select refreshed data.
+A long-lived preview must be run through the host's supported persistent
+process mechanism, not an attached command that is killed on session exit.
+
+Prepared output contains `report.json` and `source/` (Observable Markdown,
+UI module, CSS, copied data and locally bundled Vega). Static output contains
+`index.html`, hashed `_file/`, `_import/`, `_observablehq/` assets and retained
+`source/`; deploy that directory beneath the chosen `--base`. A normal
+Markdown viewer does not execute Observable cells. Framework builds the
+trusted cells directly and explicitly imports the Vega runtime, not
+Vega-Lite, Observable Plot, or an inert Markdown Vega fence.
+
+Vega is bundled from the installed pinned package, default external font
+stylesheets are disabled, and real-browser acceptance blocks external
+requests while exercising a non-root `/spfx/` build. Framework may resolve
+optional library metadata at **build/preview startup**; the child-only
+registry adapter honors an explicit HTTPS `npm_config_registry`, including
+mirrors that expose dist-tags through package metadata. It sends package
+names, never report contents. Unused Framework optional-library imports are
+not report features or offline dependencies. No single-file export is
+promised. Report text enters text nodes or the JSON attachment, never
+executable Markdown, HTML, expressions or chart URLs.
+
+ZIP preparation ignores `__MACOSX`/AppleDouble sidecars, rejects unsafe or
+duplicate selected JSON paths, normalizes every trajectory through the
+existing ATIF ingestion API and requires exact run associations. It never
+extracts into the repository. The current SPFx archive has **50 trajectories,
+10 profiles and zero persisted taxonomy evaluations**: **300 missing
+member/element slots** for the six-element pin. Structured criteria/gates
+are imported; legacy scorecard, behavior prose and recommendations are not
+measurements. The explicit baseline is GitHub Copilot Chat / Claude Sonnet
+4.6 / no extensions, ID `690dce549e549cecbbe58b2e`. Its stored upgrade
+criterion is 1/5; skill is 2/5 (+20 pp), skill + context7 is 0/5 (-20 pp), CLI
+for Microsoft 365 is 5/5 (+80 pp). These are **legacy criterion** results,
+not Taxonome assessments. Producing genuine missing assessments requires a
+separately approved evaluation, never a hidden report-refresh call.
+
+The in-memory implementation rejects ZIP/prepared-file reads and serialized
+complete reports over 128 MiB, ZIP retained JSON over 128 MiB, and selections over 10,000
+members/result envelopes or ZIP entries; it does not sample or truncate.
+Plain ATIF and Scope archives also retain their existing loader boundaries.
+Complete-report size is checked after serialization; preparation is not a
+streaming or constant-memory guarantee.
+Split inputs explicitly at these boundaries. Streaming/large-scale storage,
+AI narrative, Scope publication/integration and hosting remain separate
+workstreams. Preparation/build writes are staged, replace only marked
+Taxonome-owned directories and preserve a previous valid output on failure.
+Prepare/build stdout is machine JSON; logs/errors stay on stderr and actual
+input/output/build failures exit nonzero. Explicit missing coverage is a
+successful deterministic report, not a partial-success AI fallback.
+
+Focused checks:
+
+```bash
+pnpm exec vitest run packages/taxonomy-engine/src/interactive-report.test.ts \
+  apps/taxonome/src/report.test.ts
+TAXONOME_REPORT_SITE=/tmp/taxonome-spfx-site \
+  pnpm exec vitest run apps/taxonome/src/report.browser.test.ts
+```
+
+The opt-in browser check uses installed Google Chrome, verifies the real SPFx
+site's filtering/selection, responsive table layout and packaged assets, and
+separately exercises observed/negative evidence with reviewed conformance
+fixtures. It does not insert fixture assessments into SPFx.
+
 ## Compatibility boundary
 
 The YAML/archive/plugin revision preserves the complete historical v1 evidence

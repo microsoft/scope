@@ -109,6 +109,69 @@ pnpm --silent taxonome readout "$RESULTS/*.json" \
 
 Keep the glob quoted so Taxonome resolves it. Readout prints JSON to stdout and writes the Markdown preview through `--markdown`. Count occurrences as findings: several evidence references inside one occurrence still describe one finding. Inspect coverage, indeterminate assessments, and failed runs alongside positive counts.
 
+## Build an interactive deterministic report
+
+Use `report prepare` once to normalize inputs and retain complete evaluations
+and evidence. Then build HTML or iterate the presentation without
+reevaluating trajectories. No report-generation AI call or credentials are
+required, even when the pinned taxonomy contains prompt elements.
+
+This example runs from the repository root and uses the committed SPFx ZIP.
+The exact baseline ID is intentional, not the first or best-performing
+profile. The explicit headline is a stored **legacy criterion**, not a
+Taxonome behavior:
+
+```bash
+pnpm --silent taxonome report prepare \
+  --taxonomy packages/ax-taxonomy/taxonomy/taxonomy.yaml \
+  --legacy-zip docs/ax-playbook/assets/SPFx_upgrade_to_v1220_April-2026.zip \
+  --scenario-id spfx-upgrade-v1.22.0 \
+  --baseline-profile 690dce549e549cecbbe58b2e \
+  --headline-criterion 'Upgraded to SPFx v1.22.0' \
+  --output /tmp/taxonome-spfx-data
+
+pnpm --silent taxonome report build \
+  --data /tmp/taxonome-spfx-data/report.json \
+  --output /tmp/taxonome-spfx-site --base /spfx/
+
+pnpm --silent taxonome report preview \
+  --data /tmp/taxonome-spfx-data/report.json \
+  --output /tmp/taxonome-spfx-preview --port 3047
+```
+
+Open `http://127.0.0.1:3047/` for the local watch preview. Changes to trusted
+Taxonome report templates refresh the same URL using the copied prepared
+JSON; they do not call an evaluator or regenerate data. Keep this process
+running for review. Restart preview after an explicit data refresh. Deploy
+the static build directory beneath `/spfx/` on your own HTTP server; its
+generated data and required assets are packaged locally. An ordinary
+Markdown viewer cannot execute the Observable cells.
+
+The report starts with the selected metric, baseline-relative cards and
+denominators. Scenario/profile/behavior controls and chart selections lead
+to the contributing manifest, full retained assessments, readable trajectory
+steps and resolved evidence. Accessible tables accompany charts. Filters
+change the view, never the packaged dataset.
+
+Read differences in **percentage points**: 1/5 (20%) → 2/5 (40%) is **+20
+pp**, not +20%. Missing, skipped and non-applicable verdicts are not failures.
+Incomplete or absent baseline cohorts are **Not comparable**. Taxonomy
+frequency is not inherently good or bad; leave it undirected, or supply an
+explicit direction map before interpreting it as lift/drag. Mixed dimensions
+are not averaged into an overall quality score. Comparisons are unpaired
+and descriptive, not causal or statistically significant.
+
+The SPFx ZIP contains 50 trajectories and 10 profiles, but **no persisted
+taxonomy evaluations**. Its report therefore retains all **300 missing
+taxonomy slots** for the six-element pin, rather than borrowing conclusions
+from the legacy report's AI-authored behavior sections. Structured run-level
+criteria and gates remain separately labeled. Generating new taxonomy
+assessments requires a separate evaluation decision, never a report refresh.
+
+For other datasets, use repeatable `--inputs` and `--results` selections.
+See the [report CLI contract](/reference/taxonome-cli/#report) for options,
+complete JSON fields, output layout and resource boundaries.
+
 ## Run prompt elements
 
 Authenticate GitHub CLI using an account entitled to the chosen Copilot model:

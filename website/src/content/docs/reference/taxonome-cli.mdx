@@ -25,6 +25,9 @@ Run commands with stdout and stderr attached to a real terminal. The examples re
 | `eval` | Compare assessments with reviewed ground truth over declared evaluation inputs. |
 | `optimize` | Optimize prompt instructions with Ax GEPA; write standard element YAML and its provenance manifest. |
 | `readout <results...>` | Revalidate saved results and exact input evidence, then compute deterministic counts. |
+| `report prepare` | Prepare a complete deterministic JSON dataset and trusted Observable Markdown source. |
+| `report build` | Build a portable interactive Vega/Observable static site from prepared data. |
+| `report preview` | Watch trusted templates using saved data on a loopback development server. |
 
 Choose a taxonomy with `--taxonomy`; the CLI does not infer a default manifest. There are no `list` or `validate` commands.
 
@@ -128,6 +131,99 @@ before comparing it with the reviewed expectation. Invalid output scores zero.
 | `--markdown <path>` | Write a Markdown preview; stdout still contains JSON. |
 
 Readout has no `--json` switch because it emits JSON by default. It rechecks exact-input binding, assessments, typed references, and constraints rather than trusting result payloads. Failed runs produce a nonzero exit status. Inspect failures and coverage as well as occurrence totals.
+
+## `report`
+
+All three report commands are deterministic and make no evaluator or
+report-generation AI calls. Missing evaluations are a valid explicit state,
+not a reason to synthesize assessments. The existing aggregate-only
+`readout` output is not the complete interactive dataset.
+
+### `report prepare`
+
+| Option | Contract |
+| --- | --- |
+| `--taxonomy <path>` | Required pinned manifest; digest, element identities, assessments and evidence are revalidated. |
+| `--baseline-profile <id>` | Required exact reference profile identity. An absent baseline produces Not comparable measurements. |
+| `--output <directory>` | Required prepared data/source destination. |
+| `--inputs <path>` | Repeatable exact ATIF/archive path or quoted glob; cannot accompany `--legacy-zip`. |
+| `--results <path>` | Repeatable stored result files, directories or quoted globs; optional, with missing evaluations explicit. |
+| `--legacy-zip <path>` | Legacy structured readout plus trajectory ZIP; ignores macOS sidecars and rejects unsafe/unsupported JSON. |
+| `--scenario-id <id>` | Required explicit scenario association with `--legacy-zip`. |
+| `--headline-criterion <name>` | Exact imported criterion to show above the cards/chart on first view; renderer remains data-driven. |
+| `--directions <path>` | JSON map of taxonomy element IDs to `higher`, `lower` or `undirected`; unknown element IDs fail. Default: undirected. |
+| `--plugin <specifier>` | Repeatable trusted taxonomy verification plugin; no handler evaluation is run. |
+
+Preparation writes the complete JSON data and a `source/` directory containing
+Observable Markdown, the trusted UI module, CSS, copied data and bundled
+Vega. It emits JSON paths/counts/summaries on stdout. All evaluations are
+retained in full, not fetched later from Scope.
+
+### `report build` and `report preview`
+
+| Option | Contract |
+| --- | --- |
+| `--data <path>` | Required prepared interactive-report JSON; no input/evaluation refresh. |
+| `--output <directory>` | Required static-site destination (`build`) or watch workspace (`preview`). |
+| `--base <path>` | Deployment prefix: `/` or slash-separated URL-safe segments ending in `/`, e.g. `/spfx/`. Default `/`. |
+| `--port <port>` | Preview port, integer 1024–65535; default 3047. Preview binds `127.0.0.1`. |
+
+`build` stages Framework output before replacing an owned destination. Its
+portable directory contains the HTML entry point, hashed local data/modules/
+runtime/style assets and retained source. Serve it over HTTP beneath the
+configured deployment prefix. Vega is explicitly bundled/imported; Markdown
+Vega fences do not execute charts. This is not a single-file HTML export.
+
+`preview` copies the data once and watches symlinked trusted presentation
+templates. Layout edits refresh the same local URL without evaluating or
+regenerating data. Run it persistently for user review; restart to pick up a
+deliberate data refresh. The preview URL defaults to
+`http://127.0.0.1:3047/`. Default remote fonts are disabled. Framework may
+resolve optional-library metadata during build/startup, honoring an explicit
+HTTPS `npm_config_registry`; report contents are never uploaded.
+
+Both preparation and builds preserve previous valid output when input,
+staging or Framework execution fails. They only replace directories marked
+as Taxonome-owned, emit diagnostics on stderr and fail nonzero on actual
+errors. Missing taxonomy coverage is a successful phase-1 product.
+
+### Interactive JSON v1
+
+The schema identifier is `taxonome/interactive-report/v1`.
+
+| Field | Meaning |
+| --- | --- |
+| `taxonomy`, `profiles`, `scenarios`, `baseline_profile_id`, `headline_metric` | Exact comparison identities, taxonomy digest/elements, explicit directions and first-view measurement selection. |
+| `members` | Complete selected trajectory/root manifest, run associations, normalized identities/hashes, input state/provenance, full local evidence and one explicit coverage slot per element. |
+| `evaluations`, `envelopes` | Full validated evaluation payloads, implementation provenance and exact original envelope/member associations, plus pre-resolved readable evidence nodes. An assessment is retained once, never replicated across trajectories. |
+| `failures`, `failure_records` | Original persisted root errors and exact member associations, without inventing element assessments. |
+| `imported_results` | Separately typed structured legacy run criteria/gates; no imported AI narrative measurements. |
+| `aggregates` | Shared behavior/source readout aggregates at trajectory/member grain; its source `run_id` references member IDs. |
+| `comparisons`, `summaries` | Counts, explicit units/direction, exact baseline values, percentage-point deltas, verdicts and contributing record references. |
+| `provenance`, `methodology` | Source inventory/hash and denominator/interpretation definitions. |
+
+Coverage distinguishes `observed`, `negative`, `indeterminate`,
+`inapplicable`, `failed`, `missing` and `not-evaluable`. Criteria/gate pass
+rates use `pass / (pass + fail)`; taxonomy prevalence uses
+`observed / (observed + negative)`. Deltas are
+`100 × (profile_rate − baseline_rate)` percentage points. Comparisons require
+matching scenario/metric/direction and nonempty fully assessed populations
+on both sides; absent assessments, skipped verdicts or missing baseline data
+are never favorable zeroes. A lower-is-better taxonomy frequency must have
+an explicit `lower` direction. Undirected frequencies are differences only.
+Mixed dimensions remain visible; no weighted quality score, causal effect,
+statistical significance or unsupported paired-A/B claim is computed.
+
+Every chart has a table equivalent. Filters affect only the view;
+record/evidence navigation uses packaged data without Scope downloads.
+The implementation is intentionally in-memory: ZIP/prepared-file reads,
+serialized complete JSON and ZIP retained JSON are bounded at 128 MiB;
+members/result envelopes and
+ZIP entries at 10,000. Unsupported boundaries fail explicitly without
+sampling or truncation. Existing ATIF/archive loader limits still apply;
+complete-report size is checked after serialization, not through streaming.
+Large-scale streaming, narrative augmentation and
+Scope hosting/publication are separate workstreams.
 
 ## Credentials and terminal behavior
 
