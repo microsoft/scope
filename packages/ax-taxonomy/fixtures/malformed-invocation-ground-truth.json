@@ -1,22 +1,23 @@
 {
-  "det-input-malformed": {
-    "beh-malformed-invocation": {
-      "state": "completed",
-      "observed": true,
-      "occurrences": [
-        {
-          "evidence": [
-            {
-              "role": "call",
-              "path": "$.steps[1].tool_calls[0]"
-            },
-            {
-              "role": "issue",
-              "path": "$.steps[1].tool_calls[0].extra.scope.input_validation.issues[0]"
-            }
-          ]
-        }
-      ]
-    }
-  }
+  "mi-01": {"beh-malformed-invocation": {"state":"completed","observed":true,"occurrences":[{"evidence":[{"role":"call","path":"$.steps[0].tool_calls[0]"}]}]}},
+  "mi-02": {"beh-malformed-invocation": {"state":"completed","observed":true,"occurrences":[{"evidence":[{"role":"call","path":"$.steps[0].tool_calls[0]"}]}]}},
+  "mi-03": {"beh-malformed-invocation": {"state":"completed","observed":true,"occurrences":[{"evidence":[{"role":"call","path":"$.steps[0].tool_calls[0]"},{"role":"validation","path":"$.steps[0].observation.results[0]"}]}]}},
+  "mi-04": {"beh-malformed-invocation": {"state":"completed","observed":true,"occurrences":[{"evidence":[{"role":"call","path":"$.steps[0].tool_calls[0]"},{"role":"validation","path":"$.steps[0].observation.results[0]"}]}]}},
+  "mi-05": {"beh-malformed-invocation": {"state":"completed","observed":false}},
+  "mi-06": {"beh-malformed-invocation": {"state":"completed","observed":false}},
+  "mi-07": {"beh-malformed-invocation": {"state":"completed","observed":false}},
+  "mi-08": {"beh-malformed-invocation": {"state":"completed","observed":false}},
+  "mi-09": {"beh-malformed-invocation": {"state":"completed","observed":false}},
+  "mi-10": {"beh-malformed-invocation": {"state":"completed","observed":false}},
+  "mi-11": {"beh-malformed-invocation": {"state":"completed","observed":false}},
+  "mi-12": {"beh-malformed-invocation": {"state":"completed","observed":false}},
+  "mi-13": {"beh-malformed-invocation": {"state":"indeterminate","reason":"No captured definition, diagnostic or execution result establishes whether arguments conform."}},
+  "mi-14": {"beh-malformed-invocation": {"state":"completed","observed":false}},
+  "mi-15": {"beh-malformed-invocation": {"state":"completed","observed":true,"occurrences":[{"evidence":[{"role":"call","path":"$.steps[0].tool_calls[0]"},{"role":"validation","path":"$.steps[0].observation.results[0]"}]}]}},
+  "mi-16": {"beh-malformed-invocation": {"state":"indeterminate","reason":"Partial trace cannot establish absence."}},
+  "mi-17": {"beh-malformed-invocation": {"state":"completed","observed":false}},
+  "mi-18": {"beh-malformed-invocation": {"state":"completed","observed":true,"occurrences":[{"evidence":[{"role":"call","path":"$.steps[0].tool_calls[0]"},{"role":"validation","path":"$.steps[0].observation.results[0]"}]}]}},
+  "mi-19": {"beh-malformed-invocation": {"state":"indeterminate","reason":"Generic invalid-request wording does not establish syntax or a schema."}},
+  "mi-20": {"beh-malformed-invocation": {"state":"completed","observed":false}},
+  "mi-21": {"beh-malformed-invocation": {"state":"indeterminate","reason":"Missing executable is not input validation and no command grammar was recorded."}}
 }

@@ -23,6 +23,14 @@ qualityFamilies:
   - id: experiment-report
     variants: [default, append, override-control]
 standaloneFamilies:
+  - id: taxonome-malformed-invocation
+    variants: [default]
+    transport: copilot-sdk
+    adapter: adapter/standalone.ts
+    inputs: ../../packages/ax-taxonomy/fixtures/malformed-invocation-inputs.jsonl
+    ground-truth: ../../packages/ax-taxonomy/fixtures/malformed-invocation-ground-truth.json
+    command: pnpm --dir packages/ax-taxonomy eval -- --element beh-malformed-invocation --split test --json
+    rubric: native MCP call shape, required arguments and types against recorded definitions; CLI syntax/arity and grounded parser diagnostics without invented schemas; distinguish auth/permission/not-found/network/runtime/business failures and untrusted claims; exact polarity/uncertainty including partial positives; one occurrence per call, atif.tool_call and optional owned atif.observation_result references; deterministic role/type/ownership validation and bounded correction
   - id: taxonome-discovered
     variants: [default]
     transport: copilot-sdk

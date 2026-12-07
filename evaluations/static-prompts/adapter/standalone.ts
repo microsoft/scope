@@ -57,6 +57,12 @@ function createStandaloneTarget(
 
 /** JSONL target registry for standalone SDK-only families (not the Azure runner). */
 export const standaloneTargets = {
+  "taxonome-malformed-invocation/default": createStandaloneTarget(
+    "taxonome-malformed-invocation",
+    "beh-malformed-invocation",
+    "packages/ax-taxonomy/fixtures/malformed-invocation-inputs.jsonl",
+    "packages/ax-taxonomy/fixtures/malformed-invocation-ground-truth.json",
+  ),
   "taxonome-discovered/default": createStandaloneTarget(
     "taxonome-discovered",
     "beh-discovered",

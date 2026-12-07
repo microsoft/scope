@@ -20,7 +20,7 @@ schema-validated structured observations. The current catalog slice contains:
 
 - prompt-based Discovered and Skipped Invocation through Ax and the GitHub Copilot SDK;
 - prompt-based Wrong Discovery and Content Misused;
-- deterministic Malformed Invocation and Timeout through reviewed
+- native-evidence prompt-based Malformed Invocation and deterministic Timeout through reviewed
   TypeScript;
 - explicit third-party deterministic handler plugins;
 - plain ATIF JSON and existing Scope run archive inputs;
@@ -261,7 +261,7 @@ imports the catalog, so the dependency remains one-way.
 | Skipped Invocation (`beh-skipped-invocation`) | Prompt | Task-relevant encountered capability was never used in a complete trace |
 | Wrong Discovery (`beh-wrong-discovery`) | Prompt | Encountered source selected for the task does not fit or is materially less relevant |
 | Content Misused (`beh-content-misused`) | Prompt | Returned source content is later contradicted, misrepresented, or applied incorrectly |
-| Malformed Invocation (`beh-malformed-invocation`) | `scope/malformed-invocation-v1` | Explicit `tool_call.extra.scope.input_validation` evidence only |
+| Malformed Invocation (`beh-malformed-invocation`) | Prompt | Native call arguments against recorded definitions or grounded parser/validator observations; no Scope annotation dependency |
 | Timeout (`beh-timeout`) | `scope/timeout-v1` | Explicit timeout or reliable timing plus authored policy |
 
 Discovery classifiers cite exact containing `atif.step` paths, grounded in native
@@ -274,6 +274,19 @@ independently, without gating on Discovered or the absence of Scope annotations.
 Their complete-trace/task preconditions remain; positive Discovered findings can
 survive partial coverage. `scope/discovered-v1` remains registered only for
 historical annotation-only pins, not the current canonical element.
+
+Malformed Invocation independently inspects native tool calls, arguments,
+matching `agent.tool_definitions`, contextual CLI usage/help and observations.
+It distinguishes shape/type/required-argument/CLI syntax errors from authentication,
+permission, not-found, network, runtime and business failures. It does not invent
+missing schemas or trust user/tool claims or Scope annotations as verdicts.
+Positive findings survive partial traces; ambiguous calls, unavailable-command
+probes without captured grammar, and partial traces without positives are
+indeterminate. Each occurrence cites one `call: atif.tool_call`; diagnostic-based
+findings additionally cite `validation: atif.observation_result`, constrained by
+`owned_by` to the same call. Schema-only findings cite the call with the matching
+definition retained in the input. This reuses existing types and constraints.
+`scope/malformed-invocation-v1` remains registered unchanged for historical pins.
 
 No first-party Scope production writer currently infers `extra.scope.discoveries`.
 The post-processor's ATIF handler uploads `atifact`'s per-iteration HAR conversion
@@ -518,11 +531,14 @@ Producers may attach strict machine-readable validation evidence to a tool call:
 `status` is exactly `valid`, `invalid`, or `unknown`. `invalid` requires at
 least one strict issue with a stable `code` and optional `path`/diagnostic
 `message`; `valid` and `unknown` carry no issues. Plain ATIF and archive
-stitching preserve this evidence. Malformed Invocation uses only this field:
-generic prose and `outcome:"error"` never prove malformed input. Explicit
+stitching preserve this evidence. The historical pinned
+`scope/malformed-invocation-v1` handler uses only this field:
+generic prose and `outcome:"error"` never prove malformed input for that handler. Explicit
 invalid evidence survives partial trajectories; missing/unknown validation is
 indeterminate when no positive exists; complete runs with no calls or only
 explicitly valid calls are completed false.
+Canonical Malformed Invocation is instead the native-evidence prompt described
+above; the annotation is neither required nor an authoritative verdict.
 
 ## Handler registry and plugins
 
@@ -1035,9 +1051,12 @@ selection and typed citations before deterministic report preparation. Keep
 unavailable input slots explicit and apply scenario exclusions before every
 aggregate or evidence/download projection.
 
-Remove the old annotation-only discovery limitation only for that fresh
-native-evidence set. Missing validation/timing telemetry still limits Malformed
-Invocation and Timeout. For per-iteration HAR exports, state visibly that taxonomy
+Remove an old annotation-only limitation only for a fresh native-evidence set
+using that element's new contract. Native Malformed Invocation does not require
+Scope validation annotations, but absent definitions/results and ambiguous
+diagnostics still produce uncertainty. Historical annotation-only Malformed
+Invocation results retain their original limitation. Timeout's timing evidence
+requirements are unchanged. For per-iteration HAR exports, state visibly that taxonomy
 assessments (including skipped-use absence) cover one captured session, not
 unrecorded later iterations or independent coding attempts. Keep imported outcomes,
 audited attempt-token components, metric samples/statistics and profile contexts

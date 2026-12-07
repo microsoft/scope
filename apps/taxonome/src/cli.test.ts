@@ -411,7 +411,7 @@ describe("YAML/archive/plugin CLI process contract", () => {
             "--taxonomy",
             "packages/ax-taxonomy/taxonomy/taxonomy.yaml",
             "--elements",
-            "beh-malformed-invocation,beh-timeout",
+            "beh-timeout",
             "--output-dir",
             output,
             "--json",
@@ -428,7 +428,7 @@ describe("YAML/archive/plugin CLI process contract", () => {
             cancelled: 0,
             total: 2,
           });
-          expect(first.stderr).toContain("BATCH 2 runs :: 2 elements");
+          expect(first.stderr).toContain("BATCH 2 runs :: 1 elements");
           expect(first.stderr).not.toMatch(ANSI_PATTERN);
           const resultFiles = (await (await import("node:fs/promises"))
             .readdir(output)).sort();
@@ -739,31 +739,55 @@ describe("YAML/archive/plugin CLI process contract", () => {
     expect(stderr).not.toMatch(ANSI_PATTERN);
   });
 
-  it("renders deterministic malformed invocation without credentials", async () => {
-    const { stdout, stderr } = await runCli([
-      "run",
-      "packages/ax-taxonomy/fixtures/deterministic-elements.atif.json",
-      "--taxonomy",
-      "packages/ax-taxonomy/taxonomy/taxonomy.yaml",
-      "--elements",
-      "beh-malformed-invocation",
-    ]);
+  it("renders a historically pinned malformed invocation handler without credentials", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "taxonome-historical-malformed-"));
+    try {
+      // Canonical Malformed Invocation is a prompt; old pins keep their original role contract.
+      const taxonomyPath = join(directory, "taxonomy.yaml");
+      await writeFile(taxonomyPath, [
+        "schema_version: scope/taxonomy/v1",
+        "id: historical-malformed",
+        'version: "1.0.0"',
+        "surfaces: [{id: surface-mcp, label: MCP}]",
+        "elements:",
+        "  - id: beh-malformed-invocation",
+        "    label: Malformed Invocation",
+        "    implementation:",
+        "      type: deterministic",
+        "      handler: scope/malformed-invocation-v1",
+        "    output:",
+        "      evidence_roles:",
+        "        call: {type: atif.tool_call, max: 1, description: Invalid call}",
+        "        issue: {type: scope.input_validation_issue, description: Recorded issue}",
+        "",
+      ].join("\n"));
+      const { stdout, stderr } = await runCli([
+        "run",
+        "packages/ax-taxonomy/fixtures/deterministic-elements.atif.json",
+        "--taxonomy",
+        taxonomyPath,
+        "--elements",
+        "beh-malformed-invocation",
+      ]);
 
-    expect(stdout).toContain(
-      "Malformed Invocation (beh-malformed-invocation): deterministic",
-    );
-    expect(stdout).toContain("call=$.steps[1].tool_calls[0]");
-    expect(stdout).toContain(
-      "issue=$.steps[1].tool_calls[0].extra.scope.input_validation.issues[0]",
-    );
-    expect(stderr).toContain(
-      "BATCH 1 runs :: 1 elements :: concurrency=1",
-    );
-    expect(stderr).toContain(
-      "ELEMENT DONE input :: Code/Deterministic Malformed Invocation",
-    );
-    expect(stderr).toContain("RUN COMPLETED input");
-    expect(stderr).not.toMatch(ANSI_PATTERN);
+      expect(stdout).toContain(
+        "Malformed Invocation (beh-malformed-invocation): deterministic",
+      );
+      expect(stdout).toContain("call=$.steps[1].tool_calls[0]");
+      expect(stdout).toContain(
+        "issue=$.steps[1].tool_calls[0].extra.scope.input_validation.issues[0]",
+      );
+      expect(stderr).toContain(
+        "BATCH 1 runs :: 1 elements :: concurrency=1",
+      );
+      expect(stderr).toContain(
+        "ELEMENT DONE input :: Code/Deterministic Malformed Invocation",
+      );
+      expect(stderr).toContain("RUN COMPLETED input");
+      expect(stderr).not.toMatch(ANSI_PATTERN);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("evaluates deterministic inputs without credentials or SDK", async () => {
@@ -772,11 +796,7 @@ describe("YAML/archive/plugin CLI process contract", () => {
       "--taxonomy",
       "packages/ax-taxonomy/taxonomy/taxonomy.yaml",
       "--inputs",
-      "packages/ax-taxonomy/fixtures/malformed-invocation-inputs.jsonl",
-      "--inputs",
       "packages/ax-taxonomy/fixtures/timeout-inputs.jsonl",
-      "--ground-truth",
-      "packages/ax-taxonomy/fixtures/malformed-invocation-ground-truth.json",
       "--ground-truth",
       "packages/ax-taxonomy/fixtures/timeout-ground-truth.json",
       "--split",
@@ -786,30 +806,27 @@ describe("YAML/archive/plugin CLI process contract", () => {
     const output = JSON.parse(stdout);
 
     expect(output).toMatchObject({
-      passed: 2,
-      total: 2,
+      passed: 1,
+      total: 1,
       metadata: {
         concurrency: 4,
         workers: [
           { worker_id: 0, initialized: false },
-          { worker_id: 1, initialized: false },
         ],
       },
     });
     expect(output.rows.map((row: { input_id: string }) => row.input_id))
       .toEqual([
-        "det-input-malformed",
         "det-input-timeout",
       ]);
     expect(output.rows.flatMap((row: {
       results: Array<{ element: { id: string } }>;
     }) => row.results.map(result => result.element.id))).toEqual([
-      "beh-malformed-invocation",
       "beh-timeout",
     ]);
     expect(stderr).not.toContain("authenticated");
     expect(stderr).toContain(
-      "START Code/Deterministic Malformed Invocation (beh-malformed-invocation); no model calls",
+      "START Code/Deterministic Timeout (beh-timeout); no model calls",
     );
   });
 

@@ -29,7 +29,7 @@ The [CLI reference](/reference/taxonome-cli/) lists options and defaults. The [e
 
 ## Run code elements without a model
 
-The shipped Malformed Invocation and Timeout elements use deterministic handlers. Select them to run without model credentials:
+The shipped Timeout element uses a deterministic handler. Select it to run without model credentials:
 
 ```bash
 export TAXONOMY="packages/ax-taxonomy/taxonomy/taxonomy.yaml"
@@ -37,10 +37,20 @@ export ATIF="packages/ax-taxonomy/fixtures/deterministic-elements.atif.json"
 
 pnpm --silent taxonome run "$ATIF" \
   --taxonomy "$TAXONOMY" \
-  --elements beh-malformed-invocation,beh-timeout
+  --elements beh-timeout
 ```
 
 Read each assessment alongside its evidence. `completed` with `observed: false` means the detector returned a negative. `indeterminate` means the available evidence cannot support a decision. A failed evaluation means execution or validation failed; do not count it as a negative.
+
+Malformed Invocation is a model-based assessment over native calls, arguments,
+recorded tool definitions and parser/validation observations. It does not require
+Scope `input_validation` annotations, invent missing schemas, or classify every
+tool error as malformed. Authentication, permission, missing resources,
+network, runtime and business failures are distinct. Ambiguous or incomplete
+evidence stays indeterminate; supported malformed calls can still be found in
+partial traces. Each finding cites an exact call and, when used, a validation
+result owned by that call. Historical pinned deterministic handlers remain
+available; existing reports are not silently reclassified.
 
 Plain inputs must declare a supported ATIF version and satisfy that version's schema. Taxonome validates ATIF v1.6, v1.7, or v1.8 before converting to normalized v1.8. Evidence paths refer to this normalized document. See [taxonomy and evidence contracts](/reference/taxonome-taxonomy/).
 

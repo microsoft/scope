@@ -213,48 +213,55 @@ describe("Ax taxonomy catalog definitions and handlers", () => {
     expect(executor.evaluate).toHaveBeenCalledOnce();
   });
 
-  it("classifies discovery while preserving deterministic malformed-input validation", async () => {
+  it("classifies native malformed inputs without annotations or source mutation", async () => {
     const loaded = await taxonomy();
-    const atif = parseScopeAtif(JSON.parse(await readFile(
-      agentBehaviorFixturePath("deterministic-elements.atif.json"),
-      "utf8",
-    )) as unknown);
-
-    const [discovered, malformed] = await evaluate(
-      { atif, taxonomy: loaded },
-      ["beh-discovered", "beh-malformed-invocation"],
-      { evaluate: vi.fn(async () => ({
-        status: "succeeded" as const,
-        candidate: { state: "completed", observed: true, occurrences: [{
-          evidence: [{ role: "discovery", path: "$.steps[1]" }],
-        }] },
-        attempts: [],
-      })) },
+    const inputs = await loadEvaluationInputs(
+      [agentBehaviorFixturePath("malformed-invocation-inputs.jsonl")], loaded,
     );
+    const groundTruth = await loadGroundTruth([
+      agentBehaviorFixturePath("malformed-invocation-ground-truth.json"),
+    ]);
+    for (const input of inputs) {
+      const before = structuredClone(input.atif);
+      const executor = { evaluate: vi.fn(async () => ({
+        status: "succeeded" as const,
+        candidate: groundTruth.values[input.id]["beh-malformed-invocation"],
+        attempts: [],
+      })) };
+      const [result] = await evaluate(
+        { atif: input.atif, taxonomy: loaded }, input.elements, executor,
+      );
+      expect(succeeded(result).result).toEqual(groundTruth.values[input.id]["beh-malformed-invocation"]);
+      expect(executor.evaluate).toHaveBeenCalledOnce();
+      expect(input.atif).toEqual(before);
+    }
+  });
 
-    expect(succeeded(discovered).result).toMatchObject({
-      state: "completed",
-      observed: true,
-      occurrences: [{
-        evidence: [{
-          role: "discovery",
-          path: "$.steps[1]",
-        }],
-      }],
+  it("rejects malformed-call citations with the wrong type, annotation role or result owner", async () => {
+    const loaded = await taxonomy();
+    const inputs = await loadEvaluationInputs(
+      [agentBehaviorFixturePath("malformed-invocation-inputs.jsonl")], loaded,
+    );
+    const atif = structuredClone(inputs.find(input => input.id === "mi-03")!.atif);
+    atif.steps[0].tool_calls!.push({
+      tool_call_id: "other", function_name: "bash", arguments: { command: "echo hello" },
     });
-    expect(succeeded(malformed).result).toMatchObject({
-      state: "completed",
-      observed: true,
-      occurrences: [{
-        evidence: [
-          { role: "call", path: "$.steps[1].tool_calls[0]" },
-          {
-            role: "issue",
-            path: "$.steps[1].tool_calls[0].extra.scope.input_validation.issues[0]",
-          },
-        ],
-      }],
-    });
+
+    // Neither a containing step nor an unrelated call can stand in for the actual invocation.
+    for (const evidence of [
+      [{ role: "call", path: "$.steps[0]" }],
+      [{ role: "call", path: "$.steps[0].tool_calls[0]" }, { role: "issue", path: "$.steps[0].observation.results[0]" }],
+      [{ role: "call", path: "$.steps[0].tool_calls[1]" }, { role: "validation", path: "$.steps[0].observation.results[0]" }],
+    ]) {
+      const [result] = await evaluate({ atif, taxonomy: loaded }, ["beh-malformed-invocation"], {
+        evaluate: vi.fn(async () => ({
+          status: "succeeded" as const, candidate: {
+            state: "completed", observed: true, occurrences: [{ evidence }],
+          }, attempts: [],
+        })),
+      });
+      expect(result.status).toBe("failed");
+    }
   });
 
   it.each([

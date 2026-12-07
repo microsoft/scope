@@ -153,6 +153,20 @@ annotation-only contracts remain valid with their original handlers and digest.
 The generic opt-in `requires_recorded_discovery` shortcut is unchanged and MUST
 NOT be applied to these native-evidence classifiers.
 
+Canonical Malformed Invocation is also prompt-based, with native
+`call: atif.tool_call` (exactly one) and optional
+`validation: atif.observation_result` (at most one) per occurrence.
+`owned_by(validation, call)` requires any diagnostic result to resolve to that
+same call. Recorded definitions may support call-only findings; parser-based
+findings additionally cite their native diagnostic result. This explicitly
+replaces the catalog's former `scope.input_validation_issue` role without
+changing that shared type or the historical deterministic handler.
+No new evidence type is introduced. Structural validation guarantees types,
+paths and ownership, not that an error is semantically an input error.
+The classifier must not infer missing schemas, treat annotations as verdicts,
+or confuse operational/domain failures with malformed calls. It can retain
+partial-trace positives and must preserve uncertainty for insufficient evidence.
+
 An authored `output_schema` field is invalid and MUST produce an actionable
 diagnostic directing the author to `output.evidence_roles`.
 An authored element-level `evidence` field is obsolete and MUST direct the

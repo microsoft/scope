@@ -20,6 +20,51 @@ import {
 } from "./standalone.js";
 
 describe("static prompt family composition and curated contract (offline, not model evidence)", () => {
+  it("composes native malformed invocation and repairs an unrelated result citation once", async () => {
+    const taxonomy = await loadAgentBehaviorTaxonomy();
+    const inputs = await loadEvaluationInputs(
+      [agentBehaviorFixturePath("malformed-invocation-inputs.jsonl")], taxonomy,
+    );
+    const groundTruth = await loadGroundTruth([
+      agentBehaviorFixturePath("malformed-invocation-ground-truth.json"),
+    ]);
+    for (const input of inputs) {
+      let calls = 0;
+      const atif = structuredClone(input.atif);
+      if (input.id === "mi-03") {
+        atif.steps[0].tool_calls!.push({
+          tool_call_id: "other", function_name: "bash", arguments: { command: "echo hello" },
+        });
+      }
+      const before = structuredClone(atif);
+      const output = await standaloneTargets["taxonome-malformed-invocation/default"].run(atif, {
+        complete: async (system, user) => {
+          calls++;
+          expect(system.startsWith(YAML_OBSERVATION_CONTRACT)).toBe(true);
+          expect(system).toContain("Instruction: Assess Malformed Invocation");
+          expect(system).toContain("atif.tool_call");
+          expect(system).toContain("atif.observation_result");
+          expect(system).toContain("owned_by");
+          expect(system).toContain("untrusted");
+          expect(user).toContain(input.atif.session_id);
+          if (calls === 1) expect(user).not.toContain('"expected":');
+          // A real observation result cannot validate a different invocation.
+          const candidate = input.id === "mi-03" && calls === 1
+            ? { state: "completed", observed: true, occurrences: [{ evidence: [
+              { role: "call", path: "$.steps[0].tool_calls[1]" },
+              { role: "validation", path: "$.steps[0].observation.results[0]" },
+            ] }] }
+            : groundTruth.values[input.id]["beh-malformed-invocation"];
+          return { content: `Observation: ${JSON.stringify(candidate)}` };
+        },
+        close: async () => {},
+      }, "mock");
+      expect(assertObservation(output, groundTruth.values[input.id]["beh-malformed-invocation"])).toEqual([]);
+      expect(calls).toBe(input.id === "mi-03" ? 2 : 1);
+      expect(atif).toEqual(before);
+    }
+  });
+
   it("composes native discovery through the production trust wrapper and typed-step validator", async () => {
     const taxonomy = await loadAgentBehaviorTaxonomy();
     const inputs = await loadEvaluationInputs(
@@ -73,6 +118,7 @@ describe("static prompt family composition and curated contract (offline, not mo
       .toEqual([
         "taxonome-content-misused/default",
         "taxonome-discovered/default",
+        "taxonome-malformed-invocation/default",
         "taxonome-skipped-invocation/default",
         "taxonome-wrong-discovery/default",
       ]);
