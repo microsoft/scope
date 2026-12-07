@@ -36,7 +36,8 @@ async function archive(path: string) {
     },
     runs: ["baseline", "profile"].map((profileId, index) => ({
       id: `run-${index}`, profileId, status: "Done",
-      results: { gates: { select: { status: index ? "pass" : "fail" } }, criteriaResults: { Criterion: { result: index ? "pass" : "fail" } } },
+      results: { tokens: index ? 200 : 100, durations: index ? { coding: 999 } : { codingSeconds: 0, evaluationSeconds: 7 },
+        gates: { select: { status: index ? "pass" : "fail" } }, criteriaResults: { Criterion: { result: index ? "pass" : "fail" } } },
     })),
     summary: { narrative: "DO NOT IMPORT THIS CONCLUSION" },
   };
@@ -68,6 +69,11 @@ describe("deterministic report CLI and output", () => {
     expect(report.title).toBe(legacy.metadata.title);
     expect(report.members).toHaveLength(2);
     expect(report.comparisons.find(item => item.profile_id === "profile" && item.label === "select")).toMatchObject({ delta_pp: 100, numerator: 1, denominator: 1 });
+    expect(report.imported_results.runs[1].source_metrics?.durations).toEqual({ coding: 999 });
+    expect(report.run_metrics.samples.find(sample => sample.profile_id === "profile" && sample.metric_id === "coding_seconds"))
+      .toMatchObject({ state: "missing", source_path: "results.durations.codingSeconds" });
+    expect(report.run_metrics.summaries.find(summary => summary.profile_id === "baseline" && summary.metric_id === "total_tokens"))
+      .toMatchObject({ n: 1, median: 100, density_state: "constant" });
     expect(JSON.stringify(report)).not.toContain("DO NOT IMPORT THIS CONCLUSION");
     const markdown = await readFile(join(output, "source/index.md"), "utf8");
     expect(markdown).toContain('FileAttachment("./report.json").json()');

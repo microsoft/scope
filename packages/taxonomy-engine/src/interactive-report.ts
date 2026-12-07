@@ -8,6 +8,7 @@ import { buildEvidenceIndex, parseDefiniteJsonPath } from "./evidence.js";
 import { buildReadoutV2, taxonomyRunResultSchema, type ReadoutInput } from "./readout-v2.js";
 import type { Evaluation } from "./engine.js";
 import type { NormalizedTaxonomy } from "./taxonomy.js";
+import { buildRunMetricData, retainMetricSource } from "./interactive-report-metrics.js";
 
 /** Imported legacy verdicts are not Taxonome assessments. Unknown states stay visible. */
 export const importedRunSchema = z.object({
@@ -20,6 +21,7 @@ export const importedRunSchema = z.object({
     result: z.string(),
     reason: z.string().optional(),
   }).passthrough()),
+  source_metrics: z.object({ tokens: z.unknown().optional(), durations: z.unknown().optional() }).optional(),
 });
 export type ImportedReportRun = z.infer<typeof importedRunSchema>;
 
@@ -236,7 +238,14 @@ export function buildInteractiveReport(options: {
     results: memberResults.get(member.id),
     metadata: { source: { input_origin: member.input.origin } },
   })), taxonomy, validInputs);
-  const imported = (options.importedRuns ?? []).map(run => importedRunSchema.parse(run));
+  const imported = (options.importedRuns ?? []).map(run => {
+    const parsed = importedRunSchema.parse(run);
+    if (parsed.source_metrics) parsed.source_metrics = {
+      tokens: retainMetricSource(parsed.source_metrics.tokens),
+      durations: retainMetricSource(parsed.source_metrics.durations),
+    };
+    return parsed;
+  });
   if (new Set(imported.map(run => run.id)).size !== imported.length) throw new Error("Duplicate imported run ID");
   for (const run of imported) {
     if (!members.some(member => member.run.id === run.id &&
@@ -332,6 +341,7 @@ export function buildInteractiveReport(options: {
     failures: validated.failed_runs,
     failure_records: failureRecords,
     imported_results: { kind: "legacy-criteria-gates" as const, runs: imported },
+    run_metrics: buildRunMetricData(members, imported),
     aggregates: aggregate,
     comparisons,
     summaries,

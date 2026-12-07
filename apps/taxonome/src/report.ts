@@ -62,6 +62,24 @@ const preparedSchema = z.object({
   failures: z.array(z.unknown()),
   failure_records: z.array(z.object({ id, member_id: id, failure: z.unknown() })),
   imported_results: z.object({ kind: z.literal("legacy-criteria-gates"), runs: z.array(importedRunSchema) }),
+  run_metrics: z.object({
+    definitions: z.array(z.object({ id, label: z.string(), unit: z.enum(["seconds", "tokens"]), source_path: id, description: z.string() })),
+    samples: z.array(z.object({
+      id, metric_id: id, run_id: id, scenario_id: id, profile_id: id, member_ids: z.array(id),
+      state: z.enum(["available", "missing", "invalid"]), value: z.number().finite().nonnegative().optional(), source_path: id,
+    })),
+    summaries: z.array(z.object({
+      id, metric_id: id, scenario_id: id, profile_id: id,
+      n: countSchema, population: countSchema, missing: countSchema, invalid: countSchema,
+      min: z.number().finite().optional(), max: z.number().finite().optional(),
+      q1: z.number().finite().optional(), median: z.number().finite().optional(), q3: z.number().finite().optional(),
+      whisker_low: z.number().finite().optional(), whisker_high: z.number().finite().optional(),
+      sample_ids: z.array(id), valid_sample_ids: z.array(id), outlier_sample_ids: z.array(id),
+      density_state: z.enum(["estimated", "unavailable", "constant", "too-few-samples"]),
+      density: z.array(z.object({ value: z.number().finite(), density: z.number().finite().nonnegative() })).max(64),
+    })),
+    methodology: z.string(),
+  }),
   aggregates: z.object({ groups: z.array(z.object({
     scenario: z.object({ id }), profile: z.object({ id, label: z.string() }),
     behaviors: z.array(z.object({
@@ -94,6 +112,8 @@ const legacySchema = z.object({
   runs: z.array(z.object({
     id: z.string(), profileId: z.string(), status: z.string(),
     results: z.object({
+      tokens: z.unknown().optional(),
+      durations: z.unknown().optional(),
       gates: z.record(z.string(), z.object({ status: z.string() }).passthrough()),
       criteriaResults: z.record(z.string(), z.object({
         result: z.string(), reason: z.string().optional(),
@@ -191,13 +211,14 @@ export async function prepareLegacyZip(path: string, scenarioId: string) {
     importedRuns: legacy.runs.map(run => ({
       id: run.id, profileId: run.profileId, scenarioId, status: run.status,
       gates: run.results.gates, criteria: run.results.criteriaResults,
+      source_metrics: { tokens: run.results.tokens, durations: run.results.durations },
     })),
     importedCriterionNames: legacy.metadata.criteria.map(criterion => criterion.name),
     provenance: {
       source_zip: resolve(path), sha256: createHash("sha256").update(bytes).digest("hex"),
       json_inventory: inventory, persisted_taxonomy_envelopes: results.length,
       legacy_metadata: legacy.metadata,
-      excluded: ["scorecard", "behaviorAnalysis", "actionList", "summary", "run behaviorObservations/rootCauses/actions/tokens/durations"],
+      excluded: ["scorecard", "behaviorAnalysis", "actionList", "summary", "run behaviorObservations/rootCauses/actions"],
     },
   };
 }
