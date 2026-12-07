@@ -55,5 +55,6 @@ export const REQUIRED_MIGRATIONS: readonly string[] = [
   "039-experiment-creation-repair.ts",
   "041-scope-report-template-versions.ts",
   "042-normalize-restored-experiments.ts",
+  "043-recover-manual-report-delivery.ts",
   "044-verify-taxonomy-indexes.ts",
 ];

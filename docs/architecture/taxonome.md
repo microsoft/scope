@@ -59,7 +59,7 @@ and project names before reserving any root. Invalid bundles (including missing
 or unreferenced files) return **400**; name collisions, including soft-deleted
 names, return **409**. The parent records the import intent, and the taxonomy
 head publishes last. An interrupted write resumes from the same request or at
-API restart; replaying a completed import returns the existing root (**201**)
+API restart; repeating a completed import returns the existing root (**201**)
 without overwriting subsequent edits. Multi-collection transactions are not required.
 
 The API validates explicit element references and rejects ambiguous objects,

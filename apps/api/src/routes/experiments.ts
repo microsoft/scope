@@ -432,6 +432,7 @@ function membership(ctx: RouteContext): ExperimentMembershipCoordinator {
 
 function lifecycle(ctx: RouteContext): ExperimentLifecycleCoordinator {
   return new ExperimentLifecycleCoordinator({
+    db: ctx.db,
     requests: ctx.requestCollection,
     reports: ctx.reportCollection,
     experiments: ctx.experimentCollection,
@@ -466,7 +467,7 @@ function sendLifecycleError(res: Response, error: unknown): boolean {
   res.status(error.status).json({
     error: error.message,
     code: error.code,
-    ...(error.conflicts ? { conflicts: error.conflicts } : {}),
+    ...(error.conflicts ? { conflicts: error.conflicts, conflictCount: error.conflictCount } : {}),
     ...(error.lifecycle
       ? {
           operationId: error.lifecycle.operationId,

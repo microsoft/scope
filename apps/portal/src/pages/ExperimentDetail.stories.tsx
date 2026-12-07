@@ -483,6 +483,18 @@ export const ActiveAfterRestore: Story = {
   },
 };
 
+export const BlockedDeletion: Story = {
+  parameters: { msw: { handlers: [
+    http.get("/api/v1/experiments/experiment-demo", () => HttpResponse.json({
+      ...experiment, lifecycle: { ...deletedExperiment.lifecycle, phase: "deleting", deleteCompletedAt: undefined,
+        blocking: [{ kind: "request", id: "request-current", reason: "target-conflict" }] },
+    })),
+  ] } },
+  play: async ({ canvas }) => {
+    await expect(await canvas.findByRole("button", { name: "Undo deletion" })).toBeVisible();
+  },
+};
+
 export const ReportTemplateConfiguration: Story = {
   play: async ({ canvas }) => {
     await expect(

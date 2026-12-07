@@ -1170,6 +1170,7 @@ export function ExperimentDetail() {
   const canRetry =
     !lifecycleActive &&
     !["waiting", "processing"].includes(experiment.readiness ?? "");
+  const canUndoDelete = experiment.lifecycle?.phase === "deleting" && experiment.lifecycle.blocking.length > 0;
   const selectedValue =
     activeExecution?.experimentExecutionId ??
     selectedExecutionId ??
@@ -1213,13 +1214,13 @@ export function ExperimentDetail() {
           )}
         </div>
         <div className="flex flex-wrap items-end gap-2">
-          {experiment.lifecycle?.phase === "deleted" ? (
+          {experiment.lifecycle?.phase === "deleted" || canUndoDelete ? (
             <Button
               onClick={() => restoreExperiment.mutate()}
               disabled={restoreExperiment.isPending}
             >
               <ArchiveRestore className="mr-2 h-4 w-4" />
-              {restoreExperiment.isPending ? "Restoring…" : "Restore"}
+              {restoreExperiment.isPending ? "Restoring…" : canUndoDelete ? "Undo deletion" : "Restore"}
             </Button>
           ) : !experiment.lifecycle ? (
             <Button

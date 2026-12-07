@@ -149,6 +149,19 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
     vi.unstubAllGlobals();
   });
 
+  it("does not enqueue handler or report work when a paused run was cancelled", async () => {
+    const { dispatcher, queueClient } = makeDispatcherWithQueue(collection);
+    const run = { _id: "paused", status: "done", errorCode: "cancelled-while-paused", finishedAt: new Date() };
+    collection.findOne.mockImplementation(async (filter: Record<string, unknown>) =>
+      filter["run.errorCode"] ? null : { _id: "request", projectId: "project", run });
+    await dispatcher.onRunTerminal("request", "paused");
+    expect(collection.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({ "run.errorCode": { $ne: "cancelled-while-paused" } }), expect.anything());
+    expect(queueClient.sendMessage).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(collection.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
   it("POSTs to /api/v1/reports/trigger once the DAG drains", async () => {
     collection.findOne.mockResolvedValue({
       _id: "req-1",

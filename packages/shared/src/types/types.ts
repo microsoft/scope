@@ -272,6 +272,8 @@ export interface OsInfo {
 
 // Request document stored in MongoDB
 export interface RequestDocument {
+  /** Revocable authorization for a member retry; deletion preflight may invalidate it. */
+  retryReservation?: string;
   _id: string;  // UUID as _id (for CosmosDB sharding compatibility)
   projectId: string;             // FK → ProjectDocument._id (immutable scope; set at submit)
   scenario: Scenario;            // The task + criteria (source of truth)
@@ -522,7 +524,7 @@ export interface RunState {
   /** Set only after the API confirms publication for all matching templates. */
   reportsTriggeredAt?: Date;
   /** Automatic report publication finished for this exact attempt, including
-   * zero matching templates. Absence means the pipeline has not drained. */
+   * zero matching templates. Older or trigger-ineligible attempts may lack this marker. */
   reportsTriggerCompletedAt?: Date;
   /** Exact report IDs being published. Claims compete with deletion on this
    * embedded attempt and are released only after the report is durable. */
@@ -858,6 +860,10 @@ export interface ReportDocument {
   experimentGeneration?: { claimToken: string; version: number };
   /** Written only after the queue acknowledges the send for this logical report. */
   enqueuedAt?: Date;
+  /** Manual report outbox retry time; absent after delivery or worker progress. */
+  manualDeliveryAfter?: Date;
+  /** The durable pending row exists, but its exact attempt has not authorized delivery. */
+  manualApprovalPending?: boolean;
   error?: string;
   insightReferences?: InsightReference[];  // Insights discovered/referenced by this report
   createdAt: Date;

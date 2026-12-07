@@ -74,6 +74,7 @@ import {
 } from "../../archive-har.js";
 import { insertHistoricalRun, listHistoricalRuns, getHistoricalRun } from "../../runs-repo.js";
 import { ProjectIdQuerySchema, getQueryProjectId } from "../../utils/project-scope.js";
+import { reserveMemberRetry } from "../../member-mutation.js";
 import type { RunState } from "shared";
 import {
   requestedAgentCapabilities,
@@ -88,6 +89,8 @@ import {
   type DeletionCandidate,
   terminalDeletionFilter,
   terminalDeletionProjection,
+  triggerCutoff,
+  MAX_DELETION_CONFLICTS,
   TerminalDeletionError,
 } from "../../terminal-deletion.js";
 
@@ -1473,14 +1476,17 @@ apiRoute(ctx.app, ctx.registry, {
 
     let membershipRevision;
     try {
-      await assertTerminalDeletion(existingDocs, ctx.reportCollection);
+      await assertTerminalDeletion(existingDocs, ctx.reportCollection, triggerCutoff(ctx.db));
       membershipRevision = await coordinatedDeletionRevision(existingDocs);
     } catch (error) {
       if (error instanceof ExperimentMembershipError || error instanceof TerminalDeletionError) {
         res.status(error.status).json({
           error: error.message,
           code: error.code,
-          ...(error.conflicts ? { conflicts: error.conflicts } : {}),
+          ...(error.conflicts ? {
+            conflicts: error.conflicts.slice(0, MAX_DELETION_CONFLICTS),
+            conflictCount: error instanceof TerminalDeletionError ? error.conflictCount : error.conflicts.length,
+          } : {}),
         });
         return;
       }
@@ -1512,11 +1518,14 @@ apiRoute(ctx.app, ctx.registry, {
       );
     }
     if (result.matchedCount !== existingDocs.length) {
+      const deleted = new Set(deletedIds);
+      const failed = existingDocs.filter(doc => !deleted.has(doc._id)).slice(0, MAX_DELETION_CONFLICTS);
       res.status(409).json({
         error: "Request attempts or work claims changed during deletion; retry to reconcile the selection",
         code: "request-deletion-contention",
-        requestIds: existingDocs.map(({ _id }) => _id),
-        conflicts: existingDocs.map(document => ({
+        conflictCount: existingDocs.length - result.matchedCount,
+        requestIds: failed.map(({ _id }) => _id),
+        conflicts: failed.map(document => ({
           requestId: document._id,
           runId: document.run?._id,
           reason: "deletion-contention",
@@ -1562,7 +1571,7 @@ apiRoute(ctx.app, ctx.registry, {
   handler: async (req, res) => {
     const { id } = req.params;
 
-    const document = await ctx.requestCollection.findOne({ _id: id });
+    const document = await ctx.requestCollection.findOne({ _id: id }, { projection: terminalDeletionProjection });
     if (!document) {
       res.status(404).json({ error: "Request not found" });
       return;
@@ -1577,14 +1586,17 @@ apiRoute(ctx.app, ctx.registry, {
     }
     let membershipRevision;
     try {
-      await assertTerminalDeletion([document], ctx.reportCollection);
+      await assertTerminalDeletion([document], ctx.reportCollection, triggerCutoff(ctx.db));
       membershipRevision = await coordinatedDeletionRevision([document]);
     } catch (error) {
       if (error instanceof ExperimentMembershipError || error instanceof TerminalDeletionError) {
         res.status(error.status).json({
           error: error.message,
           code: error.code,
-          ...(error.conflicts ? { conflicts: error.conflicts } : {}),
+          ...(error.conflicts ? {
+            conflicts: error.conflicts.slice(0, MAX_DELETION_CONFLICTS),
+            conflictCount: error instanceof TerminalDeletionError ? error.conflictCount : error.conflicts.length,
+          } : {}),
         });
         return;
       }
@@ -1603,6 +1615,8 @@ apiRoute(ctx.app, ctx.registry, {
       res.status(409).json({
         error: "Request attempt, work claims, or membership changed before deletion",
         code: "request-membership-contention",
+        conflictCount: 1,
+        conflicts: [{ requestId: id, runId: document.run?._id, reason: "deletion-contention" }],
         requestId: id,
         runId: document.run?._id,
         ...(membershipRevision ? { membershipRevision } : {}),
@@ -2360,7 +2374,7 @@ apiRoute(ctx.app, ctx.registry, {
       }
 
       const reports = await ctx.reportCollection
-        .find({ requestId: id })
+        .find({ requestId: id, manualApprovalPending: { $exists: false } })
         .sort({ createdAt: -1 })
         .toArray();
 
@@ -2506,6 +2520,11 @@ apiRoute(ctx.app, ctx.registry, {
       };
 
       // 1. Demote current run to history
+      if (!await reserveMemberRetry(ctx, request, runToDemote._id, newRunId)) {
+        results.push({ requestId: id, error: "Experiment or request is not active for retry" });
+        skipped++;
+        continue;
+      }
       try {
         await insertHistoricalRun({ runsCollection: ctx.runsCollection }, id, runToDemote, request.projectId);
       } catch (err: any) {
@@ -2518,8 +2537,11 @@ apiRoute(ctx.app, ctx.registry, {
 
       // 2. Atomically swap
       const updateResult = await ctx.requestCollection.updateOne(
-        { _id: id, projectId: request.projectId, "run._id": runToDemote._id, deletedAt: { $exists: false }, "run.reportPublicationIds.0": { $exists: false } },
+        { _id: id, projectId: request.projectId, experimentId: request.experimentId ?? { $exists: false },
+          ...(request.experimentId && { retryReservation: newRunId }),
+          "run._id": runToDemote._id, deletedAt: { $exists: false }, "run.reportPublicationIds.0": { $exists: false } },
         {
+          $unset: { retryReservation: "" },
           $set: {
             run: newRun,
             agentVersion: targetCheck.agentVersion,
@@ -2614,6 +2636,10 @@ apiRoute(ctx.app, ctx.registry, {
     // 1. Insert the demoted run into the history collection FIRST. If the
     //    request update fails afterwards we have a duplicate-history-entry
     //    risk on retry, but never history loss. Insert is idempotent on _id.
+    if (!await reserveMemberRetry(ctx, request, runToDemote._id, newRunId)) {
+      res.status(409).json({ error: "Experiment or request is not active for retry" });
+      return;
+    }
     try {
       await insertHistoricalRun({ runsCollection: ctx.runsCollection }, id, runToDemote, request.projectId);
     } catch (err: any) {
@@ -2624,8 +2650,11 @@ apiRoute(ctx.app, ctx.registry, {
     // 2. Atomically swap the current run on the request, gated on its _id
     //    so concurrent retries fail fast with a 409.
     const updateResult = await ctx.requestCollection.updateOne(
-      { _id: id, projectId: request.projectId, "run._id": runToDemote._id, deletedAt: { $exists: false }, "run.reportPublicationIds.0": { $exists: false } },
+      { _id: id, projectId: request.projectId, experimentId: request.experimentId ?? { $exists: false },
+        ...(request.experimentId && { retryReservation: newRunId }),
+        "run._id": runToDemote._id, deletedAt: { $exists: false }, "run.reportPublicationIds.0": { $exists: false } },
       {
+        $unset: { retryReservation: "" },
         $set: {
           run: newRun,
           agentVersion: targetCheck.agentVersion,

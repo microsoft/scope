@@ -37,6 +37,7 @@ import { registerCriteriaRoutes } from "./routes/criteria.js";
 import { registerPromptFeaturesRoutes } from "./routes/prompt-features.js";
 import { registerTaskPromptsRoutes } from "./routes/task-prompts.js";
 import { registerReportsRoutes } from "./routes/reports.js";
+import { repairManualReports } from "./routes/report-trigger.js";
 import { registerReportTemplatesRoutes } from "./routes/report-templates.js";
 import { registerAgentsRoutes } from "./routes/agents.js";
 import { registerModelsRoutes } from "./routes/models.js";
@@ -320,6 +321,7 @@ async function initializeClients(): Promise<void> {
     db,
     createQueueClient,
     experimentPollIntervalMs,
+    undefined, limit => repairManualReports(routeCtx, limit),
   );
 }
 

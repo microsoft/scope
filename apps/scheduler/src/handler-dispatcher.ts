@@ -252,7 +252,7 @@ export class HandlerDispatcher implements NotifyHandler {
     const doc = await this.collection.findOne({ _id: requestId, "run._id": runId });
     const run = doc?.run;
     if (!run || run._id !== runId || run.status !== "done") return;
-    if (run.reportsTriggeredAt || !doc.projectId) return;
+    if (run.reportsTriggeredAt || run.errorCode === "cancelled-while-paused" || !doc.projectId) return;
 
     const handlers = await this.loadHandlers();
     if (!handlers.length) return;
@@ -356,6 +356,7 @@ export class HandlerDispatcher implements NotifyHandler {
   private async pollTriggerReports(): Promise<void> {
     const filter = {
       "run.status": "done", "run.reportsTriggeredAt": { $exists: false }, deletedAt: { $exists: false },
+      "run.errorCode": { $ne: "cancelled-while-paused" },
       "run.finishedAt": { $gte: await this.getReportCutover() },
     };
     if (!this.reportScan) {
@@ -453,6 +454,7 @@ export class HandlerDispatcher implements NotifyHandler {
   ): Filter<RequestDocument> {
     const filter: Filter<RequestDocument> = {
       "run.status": "done",
+      "run.errorCode": { $ne: "cancelled-while-paused" },
       deletedAt: { $exists: false },
       ...handlerEligibility(handler._id, handler, "dispatch"),
     };

@@ -152,6 +152,7 @@ records. Readiness ignores these; do not roll them back or reuse their names.
 | `038-establish-dag-report-cutover` | Records the first DAG report epoch (`services/dag-report-cutover.finishedAtFrom`) using `$setOnInsert`. No request or report is changed; rollback and reapplication retain this epoch so pending new runs are not lost. |
 | `039-experiment-creation-repair` | Verifies creation and bounded-read indexes, and seeds the Experiment publication journal for old interrupted writes. |
 | `042-normalize-restored-experiments` | Clears completed legacy Experiment restore bookkeeping before strict readers start; no execution or child writes. |
+| `043-recover-manual-report-delivery` | Indexes manual outbox retry time, schedules legacy stranded pending manual reports, and releases drained writers' random-ID claims. |
 | `044-verify-taxonomy-indexes` | Rechecks existing 037 installations. Its successful marker gates catalog initialization and prevents API seed writes before Cosmos unique keys exist. |
 
 For the first DAG rollout, drain legacy report-producing workers, apply 038, then
@@ -206,6 +207,20 @@ unfreezing an execution, or manually marking 042 applied. A partial pass is
 safe to rerun. `down()` does not invent the discarded operation; if rolling
 back to an old writer, keep writes stopped or plan a fresh normalization before
 readmitting strict readers.
+
+### Migration 043: manual report delivery
+
+Drain old API report publishers (including in-flight writes), schedulers and
+report consumers before applying 043. Keep them stopped until the new writers
+and fenced worker are available. The migration verifies a single-field
+`reports.manualDeliveryAfter` index, then schedules existing nondeleted,
+pending, unacknowledged run reports with an exact attempt and the UUIDv4
+identity used by the old manual paths. It does not send messages. After the
+drain it removes only manual UUIDv4 publication claims from the same request
+attempt. A claim without a durable report is an abandoned insert, not evidence
+from which to fabricate a report. Automatic UUIDv5 claims remain owned by
+their scheduler replay plan. Failure leaves readiness closed; the paced pass
+can be repeated. `down()` retains the index and pending delivery records.
 
 ### Migration 029: users identity uniqueness
 

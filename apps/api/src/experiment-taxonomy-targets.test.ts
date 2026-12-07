@@ -17,6 +17,7 @@ import { ExperimentMembershipCoordinator, type ExperimentMembershipCollections }
 function accepts(value: unknown, condition: Document): boolean {
   if (!condition || typeof condition !== "object") return value === condition;
   if ("$exists" in condition) return (value !== undefined) === condition.$exists;
+  if ("$ne" in condition) return !isDeepStrictEqual(value, condition.$ne);
   if ("$in" in condition) return condition.$in.includes(value);
   if ("$nin" in condition) return !condition.$nin.includes(value);
   if ("$not" in condition) return !accepts(value, condition.$not);

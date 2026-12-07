@@ -923,7 +923,7 @@ export function RunDetail() {
               {pauseMutation.isPending ? "Pausing…" : "Pause"}
             </Button>
           )}
-          {(activeRun?.status === "pending" || activeRun?.status === "queued" || activeRun?.status === "processing") && !isViewingHistorical && (
+          {activeRun && activeRun.status !== "done" && !isViewingHistorical && (
             <Button
               variant="outline"
               size="sm"

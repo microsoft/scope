@@ -363,6 +363,18 @@ replace a successor's published content. This lease does not provide a
 transaction across separate insight records. Manual `{requestId}` triggers
 intentionally create fresh reports.
 
+Single, bulk and template-triggered manual publications insert the random-ID
+report as a durable outbox row **before** authorizing its exact attempt.
+`manualApprovalPending` prevents a worker claim until admission; an invalidated
+attempt or deleting Experiment rejects admission without sending a message.
+The request publication version and the Experiment root version fence deletion
+snapshots; a failed insert creates no request-side lock. Even if the insert
+acknowledgement is lost, the API dispatcher polls `manualDeliveryAfter` and
+resumes the same persisted ID. It uses the same enqueue lease as automatic
+delivery. Worker progress is proof of delivery; no second send is needed for
+a generating or terminal report. This does not deduplicate separate intentional
+manual POSTs. See [migration 043](db-migrations.md#migration-043-manual-report-delivery).
+
 Drain old, unfenced consumers and deploy the exact-attempt trigger API before
 starting this scheduler; an older API does not implement this idempotency contract.
 

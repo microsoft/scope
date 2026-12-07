@@ -51,6 +51,7 @@ export class ExperimentDispatcher {
     private readonly createQueueClient: (queueName: string) => QueueClient,
     private readonly pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
     private readonly batchSize = 30,
+    private readonly repairReportOutbox?: (limit: number) => Promise<void>,
   ) {
     this.services = db.collection<ServiceHandlerDocument>("services");
     this.coordinator = new ExperimentCoordinator(
@@ -68,6 +69,7 @@ export class ExperimentDispatcher {
       (service, message) => this.enqueue(service, message),
     );
     this.lifecycle = new ExperimentLifecycleCoordinator({
+      db,
       requests,
       reports: db.collection("reports"),
       experiments,
@@ -152,6 +154,10 @@ export class ExperimentDispatcher {
     if (this.dispatching) return;
     this.dispatching = true;
     try {
+      if (this.repairReportOutbox) {
+        try { await this.repairReportOutbox(this.batchSize); }
+        catch (error) { console.error("[report-outbox] Poll failed:", error); }
+      }
       await this.coordinator.recoverInterruptedCreations(this.batchSize);
       await this.coordinator.recoverInterruptedMemberships(this.batchSize);
       await this.lifecycle.repairActive(this.batchSize);

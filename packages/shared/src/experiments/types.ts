@@ -67,6 +67,8 @@ export interface ExperimentLifecycleState {
   deleteRequestedAt: Date;
   deleteCompletedAt?: Date;
   restoreRequestedAt?: Date;
+  /** Explicit restore of a blocked, partially applied delete; untouched targets need a stale-writer fence. */
+  undoPartialDelete?: true;
 }
 
 export type ExperimentDependencyState =
