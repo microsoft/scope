@@ -17,7 +17,7 @@ The catalog package `ax-taxonomy` registers exactly these three `scope/` handler
 | --- | --- | --- |
 | `scope/discovered-v1` | [Discovered implementation](#source-discovered) | Find recorded discovery events. |
 | `scope/malformed-invocation-v1` | [Malformed Invocation implementation](#source-malformed) | Find calls with explicit invalid input-validation evidence. |
-| `scope/timeout-v1` | [Timeout implementation](#source-timeout) | Find explicit timeouts or policy-exceeding interrupted calls. |
+| `scope/timeout-v1` | [Timeout implementation](#source-timeout) | Find invocations the tool or agent explicitly reported as timed out. |
 
 The implementation cells name the canonical files; inspect the actual
 build-time source panels below without executing those modules.
@@ -42,9 +42,17 @@ Any positive occurrences yield a positive assessment. With no positives, incompl
 
 ### Timeout
 
-The handler uses recorded `extra.scope` outcome and timing. It accepts optional positive finite `threshold_ms` configuration. An explicit `outcome: timeout` supplies a finding. A duration at or above the configured threshold also supplies a finding when progress was interrupted or the outcome is abandoned/pending.
+Only a tool or agent's explicit timeout report for the exact invocation,
+recorded as `extra.scope.outcome: "timeout"`, produces a finding. A 5 ms
+reported timeout counts; a minute-long wait, interrupted call, or worker
+deadline does not. A generic failure or an error string in tool output is
+not a reported cause. The catalog sets no duration threshold. Old pinned
+definitions may contain `threshold_ms`; it is accepted but ignored.
 
-The handler uses recorded `duration_ms` or elapsed start/end time. Negative elapsed time or a disagreement greater than 1 ms between elapsed and recorded duration marks the evidence unknown. A transport `pending` report means execution has not started: even repeated reports are not a timeout. Completion at or above the threshold, without evidence about interruption, remains `indeterminate`. Explicitly identified agent bookkeeping is outside the element's scope; unobserved timing on an extension call is still unknown.
+Without a positive, an incomplete trajectory or unresolved or contradictory
+call evidence yields `indeterminate`. A consistent successful completion is
+not a reported timeout, even if it was slow. Captured timing is still
+available in ATIF. Explicitly identified agent bookkeeping is outside scope.
 
 ## Plugin resolution
 
@@ -101,8 +109,8 @@ An unknown handler fails during taxonomy loading, including when you select only
 Display the three handler implementations above together with the registration map in `packages/ax-taxonomy/src/index.ts`. The generic plugin contract lives in `packages/taxonomy-engine/src/handlers.ts`; explicit loading lives in `packages/taxonomy-engine/src/plugins.ts`.
 
 The [Timeout source](#source-timeout) includes its exact config parser.
-The [canonical unit tests](#source-timeout-tests) cover the threshold
-boundary, partial and contradictory evidence; these panels are source
+The [canonical unit tests](#source-timeout-tests) cover explicit reports,
+long waits without reports, and incomplete or contradictory evidence; these panels are source
 text, not a claim that the website executes tests.
 
 Inspect each handler's configuration parser alongside its tests under the corresponding `packages/ax-taxonomy/src/handlers/` directory. Together with the registry contract, these sources show accepted configuration, exact evidence paths, negative/indeterminate cases, and rejected inputs.

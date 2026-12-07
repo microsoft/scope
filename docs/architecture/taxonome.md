@@ -262,7 +262,7 @@ imports the catalog, so the dependency remains one-way.
 | Wrong Discovery (`beh-wrong-discovery`) | Prompt | Recorded discovery does not fit the task or is materially less relevant |
 | Content Misused (`beh-content-misused`) | Prompt | Returned source content is later contradicted, misrepresented, or applied incorrectly |
 | Malformed Invocation (`beh-malformed-invocation`) | `scope/malformed-invocation-v1` | Explicit `tool_call.extra.scope.input_validation` evidence only |
-| Timeout (`beh-timeout`) | `scope/timeout-v1` | Explicit timeout or reliable timing plus authored policy |
+| Timeout (`beh-timeout`) | `scope/timeout-v1` | Explicit per-call timeout reported by the tool or agent, never inferred from elapsed time |
 
 ## Build and run
 
@@ -455,8 +455,6 @@ category_id: behavior-category-invocation
 implementation:
   type: deterministic
   handler: scope/timeout-v1
-  config:
-    threshold_ms: 1000
 preconditions:
   requires_complete_trajectory: true
 output_schema:

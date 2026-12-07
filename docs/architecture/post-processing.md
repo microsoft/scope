@@ -94,8 +94,11 @@ The ACP schema specifies `rawOutput` as `unknown`, not a trusted error envelope.
 An offline fixture exercises `{ "error": { "code": "ETIMEDOUT" } }`; it does not
 establish that either released provider emits that shape. A provider-reported
 `failed` status establishes failure, not its cause. The **Taxonome evaluator**
-interprets evidence and writes a *separate* assessment: cancellation alone,
-elapsed time alone and raw tool output alone do not prove a timeout. See the
+writes a *separate* Timeout finding only for an explicit timeout outcome
+reported by the underlying tool or agent on that call. No combination of delay,
+interruption, pending status, abandonment or worker deadline substitutes for
+that report. ACP has no native timeout status; these adapters do not invent
+one. Timing remains available in ATIF for other analysis. See the
 [Scope extension contract](trajectory-taxonomy-format.md#scope-extension).
 
 Both adapters report a cancelled prompt as a turn boundary. Only the Copilot

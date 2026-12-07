@@ -9,19 +9,18 @@ import type {
 } from "taxonomy-engine";
 
 export const timeoutConfigSchema = z.object({
+  /** @deprecated Accepted for previously pinned element revisions; never used for classification. */
   threshold_ms: z.number().finite().positive().optional(),
 }).strict();
 export type TimeoutConfig = z.infer<typeof timeoutConfigSchema>;
 
 /**
- * Pure built-in Timeout handler over namespaced Scope call evidence.
+ * Count only an explicit tool/agent timeout recorded on the invocation.
  *
  * @param input - Frozen stitched/plain ATIF plus loaded taxonomy.
- * @param config - YAML policy; `threshold_ms` is optional milliseconds.
  */
 function evaluateTimeout(
   input: LoadedTaxonomyInput,
-  config: TimeoutConfig,
 ): Assessment {
   const occurrences: Array<{
     evidence: Array<{ role: string; path: string }>;
@@ -39,7 +38,6 @@ function evaluateTimeout(
       const elapsedMs = startedAt !== undefined && endedAt !== undefined ? endedAt - startedAt : undefined;
       const status = evidence?.reported_status;
       const statusAt = status ? Date.parse(status.observed_at) : undefined;
-      const durationMs = evidence?.duration_ms ?? elapsedMs;
       const reportedCompleted = status?.value === "completed";
 
       if (
@@ -55,31 +53,16 @@ function evaluateTimeout(
         continue;
       }
 
-      // Tool output is untrusted even when the provider reported a failure.
-      // Preserve explicitly attributed legacy evidence, but never upgrade that payload to a cause.
-      const outcome = evidence?.outcome ?? (reportedCompleted ? "completed" : undefined);
-      const progressInterrupted = evidence?.progress_interrupted;
-      const explicitTimeout = outcome === "timeout";
-      const exceedsPolicy = durationMs !== undefined &&
-        config.threshold_ms !== undefined &&
-        durationMs >= config.threshold_ms;
-      const interrupted = progressInterrupted === true || outcome === "abandoned" ||
-        outcome === "pending";
-
-      if (explicitTimeout || (exceedsPolicy && interrupted)) {
+      // This is the call's normalized outcome, not a reason inferred from failure,
+      // untrusted tool output, elapsed time, or the worker's session deadline.
+      if (evidence?.outcome === "timeout") {
         occurrences.push({
           evidence: [{
             role: "call",
             path: `$.steps[${stepIndex}].tool_calls[${callIndex}]`,
           }],
         });
-      } else if (
-        durationMs === undefined ||
-        !outcome ||
-        outcome === "pending" ||
-        (config.threshold_ms === undefined && progressInterrupted !== false) ||
-        (exceedsPolicy && progressInterrupted === undefined)
-      ) {
+      } else if (evidence?.outcome !== "completed" && !reportedCompleted) {
         hasUnknownEvidence = true;
       }
     }
@@ -91,7 +74,7 @@ function evaluateTimeout(
   if (hasUnknownEvidence) {
     return {
       state: "indeterminate",
-      reason: "Complete evidence or reliable call timing/outcome and an applicable delay policy are missing or contradictory.",
+      reason: "The trajectory is incomplete or a tool call has a missing, ambiguous, or contradictory outcome.",
     };
   }
   return { state: "completed", observed: false };

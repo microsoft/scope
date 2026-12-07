@@ -9,6 +9,7 @@ import {
 } from "taxonomy-engine";
 import {
   loadAgentBehaviorTaxonomy,
+  timeoutHandler,
 } from "../../index.js";
 
 async function taxonomy() {
@@ -66,27 +67,27 @@ async function result(
 
 describe("scope/timeout-v1", () => {
   it.each([
-    ["explicit timeout", { outcome: "timeout" }, "complete", "completed", true],
+    ["explicit timeout after 5 ms", { outcome: "timeout", duration_ms: 5 }, "complete", "completed", true],
     ["explicit timeout on partial run", { outcome: "timeout" }, "partial", "completed", true],
-    ["policy boundary", { outcome: "abandoned", duration_ms: 30000 }, "complete", "completed", true],
-    ["below boundary", { outcome: "abandoned", duration_ms: 29999 }, "complete", "completed", false],
-    ["stalled", { outcome: "pending", duration_ms: 30001 }, "complete", "completed", true],
+    ["long abandonment, cause unknown", { outcome: "abandoned", duration_ms: 60000 }, "complete", "indeterminate", undefined],
+    ["long pending call", { outcome: "pending", duration_ms: 60000 }, "complete", "indeterminate", undefined],
+    ["long interrupted call with no outcome", { progress_interrupted: true, duration_ms: 60000 }, "complete", "indeterminate", undefined],
     ["normal completion", { outcome: "completed", duration_ms: 20, progress_interrupted: false }, "complete", "completed", false],
     ["slow without interruption", { outcome: "completed", duration_ms: 50000, progress_interrupted: false }, "complete", "completed", false],
-    ["slow with interruption", { outcome: "completed", duration_ms: 50000, progress_interrupted: true }, "complete", "completed", true],
-    ["slow missing interruption evidence", { outcome: "completed", duration_ms: 50000 }, "complete", "indeterminate", undefined],
+    ["slow with interruption", { outcome: "completed", duration_ms: 50000, progress_interrupted: true }, "complete", "completed", false],
+    ["slow missing interruption evidence", { outcome: "completed", duration_ms: 50000 }, "complete", "completed", false],
     ["slow reported completion, interruption unknown", {
       reported_status: { value: "completed", observed_at: "2026-01-01T00:00:50Z" }, duration_ms: 50000,
-    }, "complete", "indeterminate", undefined],
+    }, "complete", "completed", false],
     ["slow reported completion, known uninterrupted", {
       reported_status: { value: "completed", observed_at: "2026-01-01T00:00:50Z" }, duration_ms: 50000, progress_interrupted: false,
     }, "complete", "completed", false],
     ["slow reported completion, known interruption", {
       reported_status: { value: "completed", observed_at: "2026-01-01T00:00:50Z" }, duration_ms: 50000, progress_interrupted: true,
-    }, "complete", "completed", true],
+    }, "complete", "completed", false],
     ["explicitly attributed extension with no timing", { source_id: "db" }, "complete", "indeterminate", undefined],
-    ["quick non-timeout error", { outcome: "error", duration_ms: 10 }, "complete", "completed", false],
-    ["missing timing", { outcome: "completed" }, "complete", "indeterminate", undefined],
+    ["generic error, cause unknown", { outcome: "error", duration_ms: 10 }, "complete", "indeterminate", undefined],
+    ["known completion without timing", { outcome: "completed" }, "complete", "completed", false],
     ["contradictory timing", {
       outcome: "timeout",
       duration_ms: 10,
@@ -98,24 +99,33 @@ describe("scope/timeout-v1", () => {
       started_at: "2026-01-01T00:00:02Z",
       ended_at: "2026-01-01T00:00:00Z",
     }, "complete", "indeterminate", undefined],
-    ["timestamp duration", {
+    ["long elapsed time from timestamps", {
       outcome: "abandoned",
       started_at: "2026-01-01T00:00:00Z",
       ended_at: "2026-01-01T00:00:30Z",
-    }, "complete", "completed", true],
+    }, "complete", "indeterminate", undefined],
   ] as const)("%s", async (_name, evidence, state, expectedState, observed) => {
     const actual = await result(evidence, state);
     expect(actual.state).toBe(expectedState);
     if (observed !== undefined) expect(actual.observed).toBe(observed);
   });
 
-  it("keeps a proven timeout when another call is incomplete", async () => {
+  it("accepts a previously pinned threshold without using it to produce a finding", async () => {
+    const config = timeoutHandler.configSchema.parse({ threshold_ms: 1 });
     const loaded = await taxonomy();
-    const atif = input({ outcome: "timeout" }, "partial");
+    const atif = input({ outcome: "abandoned", progress_interrupted: true, duration_ms: 60000 });
+    expect(timeoutHandler.evaluate({ atif, taxonomy: loaded }, config)).toMatchObject({ state: "indeterminate" });
+  });
+
+  it("cites only the call reporting a timeout in a mixed, partial trajectory", async () => {
+    const loaded = await taxonomy();
+    const atif = input({ outcome: "timeout", duration_ms: 5 }, "partial");
+    // The abandoned sibling is long and interrupted, but did not report a timeout.
     atif.steps[1].tool_calls!.push({
-      tool_call_id: "unknown",
+      tool_call_id: "abandoned",
       function_name: "other",
       arguments: {},
+      extra: { scope: { outcome: "abandoned", duration_ms: 60000, progress_interrupted: true } },
     });
 
     const evaluation = (await evaluate(
@@ -124,9 +134,10 @@ describe("scope/timeout-v1", () => {
     ))[0];
     expect(evaluation.status).toBe("succeeded");
     if (evaluation.status !== "succeeded") return;
-    expect(evaluation.result).toMatchObject({
+    expect(evaluation.result).toEqual({
       state: "completed",
       observed: true,
+      occurrences: [{ evidence: [{ role: "call", path: "$.steps[1].tool_calls[0]" }] }],
     });
   });
 
@@ -146,7 +157,7 @@ describe("scope/timeout-v1", () => {
     expect(await result({ ...completed, outcome: "timeout" })).toMatchObject({ state: "indeterminate" });
   });
 
-  it("does not interpret transport pending or a worker deadline as interrupted execution", async () => {
+  it("does not interpret transport pending or a worker deadline as a reported timeout", async () => {
     const started_at = "2026-01-01T00:00:00.000Z";
     const waiting = (observed_at: string) => ({
       started_at, reported_status: { value: "pending", observed_at },

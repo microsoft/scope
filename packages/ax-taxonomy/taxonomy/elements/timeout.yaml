@@ -1,13 +1,11 @@
 schema_version: scope/taxonomy/v1
 id: beh-timeout
 label: Timeout
-description: A slow or unresponsive extension point interrupts the agent's progress.
+description: The underlying tool or agent explicitly reports that an invocation timed out.
 category_id: behavior-category-invocation
 implementation:
   type: deterministic
   handler: scope/timeout-v1
-  config:
-    threshold_ms: 30000
 preconditions:
   requires_recorded_discovery: false
   requires_complete_trajectory: false

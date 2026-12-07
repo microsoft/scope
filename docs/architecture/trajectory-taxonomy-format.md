@@ -519,14 +519,14 @@ its content. See [retained fields and example](post-processing.md#atif-generatio
 The deterministic Timeout element excludes positively identified agent bookkeeping
 (`tool_role: "agent_internal"` without extension source attribution). Neither an
 absent `source_id` nor missing lifecycle evidence is an exclusion. For eligible
-calls, an explicit `outcome: "timeout"` or a policy-length execution delay with
-independent interruption/abandonment evidence qualifies. The existing legacy
-`outcome: "pending"` plus execution duration remains supported; a transport
-`reported_status.value: "pending"` means *not started*. Its age, repetitions or
-a subsequent turn deadline do not establish an execution delay. Neither reported
-nor legacy completion implies uninterrupted progress: at or above the threshold,
-completion with unknown interruption stays indeterminate. These interpretations
-belong to the separate taxonomy assessment, not to the captured trajectory.
+calls, only `outcome: "timeout"` qualifies: a producer must have an explicit
+timeout report from the underlying tool or agent for that invocation. A worker
+deadline, pending or abandoned status, interrupted progress, elapsed time, or
+an error code embedded in untrusted output is not such a report. Producers
+without a trustworthy call-level cause must leave it unknown. A consistent
+completion is not a reported timeout, regardless of duration. Without a positive,
+an unresolved call or partial trajectory remains indeterminate. Previously pinned
+`threshold_ms` settings are accepted but have no effect on this assessment.
 
 Attribution is resolved only from recorded ATIF fields such as
 `tool_call.extra.scope.source_id`. Consumers MUST NOT infer an MCP server or
