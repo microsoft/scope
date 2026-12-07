@@ -79,6 +79,11 @@ describe("deterministic report CLI and output", () => {
     expect(markdown).toContain('FileAttachment("./report.json").json()');
     expect(markdown).toContain('import * as vega from "./vega.js"');
     expect(markdown).not.toContain(legacy.metadata.title);
+    // Prepared CSS is portable: it embeds Scope tokens, not a Portal source import.
+    const theme = await readFile(join(output, "source/theme.css"), "utf8");
+    expect(theme).toContain("--font-sans:");
+    expect(theme).toContain("--status-success:");
+    expect(theme).not.toMatch(/@import|portal\/src|--cp-/);
     // A forged version alone must not permit a build with broken nested records.
     const invalid = join(directory, "broken-record.json");
     await writeFile(invalid, JSON.stringify({ ...report, members: [{ ...report.members[0], coverage: [{}] }] }));

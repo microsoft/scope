@@ -51,9 +51,16 @@ function delta(measure) {
   return measure.delta_pp === null ? "—" : `${measure.delta_pp > 0 ? "+" : ""}${measure.delta_pp.toFixed(1)} pp`;
 }
 
+/** Native Vega receives canonical Scope colors, without CSS-variable expressions. */
+function themeColor(name) {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  if (!value) throw new Error(`Missing Scope theme token ${name}; rebuild the report assets`);
+  return name.startsWith("--status-") ? value : `hsl(${value.split(/\s+/).join(", ")})`;
+}
+
 /** Small trusted Vega grammar; all report content enters only data.values. */
 function barSpec(rows, { x, label, title, zero = false, width = 620 }) {
-  const color = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  const color = themeColor;
   const annotationWidth = Math.max(140, ...rows.map(row => String(row.annotation ?? "").length * 7 + 16));
   return {
     $schema: "https://vega.github.io/schema/vega/v6.json",
@@ -78,25 +85,26 @@ function barSpec(rows, { x, label, title, zero = false, width = 620 }) {
         x: { scale: "x", field: x }, x2: { scale: "x", value: 0 },
         y: { scale: "y", field: "row_index" }, height: { scale: "y", band: 1 },
         fill: [
-          { test: "datum.verdict === 'Lift'", value: color("--cp-success") },
-          { test: "datum.verdict === 'Drag'", value: color("--cp-danger") },
-          { test: "datum.verdict === 'No change'", value: color("--cp-border-strong") },
-          { value: color("--cp-accent") },
+          { test: "datum.verdict === 'Lift'", value: color("--status-success") },
+          { test: "datum.verdict === 'Drag'", value: color("--status-danger") },
+          { test: "datum.verdict === 'No change'", value: color("--input") },
+          { value: color("--primary") },
         ],
-        stroke: { value: color("--cp-text") }, strokeWidth: { value: 0.5 },
+        stroke: { value: color("--foreground") }, strokeWidth: { value: 0.5 },
         tooltip: { signal: "datum" }, cursor: { value: "pointer" },
       } } },
       { type: "text", aria: false, interactive: false, from: { data: "rows" }, encode: { enter: {
         x: { scale: "x", field: x, offset: 5 }, y: { scale: "y", field: "row_index", band: 0.5 },
         text: { field: "annotation" }, baseline: { value: "middle" }, fontSize: { value: 11 },
-        fill: { value: getComputedStyle(document.documentElement).getPropertyValue("--cp-text").trim() },
+        fill: { value: color("--foreground") },
       } } },
     ],
     config: {
+      font: getComputedStyle(document.body).fontFamily,
       axis: {
-        labelColor: getComputedStyle(document.documentElement).getPropertyValue("--cp-text-soft").trim(),
-        titleColor: getComputedStyle(document.documentElement).getPropertyValue("--cp-text").trim(),
-        gridColor: getComputedStyle(document.documentElement).getPropertyValue("--cp-border").trim(),
+        labelColor: color("--muted-foreground"),
+        titleColor: color("--foreground"),
+        gridColor: color("--border"),
       },
     },
   };
@@ -104,7 +112,7 @@ function barSpec(rows, { x, label, title, zero = false, width = 620 }) {
 
 /** Native Vega violins with every run dot, an IQR box, observed whiskers and median. */
 function violinSpec(summaries, samples, definition, width) {
-  const color = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  const color = themeColor;
   const font = getComputedStyle(document.body).fontFamily;
   const measure = document.createElement("canvas").getContext("2d");
   if (!measure) throw new Error("Run metric charts require browser text measurement support");
@@ -196,39 +204,39 @@ function violinSpec(summaries, samples, definition, width) {
             x: { signal: "bandwidth('profile') * (0.5 - datum.relative_width * 0.45)" },
             width: { signal: "bandwidth('profile') * datum.relative_width * 0.9" },
             y: { scale: "value", field: "value" },
-            fill: { value: color("--cp-accent-soft") }, stroke: { value: color("--cp-accent") },
+            fill: { value: color("--primary") }, fillOpacity: { value: 0.08 }, stroke: { value: color("--primary") },
           } } }] },
       { type: "rule", aria: false, clip: true, from: { data: "stats" }, encode: { update: {
         x: { scale: "profile", field: "profile_index", band: 0.5 },
         y: { scale: "value", field: "whisker_low" }, y2: { scale: "value", field: "whisker_high" },
-        stroke: { value: color("--cp-text") },
+        stroke: { value: color("--foreground") },
       } } },
       ...["whisker_low", "whisker_high"].map(field => ({ type: "rule", aria: false, clip: true, from: { data: "stats" }, encode: { update: {
         x: { scale: "profile", field: "profile_index", band: 0.36 }, x2: { scale: "profile", field: "profile_index", band: 0.64 },
-        y: { scale: "value", field }, stroke: { value: color("--cp-text") },
+        y: { scale: "value", field }, stroke: { value: color("--foreground") },
       } } })),
       { type: "rect", aria: false, clip: true, from: { data: "stats" }, encode: { update: {
         x: { scale: "profile", field: "profile_index", band: 0.35 }, x2: { scale: "profile", field: "profile_index", band: 0.65 },
         y: { scale: "value", field: "q3" }, y2: { scale: "value", field: "q1" },
-        fill: { value: color("--cp-surface") }, stroke: { value: color("--cp-text") },
+        fill: { value: color("--card") }, stroke: { value: color("--foreground") },
       } } },
       { type: "rule", aria: false, clip: true, from: { data: "stats" }, encode: { update: {
         x: { scale: "profile", field: "profile_index", band: 0.35 }, x2: { scale: "profile", field: "profile_index", band: 0.65 },
-        y: { scale: "value", field: "median" }, stroke: { value: color("--cp-text") }, strokeWidth: { value: 2 },
+        y: { scale: "value", field: "median" }, stroke: { value: color("--foreground") }, strokeWidth: { value: 2 },
       } } },
       { type: "symbol", name: "run_points", aria: false, clip: true, from: { data: "samples" }, encode: { update: {
         x: { signal: "scale('profile', datum.profile_index) + bandwidth('profile') * (0.5 + datum.offset)" },
         y: { scale: "value", field: "value" }, size: { value: 28 },
-        fill: { value: color("--cp-accent") }, stroke: { value: color("--cp-surface") }, strokeWidth: { value: 0.75 },
+        fill: { value: color("--primary") }, stroke: { value: color("--card") }, strokeWidth: { value: 0.75 },
         cursor: { value: "pointer" }, tooltip: { signal: "datum" },
       } } },
       { type: "text", name: "median_labels", aria: false, interactive: false, from: { data: "stats" }, encode: { update: {
         x: { scale: "profile", field: "profile_index", band: 0.5 }, y: { value: -24 },
         text: { signal: "'Median ' + datum.annotation" }, align: { value: "center" }, fontWeight: { value: "bold" }, fontSize: { value: 12 },
-        fill: { value: color("--cp-text") },
+        fill: { value: color("--foreground") },
       } } },
     ],
-    config: { font, axis: { labelColor: color("--cp-text-soft"), titleColor: color("--cp-text"), gridColor: color("--cp-border") } },
+    config: { font, axis: { labelColor: color("--muted-foreground"), titleColor: color("--foreground"), gridColor: color("--border") } },
   };
 }
 

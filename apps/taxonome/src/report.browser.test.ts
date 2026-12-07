@@ -42,6 +42,39 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       }
       return route.continue();
     });
+    // Compare actual HTML/SVG styles with the same stylesheet consumed by Portal.
+    const scopeTheme = await readFile(fileURLToPath(new URL("../../portal/src/styles/scope-theme.css", import.meta.url)), "utf8");
+    const reference = await browser.newPage();
+    await reference.setContent("<body><a>Action</a><code>Source</code><span>Metadata</span></body>");
+    await reference.addStyleTag({ content: `${scopeTheme}
+      body { background: hsl(var(--background)); color: hsl(var(--foreground)); font-family: var(--font-sans); }
+      a { color: hsl(var(--primary)); } code { font-family: var(--font-mono); }
+      span { color: hsl(var(--muted-foreground)); }` });
+    for (const theme of ["light", "dark"]) {
+      await reference.evaluate(theme => document.documentElement.classList.toggle("dark", theme === "dark"), theme);
+      const expected = await reference.evaluate(() => ({
+        background: getComputedStyle(document.body).backgroundColor, foreground: getComputedStyle(document.body).color,
+        font: getComputedStyle(document.body).fontFamily, mono: getComputedStyle(document.querySelector("code")!).fontFamily,
+        action: getComputedStyle(document.querySelector("a")!).color, secondary: getComputedStyle(document.querySelector("span")!).color,
+      }));
+      await page.goto(`${origin}/spfx/?clawpilotTheme=${theme}`);
+      await page.waitForSelector("#methodology");
+      const actual = await page.evaluate(() => ({
+        background: getComputedStyle(document.body).backgroundColor, foreground: getComputedStyle(document.body).color,
+        font: getComputedStyle(document.body).fontFamily, mono: getComputedStyle(document.querySelector("code")!).fontFamily,
+        action: getComputedStyle(document.querySelector("#metrics .mark-symbol path")!).fill,
+        secondary: getComputedStyle(document.querySelector("#metrics .role-axis-label text")!).fill,
+      }));
+      expect(actual).toEqual(expected);
+      expect(await page.locator("#metrics .mark-symbol path").count()).toBe(70);
+      for (const stylesheet of await page.locator('link[rel="stylesheet"]').evaluateAll(links =>
+        links.map(link => (link as HTMLLinkElement).href))) {
+        const response = await page.request.get(stylesheet);
+        expect(response.status()).toBe(200);
+        expect(await response.text()).not.toContain("--cp-");
+      }
+    }
+    await reference.close();
     await page.goto(`${origin}/spfx/`);
     await page.waitForSelector("#methodology");
     expect(await page.locator("html").getAttribute("lang")).toBe("en");

@@ -269,10 +269,15 @@ export async function readPrepared(path: string): Promise<InteractiveReport> {
 /** Copies trusted executable templates; report text enters only the JSON attachment. */
 async function presentationSource(root: string, data: string, live: boolean) {
   await mkdir(root, { recursive: true });
-  for (const name of ["index.md", "report-ui.js", "theme.css"]) {
+  for (const name of ["index.md", "report-ui.js"]) {
     if (live) await symlink(join(templates, name), join(root, name));
     else await cp(join(templates, name), join(root, name));
   }
+  if (live) await symlink(join(templates, "theme.css"), join(root, "theme.css"));
+  else await build({
+    entryPoints: [join(templates, "theme.css")], bundle: true, minify: true,
+    outfile: join(root, "theme.css"),
+  });
   await cp(data, join(root, "report.json"));
   await build({
     entryPoints: [require.resolve("vega")], bundle: true, platform: "browser",
