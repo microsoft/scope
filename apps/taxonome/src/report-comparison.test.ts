@@ -14,6 +14,8 @@ describe("surface comparison presentation", () => {
     expect(profileGrouping(declared, config).key).toBe(profileGrouping(declared, { profile_surfaces: { p: [...surfaces].reverse() } }).key);
     expect(() => sourceSurfaces([surfaces[0], surfaces[0]])).toThrow("Duplicate surface identity");
     expect(() => sourceSurfaces([{ label: "looks like a CLI" }])).toThrow("explicit");
+    expect(() => profileGrouping({ id: "p", label: "P", metadata: { surface_configuration: {} } }, {})).toThrow("explicit surfaces");
+    expect(profileGrouping({ id: "toString", label: "P" }, { profile_surfaces: {} }).source).toBe("Surface metadata unavailable");
   });
 
   it("applies memory-only assignments without changing the report and keeps the baseline separate", () => {
@@ -50,6 +52,7 @@ describe("surface comparison presentation", () => {
     expect(absent.selected?.metric_key).toBe("primary");
     expect(absent.alternatives).toEqual([]);
     expect(absent.comparisons).toEqual([]);
+    expect(comparisonSelection(report, {}, "other").primary?.metric_key).toBe("primary");
     expect(variantEffects([{ verdict: "Lift" }, { verdict: "Not comparable" }]).label).toContain("incomplete");
   });
 });

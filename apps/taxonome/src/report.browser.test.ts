@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,6 +33,13 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
   const browser = await chromium.launch({ channel: "chrome", headless: true });
   try {
     const page = await browser.newPage();
+    await page.addInitScript(() => {
+      const original = Storage.prototype.setItem;
+      Storage.prototype.setItem = function(key, value) {
+        document.documentElement.dataset.storageWrites = String(Number(document.documentElement.dataset.storageWrites ?? 0) + 1);
+        original.call(this, key, value);
+      };
+    });
     const external: string[] = [];
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
@@ -80,7 +88,85 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.locator("html").getAttribute("lang")).toBe("en");
     expect(await page.locator('meta[name="viewport"]').getAttribute("content")).not.toContain("maximum-scale");
     expect(await page.locator("#comparison svg").count()).toBe(1);
-    expect(await page.locator(".profile-card").count()).toBe(10);
+    expect(await page.locator(".group-overview").count()).toBe(10);
+    expect(await page.locator(".profile-card").count()).toBe(0);
+    expect(await page.getByLabel("Headline metric", { exact: true }).count()).toBe(0);
+    expect(await page.locator(".selected-metric").innerText()).toBe("Upgrade success");
+    expect(await page.locator(".metric-identity").innerText()).toContain("Upgraded to SPFx v1.22.0");
+    expect(await page.locator(".comparison-details").getAttribute("open")).toBeNull();
+    expect(await page.getByLabel("Comparison measurement", { exact: true }).locator("option").count()).toBe(2);
+    expect(await page.locator(".measurement-availability summary").textContent()).toBe("Unavailable measurements (39)");
+    expect(await page.locator(".group-overview").first().innerText()).toContain("255 s (n=5/5)");
+    expect(await page.locator(".group-overview").first().innerText()).toContain("940,665 (n=5/5)");
+
+    // Product identity is a deliberate user assignment, never guessed from these fixture names.
+    const storageBefore = await page.locator("html").getAttribute("data-storage-writes");
+    await page.locator(".surface-grouping > summary").click();
+    await page.getByLabel("New surface identity", { exact: true }).fill("manual-cli-m365");
+    await page.getByLabel("New surface label", { exact: true }).fill("CLI for Microsoft 365");
+    await page.getByRole("button", { name: "Add surface identity", exact: true }).click();
+    await page.getByLabel("Variants to assign", { exact: true }).selectOption([
+      "69ea10be9afee8e1b8dd97d2", "6a1010ac19a6e2e4ced5c311", "6a10386d19a6e2e4ced5c319",
+      "6a15470106b8b574e646d65b", "6a1049a819a6e2e4ced5c31a", "6a1594f206b8b574e646d660", "6a16eaf2e315e6ee91a2051b",
+    ]);
+    await page.getByRole("button", { name: "Assign selected combination", exact: true }).click();
+    await page.waitForSelector("#methodology");
+    expect(await page.locator(".group-overview").count()).toBe(4);
+    const manualGroup = page.locator(".surface-comparison > table > tbody").filter({ hasText: "manual-cli-m365" });
+    expect(await manualGroup.locator(".group-overview").innerText()).toContain("Consistent Lift");
+    expect(await manualGroup.locator(".group-overview").innerText()).toContain("7 separate variants");
+    expect(await manualGroup.locator(".group-overview").innerText()).toContain("Not pooled");
+    await manualGroup.getByRole("button", { name: /Show variants/ }).click();
+    const variants = manualGroup.locator(".group-variants table tbody tr");
+    expect(await variants.count()).toBe(7);
+    expect(await variants.nth(0).innerText()).toContain("722,544 (n=5/5)");
+    expect(await variants.nth(6).innerText()).toContain("3,349,464 (n=5/5)");
+    expect(await variants.nth(6).innerText()).toContain("— (n=0/5)");
+    for (const row of await variants.all()) expect(await row.innerText()).toContain("1/5 (20%) → 5/5 (100%)");
+    expect(await page.locator("#metrics .mark-symbol path").count()).toBe(70);
+    expect(await page.locator("html").getAttribute("data-storage-writes")).toBe(storageBefore);
+    const downloadedHash = await page.evaluate(async () => {
+      const link = document.querySelector<HTMLAnchorElement>("#methodology a[download]")!;
+      const text = await (await fetch(link.href)).text();
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+      return [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, "0")).join("");
+    });
+    expect(downloadedHash).toBe(createHash("sha256").update(await readFile(join(root, "source/report.json"))).digest("hex"));
+    await page.reload();
+    await page.waitForSelector("#methodology");
+    expect(await page.locator(".group-overview").count()).toBe(10);
+    await page.locator(".surface-grouping > summary").click();
+    expect(await page.getByLabel("Surface combination to assign", { exact: true }).locator("option").count()).toBe(0);
+    expect(await page.locator(".surface-grouping [role=status]").innerText()).toContain("0 manually assigned variants");
+    await page.locator(".surface-grouping > summary").click();
+
+    // Deltas stay a single compact lowercase-pp line, with an explicit keyboard scroll hint.
+    const badges = await page.locator(".group-overview .compact-effect").evaluateAll(nodes => nodes.map(node => {
+      const spans = [...node.children].map(child => child.getBoundingClientRect());
+      return { text: (node as HTMLElement).innerText, size: parseFloat(getComputedStyle(node).fontSize),
+        sameLine: Math.abs(spans[0].y - spans[1].y) < 3 };
+    }));
+    expect(badges.every(badge => badge.text.includes(" pp") && badge.size <= 13 && badge.sameLine)).toBe(true);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const compact = page.locator(".surface-comparison");
+    await compact.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(() => compact.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
+    await compact.evaluate(element => { element.scrollLeft = element.scrollWidth; });
+    expect(await compact.locator(".group-overview").first().locator("td").last().evaluate(cell => {
+      const bounds = cell.getBoundingClientRect();
+      const region = cell.closest(".surface-comparison")!.getBoundingClientRect();
+      return bounds.left >= region.left && bounds.right <= region.right + 1;
+    })).toBe(true);
+    expect(await page.locator(".table-scroll-hint").innerText()).toContain("Left/Right arrow keys");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.locator(".comparison-details > summary").click();
+    await page.getByLabel("Comparison measurement", { exact: true }).selectOption(JSON.stringify(["imported-gate", "select"]));
+    await page.waitForSelector("#methodology");
+    expect(await page.locator(".selected-metric").innerText()).toBe("select");
+    await page.getByLabel("Comparison measurement", { exact: true }).selectOption(JSON.stringify(["imported-criterion", "Upgraded to SPFx v1.22.0"]));
+    await page.waitForSelector("#methodology");
     expect(await page.locator("#comparison").innerText()).toContain("-20.0 pp");
     const labels = await page.locator("#comparison .role-axis-label text").allTextContents();
     expect(labels).toContain("No extensions");
@@ -229,7 +315,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
 
     // A real chart mark selects a cohort, while native selects provide keyboard parity.
     await page.locator("#comparison svg .mark-rect path").first().click();
-    await expect.poll(() => page.locator(".profile-card").count()).toBe(1);
+    await expect.poll(() => page.locator(".group-overview").count()).toBe(1);
     expect(await page.locator("#coverage").innerText()).toContain("5 / 50 packaged trajectories");
     await page.getByLabel("Profile", { exact: true }).selectOption("69eb344eb8c034dc13bf4b13");
     await expect.poll(() => page.locator("#comparison").innerText()).toContain("+20.0 pp");
@@ -249,7 +335,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     // Native table regions contain their own scroll instead of widening the viewport.
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    expect(await page.locator(".filters label").count()).toBe(4);
+    expect(await page.locator(".filters label").count()).toBe(3);
     expect(external).toEqual([]);
     expect(errors).toEqual([]);
     const response = await page.request.get(`${origin}/spfx/source/report.json`);
@@ -270,7 +356,12 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     }));
     const report = buildInteractiveReport({
       title: '<img src="https://invalid/" onerror="window.injected=true"> ${window.injected=true}',
-      taxonomy, members, profiles: [{ id: "base", label: "Base" }, { id: "variant", label: "Variant" }],
+      taxonomy, members, profiles: [
+        { id: "base", label: "Base", metadata: { surface_configuration: { surfaces: [] } } },
+        { id: "variant", label: "Variant", metadata: { surface_configuration: { surfaces: [
+          { kind: "mcp-server", id: "fixture-server", label: "Fixture MCP" },
+        ] } } },
+      ],
       baselineProfileId: "base", directions: { malformed: "lower" },
       headlineMetric: { kind: "taxonomy", metric_key: "malformed" },
       importedRuns: members.map((member, index) => ({
@@ -326,7 +417,8 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.locator("#metrics .mark-area path").count()).toBe(0);
     expect(await page.locator("#metrics").innerText()).toContain("constant; small n");
     expect(await page.locator("#comparison").innerText()).toContain("-100.0 pp");
-    expect(await page.locator("#comparison").innerText()).toContain("LIFT");
+    expect(await page.locator("#comparison .group-overview .compact-effect.lift").innerText()).toContain("Lift");
+    expect(await page.locator("#comparison .surface-label").allTextContents()).toContain("mcp-server: Fixture MCP (fixture-server)");
     expect(await page.locator("#evidence").innerText()).toContain("Occurrence 1 · call · $.steps[1].tool_calls[0]");
     expect(await page.locator("#evidence").innerText()).toContain('"function_name": "account/query"');
     await page.locator("#sources svg .mark-rect path").first().click();

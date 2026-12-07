@@ -42,8 +42,12 @@ export function sourceSurfaces(value: unknown): ReportSurface[] {
 export function profileGrouping(profile: ReportProfile, presentation: ReportPresentation,
   overrides: ReadonlyMap<string, readonly ReportSurface[]> = new Map()) {
   const metadata = profile.metadata && typeof profile.metadata === "object" ? profile.metadata : undefined;
-  const configured = presentation.profile_surfaces?.[profile.id];
+  const configured = presentation.profile_surfaces && Object.hasOwn(presentation.profile_surfaces, profile.id)
+    ? presentation.profile_surfaces[profile.id] : undefined;
   const source = metadata && "surface_configuration" in metadata ? metadata.surface_configuration : undefined;
+  if (source !== undefined && (!source || typeof source !== "object" || !("surfaces" in source))) {
+    throw new Error(`Profile '${profile.id}' surface_configuration must contain explicit surfaces`);
+  }
   const supplied = overrides.get(profile.id) ?? configured ??
     (source && typeof source === "object" && "surfaces" in source ? sourceSurfaces(source.surfaces) : undefined);
   if (supplied !== undefined) {
@@ -73,7 +77,7 @@ export function comparisonSelection<C extends Pick<Comparison, "kind" | "metric_
   const scoped = report.comparisons.filter(item => item.scenario_id === scenarioId);
   const metrics = [...new Map(scoped.map(item => [metricIdentity(item), item])).values()];
   const configured = presentation.primary_outcome ?? report.headline_metric;
-  const primary = configured ? metrics.find(item => metricIdentity(item) === metricIdentity(configured)) : metrics[0];
+  const primary = configured ?? metrics[0];
   const primaryMetric: Metric | undefined = primary && { kind: primary.kind, metric_key: primary.metric_key,
     label: presentation.primary_outcome?.label ?? primary.label };
   const comparable = metrics.filter(metric => scoped.some(item => metricIdentity(item) === metricIdentity(metric) &&
