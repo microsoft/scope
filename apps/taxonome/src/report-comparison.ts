@@ -52,7 +52,9 @@ export function profileGrouping(profile: ReportProfile) {
   const context = Object.fromEntries(Object.entries(snapshot ?? {}).filter(([key]) =>
     !Object.hasOwn(surfaceFields, key) && !bookkeeping.has(key)));
   const knownVersion = typeof snapshot?.workerType === "string" && typeof snapshot.model === "string" &&
-    (typeof snapshot.ref === "string" || typeof snapshot.profileId === "string");
+    typeof snapshot._id === "string" && typeof snapshot.ref === "string" && typeof snapshot.profileId === "string" &&
+    typeof snapshot.projectId === "string" && typeof snapshot.createdAt === "string" &&
+    typeof snapshot.version === "number" && Number.isInteger(snapshot.version) && snapshot.version > 0;
   if (!Object.keys(configuration).length && !knownVersion) {
     return { key: `unknown:${profile.id}`, label: "Product configuration unavailable",
       source: "Surface metadata unavailable; profiles are not merged", configuration: undefined, context };
@@ -69,7 +71,8 @@ export function profileGrouping(profile: ReportProfile) {
   const identity = knownVersion ? Object.fromEntries(Object.entries(configuration).filter(([, value]) =>
     !Array.isArray(value) || value.length > 0)) : configuration;
   return {
-    key: `configuration:${canonical(identity)}`, label: labels.join(" + ") || "No added product capabilities",
+    key: `configuration:${canonical(identity)}`, label: labels.join(" + ") ||
+      (knownVersion ? "No added product capabilities" : "No additions in recorded capability inventory"),
     source: knownVersion ? "Recorded profile-version product configuration" : "Recorded capability inventory; opaque labels are not interpreted",
     configuration, context,
   };

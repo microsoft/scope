@@ -35,15 +35,18 @@ describe("surface comparison presentation", () => {
   });
 
   it("supports real Scope nested/flat versions and compares complete resource bindings without recursive exclusions", () => {
-    const configuration = { ref: "p@1", workerType: "copilot", model: "m", mcpServers: ["github"],
+    const version = { _id: "p@1", ref: "p@1", profileId: "p", projectId: "project", createdAt: "2026-01-01", version: 1,
+      workerType: "copilot", model: "m" };
+    const configuration = { ...version, mcpServers: ["github"],
       resources: [{ ref: "simulator@r1", params: { model: "resource-model", instructions: "tool-parameter" } }] };
     const group = (metadata: unknown) => profileGrouping({ id: "p", label: "P", metadata });
     expect(group(configuration).key).toBe(group({ _id: "root", version: { ...configuration, model: "other", instructions: "ignored" } }).key);
     expect(group(configuration).key).toBe(group({ ...configuration, resources: [{ params: { instructions: "tool-parameter", model: "resource-model" }, ref: "simulator@r1" }] }).key);
     expect(group(configuration).key).not.toBe(group({ ...configuration, resources: [{ ref: "simulator@r1", params: { model: "different" } }] }).key);
     expect(group(configuration).key).not.toBe(group({ ...configuration, mcpServers: ["other"] }).key);
-    expect(group({ ref: "p@1", workerType: "copilot", model: "m" }).key)
-      .toBe(group({ ref: "p@2", workerType: "other", model: "other", extensions: [] }).key);
+    expect(group(version).key).toBe(group({ ...version, workerType: "other", model: "other", extensions: [] }).key);
+    expect(group({ ref: "p@1", workerType: "copilot", model: "m" }).source).toContain("metadata unavailable");
+    expect(group({ extensions: [] }).label).toBe("No additions in recorded capability inventory");
     expect(group({ configured_capabilities: { mcp_servers: ["github"] } }).configuration).toEqual({ mcp_servers: ["github"] });
   });
 
