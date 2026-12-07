@@ -1,0 +1,349 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+import { z } from "zod";
+import { canonicalJsonSha256 } from "./canonical-json.js";
+import { createInputIdentity } from "./input-identity.js";
+import { buildEvidenceIndex, parseDefiniteJsonPath } from "./evidence.js";
+import { buildReadoutV2, taxonomyRunResultSchema, type ReadoutInput } from "./readout-v2.js";
+import type { Evaluation } from "./engine.js";
+import type { NormalizedTaxonomy } from "./taxonomy.js";
+
+/** Imported legacy verdicts are not Taxonome assessments. Unknown states stay visible. */
+export const importedRunSchema = z.object({
+  id: z.string().min(1),
+  profileId: z.string().min(1),
+  scenarioId: z.string().min(1),
+  status: z.string(),
+  gates: z.record(z.string(), z.object({ status: z.string() }).passthrough()),
+  criteria: z.record(z.string(), z.object({
+    result: z.string(),
+    reason: z.string().optional(),
+  }).passthrough()),
+});
+export type ImportedReportRun = z.infer<typeof importedRunSchema>;
+
+/** A selected physical trajectory/root, including unavailable inputs. */
+export interface ReportMember {
+  id: string;
+  run: z.infer<typeof taxonomyRunResultSchema>["run"];
+  input: ReadoutInput;
+}
+
+/** Authoritative profile identity; the baseline is selected by ID, never ordering. */
+export interface ReportProfile {
+  id: string;
+  label: string;
+  metadata?: unknown;
+}
+
+/** Explicit desirability for prevalence metrics; unspecified means difference only. */
+export type MetricDirection = "higher" | "lower" | "undirected";
+export type ComparisonVerdict = "Lift" | "Drag" | "No change" | "Mixed" | "Not comparable" | "Difference";
+
+/** A measured value with the exact records contributing its numerator and denominator. */
+export interface ReportMeasure {
+  id: string;
+  kind: "taxonomy" | "imported-criterion" | "imported-gate";
+  scenario_id: string;
+  profile_id: string;
+  label: string;
+  metric_key: string;
+  direction: MetricDirection;
+  numerator: number;
+  denominator: number;
+  population: number;
+  positive_refs: string[];
+  denominator_refs: string[];
+  population_refs: string[];
+}
+
+/** Compares rates in percentage points only when both full cohorts are assessed. */
+export function compareMeasure(profile: ReportMeasure, baseline?: ReportMeasure) {
+  const comparable = baseline !== undefined &&
+    profile.scenario_id === baseline.scenario_id &&
+    profile.kind === baseline.kind && profile.metric_key === baseline.metric_key &&
+    profile.direction === baseline.direction &&
+    profile.denominator > 0 && baseline.denominator > 0 &&
+    profile.denominator === profile.population &&
+    baseline.denominator === baseline.population;
+  const delta_pp = comparable
+    ? 100 * (profile.numerator / profile.denominator - baseline.numerator / baseline.denominator)
+    : null;
+  let verdict: ComparisonVerdict = "Not comparable";
+  if (delta_pp !== null) {
+    verdict = delta_pp === 0 ? "No change" : profile.direction === "undirected"
+      ? "Difference" : (delta_pp > 0) === (profile.direction === "higher") ? "Lift" : "Drag";
+  }
+  return { delta_pp, verdict };
+}
+
+/** Retains mixed and incomparable dimensions instead of averaging unrelated metrics. */
+export function summarizeComparisons(verdicts: readonly ComparisonVerdict[]): ComparisonVerdict {
+  if (!verdicts.length || verdicts.includes("Not comparable")) return "Not comparable";
+  if (verdicts.includes("Lift") && verdicts.includes("Drag")) return "Mixed";
+  if (verdicts.includes("Lift")) return "Lift";
+  if (verdicts.includes("Drag")) return "Drag";
+  if (verdicts.includes("Difference")) return "Difference";
+  return "No change";
+}
+
+/** Complete, bounded in-memory report; no evaluation or model transport is invoked. */
+export function buildInteractiveReport(options: {
+  title: string;
+  taxonomy: NormalizedTaxonomy;
+  members: readonly ReportMember[];
+  results: readonly unknown[];
+  profiles: readonly ReportProfile[];
+  baselineProfileId: string;
+  importedRuns?: readonly ImportedReportRun[];
+  importedCriterionNames?: readonly string[];
+  directions?: Readonly<Record<string, MetricDirection>>;
+  headlineMetric?: { kind: ReportMeasure["kind"]; metric_key: string };
+  provenance?: unknown;
+}) {
+  const { taxonomy, members } = options;
+  if (!members.length) throw new Error("Report selection contains no inputs");
+  if (members.length > 10_000) throw new Error("Report exceeds 10000 members; split the selection explicitly");
+  if (options.results.length > 10_000) throw new Error("Report exceeds 10000 result envelopes; split the selection explicitly");
+  for (const id of Object.keys(options.directions ?? {})) {
+    if (!taxonomy.elementById.has(id)) throw new Error(`Unknown metric direction element '${id}'`);
+  }
+  if (new Set(members.map(member => member.id)).size !== members.length) {
+    throw new Error("Report member IDs must be unique");
+  }
+  if (new Set(options.profiles.map(profile => profile.id)).size !== options.profiles.length) {
+    throw new Error("Report profile IDs must be unique");
+  }
+  for (const member of members) {
+    if (!options.profiles.some(profile => profile.id === member.run.profile.id)) {
+      throw new Error(`Member '${member.id}' references an undeclared profile`);
+    }
+  }
+
+  // Reuse the readout's digest, identity, assessment, evidence and error validation.
+  const validInputs = members.filter(member => member.input.kind !== "invalid").map(member => member.input);
+  const envelopes: Array<z.infer<typeof taxonomyRunResultSchema>> = [];
+  const failures: unknown[] = [];
+  for (const value of options.results) {
+    const parsed = taxonomyRunResultSchema.safeParse(value);
+    if (parsed.success) envelopes.push(parsed.data);
+    else failures.push(value);
+  }
+  const validated = buildReadoutV2(failures, taxonomy, []);
+  const failureRecords = validated.failed_runs.map((failure, index) => {
+    const candidates = members.filter(member => {
+      const input = member.input;
+      const root = input.kind === "invalid" ? input.root : input.context?.archiveRoot ?? "input";
+      if (failure.root !== root && failure.root !== input.origin?.archive_root) return false;
+      if (failure.input_origin && (!input.origin ||
+        canonicalJsonSha256(failure.input_origin) !== canonicalJsonSha256(input.origin))) return false;
+      const requestId = input.kind === "invalid" ? input.requestId : input.context?.requestId;
+      const runId = input.kind === "invalid" ? input.runId : input.context?.runId;
+      return (failure.request_id === undefined || [member.run.id, requestId].includes(failure.request_id)) &&
+        (failure.run_id === undefined || [member.run.id, runId].includes(failure.run_id));
+    });
+    if (candidates.length !== 1) {
+      throw new Error(`Root failure '${failure.root}' must identify exactly one selected member (found ${candidates.length})`);
+    }
+    return { id: `failure-${index + 1}`, member_id: candidates[0].id, failure };
+  });
+  const identities = members.map(member => member.input.kind === "invalid"
+    ? undefined : createInputIdentity(member.input.atif, member.input.context));
+  const records: Array<{
+    id: string; envelope_id: string; member_id: string; evaluation: Evaluation;
+    resolved_evidence: Array<{ path: string; role: string; occurrence: number; node: unknown }>;
+  }> = [];
+  const memberResults = new Map(members.map(member => [member.id, [] as Evaluation[]]));
+
+  for (const [envelopeIndex, envelope] of envelopes.entries()) {
+    if (!members.some(member => member.run.id === envelope.run.id &&
+      member.run.profile.id === envelope.run.profile.id &&
+      member.run.scenario.id === envelope.run.scenario.id)) {
+      throw new Error(`Result envelope '${envelope.run.id}' has no compatible selected member`);
+    }
+    for (const evaluation of envelope.results) {
+      buildReadoutV2([{ ...envelope, results: [evaluation] }], taxonomy, validInputs);
+      const element = taxonomy.elementById.get(evaluation.element.id)!;
+      if (evaluation.taxonomy.id !== taxonomy.id || evaluation.taxonomy.version !== taxonomy.version ||
+        evaluation.element.label !== element.label || evaluation.element.category_id !== element.category_id) {
+        throw new Error(`Evaluation '${envelope.run.id}/${element.id}' identity metadata differs from the pinned taxonomy`);
+      }
+      const candidates = members.filter((member, index) => {
+        const identity = identities[index];
+        if (!identity || identity.sha256 !== evaluation.input.sha256 ||
+          member.run.id !== envelope.run.id) return false;
+        const source = envelope.metadata as { source?: { input_origin?: unknown } } | undefined;
+        return source?.source?.input_origin === undefined ||
+          (member.input.origin !== undefined &&
+            canonicalJsonSha256(source.source.input_origin) === canonicalJsonSha256(member.input.origin));
+      });
+      if (candidates.length !== 1) {
+        throw new Error(`Evaluation '${envelope.run.id}/${evaluation.element.id}' must identify exactly one selected member (found ${candidates.length})`);
+      }
+      const member = candidates[0];
+      if (member.run.profile.id !== envelope.run.profile.id ||
+        member.run.scenario.id !== envelope.run.scenario.id) {
+        throw new Error(`Evaluation '${envelope.run.id}' has incompatible scenario/profile metadata`);
+      }
+      if (memberResults.get(member.id)!.some(item => item.element.id === evaluation.element.id)) {
+        throw new Error(`Duplicate assessment for member '${member.id}' element '${evaluation.element.id}'`);
+      }
+      memberResults.get(member.id)!.push(evaluation);
+      const evidenceIndex = member.input.kind === "invalid" ? undefined : buildEvidenceIndex(member.input.atif);
+      const resolvedEvidence = evaluation.status === "succeeded" && evaluation.result.state === "completed" && evaluation.result.observed
+        ? evaluation.result.occurrences.flatMap((occurrence, index) => occurrence.evidence.map(reference => ({
+          path: reference.path, role: reference.role, occurrence: index,
+          node: structuredClone(evidenceIndex!.get(parseDefiniteJsonPath(reference.path).canonical)!.node),
+        }))) : [];
+      records.push({
+        id: `evaluation-${records.length + 1}`,
+        envelope_id: `envelope-${envelopeIndex + 1}`,
+        member_id: member.id,
+        evaluation: structuredClone(evaluation),
+        resolved_evidence: resolvedEvidence,
+      });
+    }
+  }
+
+  const manifest = members.map((member, index) => ({
+    id: member.id,
+    run: structuredClone(member.run),
+    source: member.input.source,
+    origin: member.input.origin,
+    identity: identities[index],
+    provenance: member.input.kind === "invalid" ? undefined : member.input.atif_provenance,
+    input_state: member.input.kind === "invalid" ? "not-evaluable" as const : "available" as const,
+    input_error: member.input.kind === "invalid" ? member.input.error : undefined,
+    failure_ids: failureRecords.filter(record => record.member_id === member.id).map(record => record.id),
+    diagnostic: member.input.kind === "invalid" ? member.input.atif_diagnostic : undefined,
+    coverage: taxonomy.elements.map(element => {
+      const record = records.find(item => item.member_id === member.id && item.evaluation.element.id === element.id);
+      const evaluation = record?.evaluation;
+      const state = !evaluation ? member.input.kind === "invalid" ? "not-evaluable" : "missing"
+        : evaluation.status === "failed" ? "failed"
+        : evaluation.result.state !== "completed" ? evaluation.result.state
+        : evaluation.result.observed ? "observed" : "negative";
+      return { element_id: element.id, state, evaluation_id: record?.id };
+    }),
+    // Local full normalized evidence makes every valid reference readable offline.
+    evidence: member.input.kind === "invalid" ? undefined : member.input.atif,
+  }));
+
+  // This projection changes aggregation grain, not persisted evaluation granularity.
+  const aggregate = buildReadoutV2(members.map(member => ({
+    run: { ...member.run, id: member.id },
+    results: memberResults.get(member.id),
+    metadata: { source: { input_origin: member.input.origin } },
+  })), taxonomy, validInputs);
+  const imported = (options.importedRuns ?? []).map(run => importedRunSchema.parse(run));
+  if (new Set(imported.map(run => run.id)).size !== imported.length) throw new Error("Duplicate imported run ID");
+  for (const run of imported) {
+    if (!members.some(member => member.run.id === run.id &&
+      member.run.profile.id === run.profileId && member.run.scenario.id === run.scenarioId)) {
+      throw new Error(`Imported run '${run.id}' has no compatible selected member`);
+    }
+  }
+
+  const measures: ReportMeasure[] = [];
+  const scenarios = [...new Map(members.map(member => [member.run.scenario.id, member.run.scenario])).values()];
+  for (const scenario of scenarios) {
+    for (const profile of options.profiles) {
+      const cohort = manifest.filter(member => member.run.scenario.id === scenario.id && member.run.profile.id === profile.id);
+      if (!cohort.length) continue;
+      for (const element of taxonomy.elements) {
+        const states = cohort.map(member => ({ member, coverage: member.coverage.find(item => item.element_id === element.id)! }));
+        const assessed = states.filter(item => ["observed", "negative"].includes(item.coverage.state));
+        const positive = states.filter(item => item.coverage.state === "observed");
+        measures.push({
+          id: JSON.stringify(["taxonomy", scenario.id, profile.id, element.id]),
+          kind: "taxonomy", scenario_id: scenario.id, profile_id: profile.id,
+          label: element.label, metric_key: element.id, direction: options.directions?.[element.id] ?? "undirected",
+          numerator: positive.length, denominator: assessed.length, population: cohort.length,
+          positive_refs: positive.map(item => item.coverage.evaluation_id!),
+          denominator_refs: assessed.map(item => item.coverage.evaluation_id!),
+          population_refs: cohort.map(member => member.id),
+        });
+      }
+      const runs = imported.filter(run => run.scenarioId === scenario.id && run.profileId === profile.id);
+      const runPopulation = [...new Set(cohort.map(member => member.run.id))];
+      for (const kind of ["imported-criterion", "imported-gate"] as const) {
+        const names = [...new Set([
+          ...(kind === "imported-criterion" ? options.importedCriterionNames ?? [] : []),
+          ...imported.filter(run => run.scenarioId === scenario.id)
+            .flatMap(run => Object.keys(kind === "imported-gate" ? run.gates : run.criteria)),
+        ])].sort();
+        for (const label of names) {
+          const verdict = (run: ImportedReportRun) => kind === "imported-gate" ? run.gates[label]?.status : run.criteria[label]?.result;
+          const assessed = runs.filter(run => ["pass", "fail"].includes(verdict(run)));
+          const positive = assessed.filter(run => verdict(run) === "pass");
+          measures.push({
+            id: JSON.stringify([kind, scenario.id, profile.id, label]),
+            kind, scenario_id: scenario.id, profile_id: profile.id, label, metric_key: label, direction: "higher",
+            numerator: positive.length, denominator: assessed.length, population: runPopulation.length,
+            positive_refs: positive.map(run => run.id), denominator_refs: assessed.map(run => run.id),
+            population_refs: runPopulation,
+          });
+        }
+      }
+    }
+  }
+  const comparisons = measures.map(measure => {
+    const baseline = measures.find(other => other.profile_id === options.baselineProfileId &&
+      other.scenario_id === measure.scenario_id && other.kind === measure.kind && other.metric_key === measure.metric_key);
+    return { ...measure, baseline, ...compareMeasure(measure, baseline) };
+  });
+  const summaries = scenarios.flatMap(scenario => options.profiles.flatMap(profile =>
+    (["taxonomy", "imported-criterion", "imported-gate"] as const).map(kind => {
+      const cohort = comparisons.filter(item => item.scenario_id === scenario.id && item.profile_id === profile.id && item.kind === kind);
+      return {
+        scenario_id: scenario.id, profile_id: profile.id, kind,
+        verdict: summarizeComparisons(cohort.map(item => item.verdict)),
+        comparison_ids: cohort.map(item => item.id),
+        comparable_dimensions: cohort.filter(item => item.delta_pp !== null).length,
+        incomparable_dimensions: cohort.filter(item => item.delta_pp === null).length,
+      };
+    })));
+  const headline = options.headlineMetric
+    ? measures.find(item => item.kind === options.headlineMetric!.kind && item.metric_key === options.headlineMetric!.metric_key)
+    : measures.find(item => item.kind === "imported-gate" && item.metric_key === "select") ??
+      measures.find(item => item.kind === "imported-criterion") ?? measures[0];
+  if (options.headlineMetric && !headline) throw new Error("Requested headline metric is not present in the report selection");
+  return {
+    schema_version: "taxonome/interactive-report/v1" as const,
+    title: options.title,
+    baseline_profile_id: options.baselineProfileId,
+    headline_metric: headline ? { kind: headline.kind, metric_key: headline.metric_key, label: headline.label } : undefined,
+    taxonomy: {
+      id: taxonomy.id, version: taxonomy.version, digest: taxonomy.digest,
+      elements: taxonomy.elements.map(element => ({
+        id: element.id, label: element.label, category_id: element.category_id,
+        direction: options.directions?.[element.id] ?? "undirected",
+      })),
+    },
+    profiles: structuredClone(options.profiles),
+    scenarios,
+    members: manifest,
+    evaluations: records,
+    envelopes: envelopes.map((envelope, index) => ({
+      id: `envelope-${index + 1}`, run: envelope.run, metadata: envelope.metadata,
+      evaluation_ids: records.filter(record => record.envelope_id === `envelope-${index + 1}`).map(record => record.id),
+    })),
+    failures: validated.failed_runs,
+    failure_records: failureRecords,
+    imported_results: { kind: "legacy-criteria-gates" as const, runs: imported },
+    aggregates: aggregate,
+    comparisons,
+    summaries,
+    provenance: options.provenance,
+    methodology: {
+      unit: "taxonomy: selected trajectory; imported criteria/gates: distinct run",
+      delta: "100 * (profile numerator/denominator - baseline numerator/denominator), percentage points",
+      comparability: "same scenario and metric, nonempty fully assessed cohorts; unpaired descriptive comparison",
+      missing: "missing, failed, indeterminate, inapplicable and not-evaluable are never negative assessments",
+      interpretation: "No causal or statistical-significance claim. No overall weighted quality score.",
+    },
+  };
+}
+
+export type InteractiveReport = ReturnType<typeof buildInteractiveReport>;
