@@ -1,0 +1,177 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+import { createServer } from "node:http";
+import { readFile, readdir } from "node:fs/promises";
+import { extname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+import { expect, it } from "vitest";
+import { buildInteractiveReport, createHandlerRegistry, createInputIdentity, ingestAtifJson, loadTaxonomy, type ReportMember } from "taxonomy-engine";
+
+/** Explicit real-data acceptance check; ordinary unit tests do not need a browser build. */
+it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a non-root base with charts, filters and readable evidence, without external assets", async () => {
+  const root = resolve(process.env.TAXONOME_REPORT_SITE!);
+  const mime: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json" };
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url!, "http://localhost");
+    const path = resolve(root, url.pathname.replace(/^\/spfx\//, "") || "index.html");
+    if (!url.pathname.startsWith("/spfx/") || !path.startsWith(root + sep)) {
+      response.writeHead(404).end();
+      return;
+    }
+    try {
+      response.setHeader("Content-Type", mime[extname(path)] ?? "application/octet-stream");
+      response.end(await readFile(path));
+    } catch { response.writeHead(404).end(); }
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No test HTTP address");
+  const origin = `http://127.0.0.1:${address.port}`;
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  try {
+    const page = await browser.newPage();
+    const external: string[] = [];
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.route("**/*", route => {
+      if (new URL(route.request().url()).origin !== origin) {
+        external.push(route.request().url());
+        return route.abort();
+      }
+      return route.continue();
+    });
+    await page.goto(`${origin}/spfx/`);
+    await page.waitForSelector("#methodology");
+    expect(await page.locator("html").getAttribute("lang")).toBe("en");
+    expect(await page.locator('meta[name="viewport"]').getAttribute("content")).not.toContain("maximum-scale");
+    expect(await page.locator("#comparison svg").count()).toBe(1);
+    expect(await page.locator(".profile-card").count()).toBe(10);
+    expect(await page.locator("#comparison").innerText()).toContain("-20.0 pp");
+    const labels = await page.locator("#comparison .role-axis-label text").allTextContents();
+    expect(labels).toContain("No extensions");
+    expect(await page.locator("#coverage .role-axis-label text").allTextContents()).toContain("Done");
+    const annotations = await page.locator("#comparison .mark-text text").allTextContents();
+    expect(annotations.some(text => text.includes("Lift"))).toBe(true);
+    expect(annotations.some(text => text.includes("Drag"))).toBe(true);
+    expect(annotations.some(text => text.includes("No change"))).toBe(true);
+    const fills = await page.locator("#comparison .mark-rect path").evaluateAll(paths =>
+      paths.map(path => path.getAttribute("fill")));
+    expect(new Set(fills).size).toBe(3);
+    expect(await page.locator("#coverage").innerText()).toContain("300 taxonomy evaluation slots are missing");
+    expect(await page.locator("#coverage svg").count()).toBe(1);
+    expect(await page.locator("#behavior").innerText()).toContain("No comparable measurements");
+    expect(await page.locator("#sources").innerText()).toContain("No comparable measurements");
+
+    // A real chart mark selects a cohort, while native selects provide keyboard parity.
+    await page.locator("#comparison svg .mark-rect path").first().click();
+    await expect.poll(() => page.locator(".profile-card").count()).toBe(1);
+    expect(await page.locator("#coverage").innerText()).toContain("5 / 50 packaged trajectories");
+    await page.getByLabel("Profile", { exact: true }).selectOption("69eb344eb8c034dc13bf4b13");
+    await expect.poll(() => page.locator("#comparison").innerText()).toContain("+20.0 pp");
+    await page.getByLabel("Behavior", { exact: true }).selectOption({ index: 1 });
+    await expect.poll(() => page.locator("#coverage").innerText()).toContain("5 taxonomy evaluation slots are missing");
+    const evidence = page.getByLabel("Evidence trajectory");
+    expect(await evidence.locator("option").count()).toBe(5);
+    await evidence.selectOption({ index: 4 });
+    expect(await page.locator("#evidence").innerText()).toContain("Step 1");
+    expect(await page.locator("#evidence").innerText()).toContain("Imported legacy criteria and gates");
+    await evidence.focus();
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Tab");
+    expect(await page.locator("#evidence table caption").count()).toBeGreaterThan(0);
+
+    // Native table regions contain their own scroll instead of widening the viewport.
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(await page.locator(".filters label").count()).toBe(4);
+    expect(external).toEqual([]);
+    expect(errors).toEqual([]);
+    const response = await page.request.get(`${origin}/spfx/source/report.json`);
+    expect(response.ok()).toBe(true);
+    const data: { members: unknown[]; evaluations: unknown[] } = await response.json();
+    expect(data.members).toHaveLength(50);
+    expect(data.evaluations).toHaveLength(0);
+
+    // A separate reviewed conformance fixture exercises positive taxonomy charts;
+    // these authored test assessments are never inserted into the SPFx dataset.
+    const fixtures = fileURLToPath(new URL("../../../packages/taxonomy-engine/conformance/trajectory-taxonomy-format/valid/", import.meta.url));
+    const taxonomy = await loadTaxonomy(join(fixtures, "taxonomy.yaml"), { handlers: createHandlerRegistry() });
+    const raw = await readFile(join(fixtures, "atif-v17.json"), "utf8");
+    const members: ReportMember[] = ["base", "variant", "other"].map((id, index) => ({
+      id, run: { id, scenario: { id: index === 2 ? "other" : "s", label: index === 2 ? "Other scenario" : "Fixture" },
+        profile: { id: index === 2 ? "variant" : id, label: index === 2 ? "variant" : id } },
+      input: { atif: ingestAtifJson(raw.replace("conformance-v17", `fixture-${index}`)).atif, source: id },
+    }));
+    const report = buildInteractiveReport({
+      title: '<img src="https://invalid/" onerror="window.injected=true"> ${window.injected=true}',
+      taxonomy, members, profiles: [{ id: "base", label: "Base" }, { id: "variant", label: "Variant" }],
+      baselineProfileId: "base", directions: { malformed: "lower" },
+      headlineMetric: { kind: "taxonomy", metric_key: "malformed" },
+      results: members.map((member, index) => {
+        if (member.input.kind === "invalid") throw new Error("Invalid conformance fixture");
+        return { run: member.run, results: [{
+          schema_version: "scope/taxonomy-evaluation/v1",
+          taxonomy: { id: taxonomy.id, version: taxonomy.version, digest: taxonomy.digest },
+          element: { id: "malformed", label: taxonomy.elementById.get("malformed")!.label },
+          input: createInputIdentity(member.input.atif),
+          implementation: { type: "prompt", attempts: [{ attempt: 1, kind: "initial", outcome: "succeeded" }] },
+          status: "succeeded",
+          result: index ? { state: "completed", observed: false } : {
+            state: "completed", observed: true, occurrences: [{ evidence: [
+              { role: "call", path: "$.steps[1].tool_calls[0]" },
+              { role: "issue", path: "$.steps[1].tool_calls[0].extra.scope.input_validation.issues[0]" },
+            ] }],
+          },
+        }] };
+      }),
+    });
+    const imports = await readdir(join(root, "_import"));
+    const ui = imports.find(name => /^report-ui\..*\.js$/.test(name))!;
+    const vega = imports.find(name => /^vega\..*\.js$/.test(name))!;
+    await page.evaluate(report => {
+      const surface = document.createElement("main");
+      surface.id = "fixture";
+      document.body.replaceChildren(surface);
+      const data = document.createElement("script");
+      data.id = "fixture-data";
+      data.type = "application/json";
+      data.textContent = JSON.stringify(report);
+      document.body.append(data);
+    }, report);
+    // Keep browser-native module imports outside Vite's test-module transform.
+    await page.addScriptTag({ type: "module", content: `
+      import { renderReport } from ${JSON.stringify(`/spfx/_import/${ui}`)};
+      import * as runtime from ${JSON.stringify(`/spfx/_import/${vega}`)};
+      await renderReport(document.querySelector("#fixture"),
+        JSON.parse(document.querySelector("#fixture-data").textContent), runtime);
+    ` });
+    await page.waitForSelector("#methodology");
+    expect(await page.locator("h1").innerText()).toContain('<img src="https://invalid/"');
+    expect(await page.locator("img").count()).toBe(0);
+    expect(await page.evaluate(() => "injected" in window)).toBe(false);
+    expect(await page.locator("#behavior svg").count()).toBe(1);
+    expect(await page.locator("#sources svg").count()).toBe(1);
+    expect(await page.locator("#comparison").innerText()).toContain("-100.0 pp");
+    expect(await page.locator("#comparison").innerText()).toContain("LIFT");
+    expect(await page.locator("#evidence").innerText()).toContain("Occurrence 1 · call · $.steps[1].tool_calls[0]");
+    expect(await page.locator("#evidence").innerText()).toContain('"function_name": "account/query"');
+    await page.locator("#sources svg .mark-rect path").first().click();
+    await expect.poll(() => page.getByLabel("Profile", { exact: true }).inputValue()).toBe("base");
+    expect(await page.getByLabel("Behavior", { exact: true }).inputValue()).toBe("malformed");
+    await page.waitForSelector("#methodology");
+    expect(await page.getByLabel("Evidence trajectory").locator("option").count()).toBe(1);
+    await page.getByLabel("Profile", { exact: true }).selectOption("");
+    await page.getByLabel("Scenario", { exact: true }).selectOption("other");
+    await page.waitForSelector("#methodology");
+    expect(await page.locator("#comparison").innerText()).toContain("Not comparable");
+    expect(await page.locator("#comparison svg").count()).toBe(0);
+    expect(await page.getByLabel("Evidence trajectory").locator("option").count()).toBe(1);
+    expect(external).toEqual([]);
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+}, 60_000);

@@ -1,0 +1,105 @@
+/* Copyright (c) Microsoft Corporation. Licensed under the MIT License. */
+:root {
+  color-scheme: light;
+  --cp-bg: #f7f4ef;
+  --cp-bg-elevated: #fcfbf8;
+  --cp-surface: #ffffff;
+  --cp-surface-soft: #f5f5f5;
+  --cp-border: #dedede;
+  --cp-border-strong: #919191;
+  --cp-text: #242424;
+  --cp-text-muted: #5c5c5c;
+  --cp-text-soft: #6f6f6f;
+  --cp-accent: #b11f4b;
+  --cp-accent-hover: #9a1a41;
+  --cp-accent-soft: rgba(177, 31, 75, 0.08);
+  --cp-accent-fg: #ffffff;
+  --cp-success: #16a34a;
+  --cp-danger: #dc2626;
+  --cp-warning: #f59e0b;
+  --cp-link: #0078d4;
+  --cp-shadow: 0 18px 48px rgba(0, 0, 0, 0.12);
+  --cp-overlay: rgba(255, 255, 255, 0.8);
+  --cp-panel: rgba(255, 255, 255, 0.86);
+  --cp-panel-strong: rgba(255, 255, 255, 0.96);
+  --cp-sheen: rgba(255, 255, 255, 0.55);
+  --cp-highlight: rgba(177, 31, 75, 0.12);
+}
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --cp-bg: #3d3b3a;
+  --cp-bg-elevated: #343231;
+  --cp-surface: #292929;
+  --cp-surface-soft: #2e2e2e;
+  --cp-border: #474747;
+  --cp-border-strong: #5f5f5f;
+  --cp-text: #dedede;
+  --cp-text-muted: #919191;
+  --cp-text-soft: #b0b0b0;
+  --cp-accent: #fd8ea1;
+  --cp-accent-hover: #fb7b91;
+  --cp-accent-soft: rgba(253, 142, 161, 0.14);
+  --cp-accent-fg: #1a1a1a;
+  --cp-success: #4ade80;
+  --cp-danger: #f87171;
+  --cp-warning: #fbbf24;
+  --cp-link: #4da6ff;
+  --cp-shadow: 0 18px 48px rgba(0, 0, 0, 0.32);
+  --cp-overlay: rgba(41, 41, 41, 0.88);
+  --cp-panel: rgba(41, 41, 41, 0.72);
+  --cp-panel-strong: rgba(41, 41, 41, 0.96);
+  --cp-sheen: rgba(255, 255, 255, 0.04);
+  --cp-highlight: rgba(253, 142, 161, 0.12);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--cp-bg); color: var(--cp-text); font: 16px/1.5 "Segoe UI", Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif; }
+#observablehq-center { margin: auto; max-width: 1440px; padding: 24px 40px; }
+#observablehq-header, #observablehq-footer { display: none; }
+h1 { font-size: clamp(30px, 4vw, 52px); line-height: 1.12; letter-spacing: -0.035em; max-width: 1000px; margin: 16px 0; }
+h2 { font-size: 25px; letter-spacing: -0.02em; margin: 0 0 8px; }
+h3 { font-size: 15px; line-height: 1.35; margin: 8px 0; }
+a { color: var(--cp-accent); }
+code, pre { font-family: Consolas, "Courier New", Courier, monospace; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 600px; overflow-y: auto; background: var(--cp-surface-soft); padding: 16px; border-radius: 0.625rem; font-size: 12px; }
+.eyebrow { color: var(--cp-accent); font-size: 12px; font-weight: 700; letter-spacing: 0.14em; }
+.subtitle { font-size: 20px; color: var(--cp-text-soft); }
+.baseline-box { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 16px 20px; border-left: 4px solid var(--cp-accent); background: var(--cp-surface); border-radius: 0.625rem; }
+.baseline-box span, .baseline-box code { font-size: 13px; color: var(--cp-text-muted); }
+.section-nav { display: flex; flex-wrap: wrap; gap: 24px; margin: 24px 0; padding: 16px 0; border-block: 1px solid var(--cp-border); }
+.section-nav a { color: var(--cp-text); text-decoration: none; font-size: 13px; font-weight: 600; }
+.section-nav a:hover { color: var(--cp-accent); }
+.filters { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 16px; margin-bottom: 32px; }
+.filters label { font-size: 12px; font-weight: 600; color: var(--cp-text-soft); }
+select { display: block; width: 100%; margin-top: 6px; min-height: 44px; background: var(--cp-surface); color: var(--cp-text); border: 1px solid var(--cp-border-strong); border-radius: 0.625rem; padding: 10px; font: inherit; }
+:focus-visible { outline: 3px solid var(--cp-accent); outline-offset: 3px; }
+section { scroll-margin-top: 24px; border-top: 1px solid var(--cp-border); padding: 32px 0; }
+.section-description, .muted { color: var(--cp-text-soft); }
+.section-description { max-width: 1000px; margin: 0 0 24px; }
+.selected-metric { font-size: 22px; margin: 16px 0; color: var(--cp-accent); }
+.profile-cards { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap: 12px; }
+.profile-card { padding: 16px; border: 1px solid var(--cp-border); border-radius: 16px; background: var(--cp-surface); }
+.profile-card p { font-size: 12px; margin: 8px 0; }
+.profile-card small { font-size: 11px; color: var(--cp-text-muted); }
+.verdict { color: var(--cp-text-muted); font-weight: 700; font-size: 11px; text-transform: uppercase; }
+.verdict.lift::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--cp-success); }
+.verdict.drag { color: var(--cp-danger); }
+.verdict.mixed { color: var(--cp-accent); }
+.delta { font-size: 30px; letter-spacing: -0.04em; font-weight: 650; }
+.table-scroll { overflow: auto; width: 100%; margin: 20px 0; border: 1px solid var(--cp-border); border-radius: 0.625rem; background: var(--cp-surface); max-height: 520px; }
+table { border-collapse: collapse; width: 100%; font-size: 12px; text-align: left; }
+caption { text-align: left; font-weight: 600; padding: 12px; color: var(--cp-text-muted); }
+th, td { padding: 10px 12px; border-top: 1px solid var(--cp-border); vertical-align: top; min-width: 90px; }
+th { background: var(--cp-surface-soft); position: sticky; top: 0; z-index: 1; }
+td { overflow-wrap: anywhere; max-width: 500px; }
+details { border-bottom: 1px solid var(--cp-border); padding: 12px 0; }
+summary { cursor: pointer; font-weight: 600; }
+.notice, .empty-state { padding: 16px; border: 1px solid var(--cp-border-strong); border-radius: 0.625rem; background: var(--cp-accent-soft); }
+.population { font-size: 20px; font-weight: 600; }
+.vega-chart { width: 100%; overflow-x: auto; margin: 24px 0; }
+@media (max-width: 1100px) { .profile-cards { grid-template-columns: repeat(3,minmax(0,1fr)); } }
+@media (max-width: 700px) {
+  #observablehq-center { padding: 20px 16px; }
+  .profile-cards, .filters { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .section-nav { gap: 12px; }
+}
+@media (max-width: 420px) { .filters, .profile-cards { grid-template-columns: 1fr; } }
