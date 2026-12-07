@@ -59,6 +59,23 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     const fills = await page.locator("#comparison .mark-rect path").evaluateAll(paths =>
       paths.map(path => path.getAttribute("fill")));
     expect(new Set(fills).size).toBe(3);
+    const clipped = await page.locator("#comparison .mark-text text").evaluateAll(labels =>
+      labels.filter(label => {
+        const bounds = label.getBoundingClientRect();
+        const svg = label.closest("svg")!.getBoundingClientRect();
+        return bounds.left < svg.left || bounds.right > svg.right;
+      }).map(label => label.textContent));
+    expect(clipped).toEqual([]);
+    // Narrow views pan the complete chart rather than clipping its verdict text.
+    await page.setViewportSize({ width: 390, height: 844 });
+    const chartRegion = page.locator("#comparison .vega-chart");
+    await chartRegion.evaluate(element => { element.scrollLeft = element.scrollWidth; });
+    const annotation = await page.locator("#comparison .mark-text text").filter({ hasText: "+80.0 pp · Lift" }).first().boundingBox();
+    const region = await chartRegion.boundingBox();
+    expect(annotation!.x).toBeGreaterThanOrEqual(region!.x);
+    expect(annotation!.x + annotation!.width).toBeLessThanOrEqual(region!.x + region!.width);
+    await chartRegion.evaluate(element => { element.scrollLeft = 0; });
+    await page.setViewportSize({ width: 1280, height: 720 });
     expect(await page.locator("#coverage").innerText()).toContain("300 taxonomy evaluation slots are missing");
     expect(await page.locator("#coverage svg").count()).toBe(1);
     expect(await page.locator("#behavior").innerText()).toContain("No comparable measurements");

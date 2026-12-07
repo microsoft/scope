@@ -53,9 +53,11 @@ function delta(measure) {
 /** Small trusted Vega grammar; all report content enters only data.values. */
 function barSpec(rows, { x, label, title, zero = false, width = 620 }) {
   const color = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  const annotationWidth = Math.max(140, ...rows.map(row => String(row.annotation ?? "").length * 7 + 16));
   return {
     $schema: "https://vega.github.io/schema/vega/v6.json",
-    description: title, width, height: Math.max(100, rows.length * 36), padding: 8,
+    description: title, width, height: Math.max(100, rows.length * 36),
+    padding: { left: 8, right: annotationWidth, top: 8, bottom: 8 },
     autosize: { type: "fit", contains: "padding" },
     data: [{ name: "rows", values: rows.map((row, index) => ({ ...row, row_index: index, row_label: row[label] })) }],
     signals: [{ name: "selected", value: null, on: [{ events: "rect:click", update: "datum" }] }],
@@ -174,9 +176,11 @@ export async function renderReport(surface, report, vega) {
         return;
       }
       const target = node("div", undefined, "vega-chart");
-      target.setAttribute("aria-label", options.title);
+      target.tabIndex = 0;
+      target.setAttribute("role", "region");
+      target.setAttribute("aria-label", `${options.title}; horizontally scrollable on narrow screens`);
       block.append(target);
-      const view = new vega.View(vega.parse(barSpec(rows, { ...options, width: Math.max(300, Math.min(960, surface.clientWidth - 64)) })), { renderer: "svg" }).initialize(target).hover();
+      const view = new vega.View(vega.parse(barSpec(rows, { ...options, width: Math.max(640, Math.min(960, surface.clientWidth - 64)) })), { renderer: "svg" }).initialize(target).hover();
       views.push(view);
       view.addSignalListener("selected", (_name, value) => {
         if (value?.profile_id) {
