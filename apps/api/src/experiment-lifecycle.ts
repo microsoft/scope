@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import { randomUUID } from "node:crypto";
-import type { Collection, Document } from "mongodb";
+import type { Collection, Db, Document, Filter } from "mongodb";
 import {
   ExperimentLifecycleTargetStore,
   ExperimentStore,
@@ -13,12 +13,23 @@ import {
   type ExperimentLifecycleBlocker,
   type ExperimentLifecycleState,
   type ExperimentLifecycleTarget,
-  type ExperimentRequestState,
   type ReportDocument,
   type RequestDocument,
 } from "shared";
-
-const TARGET_BATCH_SIZE = 500;
+import { currentReadiness } from "./experiment-coordinator.js";
+import {
+  assertTerminalDeletion,
+  collectRunDeletionConflicts,
+  DeletionConflicts,
+  deletionReportPages,
+  MAX_DELETION_CONFLICTS,
+  TARGET_BATCH_SIZE,
+  terminalDeletionProjection,
+  triggerCutoff,
+  terminalDeletionFilter,
+  TerminalDeletionError,
+  type DeletionConflict,
+} from "./terminal-deletion.js";
 
 export class ExperimentLifecycleError extends Error {
   constructor(
@@ -26,12 +37,15 @@ export class ExperimentLifecycleError extends Error {
     readonly status: 404 | 409,
     readonly code: string,
     readonly lifecycle?: ExperimentLifecycleState,
+    readonly conflicts?: DeletionConflict[],
+    readonly conflictCount = conflicts?.length,
   ) {
     super(message);
   }
 }
 
 export interface ExperimentLifecycleCollections {
+  db: Db;
   requests: Collection<RequestDocument>;
   reports: Collection<ReportDocument>;
   experiments: Collection<ExperimentDocument>;
@@ -45,6 +59,22 @@ function batches<T>(values: readonly T[]): T[][] {
     result.push(values.slice(index, index + TARGET_BATCH_SIZE));
   }
   return result;
+}
+
+/** Bound the command as well as the result; a limit alone doesn't bound a 250k-ID $in. */
+async function selected<T extends { _id: string }>(
+  col: Collection<T>, ids: readonly string[], filter: Document, projection: Document,
+  limit = TARGET_BATCH_SIZE,
+): Promise<T[]> {
+  const rows: T[] = [];
+  if (limit <= 0) return rows;
+  for (const batch of batches(ids)) {
+    const page = await col.find<T>({ ...filter, _id: { $in: batch } } as Filter<T>,
+      { projection, limit: limit - rows.length }).toArray();
+    rows.push(...page);
+    if (rows.length >= limit) break;
+  }
+  return rows;
 }
 
 function lifecycleCounts(targets: readonly ExperimentLifecycleTarget[]) {
@@ -98,7 +128,11 @@ export class ExperimentLifecycleCoordinator {
         current.lifecycle,
       );
     }
-    if (current.execution.rollover || current.execution.requestStateUpdate) {
+    if (
+      current.execution.rollover ||
+      current.execution.requestStateUpdate ||
+      (current.execution.frozenAt && !current.execution.discardedAt)
+    ) {
       throw new ExperimentLifecycleError(
         "Experiment publication is active",
         409,
@@ -106,46 +140,86 @@ export class ExperimentLifecycleCoordinator {
         current.lifecycle,
       );
     }
+    if (current.deletedAt) {
+      throw new ExperimentLifecycleError(
+        "Deleted Experiment has no recoverable lifecycle",
+        409,
+        "experiment-lifecycle-conflict",
+      );
+    }
 
-    const requestVector = await this.payloads.readRequests(
-      {
-        projectId,
-        experimentId,
-        ownerId: current.execution.experimentExecutionId,
-        generation: current.execution.attemptNumber,
-      },
-      current.execution.requests,
-    );
-    const requestIds = requestVector.map(({ requestId }) => requestId);
-    const activeRequests = requestIds.length === 0
-      ? []
-      : await this.collections.requests
-        .find({
-          _id: { $in: requestIds },
-          projectId,
-          experimentId,
-          deletedAt: { $exists: false },
-        } as Document)
-        .project({ _id: 1 })
-        .toArray();
-    const activeReports = await this.collections.reports
-      .find({
-        projectId,
-        experimentId,
-        deletedAt: { $exists: false },
-      } as Document)
-      .project({ _id: 1 })
-      .toArray();
-    const targets: ExperimentLifecycleTarget[] = [
-      ...activeRequests.map((request) => ({
-        kind: "request" as const,
-        id: request._id,
-      })),
-      ...activeReports.map((report) => ({
-        kind: "report" as const,
-        id: report._id,
-      })),
-    ];
+    const conflicts = new DeletionConflicts();
+    const readiness = currentReadiness(current);
+    if (!["empty", "done", "failed"].includes(readiness)) {
+      conflicts.add({ reason: `experiment-${readiness}` });
+    }
+    for (const [handlerId, handler] of Object.entries(
+      current.execution.handlerSummary,
+    )) {
+      if (handler.status === "queued" || handler.status === "processing") {
+        conflicts.add({ handlerId, reason: `handler-${handler.status}` });
+      }
+    }
+    for (const [handlerId, report] of Object.entries(
+      current.execution.reportTemplates ?? {},
+    )) {
+      if (["waiting", "queued", "processing"].includes(report.status)) {
+        conflicts.add({
+          handlerId,
+          reportId: report.report?.reportId,
+          reason: `report-template-${report.status}`,
+        });
+      }
+    }
+    const targets: ExperimentLifecycleTarget[] = [];
+    const cutoff = triggerCutoff(this.collections.db);
+    // Keep only IDs for the immutable target snapshot, never full run/report documents.
+    const collectReports = async (scope: Filter<ReportDocument>) => {
+      for await (const page of deletionReportPages(this.collections.reports, { projectId, ...scope })) {
+        for (const report of page) {
+          if (report.status === "pending" || report.status === "generating") {
+            conflicts.add({ reportId: report._id, requestId: report.requestId, runId: report.runId, reason: `report-${report.status}` });
+          } else if (!conflicts.count) {
+            targets.push({ kind: "report", id: report._id });
+          }
+        }
+      }
+    };
+    for await (const batch of this.memberPages(current)) {
+      const ids = batch.map(member => member.requestId);
+      const rows = await selected(this.collections.requests, ids, { projectId }, terminalDeletionProjection);
+      const byId = new Map(rows.map(row => [row._id, row]));
+      for (const { requestId, runId } of batch) {
+        const row = byId.get(requestId);
+        if (!row || row.experimentId !== experimentId) conflicts.add({ requestId, runId, reason: "member-missing-or-reassigned" });
+        else if (!row.deletedAt) {
+          if (row.run?._id !== runId) conflicts.add({ requestId, runId, reason: "run-changed" });
+          if (!conflicts.count) targets.push({ kind: "request", id: requestId });
+          // A retry reserves the child BEFORE authorizing against the root. Revoke
+          // an observed reservation; if it already swapped, this snapshot is stale.
+          if (row.retryReservation && !(await this.collections.requests.updateOne({
+            _id: requestId, projectId, experimentId, "run._id": runId, retryReservation: row.retryReservation,
+          }, { $unset: { retryReservation: "" } })).matchedCount) {
+            conflicts.add({ requestId, runId, reason: "retry-contention" });
+          }
+        }
+      }
+      await collectRunDeletionConflicts(rows, cutoff, conflicts);
+      // Disjoint scopes: a report naming both its request and this root is
+      // counted (or targeted) once, by the root scan after the last page.
+      await collectReports({ requestId: { $in: ids }, experimentId: { $ne: experimentId } });
+    }
+    await collectReports({ experimentId });
+    if (conflicts.count) {
+      throw new ExperimentLifecycleError(
+        conflicts.message("Experiment has unfinished work or its exact member attempts changed"),
+        409,
+        "experiment-deletion-work-active",
+        undefined,
+        conflicts.examples,
+        conflicts.count,
+      );
+    }
     const operationId = randomUUID();
     const targetFingerprint = fingerprintExperimentPayload(targets);
     const buildLifecycle = (
@@ -177,10 +251,12 @@ export class ExperimentLifecycleCoordinator {
         _id: experimentId,
         projectId,
         stateVersion: current.stateVersion,
-        $or: [
-          { lifecycle: { $exists: false } },
-          { "lifecycle.phase": "restored" },
-        ],
+        "execution.experimentExecutionId": current.execution.experimentExecutionId,
+        "execution.version": current.execution.version,
+        "execution.rollover": { $exists: false },
+        "execution.requestStateUpdate": { $exists: false },
+        lifecycle: { $exists: false },
+        deletedAt: { $exists: false },
       } as Document,
       {
         $set: {
@@ -191,7 +267,7 @@ export class ExperimentLifecycleCoordinator {
         },
         $inc: {
           stateVersion: 1,
-          "execution.version": current.execution.frozenAt ? 0 : 1,
+          "execution.version": 1,
         },
       } as Document,
       { returnDocument: "after" },
@@ -229,14 +305,27 @@ export class ExperimentLifecycleCoordinator {
       );
     }
     if (
-      current.lifecycle?.phase === "restoring" ||
-      current.lifecycle?.phase === "restored"
+      current.execution.rollover ||
+      current.execution.requestStateUpdate ||
+      (!current.lifecycle && current.execution.frozenAt && !current.execution.discardedAt)
     ) {
-      return this.repair(projectId, experimentId);
-    }
-    if (current.lifecycle?.phase !== "deleted") {
       throw new ExperimentLifecycleError(
-        "Only a deleted Experiment can be restored",
+        "Experiment publication is active",
+        409,
+        "experiment-mutation-active",
+        current.lifecycle,
+      );
+    }
+    if (!current.deletedAt && !current.lifecycle) return current;
+    if (current.lifecycle?.phase === "restoring") {
+      return current.lifecycle.targets.entryCount <= TARGET_BATCH_SIZE
+        ? this.repair(projectId, experimentId)
+        : current;
+    }
+    const undoPartialDelete = current.lifecycle?.phase === "deleting" && current.lifecycle.blocking.length > 0;
+    if (!current.lifecycle || (current.lifecycle.phase !== "deleted" && !undoPartialDelete)) {
+      throw new ExperimentLifecycleError(
+        "Only a deleted Experiment or a blocked deletion can be restored",
         409,
         "experiment-lifecycle-conflict",
         current.lifecycle,
@@ -247,12 +336,17 @@ export class ExperimentLifecycleCoordinator {
         _id: experimentId,
         projectId,
         stateVersion: current.stateVersion,
+        "execution.experimentExecutionId": current.execution.experimentExecutionId,
+        "execution.version": current.execution.version,
+        "execution.rollover": { $exists: false },
+        "execution.requestStateUpdate": { $exists: false },
         "lifecycle.operationId": current.lifecycle.operationId,
-        "lifecycle.phase": "deleted",
+        "lifecycle.phase": current.lifecycle.phase,
       } as Document,
       {
         $set: {
           "lifecycle.phase": "restoring",
+          ...(undoPartialDelete && { "lifecycle.undoPartialDelete": true }),
           "lifecycle.restoreRequestedAt": now,
           "lifecycle.blocking": [],
           "lifecycle.progress.completedRequests": 0,
@@ -265,6 +359,7 @@ export class ExperimentLifecycleCoordinator {
     );
     if (!updated) {
       const raced = await this.store.getIncludingDeleted(projectId, experimentId);
+      if (raced && !raced.deletedAt && !raced.lifecycle) return raced;
       if (raced?.lifecycle?.phase === "restoring") {
         return this.repair(projectId, experimentId);
       }
@@ -275,7 +370,9 @@ export class ExperimentLifecycleCoordinator {
         raced?.lifecycle,
       );
     }
-    return updated;
+    return updated.lifecycle!.targets.entryCount <= TARGET_BATCH_SIZE
+      ? this.repair(projectId, experimentId)
+      : updated;
   }
 
   async repair(
@@ -283,6 +380,7 @@ export class ExperimentLifecycleCoordinator {
     experimentId: string,
   ): Promise<ExperimentDocument> {
     const current = await this.store.getIncludingDeleted(projectId, experimentId);
+    if (current && !current.lifecycle && !current.deletedAt) return current;
     if (!current?.lifecycle) {
       throw new ExperimentLifecycleError(
         `Experiment ${experimentId} has no lifecycle operation`,
@@ -290,10 +388,7 @@ export class ExperimentLifecycleCoordinator {
         current ? "experiment-lifecycle-inactive" : "experiment-not-found",
       );
     }
-    if (
-      current.lifecycle.phase === "deleted" ||
-      current.lifecycle.phase === "restored"
-    ) {
+    if (current.lifecycle.phase === "deleted") {
       return current;
     }
     const targets = await this.targetStore.read({
@@ -309,8 +404,8 @@ export class ExperimentLifecycleCoordinator {
       .filter((target) => target.kind === "report")
       .map((target) => target.id);
     if (current.lifecycle.phase === "deleting") {
-      await this.deleteTargets(current, requests, reports);
-      return this.finishDelete(current, requests, reports);
+      const blocking = await this.deleteTargets(current, requests, reports);
+      return this.finishDelete(current, requests, reports, blocking);
     }
     await this.restoreTargets(current, requests, reports);
     return this.finishRestore(current, requests, reports);
@@ -338,39 +433,169 @@ export class ExperimentLifecycleCoordinator {
     return roots.length;
   }
 
+  /** CAS losers may follow the same operation or its completed active result,
+   * never a later delete/restore intent that reused this Experiment ID. */
+  private async resume(current: ExperimentDocument): Promise<ExperimentDocument> {
+    const latest = await this.store.getIncludingDeleted(
+      current.projectId,
+      current.experimentId,
+    );
+    if (!latest) {
+      throw new ExperimentLifecycleError(
+        "Experiment disappeared during lifecycle repair",
+        404,
+        "experiment-not-found",
+      );
+    }
+    if (
+      current.lifecycle?.phase === "restoring" &&
+      !latest.lifecycle &&
+      !latest.deletedAt &&
+      !latest.execution.rollover &&
+      !latest.execution.requestStateUpdate &&
+      !latest.execution.frozenAt
+    ) {
+      return latest;
+    }
+    if (
+      current.lifecycle?.phase === "deleting" &&
+      latest.lifecycle?.phase === "deleted" &&
+      latest.lifecycle.operationId === current.lifecycle.operationId
+    ) {
+      return latest;
+    }
+    if (
+      latest.lifecycle?.operationId !== current.lifecycle?.operationId ||
+      latest.lifecycle?.phase !== current.lifecycle?.phase
+    ) {
+      throw new ExperimentLifecycleError(
+        "A different lifecycle intent won the completion race",
+        409,
+        "experiment-lifecycle-conflict",
+        latest.lifecycle,
+      );
+    }
+    return this.repair(current.projectId, current.experimentId);
+  }
+
+  /** Verify the claimed root's exact descriptor, including while normal store reads hide it. */
+  private memberPages({ projectId, experimentId, execution }: ExperimentDocument) {
+    return this.payloads.iterateRequestPages({
+      projectId, experimentId, ownerId: execution.experimentExecutionId, generation: execution.attemptNumber,
+    }, execution.requests, execution.vectorFingerprint, TARGET_BATCH_SIZE);
+  }
+
   private async deleteTargets(
     experiment: ExperimentDocument,
     requestIds: readonly string[],
     reportIds: readonly string[],
-  ): Promise<void> {
+  ): Promise<ExperimentLifecycleBlocker[]> {
     const provenance = {
       kind: "experiment" as const,
       experimentId: experiment.experimentId,
       operationId: experiment.lifecycle!.operationId,
     };
     const now = new Date();
-    for (const ids of batches(requestIds)) {
+    // Revalidate after the execution freeze. Accepted cascades skip their own
+    // tombstones; concurrent retries/claims become repairable exact-ID blockers.
+    const active = await selected(this.collections.requests, requestIds, {
+      projectId: experiment.projectId,
+      experimentId: experiment.experimentId,
+      deletedAt: { $exists: false },
+    }, terminalDeletionProjection);
+    const needed = new Set(active.map(row => row._id));
+    const exactRuns = new Map<string, string>();
+    if (needed.size) {
+      for await (const page of this.memberPages(experiment)) {
+        for (const { requestId, runId } of page) {
+          if (needed.has(requestId)) exactRuns.set(requestId, runId);
+        }
+        if (exactRuns.size === needed.size) break;
+      }
+    }
+    const eligible: RequestDocument[] = [];
+    const blocking: ExperimentLifecycleBlocker[] = [];
+    for (const request of active) {
+      if (request.lastDeletionOperationId === provenance.operationId) continue;
+      if (exactRuns.get(request._id) !== request.run?._id) {
+        blocking.push({
+          kind: "request",
+          id: request._id,
+          reason: "target-conflict",
+          error: "Exact run changed after deletion preflight",
+        });
+        continue;
+      }
+      eligible.push(request);
+    }
+    try {
+      await assertTerminalDeletion(eligible, this.collections.reports, triggerCutoff(this.collections.db));
+    } catch (error) {
+      if (!(error instanceof TerminalDeletionError)) throw error;
+      eligible.length = 0;
+      for (const conflict of error.conflicts) blocking.push({
+        kind: conflict.reportId ? "report" : "request", id: conflict.reportId ?? conflict.requestId!,
+        reason: "target-conflict", error: conflict.reason,
+      });
+    }
+    const pendingReports = await selected(this.collections.reports, reportIds, {
+      projectId: experiment.projectId,
+      deletedAt: { $exists: false },
+      status: { $nin: ["pending", "generating"] },
+    }, { _id: 1, lastDeletionOperationId: 1 });
+    // A delayed repair must not tombstone children after another repair has
+    // completed this delete and restored them. Per-child operation fences also
+    // cover completion between this root check and the guarded child writes.
+    const intent = await this.collections.experiments.findOne({
+      _id: experiment.experimentId,
+      projectId: experiment.projectId,
+      "lifecycle.operationId": provenance.operationId,
+      "lifecycle.phase": "deleting",
+    } as Document, { projection: { _id: 1 } });
+    if (!intent) {
+      throw new ExperimentLifecycleError(
+        "Deletion intent changed before child writes",
+        409,
+        "experiment-lifecycle-conflict",
+      );
+    }
+    for (const requests of batches(eligible)) {
       await this.collections.requests.updateMany(
         {
-          _id: { $in: ids },
-          projectId: experiment.projectId,
+          $or: requests.map((request) => ({
+            ...terminalDeletionFilter(request),
+            lastDeletionOperationId: request.lastDeletionOperationId ?? { $exists: false },
+          })),
           experimentId: experiment.experimentId,
-          deletedAt: { $exists: false },
         } as Document,
-        { $set: { deletedAt: now, deletionProvenance: provenance } } as Document,
+        { $set: {
+          deletedAt: now,
+          deletionProvenance: provenance,
+          lastDeletionOperationId: provenance.operationId,
+        } } as Document,
       );
     }
-    for (const ids of batches(reportIds)) {
+    for (const reports of batches(pendingReports.filter((report) =>
+      report.lastDeletionOperationId !== provenance.operationId,
+    ))) {
       await this.collections.reports.updateMany(
         {
-          _id: { $in: ids },
+          $or: reports.map((report) => ({
+            _id: report._id,
+            lastDeletionOperationId: report.lastDeletionOperationId ?? { $exists: false },
+          })),
           projectId: experiment.projectId,
-          experimentId: experiment.experimentId,
           deletedAt: { $exists: false },
+          status: { $nin: ["pending", "generating"] },
         } as Document,
-        { $set: { deletedAt: now, deletionProvenance: provenance } } as Document,
+        { $set: {
+          deletedAt: now,
+          deletionProvenance: provenance,
+          lastDeletionOperationId: provenance.operationId,
+        } } as Document,
       );
     }
+    return blocking;
   }
 
   private async restoreTargets(
@@ -383,7 +608,11 @@ export class ExperimentLifecycleCoordinator {
       experimentId: experiment.experimentId,
       operationId: experiment.lifecycle!.operationId,
     };
-    for (const ids of batches(requestIds)) {
+    const requestTargets = await selected(this.collections.requests, requestIds, {
+      projectId: experiment.projectId,
+      deletionProvenance: filter,
+    }, { _id: 1 });
+    for (const ids of batches(requestTargets.map((request) => request._id))) {
       await this.collections.requests.updateMany(
         {
           _id: { $in: ids },
@@ -393,7 +622,11 @@ export class ExperimentLifecycleCoordinator {
         { $unset: { deletedAt: "", deletionProvenance: "" } } as Document,
       );
     }
-    for (const ids of batches(reportIds)) {
+    const reportTargets = await selected(this.collections.reports, reportIds, {
+      projectId: experiment.projectId,
+      deletionProvenance: filter,
+    }, { _id: 1 });
+    for (const ids of batches(reportTargets.map((report) => report._id))) {
       await this.collections.reports.updateMany(
         {
           _id: { $in: ids },
@@ -402,6 +635,25 @@ export class ExperimentLifecycleCoordinator {
         } as Document,
         { $unset: { deletedAt: "", deletionProvenance: "" } } as Document,
       );
+    }
+    if (experiment.lifecycle!.undoPartialDelete) {
+      // Unlike a completed delete, this snapshot includes active targets a delayed
+      // deleter already read but hasn't tombstoned. Fence them before reopening the root.
+      const fenceUntouched = async <T extends RequestDocument | ReportDocument>(col: Collection<T>, ids: readonly string[], remaining: number) => {
+        const scope = { projectId: experiment.projectId, deletedAt: { $exists: false }, deletionProvenance: { $exists: false } };
+        const rows = await selected(col, ids, { ...scope, lastDeletionOperationId: { $ne: filter.operationId } },
+          { _id: 1, lastDeletionOperationId: 1 }, remaining);
+        if (!rows.length) return;
+        if (!await this.collections.experiments.findOne({
+          _id: experiment._id, projectId: experiment.projectId, "lifecycle.phase": "restoring",
+          "lifecycle.operationId": filter.operationId, "lifecycle.undoPartialDelete": true,
+        }, { projection: { _id: 1 } })) return;
+        await col.updateMany({ ...scope, $or: rows.map(row => ({
+          _id: row._id, lastDeletionOperationId: row.lastDeletionOperationId ?? { $exists: false },
+        })) } as Filter<T>, { $set: { lastDeletionOperationId: filter.operationId } } as Document);
+      };
+      await fenceUntouched(this.collections.requests, requestIds, TARGET_BATCH_SIZE - requestTargets.length);
+      await fenceUntouched(this.collections.reports, reportIds, TARGET_BATCH_SIZE - reportTargets.length);
     }
   }
 
@@ -420,24 +672,6 @@ export class ExperimentLifecycleCoordinator {
       experimentId: experiment.experimentId,
       operationId: experiment.lifecycle!.operationId,
     };
-    const requestDocs = requestIds.length === 0
-      ? []
-      : await this.collections.requests
-        .find({
-          _id: { $in: requestIds },
-          projectId: experiment.projectId,
-        } as Document)
-        .project({ _id: 1, deletedAt: 1, deletionProvenance: 1 })
-        .toArray();
-    const reportDocs = reportIds.length === 0
-      ? []
-      : await this.collections.reports
-        .find({
-          _id: { $in: reportIds },
-          projectId: experiment.projectId,
-        } as Document)
-        .project({ _id: 1, deletedAt: 1, deletionProvenance: 1 })
-        .toArray();
     const blockers: ExperimentLifecycleBlocker[] = [];
     const inspect = (
       kind: "request" | "report",
@@ -453,7 +687,7 @@ export class ExperimentLifecycleCoordinator {
       for (const id of ids) {
         const doc = byId.get(id);
         if (!doc) {
-          blockers.push({ kind, id, reason: "target-missing" });
+          if (blockers.length < MAX_DELETION_CONFLICTS) blockers.push({ kind, id, reason: "target-missing" });
           continue;
         }
         const ownsDeletion =
@@ -461,29 +695,54 @@ export class ExperimentLifecycleCoordinator {
           fingerprintExperimentPayload(doc.deletionProvenance) ===
             fingerprintExperimentPayload(provenance);
         const done = restoring
-          ? !doc.deletedAt && doc.deletionProvenance === undefined
+          ? (Boolean(doc.deletedAt) && !ownsDeletion) ||
+            (!doc.deletedAt && doc.deletionProvenance === undefined &&
+              (!experiment.lifecycle!.undoPartialDelete || doc.lastDeletionOperationId === provenance.operationId))
           : Boolean(doc.deletedAt && ownsDeletion);
         if (done) {
           completed += 1;
         } else {
-          blockers.push({ kind, id, reason: "target-conflict" });
+          if (blockers.length < MAX_DELETION_CONFLICTS) blockers.push({ kind, id, reason: "target-conflict" });
         }
       }
       return completed;
     };
-    return {
-      completedRequests: inspect("request", requestIds, requestDocs),
-      completedReports: inspect("report", reportIds, reportDocs),
-      blocking: blockers.slice(0, 32),
-    };
+    const projection = { _id: 1, deletedAt: 1, deletionProvenance: 1, lastDeletionOperationId: 1 };
+    let completedRequests = 0, completedReports = 0;
+    for (const ids of batches(requestIds)) {
+      completedRequests += inspect("request", ids, await selected(this.collections.requests, ids, { projectId: experiment.projectId }, projection));
+    }
+    for (const ids of batches(reportIds)) {
+      completedReports += inspect("report", ids, await selected(this.collections.reports, ids, { projectId: experiment.projectId }, projection));
+    }
+    return { completedRequests, completedReports, blocking: blockers };
   }
 
   private async finishDelete(
     current: ExperimentDocument,
     requestIds: readonly string[],
     reportIds: readonly string[],
+    blocking: ExperimentLifecycleBlocker[] = [],
   ): Promise<ExperimentDocument> {
     const state = await this.targetState(current, requestIds, reportIds, false);
+    state.blocking.push(...blocking);
+    // Cross-document publication is not a transaction. A report published
+    // after preflight must be surfaced, never silently excluded from the cascade.
+    if (state.completedRequests === requestIds.length && state.completedReports === reportIds.length) {
+      const scopes = [{ experimentId: current.experimentId }, ...batches(requestIds).map(ids => ({
+        requestId: { $in: ids }, experimentId: { $ne: current.experimentId },
+      }))];
+      for (const scope of scopes) {
+        if (state.blocking.length >= MAX_DELETION_CONFLICTS) break;
+        const remaining = await this.collections.reports.find({
+          projectId: current.projectId, deletedAt: { $exists: false }, ...scope,
+        }, { projection: { _id: 1 }, limit: MAX_DELETION_CONFLICTS - state.blocking.length }).toArray();
+        for (const report of remaining) state.blocking.push({
+          kind: "report", id: report._id, reason: "target-conflict", error: "Report remains active after deletion preflight",
+        });
+      }
+    }
+    state.blocking = state.blocking.slice(0, 32);
     const complete =
       state.completedRequests === requestIds.length &&
       state.completedReports === reportIds.length &&
@@ -494,6 +753,10 @@ export class ExperimentLifecycleCoordinator {
         _id: current.experimentId,
         projectId: current.projectId,
         stateVersion: current.stateVersion,
+        "execution.experimentExecutionId": current.execution.experimentExecutionId,
+        "execution.version": current.execution.version,
+        "execution.rollover": { $exists: false },
+        "execution.requestStateUpdate": { $exists: false },
         "lifecycle.operationId": current.lifecycle!.operationId,
         "lifecycle.phase": "deleting",
         "lifecycle.stateVersion": current.lifecycle!.stateVersion,
@@ -516,7 +779,7 @@ export class ExperimentLifecycleCoordinator {
       } as Document,
       { returnDocument: "after" },
     );
-    if (!updated) return this.repair(current.projectId, current.experimentId);
+    if (!updated) return this.resume(current);
     return updated;
   }
 
@@ -551,76 +814,52 @@ export class ExperimentLifecycleCoordinator {
         } as Document,
         { returnDocument: "after" },
       );
-      return updated ?? current;
+      return updated ?? this.resume(current);
     }
 
-    const requestVector = await this.payloads.readRequests(
-      {
-        projectId: current.projectId,
-        experimentId: current.experimentId,
-        ownerId: current.execution.experimentExecutionId,
-        generation: current.execution.attemptNumber,
-      },
-      current.execution.requests,
-    );
-    const requestDocs = requestIds.length === 0
-      ? []
-      : await this.collections.requests
-        .find({
-          _id: { $in: requestIds },
-          projectId: current.projectId,
-          experimentId: current.experimentId,
-          deletedAt: { $exists: false },
-        } as Document)
-        .toArray();
-    const currentById = new Map(requestDocs.map((request) => [request._id, request]));
-    const drifted = requestVector.some(
-      (request) => currentById.get(request.requestId)?.run?._id !== request.runId,
-    );
-    if (drifted) {
-      const nextRequests: ExperimentRequestState[] = requestVector.map((request) => {
-        const runId = currentById.get(request.requestId)?.run?._id;
-        return runId && runId !== request.runId
-          ? { requestId: request.requestId, runId, dependencies: [], blockers: [] }
-          : request;
-      });
-      const rolled = await this.store.rollover({
-        projectId: current.projectId,
-        experimentId: current.experimentId,
-        expectedExperimentExecutionId: current.execution.experimentExecutionId,
-        expectedExecutionVersion: current.execution.version,
-        nextExperimentExecutionId: randomUUID(),
-        requests: nextRequests,
-        reason: "rollover",
-      });
-      if (!rolled) {
-        const blocker: ExperimentLifecycleBlocker = {
-          kind: "experiment",
-          id: current.experimentId,
-          reason: "reconciliation-failed",
-          error: "Current request vector changed during restore reconciliation",
-        };
-        const updated = await this.collections.experiments.findOneAndUpdate(
-          {
-            _id: current.experimentId,
-            projectId: current.projectId,
-            stateVersion: current.stateVersion,
-            "lifecycle.operationId": current.lifecycle!.operationId,
-            "lifecycle.phase": "restoring",
-            "lifecycle.stateVersion": current.lifecycle!.stateVersion,
-          } as Document,
-          {
-            $set: {
-              "lifecycle.blocking": [blocker],
-              updatedAt: new Date(),
-            },
-            $inc: { stateVersion: 1, "lifecycle.stateVersion": 1 },
-          } as Document,
-          { returnDocument: "after" },
-        );
-        return updated ?? current;
+    let drifted = false;
+    for await (const batch of this.memberPages(current)) {
+      const docs = await selected(this.collections.requests, batch.map(m => m.requestId), {
+        projectId: current.projectId, experimentId: current.experimentId,
+      }, { _id: 1, "run._id": 1 });
+      const actual = new Map(docs.map(doc => [doc._id, doc.run?._id]));
+      const changed = batch.filter(m => actual.get(m.requestId) !== m.runId);
+      if (changed.length) {
+        // A retry admitted by the old writer archived the original exact attempt
+        // before swapping. Prove that identity rather than rebinding the vector.
+        const archived = await this.collections.db.collection<{ _id: string; projectId: string; requestId: string }>("runs")
+          .find({ projectId: current.projectId, _id: { $in: changed.map(m => m.runId) } },
+            { projection: { _id: 1, requestId: 1 } }).toArray();
+        const parents = new Map(archived.map(run => [run._id, run.requestId]));
+        if (changed.some(m => !actual.has(m.requestId) || parents.get(m.runId) !== m.requestId)) { drifted = true; break; }
       }
-      current = rolled;
+    }
+    if (drifted) {
+      const blocker: ExperimentLifecycleBlocker = {
+        kind: "experiment",
+        id: current.experimentId,
+        reason: "reconciliation-failed",
+        error: "Exact request/run vector changed; restoration never creates an execution attempt",
+      };
+      const updated = await this.collections.experiments.findOneAndUpdate(
+        {
+          _id: current.experimentId,
+          projectId: current.projectId,
+          stateVersion: current.stateVersion,
+          "lifecycle.operationId": current.lifecycle!.operationId,
+          "lifecycle.phase": "restoring",
+          "lifecycle.stateVersion": current.lifecycle!.stateVersion,
+        } as Document,
+        {
+          $set: {
+            "lifecycle.blocking": [blocker],
+            updatedAt: new Date(),
+          },
+          $inc: { stateVersion: 1, "lifecycle.stateVersion": 1 },
+        } as Document,
+        { returnDocument: "after" },
+      );
+      return updated ?? this.resume(current);
     }
 
     const now = new Date();
@@ -629,33 +868,32 @@ export class ExperimentLifecycleCoordinator {
         _id: current.experimentId,
         projectId: current.projectId,
         stateVersion: current.stateVersion,
+        "execution.experimentExecutionId": current.execution.experimentExecutionId,
+        "execution.version": current.execution.version,
+        "execution.rollover": { $exists: false },
+        "execution.requestStateUpdate": { $exists: false },
         "lifecycle.operationId": current.lifecycle!.operationId,
         "lifecycle.phase": "restoring",
         "lifecycle.stateVersion": current.lifecycle!.stateVersion,
       } as Document,
       {
         $set: {
-          "lifecycle.phase": "restored",
-          "lifecycle.restoreCompletedAt": now,
-          "lifecycle.progress.completedRequests": requestIds.length,
-          "lifecycle.progress.completedReports": reportIds.length,
-          "lifecycle.blocking": [],
           "execution.updatedAt": now,
           updatedAt: now,
         },
         $unset: {
           deletedAt: "",
+          lifecycle: "",
           "execution.frozenAt": "",
         },
         $inc: {
           stateVersion: 1,
           "execution.version": 1,
-          "lifecycle.stateVersion": 1,
         },
       } as Document,
       { returnDocument: "after" },
     );
-    if (!updated) return this.repair(current.projectId, current.experimentId);
+    if (!updated) return this.resume(current);
     return updated;
   }
 }

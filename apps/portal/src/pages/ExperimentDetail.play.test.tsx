@@ -36,6 +36,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
 
 import { api } from "@/lib/api";
 import experimentDetailMeta, {
+  ActiveAfterRestore,
   AttemptSelectionAndRunsTable,
   DeletedLifecycleAndRestore,
   ReportTemplateConfiguration,
@@ -223,6 +224,7 @@ describe("ExperimentDetail stories", () => {
     { name: "attempt selection", renderStory: experimentDetailMeta.render, playStory: AttemptSelectionAndRunsTable.play },
     { name: "historical report navigation", renderStory: HistoricalReportNavigation.render, playStory: HistoricalReportNavigation.play },
     { name: "report template configuration", renderStory: experimentDetailMeta.render, playStory: ReportTemplateConfiguration.play },
+    { name: "active after restore", renderStory: experimentDetailMeta.render, playStory: ActiveAfterRestore.play },
   ])("exercises $name", async ({ renderStory: StoryRender, playStory }) => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const { container } = render(

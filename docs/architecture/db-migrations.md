@@ -141,6 +141,8 @@ records. Readiness ignores these; do not roll them back or reuse their names.
 | `034-create-experiment-storage-indexes` | Adds the project paging and immutable execution-history indexes for canonical Experiment storage; request payload chunks remain point-read by deterministic `_id` only |
 | `038-establish-dag-report-cutover` | Records the first DAG report epoch (`services/dag-report-cutover.finishedAtFrom`) using `$setOnInsert`. No request or report is changed; rollback and reapplication retain this epoch so pending new runs are not lost. |
 | `039-experiment-creation-repair` | Verifies creation and bounded-read indexes, and seeds the Experiment publication journal for old interrupted writes. |
+| `042-normalize-restored-experiments` | Clears completed legacy Experiment restore bookkeeping before strict readers start; no execution or child writes. |
+| `043-recover-manual-report-delivery` | Indexes manual outbox retry time, schedules legacy stranded pending manual reports, and releases drained writers' random-ID claims. |
 
 For the first DAG rollout, drain legacy report-producing workers, apply 038, then
 enable DAG workers and the scheduler. Use synchronized clocks: eligibility compares
@@ -167,6 +169,47 @@ If an old native group lacks a root, its intent is parked with `lastError` and
 after restoring the provable original root and member identities from a trusted
 source. Legacy correlations without native creation fields are not repair jobs.
 `down()` does not delete data or indexes.
+
+### Migration 042: completed Experiment restores
+
+Roll out the lifecycle producer and strict reader as a pair, not as separate
+serving versions. Drain **all old lifecycle writers**, including in-flight
+requests and background repair, before `pnpm migrate:up`. Start the new
+coordinators and workers only after the migration succeeds; API readiness
+requires `042-normalize-restored-experiments.ts`. Readiness gates traffic, not
+background work. Old writers must not resume after the pass: the runner skips
+an already recorded `NormalizeRestoredExperiments`.
+
+042 streams roots with `lifecycle.phase: "restored"`. The conditional write
+checks the observed project, root version and operation, the four BSON dates,
+absence of a root tombstone, empty blockers, and completed request/report
+counts consistent with the target count. It unsets only `lifecycle`.
+An intervening delete wins; the migration cannot erase it. No execution,
+freeze, revision, request, report, history or chunk is rewritten. For migrated
+roots, the progress endpoint returns the active resource, not a synthetic
+completed operation.
+
+The job reports normalized versus observed counts. A remaining `restored`
+row fails the job with its project and ID; compare that row's completion facts
+with the old writer before retrying. Do not repair by clearing a tombstone,
+unfreezing an execution, or manually marking 042 applied. A partial pass is
+safe to rerun. `down()` does not invent the discarded operation; if rolling
+back to an old writer, keep writes stopped or plan a fresh normalization before
+readmitting strict readers.
+
+### Migration 043: manual report delivery
+
+Drain old API report publishers (including in-flight writes), schedulers and
+report consumers before applying 043. Keep them stopped until the new writers
+and fenced worker are available. The migration verifies a single-field
+`reports.manualDeliveryAfter` index, then schedules existing nondeleted,
+pending, unacknowledged run reports with an exact attempt and the UUIDv4
+identity used by the old manual paths. It does not send messages. After the
+drain it removes only manual UUIDv4 publication claims from the same request
+attempt. A claim without a durable report is an abandoned insert, not evidence
+from which to fabricate a report. Automatic UUIDv5 claims remain owned by
+their scheduler replay plan. Failure leaves readiness closed; the paced pass
+can be repeated. `down()` retains the index and pending delivery records.
 
 ### Migration 029: users identity uniqueness
 

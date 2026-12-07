@@ -62,6 +62,7 @@ import type {
   ExperimentRequestSummaryView,
   ExperimentView,
 } from "@/lib/experiments";
+import { experimentDisplayStatus } from "@/lib/experiments";
 import { formatDate, truncate } from "@/lib/utils";
 import type { ReportTemplate } from "@/types";
 
@@ -411,8 +412,9 @@ export function ExperimentDetail() {
   });
   const restoreExperiment = useMutation({
     mutationFn: () => api.restoreExperiment(experimentQuery.data!.experimentId),
-    onSuccess: () => {
-      toast.success("Experiment restore started");
+    onSuccess: (result) => {
+      toast.success("phase" in result ? "Experiment restore started" : "Experiment restored");
+      if (!("phase" in result)) queryClient.setQueryData(["experiment", id], result);
       void queryClient.invalidateQueries({ queryKey: ["experiment", id] });
       void queryClient.invalidateQueries({ queryKey: ["experiments"] });
     },
@@ -882,6 +884,7 @@ export function ExperimentDetail() {
   const canRetry =
     !lifecycleActive &&
     !["waiting", "processing"].includes(experiment.readiness ?? "");
+  const canUndoDelete = experiment.lifecycle?.phase === "deleting" && experiment.lifecycle.blocking.length > 0;
   const selectedValue =
     activeExecution?.experimentExecutionId ??
     selectedExecutionId ??
@@ -916,27 +919,15 @@ export function ExperimentDetail() {
             <ShortId id={experiment.experimentId} label="experiment ID" />
             <Badge
               variant={
-                experiment.readiness === "failed" ||
-                experiment.readiness === "blocked"
+                ["failed", "blocked", "deleted"].includes(experimentDisplayStatus(experiment))
                   ? "destructive"
                   : "secondary"
               }
             >
-              {experiment.readiness ?? "unknown"}
+              {experimentDisplayStatus(experiment)}
             </Badge>
             {isViewingHistorical && (
               <Badge variant="outline">Historical attempt</Badge>
-            )}
-            {experiment.lifecycle && (
-              <Badge
-                variant={
-                  experiment.lifecycle.phase === "deleted"
-                    ? "destructive"
-                    : "outline"
-                }
-              >
-                {experiment.lifecycle.phase}
-              </Badge>
             )}
           </div>
           {experiment.metadata.description && (
@@ -946,13 +937,13 @@ export function ExperimentDetail() {
           )}
         </div>
         <div className="flex flex-wrap items-end gap-2">
-          {experiment.lifecycle?.phase === "deleted" ? (
+          {experiment.lifecycle?.phase === "deleted" || canUndoDelete ? (
             <Button
               onClick={() => restoreExperiment.mutate()}
               disabled={restoreExperiment.isPending}
             >
               <ArchiveRestore className="mr-2 h-4 w-4" />
-              {restoreExperiment.isPending ? "Restoring…" : "Restore"}
+              {restoreExperiment.isPending ? "Restoring…" : canUndoDelete ? "Undo deletion" : "Restore"}
             </Button>
           ) : !experiment.lifecycle ? (
             <Button

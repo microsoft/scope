@@ -377,6 +377,28 @@ export const DeletedLifecycleAndRestore: Story = {
   },
 };
 
+export const ActiveAfterRestore: Story = {
+  play: async ({ canvas }) => {
+    await expect(await canvas.findByRole("button", { name: "Delete" })).toBeVisible();
+    const header = canvas.getByRole("heading", { name: "Profile comparison" }).closest("header");
+    await expect(header).toHaveTextContent("done");
+    await expect(canvas.queryByRole("heading", { name: /Lifecycle operation/ })).toBeNull();
+    await expect(canvas.queryByRole("button", { name: "Restore" })).toBeNull();
+  },
+};
+
+export const BlockedDeletion: Story = {
+  parameters: { msw: { handlers: [
+    http.get("/api/v1/experiments/experiment-demo", () => HttpResponse.json({
+      ...experiment, lifecycle: { ...deletedExperiment.lifecycle, phase: "deleting", deleteCompletedAt: undefined,
+        blocking: [{ kind: "request", id: "request-current", reason: "target-conflict" }] },
+    })),
+  ] } },
+  play: async ({ canvas }) => {
+    await expect(await canvas.findByRole("button", { name: "Undo deletion" })).toBeVisible();
+  },
+};
+
 export const ReportTemplateConfiguration: Story = {
   play: async ({ canvas }) => {
     await expect(

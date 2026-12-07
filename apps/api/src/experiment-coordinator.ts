@@ -127,7 +127,7 @@ function namedHandlerState(
   return direct === "done" ? "ready" : "waiting";
 }
 
-function currentReadiness(
+export function currentReadiness(
   experiment: ExperimentDocument,
 ): ExperimentReadiness {
   if (experiment.execution.requests.entryCount === 0) return "empty";
@@ -250,7 +250,8 @@ export class ExperimentCoordinator {
       const byId = new Map(requestDocs.map((request) => [request._id, request]));
       const runVectorChanged = requests.some((request) => {
         const current = byId.get(request.requestId);
-        // A missing/deleted member blocks this exact attempt; it cannot supply a new run.
+        // A missing/independently deleted member is a blocker, not a new
+        // attempt. Only an explicitly retried existing run changes the vector.
         return current?.run !== undefined && current.run._id !== request.runId;
       });
       const registrations = await this.collections.services.find({
