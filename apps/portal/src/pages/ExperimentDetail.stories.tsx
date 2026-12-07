@@ -331,7 +331,7 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 const taxonomy = { taxonomyRevisionId: "catalog-r2", ref: "catalog@r2", contentSha256: "a".repeat(64) };
-const multipartExecution = { ...currentExecution, taxonomy, requestCount: 250_000 };
+const multipartExecution = { ...currentExecution, taxonomy, requestCount: 400 };
 
 export const MultipartTaxonomyReadout: Story = {
   tags: ["ai-generated", "needs-work"],
@@ -350,6 +350,19 @@ export const MultipartTaxonomyReadout: Story = {
   play: async ({ canvas }) => {
     await expect(await canvas.findByRole("link", { name: "JSON index (3 parts)" })).toBeVisible();
     await expect(canvas.getByText(/To save the complete JSON file/)).toBeVisible();
+  },
+};
+
+export const AutomaticTaxonomyReadout: Story = {
+  ...MultipartTaxonomyReadout,
+  parameters: { msw: { handlers: [
+    http.get("/api/v1/experiments/experiment-demo/taxonomy-readout", () =>
+      HttpResponse.json({ error: "Taxonome readout not available" }, { status: 404 })),
+    ...MultipartTaxonomyReadout.parameters.msw.handlers,
+  ] } },
+  play: async ({ canvas }) => {
+    await expect(await canvas.findByText(/generated automatically/)).toBeVisible();
+    await expect(canvas.getByRole("button", { name: "Retry" })).toBeVisible();
   },
 };
 

@@ -79,8 +79,12 @@ A surface is a closed object containing required nonempty `id` and `label`,
 plus optional nonempty `description`.
 
 An element reference is exactly `{path: string}`. A path is resolved relative
-to the taxonomy manifest. Absolute paths, `..`, symlinks, duplicate references,
-cycles, and paths escaping the manifest directory MUST be rejected.
+to the taxonomy manifest, including its actual resource after safe HTTP(S)
+redirects. Absolute paths, `..`, local symlinks, duplicate references, cycles,
+and paths escaping the manifest directory MUST be rejected. URL references
+MUST remain relative and same-origin; encoded traversal, userinfo and
+HTTPS-to-HTTP redirects MUST be rejected. Acquisition is unauthenticated;
+HTTP 401/403 MUST fail explicitly rather than be bypassed.
 
 ### Element document
 
@@ -811,13 +815,36 @@ does not validate MUST fail with the source filename and explicit recomputation
 guidance; stale records are never silently dropped.
 
 `readout` requires `--taxonomy` and repeatable `--inputs` selections. Inputs
-may be explicit files, quoted globs, plain local ATIF, or local single/multi-run
-Scope archives. Result matching uses identity plus fingerprint, not filename
+may be explicit files, quoted local globs, plain ATIF or Scope archives.
+Taxonomy, element, result and single-root ATIF/archive resources MAY be
+unauthenticated HTTP(S) URLs. Compressed results have independent expanded
+byte limits. Result matching uses identity plus fingerprint, not filename
 order. A safely scanned archive may contain invalid roots alongside valid
 roots. Readout retains those invalid-root diagnostics and permits the valid
 portion only when a matching persisted Taxonome error record is supplied; the
 report remains partial and exits nonzero. Whole-archive corruption that
 prevents safe scanning fails outright.
+
+### Shared report outcomes and resource limits
+
+The unreleased `scope/taxonomy-readout/v1` report contains `taxonomy_digest`,
+exact member identities/outcomes in `members`, total outcome `coverage`,
+persisted CLI errors in `failed_runs`, and scenario/profile `groups`.
+Member states are `completed`, `runtime-failure`, `missing` and
+`not-evaluable` (`no-atif`). Every selected member MUST be accounted for.
+Non-success members MUST NOT fabricate assessments; group denominators
+include them and distinguish error, missing and not-evaluable coverage.
+Occurrence evidence MUST remain available even without source attribution.
+URLs MUST NOT substitute for normalized input identity/hash validation.
+
+Taxonome's shared report API MUST reuse persisted evaluations, not rerun
+classification or open an AI transport. Current aggregation is in memory.
+The implementation enforces 128 MiB retained input, 64 MiB report JSON,
+256 KiB full Markdown and 32 MiB per input resource, with a structural
+250,000-member ceiling. Exceeding a limit MUST fail explicitly, not truncate
+findings/evidence. This is not a bounded-memory large-experiment claim.
+Streaming, incremental/disk-backed reporting and authenticated resource
+loading are deferred.
 
 ## Security and capability boundary
 

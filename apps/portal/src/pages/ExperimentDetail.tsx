@@ -1505,7 +1505,7 @@ export function ExperimentDetail() {
                       onClick={() => retryTaxonomyReadout.mutate()}
                     >
                       <RotateCcw className="mr-2 h-4 w-4" />
-                      {selectedReadout ? "Retry" : "Generate"}
+                      Retry
                     </Button>
                   </CardTitle>
                 </CardHeader>
@@ -1541,7 +1541,7 @@ export function ExperimentDetail() {
                     </>
                   ) : (
                     <p className="text-muted-foreground">
-                      Generate a typed readout after exact-run taxonomy evaluations finish.
+                      The report is generated automatically when every exact member's pinned evaluation is ready. Retry is available for recovery.
                     </p>
                   )}
                 </CardContent>

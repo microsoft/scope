@@ -11,6 +11,7 @@
     "lint": "eslint src/"
   },
   "dependencies": {
+    "taxonomy-engine": "workspace:*",
     "@asteasolutions/zod-to-openapi": "^8.5.0",
     "@azure-rest/ai-inference": "^1.0.0-beta.6",
     "@azure/core-auth": "^1.9.0",
