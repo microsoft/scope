@@ -1026,6 +1026,23 @@ behavior tables. The current native-evidence prompts do not inherit that
 annotation-only limitation; using them requires a fresh exact-digest evaluation
 set, never rebinding historical envelopes to a new taxonomy.
 
+When refreshing an existing report after a classifier or evidence-role change,
+retain its original evaluations, failure logs and prepared JSON. Evaluate all
+selected available inputs against one canonical digest in a separate directory;
+resume only exact-compatible successful roots and preserve any failed attempt
+before an explicit retry. Revalidate every envelope's input identity, element
+selection and typed citations before deterministic report preparation. Keep
+unavailable input slots explicit and apply scenario exclusions before every
+aggregate or evidence/download projection.
+
+Remove the old annotation-only discovery limitation only for that fresh
+native-evidence set. Missing validation/timing telemetry still limits Malformed
+Invocation and Timeout. For per-iteration HAR exports, state visibly that taxonomy
+assessments (including skipped-use absence) cover one captured session, not
+unrecorded later iterations or independent coding attempts. Keep imported outcomes,
+audited attempt-token components, metric samples/statistics and profile contexts
+unchanged when refreshing only taxonomy assessments.
+
 ### Primary comparison and surface groups
 
 The first section is a compact table, not a grid of profile cards. It leads
