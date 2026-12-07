@@ -53,17 +53,19 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     // Compare actual HTML/SVG styles with the same stylesheet consumed by Portal.
     const scopeTheme = await readFile(fileURLToPath(new URL("../../portal/src/styles/scope-theme.css", import.meta.url)), "utf8");
     const reference = await browser.newPage();
-    await reference.setContent("<body><a>Action</a><code>Source</code><span>Metadata</span></body>");
+    await reference.setContent("<body><a>Action</a><code>Source</code><span>Metadata</span><b>Lift</b><i>Drag</i></body>");
     await reference.addStyleTag({ content: `${scopeTheme}
       body { background: hsl(var(--background)); color: hsl(var(--foreground)); font-family: var(--font-sans); }
       a { color: hsl(var(--primary)); } code { font-family: var(--font-mono); }
-      span { color: hsl(var(--muted-foreground)); }` });
+      span { color: hsl(var(--muted-foreground)); }
+      b { color: var(--status-success); } i { color: var(--status-danger); }` });
     for (const theme of ["light", "dark"]) {
       await reference.evaluate(theme => document.documentElement.classList.toggle("dark", theme === "dark"), theme);
       const expected = await reference.evaluate(() => ({
         background: getComputedStyle(document.body).backgroundColor, foreground: getComputedStyle(document.body).color,
         font: getComputedStyle(document.body).fontFamily, mono: getComputedStyle(document.querySelector("code")!).fontFamily,
         action: getComputedStyle(document.querySelector("a")!).color, secondary: getComputedStyle(document.querySelector("span")!).color,
+        lift: getComputedStyle(document.querySelector("b")!).color, drag: getComputedStyle(document.querySelector("i")!).color,
       }));
       await page.goto(`${origin}/spfx/?clawpilotTheme=${theme}`);
       await page.waitForSelector("#methodology");
@@ -72,6 +74,8 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
         font: getComputedStyle(document.body).fontFamily, mono: getComputedStyle(document.querySelector("code")!).fontFamily,
         action: getComputedStyle(document.querySelector("#metrics .mark-symbol path")!).fill,
         secondary: getComputedStyle(document.querySelector("#metrics .role-axis-label text")!).fill,
+        lift: getComputedStyle(document.querySelector(".group-overview .compact-effect.lift .effect-indicator")!).color,
+        drag: getComputedStyle(document.querySelector(".group-overview .compact-effect.drag .effect-indicator")!).color,
       }));
       expect(actual).toEqual(expected);
       expect(await page.locator("#metrics .mark-symbol path").count()).toBe(70);
@@ -143,11 +147,19 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
 
     // Deltas stay a single compact lowercase-pp line, with an explicit keyboard scroll hint.
     const badges = await page.locator(".group-overview .compact-effect").evaluateAll(nodes => nodes.map(node => {
-      const spans = [...node.children].map(child => child.getBoundingClientRect());
+      const spans = [...node.querySelectorAll(".effect-delta, .effect-verdict")].map(child => child.getBoundingClientRect());
       return { text: (node as HTMLElement).innerText, size: parseFloat(getComputedStyle(node).fontSize),
         sameLine: Math.abs(spans[0].y - spans[1].y) < 3 };
     }));
     expect(badges.every(badge => badge.text.includes(" pp") && badge.size <= 13 && badge.sameLine)).toBe(true);
+    // Arrows describe the existing verdict, not the numerical direction of the delta.
+    for (const [verdict, arrow] of [["lift", "↑"], ["drag", "↓"]]) {
+      const indicators = page.locator(`.surface-comparison .compact-effect.${verdict} .effect-indicator`);
+      expect(await indicators.count()).toBeGreaterThan(0);
+      expect((await indicators.allTextContents()).every(text => text === arrow)).toBe(true);
+      expect(await indicators.first().getAttribute("aria-hidden")).toBe("true");
+    }
+    expect(await page.locator(".compact-effect.no-change .effect-indicator").count()).toBe(0);
     await page.setViewportSize({ width: 390, height: 844 });
     const compact = page.locator(".surface-comparison");
     await compact.focus();
@@ -419,6 +431,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.locator("#metrics").innerText()).toContain("constant; small n");
     expect(await page.locator("#comparison").innerText()).toContain("-100.0 pp");
     expect(await page.locator("#comparison .group-overview .compact-effect.lift").innerText()).toContain("Lift");
+    expect(await page.locator("#comparison .group-overview .compact-effect.lift .effect-indicator").innerText()).toBe("↑");
     expect(await page.locator("#comparison .surface-label").allTextContents()).toContain("mcp-server: Fixture MCP (fixture-server)");
     expect(await page.locator("#evidence").innerText()).toContain("Occurrence 1 · call · $.steps[1].tool_calls[0]");
     expect(await page.locator("#evidence").innerText()).toContain('"function_name": "account/query"');
@@ -431,6 +444,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await page.getByLabel("Scenario", { exact: true }).selectOption("other");
     await page.waitForSelector("#methodology");
     expect(await page.locator("#comparison").innerText()).toContain("Not comparable");
+    expect(await page.locator("#comparison .effect-indicator").count()).toBe(0);
     expect(await page.locator("#comparison svg").count()).toBe(0);
     expect(await page.getByLabel("Evidence trajectory").locator("option").count()).toBe(1);
     expect(external).toEqual([]);

@@ -43,9 +43,9 @@ section { scroll-margin-top: 24px; border-top: 1px solid hsl(var(--input)); padd
 .surface-label { font-size: 12px; font-weight: 600; }
 .group-overview button { padding: 2px 4px; margin-left: 6px; border: 0; font-size: 11px; text-align: left; white-space: nowrap; }
 .compact-effect { display: inline-flex; gap: 5px; align-items: center; white-space: nowrap; font-size: 12px; }
-.compact-effect::before { content: ""; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: hsl(var(--input)); }
-.compact-effect.lift::before { background: var(--status-success); }
-.compact-effect.drag::before { background: var(--status-danger); }
+.effect-indicator { font-size: 14px; line-height: 1; font-weight: 700; flex-shrink: 0; }
+.compact-effect.lift .effect-indicator { color: var(--status-success); }
+.compact-effect.drag .effect-indicator { color: var(--status-danger); }
 .table-scroll-hint { font-size: 12px; margin: -12px 0 16px; }
 .group-variants > td { background: hsl(var(--muted)); padding: 12px; }
 .group-variants .table-scroll { margin: 0; }
@@ -57,10 +57,6 @@ section { scroll-margin-top: 24px; border-top: 1px solid hsl(var(--input)); padd
 .grouping-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .grouping-actions button:first-child { background: hsl(var(--primary)); color: hsl(var(--primary-foreground)); }
 .secondary-measurement { display: block; max-width: 620px; font-size: 13px; margin: 20px 0; }
-.verdict { color: hsl(var(--muted-foreground)); font-weight: 700; font-size: 11px; text-transform: uppercase; }
-.verdict.lift::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--status-success); }
-.verdict.drag { color: var(--status-danger); }
-.verdict.mixed { color: hsl(var(--foreground)); }
 .effect-delta { font-size: 12px; font-weight: 650; color: hsl(var(--foreground)); }
 .table-scroll { overflow: auto; width: 100%; margin: 20px 0; border: 1px solid hsl(var(--input)); border-radius: var(--radius); background: hsl(var(--card)); max-height: 520px; }
 table { border-collapse: collapse; width: 100%; font-size: 12px; text-align: left; }

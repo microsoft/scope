@@ -986,6 +986,10 @@ result, assessed/population counts, signed percentage-point delta, median
 coding seconds and median reported tokens with their own recorded n.
 Missing measurements stay explicit. Baseline identity never depends on a
 group name or sort order.
+Compact up/down arrows encode the existing Lift/Drag verdict, not the sign
+of the delta: a lower-is-better behavior can have a negative delta and an
+upward Lift arrow. Verdict text and signed pp remain; neutral/reference
+states have no movement arrow.
 
 Surface combinations expand into individual profile variants. Grouping is
 visual only: multi-variant rows never pool rates, populations or medians.

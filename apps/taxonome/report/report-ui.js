@@ -470,8 +470,13 @@ export async function renderReport(surface, report, vega, presentation = {}) {
     };
     const values = item => {
       const effect = node("span", undefined, `compact-effect ${item.verdict.toLowerCase().replaceAll(" ", "-")}`);
+      if (item.verdict === "Lift" || item.verdict === "Drag") {
+        const indicator = node("span", item.verdict === "Lift" ? "↑" : "↓", "effect-indicator");
+        indicator.setAttribute("aria-hidden", "true");
+        effect.append(indicator);
+      }
       effect.append(node("strong", delta(item), "effect-delta"),
-        node("span", `· ${item.profile_id === report.baseline_profile_id ? "Reference" : item.verdict}`));
+        node("span", `· ${item.profile_id === report.baseline_profile_id ? "Reference" : item.verdict}`, "effect-verdict"));
       return [
         `${rate(item.baseline)} → ${rate(item)}`, effect,
         `${item.denominator}/${item.population} (base ${item.baseline?.denominator ?? 0}/${item.baseline?.population ?? 0})`,
