@@ -198,9 +198,11 @@ key. Canonical refs are `{id}@rN`; there is no implicit-latest ref.
 | `taxonomies` | project | `{ projectId: 1 }` | | 037 |
 | `taxonomies` | business identity | `{ projectId: 1, id: 1 }` | unique | 037 |
 | `taxonomies` | deleted | `{ deletedAt: 1 }` | | 037 |
+| `taxonomies` | list order | `{ createdAt: -1 }`, `{ projectId: 1, createdAt: -1 }` | | 037/044 |
 | `taxonomy-revisions` | root | `{ taxonomyId: 1 }` | | 037 |
 | `taxonomy-revisions` | exact ref | `{ ref: 1 }` | | 037 |
 | `taxonomy-revisions` | ordered history | `{ taxonomyId: 1, revision: -1 }` | unique | 037 |
+| `taxonomy-revisions` | revision sort | `{ revision: -1 }` | | 037/044 |
 
 Revision documents preserve the portable Taxonome top-level schema directly:
 `schema_version`, `id`, `version`, `surfaces`, and the explicit `elements`
@@ -220,9 +222,11 @@ foreign key is `elementId`; the portable `id` remains the business ID.
 | `taxonomy-elements` | project | `{ projectId: 1 }` | | 037 |
 | `taxonomy-elements` | business identity | `{ projectId: 1, id: 1 }` | unique | 037 |
 | `taxonomy-elements` | deleted | `{ deletedAt: 1 }` | | 037 |
+| `taxonomy-elements` | list order | `{ createdAt: -1 }`, `{ projectId: 1, createdAt: -1 }` | | 037/044 |
 | `taxonomy-element-revisions` | root | `{ elementId: 1 }` | | 037 |
 | `taxonomy-element-revisions` | exact ref | `{ ref: 1 }` | | 037 |
 | `taxonomy-element-revisions` | ordered history | `{ elementId: 1, revision: -1 }` | unique | 037 |
+| `taxonomy-element-revisions` | revision sort | `{ revision: -1 }` | | 037/044 |
 
 Exactly these four collections implement the taxonomy catalog. Full run
 evaluation bodies are compressed JSON blobs, not a fifth

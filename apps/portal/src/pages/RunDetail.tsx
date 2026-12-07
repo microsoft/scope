@@ -4,6 +4,7 @@
 import { useParams, Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { useFeatureFlags } from "@/contexts/FeatureFlagContext";
 import { experimentDetailUrl } from "@/lib/experiments";
 import { RetryConfirmDialog } from "@/components/RetryConfirmDialog";
 import { Button } from "@/components/ui/button";
@@ -261,6 +262,7 @@ export function RunDetail() {
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const selectedRunId = searchParams.get("runId");
+  const taxonomeEnabled = useFeatureFlags().isFeatureEnabledFailClosed("taxonome");
   const fromExperimentId = searchParams.get("fromExperiment");
   const fromExperimentExecutionId = searchParams.get("executionId") ?? searchParams.get("experimentExecution");
   const experimentHref = fromExperimentId
@@ -306,10 +308,11 @@ export function RunDetail() {
 
   // Fetch all attempts when this request has been retried
   const hasMultipleAttempts = (run?.run?.attemptNumber ?? 1) > 1;
-  const { data: rawAttempts } = useQuery({
+  const isViewingHistorical = !!selectedRunId && selectedRunId !== run?.run?._id;
+  const { data: rawAttempts, isLoading: attemptsLoading, error: attemptsError } = useQuery({
     queryKey: ["run-attempts", id],
     queryFn: () => api.listRunAttempts(id!),
-    enabled: !!id && hasMultipleAttempts,
+    enabled: !!run && (hasMultipleAttempts || isViewingHistorical),
   });
 
   // Merge the live run.run into the attempts list so the latest attempt
@@ -322,13 +325,11 @@ export function RunDetail() {
   }, [rawAttempts, run?.run]);
 
   // When viewing a historical attempt via ?runId=xxx, use that RunState
-  // instead of the current one. The selected attempt may come from the
-  // attempts list or fall back to the current run.
+  // instead of the current one; never show a sibling's artifacts while loading.
   const activeRun: RunState | undefined = useMemo(() => {
     if (!selectedRunId || selectedRunId === run?.run?._id) return run?.run;
-    return attempts?.find((a) => a._id === selectedRunId) ?? run?.run;
+    return attempts?.find((a) => a._id === selectedRunId);
   }, [selectedRunId, run?.run, attempts]);
-  const isViewingHistorical = !!selectedRunId && selectedRunId !== run?.run?._id;
   const enrichmentStatus = deriveEnrichmentStatus(activeRun);
 
   const isActive = activeRun?.status === "pending" || activeRun?.status === "processing";
@@ -350,7 +351,7 @@ export function RunDetail() {
 
   const logStream = useLogStream({
     id: run?._id ?? "",
-    enabled: !!run,
+    enabled: !!run && (!isViewingHistorical || !!activeRun),
     fromStart: true,
     attemptNumber: activeRun?.attemptNumber,
     urlBuilder: logStreamUrlBuilder,
@@ -369,17 +370,18 @@ export function RunDetail() {
     enabled: !!taskPromptId,
   });
 
-  const taxonomyEvaluation = activeRun?.taxonomyEvaluation;
-  const taxonomyHandlerStatus = activeRun?.handlerStatus?.["pp-taxonomy"];
-  const hasTaxonomyEvaluation = Boolean(taxonomyEvaluation);
-  const hasTaxonomyHandler = Boolean(taxonomyHandlerStatus);
+  // Only the API can distinguish a legacy no-op or stale artifact from a selected evaluation.
+  const taxonomySummary = isViewingHistorical ? activeRun?.taxonomyHandler : run?.taxonomyHandler;
+  const showTaxonomy = taxonomeEnabled && Boolean(taxonomySummary);
+  const taxonomyEvaluation = showTaxonomy && taxonomySummary?.resultAvailable ? activeRun?.taxonomyEvaluation : undefined;
   const taxonomyResultQuery = useQuery({
-    queryKey: ["taxonomy-evaluation-json", id, activeRun?._id],
+    // Reassessment can replace the result on the same coding attempt.
+    queryKey: ["taxonomy-evaluation-json", id, activeRun?._id, taxonomyEvaluation?.contentSha256],
     queryFn: () => api.getTaxonomyEvaluationJson(id!, activeRun!._id),
     enabled: Boolean(
       id &&
       activeRun?._id &&
-      activeRun.taxonomyEvaluation &&
+      taxonomyEvaluation &&
       tab === "taxonomy",
     ),
     retry: false,
@@ -534,7 +536,7 @@ export function RunDetail() {
     return [] as string[];
   }, [run?.scenario?.criteria, activeRun?.status, latestCriteriaResultsMap]);
 
-  if (isLoading) {
+  if (isLoading || (isViewingHistorical && attemptsLoading)) {
     return (
       <div className="space-y-4">
         <Skeleton className="h-8 w-64" />
@@ -544,7 +546,7 @@ export function RunDetail() {
     );
   }
 
-  if (error || !run) {
+  if (error || !run || (isViewingHistorical && !activeRun)) {
     return (
       <div className="space-y-4">
         <Link to={runReturn.returnTo}>
@@ -554,7 +556,7 @@ export function RunDetail() {
           </Button>
         </Link>
         <div className="text-center py-12 text-destructive">
-          {error instanceof Error ? error.message : "Run not found"}
+          {error instanceof Error ? error.message : attemptsError instanceof Error ? attemptsError.message : "Run not found"}
         </div>
       </div>
     );
@@ -921,7 +923,7 @@ export function RunDetail() {
               {pauseMutation.isPending ? "Pausing…" : "Pause"}
             </Button>
           )}
-          {(activeRun?.status === "pending" || activeRun?.status === "queued" || activeRun?.status === "processing") && !isViewingHistorical && (
+          {activeRun && activeRun.status !== "done" && !isViewingHistorical && (
             <Button
               variant="outline"
               size="sm"
@@ -994,7 +996,8 @@ export function RunDetail() {
 
       {/* Tabs */}
       <Tabs
-        value={tab || (activeRun?.status === "done" && activeRun?.turns && activeRun.turns.length > 0 ? "turns" : "logs")}
+        value={tab && (tab !== "taxonomy" || showTaxonomy) ? tab :
+          activeRun?.status === "done" && activeRun?.turns?.length ? "turns" : "logs"}
         onValueChange={(value) => navigate({ pathname: `/runs/${id}/${value}`, search: searchParams.toString() }, { state: location.state })}
       >
         <TabsList>
@@ -1007,7 +1010,7 @@ export function RunDetail() {
           {hasHarData && <TabsTrigger value="network">Network</TabsTrigger>}
           {hasHarData && <TabsTrigger value="tool-calls">Tool Calls</TabsTrigger>}
           {hasVideoData && <TabsTrigger value="video"><Video className="h-3.5 w-3.5 mr-1" />Videos ({videoCount})</TabsTrigger>}
-          {(hasTaxonomyHandler || hasTaxonomyEvaluation) && <TabsTrigger value="taxonomy">Taxonomy</TabsTrigger>}
+          {showTaxonomy && <TabsTrigger value="taxonomy">Taxonomy</TabsTrigger>}
           <TabsTrigger value="logs">Logs</TabsTrigger>
           <TabsTrigger value="reports">
             Reports {reports && reports.length > 0 ? `(${reports.length})` : ""}
@@ -1103,45 +1106,32 @@ export function RunDetail() {
           </TabsContent>
         )}
 
-        {(hasTaxonomyHandler || hasTaxonomyEvaluation) && (
+        {showTaxonomy && (
           <TabsContent value="taxonomy" className="mt-4 space-y-6">
-            {(hasTaxonomyHandler || taxonomyEvaluation) && (
-              <section className="space-y-3 rounded-lg border p-4">
-                <div>
-                  <h3 className="text-lg font-medium">Taxonome evaluation</h3>
-                  <p className="text-sm text-muted-foreground">
-                    Full SDK result for this exact run attempt.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-                  <TaxonomyStatus
-                    summary={
-                      taxonomyHandlerStatus
-                        ? {
-                            status: taxonomyHandlerStatus.status,
-                            updatedAt: taxonomyHandlerStatus.updatedAt,
-                            error: taxonomyHandlerStatus.error,
-                            resultAvailable: Boolean(taxonomyEvaluation),
-                          }
-                        : undefined
-                    }
-                  />
-                  {taxonomyEvaluation && (
-                    <>
-                      <span>{taxonomyEvaluation.schemaVersion}</span>
-                      <span>{taxonomyEvaluation.sizeBytes.toLocaleString()} bytes</span>
-                      <span className="font-mono">{taxonomyEvaluation.contentSha256.slice(0, 12)}</span>
-                      <Button asChild size="sm" variant="outline">
-                        <a href={`/api/v1/requests/${encodeURIComponent(id!)}/runs/${encodeURIComponent(activeRun!._id)}/taxonomy-evaluation/content`}>
-                          Download JSON
-                        </a>
-                      </Button>
-                    </>
-                  )}
-                </div>
-              </section>
-            )}
-            {activeRun?.taxonomyEvaluation && (
+            <section className="space-y-3 rounded-lg border p-4">
+              <div>
+                <h3 className="text-lg font-medium">Taxonome evaluation</h3>
+                <p className="text-sm text-muted-foreground">
+                  Full SDK result for this exact run attempt.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                <TaxonomyStatus summary={taxonomySummary} />
+                {taxonomyEvaluation && (
+                  <>
+                    <span>{taxonomyEvaluation.schemaVersion}</span>
+                    <span>{taxonomyEvaluation.sizeBytes.toLocaleString()} bytes</span>
+                    <span className="font-mono">{taxonomyEvaluation.contentSha256.slice(0, 12)}</span>
+                    <Button asChild size="sm" variant="outline">
+                      <a href={`/api/v1/requests/${encodeURIComponent(id!)}/runs/${encodeURIComponent(activeRun!._id)}/taxonomy-evaluation/content`}>
+                        Download JSON
+                      </a>
+                    </Button>
+                  </>
+                )}
+              </div>
+            </section>
+            {taxonomyEvaluation && (
               <TaxonomeResultView
                 result={taxonomyResultQuery.data}
                 loading={taxonomyResultQuery.isLoading}

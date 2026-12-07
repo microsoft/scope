@@ -4,10 +4,9 @@
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
-import { createAgentBehaviorHandlerRegistry } from "ax-taxonomy";
+import { normalizePinnedAgentBehaviorTaxonomy } from "ax-taxonomy";
 import {
   evaluate,
-  normalizeTaxonomyDocuments,
   parseScopeAtif,
   taxonomyRunResultSchema,
   type PromptExecutor,
@@ -20,9 +19,6 @@ import {
   type CopilotTransport,
 } from "taxonomy-engine/copilot";
 import type {
-  ExperimentDocument,
-  PortableTaxonomyDocument,
-  PortableTaxonomyElementDocument,
   TaxonomyElementRevisionDocument,
   TaxonomyRevisionDocument,
 } from "shared";
@@ -80,35 +76,6 @@ export function createPromptExecutorFactory(
 
 const defaultPromptExecutorFactory = createPromptExecutorFactory();
 
-function portableTaxonomy(
-  revision: TaxonomyRevisionDocument,
-): PortableTaxonomyDocument {
-  return {
-    schema_version: revision.schema_version,
-    id: revision.id,
-    version: revision.version,
-    surfaces: revision.surfaces,
-    elements: revision.elements,
-  };
-}
-
-function portableElement(
-  revision: TaxonomyElementRevisionDocument,
-): PortableTaxonomyElementDocument {
-  return {
-    ...(revision.schema_version
-      ? { schema_version: revision.schema_version }
-      : {}),
-    id: revision.id,
-    label: revision.label,
-    ...(revision.description ? { description: revision.description } : {}),
-    ...(revision.category_id ? { category_id: revision.category_id } : {}),
-    implementation: revision.implementation,
-    preconditions: revision.preconditions,
-    output: revision.output,
-  };
-}
-
 function mergeAtif(values: unknown[]): unknown {
   if (values.length === 1) return values[0];
   const documents = values.map((value) => {
@@ -148,23 +115,25 @@ export class TaxonomeHandler implements PostProcessHandler {
     if (!request?.run || request.run._id !== message.runId) {
       throw new Error("Exact run no longer exists");
     }
-    if (!request.experimentId) {
-      await ctx.log("info", "Run is not attached to an Experiment; skipping Taxonome");
-      return;
+    const selection = request.run.taxonomyTarget;
+    if (!selection || !request.experimentId || selection.experimentId !== request.experimentId) {
+      throw new Error("Exact run has no published Taxonome target");
     }
     if (!ctx.db) {
       throw new Error("Taxonome handler requires database context");
     }
 
-    const experiment = await ctx.db
-      .collection<ExperimentDocument>("experiments")
-      .findOne({
-        _id: request.experimentId,
-        projectId: request.projectId,
+    const atifUrls = (request.run.turns ?? [])
+      .map((turn) => turn.atifUrl)
+      .filter((url): url is string => Boolean(url));
+    if (atifUrls.length === 0) {
+      // ATIF completed without a trajectory (e.g. auth_failed). This is
+      // terminal for this pin, not a model failure or a missing blob.
+      const publication = await ctx.collection.updateOne(ctx.ownerFilter, {
+        $set: { "run.taxonomyNotEvaluable": { taxonomyRevisionId: selection.taxonomyRevisionId, reason: "no-atif" } },
+        $unset: { "run.taxonomyEvaluation": "" },
       });
-    const selection = experiment?.execution.taxonomy;
-    if (!experiment || !selection) {
-      await ctx.log("info", "Experiment has no pinned taxonomy; skipping Taxonome");
+      if (!publication.matchedCount) throw new Error("Taxonomy evaluation claim became stale before publication");
       return;
     }
     const taxonomyRevision = await ctx.db
@@ -179,38 +148,10 @@ export class TaxonomeHandler implements PostProcessHandler {
       throw new Error("Pinned taxonomy revision integrity check failed");
     }
 
-    const elementRevisions: TaxonomyElementRevisionDocument[] = [];
-    for (const reference of taxonomyRevision.elements) {
-      if (!("ref" in reference)) {
-        throw new Error(
-          `Stored taxonomy revision '${taxonomyRevision.ref}' contains unresolved path '${reference.path}'`,
-        );
-      }
-      const element = await ctx.db
-        .collection<TaxonomyElementRevisionDocument>(
-          "taxonomy-element-revisions",
-        )
-        .findOne({ projectId: request.projectId, ref: reference.ref });
-      if (!element) {
-        throw new Error(`Pinned taxonomy element '${reference.ref}' was not found`);
-      }
-      elementRevisions.push(element);
-    }
-
-    const taxonomy = normalizeTaxonomyDocuments(
-      {
-        ...portableTaxonomy(taxonomyRevision),
-        elements: elementRevisions.map(portableElement),
-      },
-      elementRevisions.map(portableElement),
-      { handlers: createAgentBehaviorHandlerRegistry() },
-    );
-    const atifUrls = (request.run.turns ?? [])
-      .map((turn) => turn.atifUrl)
-      .filter((url): url is string => Boolean(url));
-    if (atifUrls.length === 0) {
-      throw new Error("Exact run has no ATIF artifacts");
-    }
+    const refs = taxonomyRevision.elements.flatMap(element => "ref" in element ? [element.ref] : []);
+    const elements = await ctx.db.collection<TaxonomyElementRevisionDocument>("taxonomy-element-revisions")
+      .find({ projectId: request.projectId, ref: { $in: refs } }).toArray();
+    const taxonomy = normalizePinnedAgentBehaviorTaxonomy(taxonomyRevision, elements);
     const atifDocuments = await Promise.all(
       atifUrls.map((url) => ctx.blobStorage.downloadJson(url)),
     );
@@ -248,7 +189,7 @@ export class TaxonomeHandler implements PostProcessHandler {
           requestId: message.requestId,
           runId: message.runId,
           experimentId: request.experimentId,
-          experimentExecutionId: experiment.execution.experimentExecutionId,
+          experimentExecutionId: selection.experimentExecutionId,
           taxonomyRevisionId: taxonomyRevision._id,
           taxonomyRef: taxonomyRevision.ref,
         },
@@ -270,12 +211,14 @@ export class TaxonomeHandler implements PostProcessHandler {
         {
           $set: {
             "run.taxonomyEvaluation": {
+              taxonomyRevisionId: selection.taxonomyRevisionId,
               url,
               schemaVersion: RUN_RESULT_SCHEMA_VERSION,
               contentSha256,
               sizeBytes: json.byteLength,
             },
           },
+          $unset: { "run.taxonomyNotEvaluable": "" },
         },
       );
       if (publication.matchedCount !== 1) {

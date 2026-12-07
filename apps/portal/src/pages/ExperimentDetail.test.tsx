@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 // @vitest-environment happy-dom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -26,6 +26,11 @@ import type {
 } from "@/lib/experiments";
 import type { Report } from "@/types";
 
+const flagEnabled = vi.hoisted(() => vi.fn());
+vi.mock("@/contexts/FeatureFlagContext", () => ({
+  useFeatureFlags: () => ({ isFeatureEnabledFailClosed: flagEnabled }),
+}));
+
 vi.mock("@/lib/api", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/api")>();
   return {
@@ -37,6 +42,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
       getExperiment: vi.fn(),
       listExperimentExecutions: vi.fn(),
       getExperimentExecution: vi.fn(),
+      getTaxonomyReadout: vi.fn(),
       listExperimentReports: vi.fn(),
       retryExperiment: vi.fn(),
       updateExperimentRequests: vi.fn(),
@@ -288,6 +294,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  flagEnabled.mockReturnValue(true);
   vi.mocked(api.listExperimentReports).mockReset();
   vi.mocked(api.listExperimentReports).mockResolvedValue([]);
   vi.mocked(api.deleteExperiment).mockReset();
@@ -411,13 +418,13 @@ describe("ExperimentDetail", { timeout: 30_000 }, () => {
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
   });
 
-  it("clears the lifecycle status and restores Delete after a 200 resource response", async () => {
+  it.each(["deleted", "deleting"] as const)("restores a %s root and clears the lifecycle after a 200 resource response", async (phase) => {
     const deleted: ExperimentView = {
       ...experiment, deletedAt: "2026-10-16T12:00:00Z",
       lifecycle: {
-        operationId: "operation-delete", phase: "deleted", stateVersion: 3,
+        operationId: "operation-delete", phase, stateVersion: 3,
         progress: { expectedRequests: 11, completedRequests: 11, expectedReports: 0, completedReports: 0 },
-        blocking: [],
+        blocking: phase === "deleting" ? [{ kind: "request", id: "request-1", reason: "target-conflict" }] : [],
       },
     };
     vi.mocked(api.restoreExperiment).mockImplementation(async () => {
@@ -425,7 +432,7 @@ describe("ExperimentDetail", { timeout: 30_000 }, () => {
       return experiment;
     });
     renderDetail("/experiments/experiment-1?includeDeleted=true", deleted);
-    fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
+    fireEvent.click(await screen.findByRole("button", { name: phase === "deleted" ? "Restore" : "Undo deletion" }));
     expect(await screen.findByRole("button", { name: "Delete" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: /Lifecycle operation/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
@@ -494,19 +501,87 @@ describe("ExperimentDetail", { timeout: 30_000 }, () => {
     expect(api.getExperimentExecution).toHaveBeenCalledWith("experiment-1", "execution-history", {
       requestOffset: 0, requestLimit: 10, includeDeleted: false,
     });
+
     expect(screen.getAllByText("Historical task").length).toBeGreaterThan(0);
     expect(screen.queryAllByText("Current task 1")).toHaveLength(0);
-    expect(
-      screen.queryByRole("button", { name: "Retry processing" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry processing" })).toBeNull();
     fireEvent.click(screen.getAllByRole("button", { name: "View" })[0]);
     expect((await screen.findByTestId("location")).textContent).toBe(
       "/runs/request-history?runId=run-history&fromExperiment=experiment-1&executionId=execution-history",
     );
-    expect(screen.getByTestId("location-state").textContent).toContain(
-      "Back to experiment",
-    );
+    expect(screen.getByTestId("location-state").textContent).toContain("Back to experiment");
+  });
 
+  it("opens the preview's exact attempt and originating execution, rather than the live retry", async () => {
+    // The request advanced after the selected Experiment attempt was archived.
+    const historical = { _id: "run-history", status: "paused" as const, attemptNumber: 1 };
+    vi.mocked(api.getRun).mockResolvedValue({
+      _id: "request-history", id: "request-history", workerType: "copilot", createdAt: experiment.createdAt!,
+      run: { _id: "run-newer", status: "processing", attemptNumber: 2 },
+    });
+    vi.mocked(api.listRunAttempts).mockResolvedValue([historical]);
+    renderDetail("/experiments/experiment-1?executionId=execution-history&tab=runs");
+    fireEvent.click((await screen.findAllByText("Historical task"))[0]);
+
+    const preview = within(await screen.findByRole("complementary", { name: "Detail panel" }));
+    expect(await preview.findByText("Paused")).toBeTruthy();
+    expect(preview.queryByText("Processing")).toBeNull();
+    fireEvent.click(preview.getByRole("link", { name: "Open full view" }));
+    expect((await screen.findByTestId("location")).textContent).toBe(
+      "/runs/request-history?runId=run-history&fromExperiment=experiment-1&executionId=execution-history",
+    );
+    expect(screen.getByTestId("location-state").textContent).toContain("executionId=execution-history");
+  });
+
+  it.each(["unpinned", "historical", "off", "selected", "rolled"] as const)("gates the readout query and card for a %s execution", async state => {
+    const taxonomy = { taxonomyRevisionId: "catalog-r2", ref: "catalog@r2", contentSha256: "a".repeat(64) };
+    flagEnabled.mockReturnValue(state !== "off");
+    vi.mocked(api.getTaxonomyReadout).mockResolvedValue({
+      experimentExecutionId: state === "rolled" ? "execution-newer" : "execution-current",
+      taxonomyRevisionId: "catalog-r2", status: state === "rolled" ? "done" : "processing",
+    });
+    // A revision pin alone must not enable an unpinned or historical execution.
+    renderDetail(`/experiments/experiment-1?tab=reports${state === "historical" ? "&executionId=execution-history" : ""}`, {
+      ...experiment, revision: { ...experiment.revision, taxonomy },
+      execution: { ...currentExecution, taxonomy: state === "unpinned" ? undefined : taxonomy },
+    });
+    await screen.findByRole("tab", { name: "Reports" });
+    if (state === "selected") {
+      expect(await screen.findByText("Taxonome readout")).toBeTruthy();
+      expect((await screen.findByRole("button", { name: /^Retry$/ })).hasAttribute("disabled")).toBe(true);
+      expect(api.getTaxonomyReadout).toHaveBeenCalledWith("experiment-1");
+    } else if (state === "rolled") {
+      expect(await screen.findByText(/current Taxonome execution has changed/)).toBeTruthy();
+      expect(screen.queryByRole("link", { name: "JSON" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Generate" }).hasAttribute("disabled")).toBe(true);
+    } else {
+      expect(screen.queryByText("Taxonome readout")).toBeNull();
+      expect(api.getTaxonomyReadout).not.toHaveBeenCalled();
+    }
+  });
+
+  it("omits the taxonomy column and its customization toggle when the preview flag is unavailable", async () => {
+    flagEnabled.mockReturnValue(false);
+    renderDetail();
+    await screen.findByText("Runs in attempt 2");
+    expect(screen.queryByRole("columnheader", { name: "Taxonomy" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Customize Columns" }));
+    const customize = within(screen.getByRole("complementary", { name: "Customize columns" }));
+    expect(customize.queryByText("Taxonomy")).toBeNull();
+  });
+
+  it.each([undefined, 3])("identifies the JSON download for a completed readout (parts=%s)", async partCount => {
+    const taxonomy = { taxonomyRevisionId: "catalog-r2", ref: "catalog@r2", contentSha256: "a".repeat(64) };
+    flagEnabled.mockReturnValue(true);
+    vi.mocked(api.getTaxonomyReadout).mockResolvedValue({
+      experimentExecutionId: "execution-current", taxonomyRevisionId: taxonomy.taxonomyRevisionId, status: "done", partCount,
+    });
+    renderDetail("/experiments/experiment-1?tab=reports", {
+      ...experiment, execution: { ...currentExecution, taxonomy },
+    });
+    const link = await screen.findByRole("link", { name: partCount ? "JSON index (3 parts)" : "JSON" });
+    expect(link.getAttribute("href")).toBe("/api/v1/experiments/experiment-1/taxonomy-readout/json?projectId=project-1");
+    expect(Boolean(screen.queryByText(/To save the complete JSON file/))).toBe(Boolean(partCount));
   });
 
   it("opens, switches, and closes the shared Run preview without navigating", async () => {

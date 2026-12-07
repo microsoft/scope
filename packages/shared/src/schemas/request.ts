@@ -205,7 +205,7 @@ export const RequestResponseSchema = z
     experimentClaimFence: z.number().int().positive().optional(),
     experimentMembershipRevisionId: z.string().optional(),
     taxonomyHandler: z.object({
-      status: z.enum(["pending", "queued", "processing", "done", "failed"]),
+      status: z.enum(["pending", "queued", "processing", "done", "failed", "not-evaluable"]),
       updatedAt: z.coerce.date().optional(),
       error: z.string().optional(),
       resultAvailable: z.boolean(),
@@ -285,9 +285,14 @@ export const RunStateSchema = z
     reportsTriggerCompletedAt: z.coerce.date().optional(),
     reportPublicationIds: z.array(z.string()).optional(),
     reportPublicationVersion: z.number().int().nonnegative().optional(),
+    taxonomyNotEvaluable: z.object({
+      taxonomyRevisionId: z.string().min(1),
+      reason: z.literal("no-atif"),
+    }).optional(),
     /** Immutable compressed Taxonome SDK result for this exact run attempt. */
     taxonomyEvaluation: z
       .object({
+        taxonomyRevisionId: z.string().min(1).optional(),
         url: z.string().min(1),
         schemaVersion: z.string().min(1),
         contentSha256: z.string().regex(/^[a-f0-9]{64}$/),

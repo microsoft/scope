@@ -27,6 +27,19 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("offers Cancel without resuming a paused attempt", () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client.setQueryData(["run", "request"], {
+    id: "request", _id: "request", workerType: "copilot", createdAt: "2026-01-01",
+    run: { _id: "attempt", attemptNumber: 1, status: "paused" },
+  } satisfies Run);
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={["/runs/request/logs"]}>
+    <Routes><Route path="/runs/:id/:tab" element={<RunDetail />} /></Routes>
+  </MemoryRouter></QueryClientProvider>);
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeDefined();
+  expect(screen.getByRole("button", { name: "Resume" })).toBeDefined();
+});
+
 it("stops polling the completed run and shows Failed when ATIF fails", async () => {
   vi.useFakeTimers();
   const record = (atif: "processing" | "failed"): Run => ({

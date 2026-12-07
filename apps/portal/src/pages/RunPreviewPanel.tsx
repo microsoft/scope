@@ -19,11 +19,14 @@ import type { RunNavigationState } from "@/lib/run-navigation";
 export function RunPreviewPanel({
   requestId,
   runId,
+  fullViewUrl,
   onClose,
   navigationState,
 }: {
   requestId?: string;
   runId?: string;
+  /** Exact run and originating execution URL supplied by Experiment detail. */
+  fullViewUrl?: string;
   onClose?: () => void;
   navigationState?: RunNavigationState;
 } = {}) {
@@ -46,18 +49,18 @@ export function RunPreviewPanel({
       return 5_000;
     },
   });
-  const { data: attempts = [] } = useQuery({
+  const needsHistoricalAttempt = Boolean(request && runId && request.run?._id !== runId);
+  const { data: attempts = [], isLoading: attemptsLoading } = useQuery({
     queryKey: ["run-attempts", id],
     queryFn: () => api.listRunAttempts(id!),
-    enabled: Boolean(id && runId),
+    enabled: needsHistoricalAttempt,
   });
   const run = request
     ? {
         ...request,
-        run:
-          (runId
-            ? attempts.find((attempt) => attempt._id === runId)
-            : undefined) ?? request.run,
+        run: needsHistoricalAttempt
+          ? attempts.find((attempt) => attempt._id === runId)
+          : request.run,
       }
     : undefined;
 
@@ -71,7 +74,7 @@ export function RunPreviewPanel({
     onClose ??
     (() => navigate({ pathname: "/runs", search: window.location.search }));
 
-  if (isLoading) {
+  if (isLoading || (needsHistoricalAttempt && attemptsLoading)) {
     return (
       <DetailPanel title="Loading…" onClose={closePanel}>
         <div className="space-y-3">
@@ -82,7 +85,7 @@ export function RunPreviewPanel({
     );
   }
 
-  if (error || !run) {
+  if (error || !run || (runId && !run.run)) {
     return (
       <DetailPanel title="Not found" onClose={closePanel}>
         <p className="text-sm text-muted-foreground">Run not found.</p>
@@ -111,7 +114,7 @@ export function RunPreviewPanel({
       onClose={closePanel}
       headerActions={
         <div className="flex justify-end gap-2">
-          <Link to={`/runs/${run._id}`} state={effectiveNavigationState}>
+          <Link to={fullViewUrl ?? `/runs/${encodeURIComponent(run._id)}${runId ? `?runId=${encodeURIComponent(runId)}` : ""}`} state={effectiveNavigationState}>
             <Button variant="outline" size="sm" className="gap-1.5">
               <ExternalLink className="h-3.5 w-3.5" />
               Open full view

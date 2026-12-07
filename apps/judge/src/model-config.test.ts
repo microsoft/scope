@@ -9,10 +9,10 @@ import {
 } from "./model-config.js";
 
 describe("Judge model configuration", () => {
-  it("uses provider-resolved auto selection by default", () => {
-    expect(DEFAULT_JUDGE_MODEL).toBe("auto");
-    expect(resolveJudgeModel(undefined, {})).toBe("auto");
-    expect(resolveFeedbackModel(undefined, {})).toBe("auto");
+  it("pins the default grading and feedback model", () => {
+    expect(DEFAULT_JUDGE_MODEL).toBe("gpt-5.4-mini");
+    expect(resolveJudgeModel(undefined, {})).toBe("gpt-5.4-mini");
+    expect(resolveFeedbackModel(undefined, {})).toBe("gpt-5.4-mini");
   });
 
   it("preserves explicit constructor and environment precedence", () => {

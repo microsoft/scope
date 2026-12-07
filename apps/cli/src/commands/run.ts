@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import { Command, Option } from "commander";
+import { registerRunTaxonomyCommand } from "./taxonomy.js";
 import EventSource from "eventsource";
 import { execSync } from "child_process";
 import { mkdtempSync, mkdirSync, createWriteStream, rmSync, readFileSync, readdirSync, existsSync, statSync } from "fs";
@@ -69,6 +70,7 @@ const run = program
   });
 
 configureHelp(run);
+registerRunTaxonomyCommand(run);
 
 run
   .command("submit")

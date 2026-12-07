@@ -1244,6 +1244,7 @@ describe("API Endpoints", () => {
       const res = await request(testServer()).delete("/api/v1/requests/r1");
       expect(res.status).toBe(409);
       expect(res.body.conflicts).toContainEqual({ requestId: "r1", runId: "run-1", reason: `coding-${status}` });
+      expect(res.body.error).toContain(`r1/run-1/coding-${status}`);
       expect(remove).not.toHaveBeenCalled();
       expect(mocks.collection.updateOne).not.toHaveBeenCalled();
     });
@@ -1505,6 +1506,7 @@ describe("API Endpoints", () => {
       expect(Array.isArray(res.body)).toBe(true);
       expect(mocks.reportCollection.find).toHaveBeenCalledWith({
         deletedAt: { $exists: false },
+        manualApprovalPending: { $exists: false },
         projectId: TEST_PROJECT_ID,
       });
     });
@@ -1520,6 +1522,7 @@ describe("API Endpoints", () => {
       expect(res.status).toBe(200);
       expect(mocks.reportCollection.find).toHaveBeenCalledWith({
         deletedAt: { $exists: false },
+        manualApprovalPending: { $exists: false },
         requestId: "r1",
       });
     });
@@ -1542,17 +1545,12 @@ describe("API Endpoints", () => {
       expect(res.body).toHaveProperty("requestId", "r1");
       expect(res.body).toHaveProperty("status", "pending");
       const report = vi.mocked(mocks.reportCollection.insertOne).mock.calls[0]![0];
-      expect(mocks.collection.updateOne).toHaveBeenNthCalledWith(1,
-        { _id: "r1", projectId: TEST_PROJECT_ID, "run._id": "run-1", deletedAt: { $exists: false } },
-        { $addToSet: { "run.reportPublicationIds": report._id }, $inc: { "run.reportPublicationVersion": 1 } },
-      );
-      expect(mocks.collection.updateOne).toHaveBeenLastCalledWith(
-        { _id: "r1", projectId: TEST_PROJECT_ID, "run._id": "run-1" },
-        { $pull: { "run.reportPublicationIds": report._id } },
-      );
-      expect(vi.mocked(mocks.collection.updateOne).mock.invocationCallOrder[0]).toBeLessThan(
-        vi.mocked(mocks.reportCollection.insertOne).mock.invocationCallOrder[0]!,
-      );
+      expect(report).toMatchObject({ manualApprovalPending: true, manualDeliveryAfter: expect.any(Date) });
+      expect(mocks.collection.updateOne).toHaveBeenCalledWith(
+        expect.objectContaining({ _id: "r1", projectId: TEST_PROJECT_ID, "run._id": "run-1", deletedAt: { $exists: false } }),
+        { $inc: { "run.reportPublicationVersion": 1 } });
+      expect(vi.mocked(mocks.reportCollection.insertOne).mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(mocks.collection.updateOne).mock.invocationCallOrder[0]!);
       expect(mocks.collection.findOne).toHaveBeenCalledWith({
         _id: "r1",
         deletedAt: { $exists: false },
@@ -1597,6 +1595,7 @@ describe("API Endpoints", () => {
       expect(res.status).toBe(200);
       expect(mocks.reportCollection.find).toHaveBeenCalledWith({
         requestId: { $in: ["r1", "r2"] },
+        manualApprovalPending: { $exists: false },
         deletedAt: { $exists: false },
       });
     });
@@ -1615,6 +1614,7 @@ describe("API Endpoints", () => {
       expect(pipeline[0]).toEqual({
         $match: {
           requestId: { $in: ["r1", "r2"] },
+          manualApprovalPending: { $exists: false },
           deletedAt: { $exists: false },
         },
       });
@@ -1628,6 +1628,7 @@ describe("API Endpoints", () => {
       expect(res.status).toBe(404);
       expect(mocks.reportCollection.findOne).toHaveBeenCalledWith({
         _id: "rp1",
+        manualApprovalPending: { $exists: false },
         deletedAt: { $exists: false },
       });
     });
@@ -1640,6 +1641,7 @@ describe("API Endpoints", () => {
       expect(res.status).toBe(404);
       expect(mocks.reportCollection.findOne).toHaveBeenCalledWith({
         _id: "rp1",
+        manualApprovalPending: { $exists: false },
         deletedAt: { $exists: false },
       });
     });
@@ -1652,6 +1654,7 @@ describe("API Endpoints", () => {
       expect(res.status).toBe(404);
       expect(mocks.reportCollection.findOne).toHaveBeenCalledWith({
         _id: "rp1",
+        manualApprovalPending: { $exists: false },
         deletedAt: { $exists: false },
       });
     });
@@ -1733,7 +1736,8 @@ describe("API Endpoints", () => {
       vi.mocked(mocks.collection.updateOne).mockResolvedValue({ matchedCount: 0 });
       const res = await request(testServer()).post("/api/v1/reports").send({ requestId: "r1" });
       expect(res.status).toBe(409);
-      expect(mocks.reportCollection.insertOne).not.toHaveBeenCalled();
+      expect(mocks.reportCollection.deleteOne).toHaveBeenCalledWith(
+        expect.objectContaining({ manualApprovalPending: true, requestId: "r1", runId: "run-1", status: "pending" }));
       expect(mocks.reportQueueClient.sendMessage).not.toHaveBeenCalled();
     });
 
@@ -3473,7 +3477,8 @@ describe("API Endpoints", () => {
       (mocks.runsCollection.find as any).mockReturnValue({
         sort: vi.fn().mockReturnValue({
           toArray: vi.fn().mockResolvedValue([
-            { _id: "run-1", attemptNumber: 1, status: "done", outcome: "failed", requestId: "req-1" },
+            { _id: "run-1", attemptNumber: 1, status: "done", outcome: "failed", requestId: "req-1",
+              taxonomyNotEvaluable: { taxonomyRevisionId: "pin", reason: "no-atif" } },
           ]),
         }),
       });
@@ -3482,6 +3487,8 @@ describe("API Endpoints", () => {
       expect(res.body).toHaveLength(2);
       expect(res.body[0]._id).toBe("run-2");
       expect(res.body[1]._id).toBe("run-1");
+      expect(res.body[1].taxonomyHandler).toEqual({ status: "not-evaluable", resultAvailable: false });
+      expect(res.body[0]).not.toHaveProperty("taxonomyHandler");
     });
   });
 

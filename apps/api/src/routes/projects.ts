@@ -9,6 +9,7 @@ import {
 } from "shared";
 import { apiRoute } from "../openapi/api-route.js";
 import type { RouteContext } from "../route-context.js";
+import { ensureBuiltinTaxonomy } from "../taxonomy-builtin-seeder.js";
 
 /**
  * Projects CRUD.
@@ -54,10 +55,29 @@ export function registerProjectsRoutes(ctx: RouteContext): void {
     body: CreateProjectInputSchema,
     response: ProjectResponseSchema,
     successStatus: 201,
-    errorResponses: { 400: { description: "Invalid input" } },
+    errorResponses: {
+      400: { description: "Invalid input" },
+      503: { description: "Catalog initialization pending; if id is returned the project already exists" },
+    },
     handler: async (req, res, next) => {
       try {
+        if (!ctx.taxonomyCatalogReady) {
+          res.status(503).json({ error: "Cannot create a project until taxonomy catalog initialization completes" });
+          return;
+        }
         const project = await ctx.projectStore.create(req.body);
+        try {
+          await ensureBuiltinTaxonomy(ctx, project._id);
+        } catch (error) {
+          // Project creation already committed. Give the caller its ID and a
+          // retryable write, rather than inviting duplicate project creation.
+          console.error("Project catalog initialization failed", project._id, error);
+          res.status(503).json({
+            error: `Project created; retry catalog initialization with POST /api/v1/projects/${project._id}/restore`,
+            id: project._id,
+          });
+          return;
+        }
         res.status(201).json({ ...project, id: project._id });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -150,7 +170,10 @@ export function registerProjectsRoutes(ctx: RouteContext): void {
     tags: ["Projects"],
     summary: "Restore a soft-deleted project",
     response: ProjectResponseSchema,
-    errorResponses: { 404: { description: "Project not found" } },
+    errorResponses: {
+      404: { description: "Project not found" },
+      503: { description: "Catalog initialization pending" },
+    },
     handler: async (req, res, next) => {
       try {
         const existing = await ctx.projectStore.get(req.params.id, { includeDeleted: true });
@@ -158,7 +181,12 @@ export function registerProjectsRoutes(ctx: RouteContext): void {
           res.status(404).json({ error: "Project not found" });
           return;
         }
-        // Already active: nothing to restore, return the current document.
+        // Also repairs an interrupted initialization of an already active project.
+        if (!ctx.taxonomyCatalogReady) {
+          res.status(503).json({ error: "Cannot restore a project until taxonomy catalog initialization completes" });
+          return;
+        }
+        await ensureBuiltinTaxonomy(ctx, existing._id);
         if (!existing.deletedAt) {
           res.json({ ...existing, id: existing._id });
           return;

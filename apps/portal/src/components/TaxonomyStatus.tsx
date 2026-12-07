@@ -10,6 +10,15 @@ import {
 } from "@/components/ui/tooltip";
 import type { TaxonomyHandlerSummary } from "@/types";
 
+const taxonomyBadges = {
+  pending: { label: "Pending", variant: "secondary" },
+  queued: { label: "Queued", variant: "purple" },
+  processing: { label: "Processing", variant: "info" },
+  failed: { label: "Failed", variant: "destructive" },
+  "not-evaluable": { label: "Not evaluable", variant: "secondary" },
+  done: { label: "Completed", variant: "success" },
+} as const;
+
 export function TaxonomyStatus({
   summary,
 }: {
@@ -23,18 +32,9 @@ export function TaxonomyStatus({
     );
   }
 
-  const view =
-    summary.status === "pending"
-      ? { label: "Pending", variant: "secondary" as const }
-      : summary.status === "queued"
-      ? { label: "Queued", variant: "purple" as const }
-      : summary.status === "processing"
-        ? { label: "Processing", variant: "info" as const }
-        : summary.status === "failed"
-          ? { label: "Failed", variant: "destructive" as const }
-          : summary.resultAvailable
-            ? { label: "Completed", variant: "success" as const }
-            : { label: "Result unavailable", variant: "warning" as const };
+  const view = summary.status === "done" && !summary.resultAvailable
+    ? { label: "Result unavailable", variant: "warning" as const }
+    : taxonomyBadges[summary.status];
   const badge = (
     <Badge
       variant={view.variant}

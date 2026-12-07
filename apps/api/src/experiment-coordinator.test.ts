@@ -121,7 +121,7 @@ afterEach(() => {
 });
 
 describe("ExperimentCoordinator", () => {
-  it("queues ready Experiment reports independently from unused linked templates", async () => {
+  it("queues ready Experiment reports independently from unused linked templates and Taxonome failures", async () => {
     const requestState: ExperimentRequestState = {
       requestId: "request-1",
       runId: "run-1",
@@ -129,6 +129,7 @@ describe("ExperimentCoordinator", () => {
       blockers: [],
     };
     const initial = experiment([requestState], {
+      taxonomy,
       handlerSummary: {
         "pp-readout": {
           status: "done",
@@ -228,6 +229,7 @@ describe("ExperimentCoordinator", () => {
         status: "done",
         logsUrl: "https://logs",
         reportTemplateIds: [],
+        handlerStatus: { "pp-taxonomy": { status: "failed", error: "taxonomy runtime failed", updatedAt: now } },
       },
     } as RequestDocument;
 
@@ -536,7 +538,7 @@ describe("ExperimentCoordinator", () => {
     );
   });
 
-  it.each([false, true])("dispatches the generic readout after ATIF and projects Taxonome only when pinned (pinned=%s)", async (pinned) => {
+  it.each([false, true])("dispatches the generic readout after ATIF even if Taxonome failed (pinned=%s)", async (pinned) => {
     const initialRequest: ExperimentRequestState = {
       requestId: "request-1",
       runId: "run-1",
@@ -552,9 +554,6 @@ describe("ExperimentCoordinator", () => {
           version: 3,
           updatedAt: now,
         },
-        ...(pinned ? [{
-          handlerId: "pp-taxonomy", state: "ready" as const, version: 3, updatedAt: now,
-        }] : []),
       ],
     };
     const initial = experiment([initialRequest], pinned ? { taxonomy } : {});
@@ -607,7 +606,7 @@ describe("ExperimentCoordinator", () => {
                   version: 3,
                   updatedAt: now,
                 },
-                ...(pinned ? { "pp-taxonomy": { status: "done" as const, version: 3, updatedAt: now } } : {}),
+                ...(pinned ? { "pp-taxonomy": { status: "failed" as const, version: 3, updatedAt: now } } : {}),
                 "unrelated-handler": {
                   status: "failed",
                   version: 1,

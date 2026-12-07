@@ -330,6 +330,29 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+const taxonomy = { taxonomyRevisionId: "catalog-r2", ref: "catalog@r2", contentSha256: "a".repeat(64) };
+const multipartExecution = { ...currentExecution, taxonomy, requestCount: 250_000 };
+
+export const MultipartTaxonomyReadout: Story = {
+  tags: ["ai-generated", "needs-work"],
+  render: () => <ExperimentDetailStory start="/experiments/experiment-demo?tab=reports" />,
+  parameters: { msw: { handlers: [
+    http.get("/api/v1/feature-flags", () => HttpResponse.json([{ key: "taxonome", enabled: true }])),
+    http.get("/api/v1/experiments/experiment-demo", () =>
+      HttpResponse.json({ ...experiment, execution: { ...multipartExecution, requests: [] } })),
+    http.get("/api/v1/experiments/experiment-demo/executions/execution-current", () => HttpResponse.json(multipartExecution)),
+    http.get("/api/v1/experiments/experiment-demo/taxonomy-readout", () => HttpResponse.json({
+      experimentExecutionId: multipartExecution.experimentExecutionId, taxonomyRevisionId: taxonomy.taxonomyRevisionId,
+      status: "done", partCount: 3,
+    })),
+    ...meta.parameters.msw.handlers,
+  ] } },
+  play: async ({ canvas }) => {
+    await expect(await canvas.findByRole("link", { name: "JSON index (3 parts)" })).toBeVisible();
+    await expect(canvas.getByText(/To save the complete JSON file/)).toBeVisible();
+  },
+};
+
 export const HistoricalReportNavigation = {
   tags: ["ai-generated", "needs-work"],
   render: () => <ExperimentDetailStory start="/reports/report-history/preview" />,
@@ -457,6 +480,18 @@ export const ActiveAfterRestore: Story = {
     await expect(header).toHaveTextContent("done");
     await expect(canvas.queryByRole("heading", { name: /Lifecycle operation/ })).toBeNull();
     await expect(canvas.queryByRole("button", { name: "Restore" })).toBeNull();
+  },
+};
+
+export const BlockedDeletion: Story = {
+  parameters: { msw: { handlers: [
+    http.get("/api/v1/experiments/experiment-demo", () => HttpResponse.json({
+      ...experiment, lifecycle: { ...deletedExperiment.lifecycle, phase: "deleting", deleteCompletedAt: undefined,
+        blocking: [{ kind: "request", id: "request-current", reason: "target-conflict" }] },
+    })),
+  ] } },
+  play: async ({ canvas }) => {
+    await expect(await canvas.findByRole("button", { name: "Undo deletion" })).toBeVisible();
   },
 };
 

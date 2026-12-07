@@ -61,6 +61,12 @@ export const ResultUnavailable: Story = {
     await expect(canvas.getByText("Result unavailable")).toBeVisible();
   },
 };
+export const NotEvaluable: Story = {
+  args: { summary: { status: "not-evaluable", resultAvailable: false } },
+  play: async ({ canvas }) => {
+    await expect(canvas.getByText("Not evaluable")).toBeVisible();
+  },
+};
 export const Historical: Story = {
   args: { summary: { status: "done", resultAvailable: true } },
   render: (args) => (

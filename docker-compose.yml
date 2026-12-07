@@ -503,9 +503,8 @@ services:
       REDIS_PORT: "6379"
       REDIS_PASSWORD: ""
       # Criteria system configuration
-      # Use provider-available model routing unless explicitly pinned.
-      JUDGE_MODEL: ${JUDGE_MODEL:-auto}
-      FEEDBACK_MODEL: ${FEEDBACK_MODEL:-auto}
+      JUDGE_MODEL: ${JUDGE_MODEL:-gpt-5.4-mini}
+      FEEDBACK_MODEL: ${FEEDBACK_MODEL:-gpt-5.4-mini}
       JUDGE_STRATEGY: ${JUDGE_STRATEGY:-bundled} # bundled or independent
       JUDGE_MAX_PARALLELISM: ${JUDGE_MAX_PARALLELISM:-3}
       FEEDBACK_MAX_CRITERIA: ${FEEDBACK_MAX_CRITERIA:-1}
@@ -869,7 +868,7 @@ services:
     environment:
       <<: *common-env
       AZURE_STORAGE_QUEUE_REPORT: report-queue
-      REPORT_MODEL: ${REPORT_MODEL:-auto}
+      REPORT_MODEL: ${REPORT_MODEL:-gpt-5.4-mini}
       SCOPE_MT_API_URL: http://api:80
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       TOKEN_MANAGER_URL: http://token-manager:80
@@ -896,7 +895,7 @@ services:
     environment:
       <<: *common-env
       AZURE_STORAGE_QUEUE_READOUT: pp-readout-queue
-      READOUT_MODEL: ${READOUT_MODEL:-auto}
+      READOUT_MODEL: ${READOUT_MODEL:-gpt-5.4}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       TOKEN_MANAGER_URL: http://token-manager:80
       GIT_COMMIT: ${GIT_COMMIT:-development}

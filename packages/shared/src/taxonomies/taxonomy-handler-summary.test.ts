@@ -38,8 +38,8 @@ function run(
 }
 
 describe("taxonomyHandlerSummary", () => {
-  it("returns undefined without a persisted handler entry", () => {
-    expect(taxonomyHandlerSummary(run())).toBeUndefined();
+  it.each([undefined, "queued", "processing", "failed", "done"] as const)("ignores legacy %s bookkeeping without an expectation or result", status => {
+    expect(taxonomyHandlerSummary(run(status))).toBeUndefined();
   });
 
   it("derives pending only when the exact run is expected to be assessed", () => {
@@ -52,21 +52,37 @@ describe("taxonomyHandlerSummary", () => {
   it.each(["queued", "processing", "failed"] as const)(
     "preserves %s without inferring progress",
     (status) => {
-      expect(taxonomyHandlerSummary(run(status))).toMatchObject({
+      expect(taxonomyHandlerSummary(run(status), "revision-1")).toMatchObject({
         status,
         resultAvailable: false,
       });
     },
   );
 
-  it("distinguishes done with and without the exact result reference", () => {
-    expect(taxonomyHandlerSummary(run("done"))).toMatchObject({
-      status: "done",
-      resultAvailable: false,
-    });
+  it("recognizes a legacy artifact, but not a legacy skip-done stamp, as a completion", () => {
+    expect(taxonomyHandlerSummary(run("done"), "new-pin")).toEqual({ status: "pending", resultAvailable: false });
     expect(taxonomyHandlerSummary(run("done", true))).toMatchObject({
       status: "done",
       resultAvailable: true,
     });
+  });
+
+  it("does not attribute old artifacts or no-input decisions to another selection", () => {
+    const stale = run("done", true);
+    stale.taxonomyEvaluation!.taxonomyRevisionId = "revision-old";
+    expect(taxonomyHandlerSummary(stale, "revision-new")).toEqual({ status: "pending", resultAvailable: false });
+
+    const noInput = { ...run("done"), taxonomyNotEvaluable: { taxonomyRevisionId: "revision-old", reason: "no-atif" as const } };
+    expect(taxonomyHandlerSummary(noInput, "revision-new")).toEqual({ status: "pending", resultAvailable: false });
+    expect(taxonomyHandlerSummary(noInput, "revision-old")).toEqual({ status: "not-evaluable", resultAvailable: false });
+  });
+
+  it("distinguishes an opted-in attempt awaiting its handler from a completed handler with missing output", () => {
+    const target = {
+      taxonomyRevisionId: "revision-1", experimentId: "experiment-1", experimentExecutionId: "execution-1",
+      ref: "catalog@r1", contentSha256: "a".repeat(64),
+    };
+    expect(taxonomyHandlerSummary({ taxonomyTarget: target })).toEqual({ status: "pending", resultAvailable: false });
+    expect(taxonomyHandlerSummary({ ...run("done"), taxonomyTarget: target })).toMatchObject({ status: "done", resultAvailable: false });
   });
 });

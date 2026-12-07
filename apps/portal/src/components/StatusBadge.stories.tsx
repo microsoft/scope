@@ -3,7 +3,7 @@
 
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect } from "storybook/test";
-import { StatusBadge, OutcomeBadge } from "./StatusBadge";
+import { StatusBadge, OutcomeBadge, type StatusBadgeStatus } from "./StatusBadge";
 
 const meta = {
   component: StatusBadge,
@@ -25,15 +25,12 @@ export const Queued: Story = {
 };
 
 export const ProcessingFresh: Story = {
-  args: {
-    status: "processing",
-    lastHeartbeatAt: new Date(Date.now() - 5_000).toISOString(),
-    startedAt: new Date(Date.now() - 120_000).toISOString(),
-  },
+  args: { status: "processing" },
+  render: args => <StatusBadge {...args} lastHeartbeatAt={new Date().toISOString()} />,
   play: async ({ canvas }) => {
     const badge = canvas.getByText("Processing");
     await expect(badge).toBeVisible();
-    await expect(badge).toHaveClass(/animate-shimmer/);
+    await expect(badge).toHaveClass("animate-shimmer");
   },
 };
 
@@ -46,7 +43,7 @@ export const ProcessingStale: Story = {
   play: async ({ canvas }) => {
     const badge = canvas.getByText("Processing");
     await expect(badge).toBeVisible();
-    await expect(badge).toHaveClass(/opacity-50/);
+    await expect(badge).toHaveClass("opacity-50");
   },
 };
 
@@ -56,6 +53,24 @@ export const Paused: Story = {
 
 export const Done: Story = {
   args: { status: "done" },
+};
+
+const statusLabels = {
+  pending: "Pending", queued: "Queued", processing: "Processing", paused: "Paused", done: "Done",
+  completed: "Completed", failed: "Failed", cancelled: "Cancelled", deleted: "Deleted", missing: "Missing",
+} satisfies Record<StatusBadgeStatus, string>;
+
+/** Request lifecycle and synthetic Experiment member statuses, not run outcomes. */
+export const AllStatuses: Story = {
+  args: { status: "pending" },
+  render: () => (
+    <div className="flex flex-wrap gap-2">
+      {(Object.keys(statusLabels) as StatusBadgeStatus[]).map(status => <StatusBadge key={status} status={status} />)}
+    </div>
+  ),
+  play: async ({ canvas }) => {
+    for (const label of Object.values(statusLabels)) await expect(canvas.getByText(label)).toBeVisible();
+  },
 };
 
 // OutcomeBadge stories — use args with render to satisfy type constraint

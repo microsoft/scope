@@ -7,6 +7,7 @@ import { Link, useLocation, useNavigate, useOutlet, useParams, useSearchParams }
 import { Trash2, Repeat, RotateCcw, Pause, Play, ChevronDown, ChevronRight, ArrowUpDown, FileText, Download, Lock, Eye } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { useFeatureFlags } from "@/contexts/FeatureFlagContext";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -399,6 +400,7 @@ function NumericComparatorRow({
 }
 
 export function RunsList() {
+  const taxonomeEnabled = useFeatureFlags().isFeatureEnabledFailClosed("taxonome");
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
@@ -1508,7 +1510,7 @@ export function RunsList() {
       id: "taxonomy",
       header: "Taxonomy",
       width: "150px",
-      hidden: columnVisibility.isHidden("taxonomy"),
+      hidden: !taxonomeEnabled || columnVisibility.isHidden("taxonomy"),
       cell: (r) => <RunTaxonomyCell item={runTableItemFromRun(r)} />,
     },
     {
@@ -1886,7 +1888,7 @@ export function RunsList() {
       secondaryPanel={
         customizeOpen ? (
           <CustomizeColumnsPanel
-            columns={COLUMN_OPTIONS}
+            columns={COLUMN_OPTIONS.filter(column => taxonomeEnabled || column.id !== "taxonomy")}
             hidden={columnVisibility.hidden}
             onToggle={columnVisibility.toggle}
             onSetHidden={columnVisibility.setHidden}

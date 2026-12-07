@@ -22,7 +22,7 @@ import {
 } from "shared";
 import { trackMetric, trackEvent } from "telemetry";
 import { createReportTools } from "./tools.js";
-import { REPORT_SYSTEM_PROMPT, withRetry } from "shared";
+import { REPORT_SYSTEM_PROMPT, requireConfiguredModel, withRetry } from "shared";
 
 export interface ReportQueueProcessorConfig extends BaseQueueProcessorConfig {
   /** The LLM model to use for report generation, e.g. "gpt-4.1" */
@@ -96,6 +96,7 @@ export class ReportQueueProcessor extends BaseQueueProcessor<ReportDocument> {
     // work; a pending row or an expired generation is the only eligible state.
     const claimed = await this.collection.findOneAndUpdate({
       _id: doc._id, projectId: doc.projectId, requestId: doc.requestId, deletedAt: { $exists: false },
+      manualApprovalPending: { $exists: false },
       $or: [{ status: "pending" }, { status: "generating", "generationLease.expiresAt": { $not: { $gt: now } } }],
     }, { $set: { status: "generating", updatedAt: now,
       generationLease: { claimId, expiresAt: new Date(now.getTime() + PROCESSING_LEASE_MS) } } },
@@ -288,6 +289,7 @@ export class ReportQueueProcessor extends BaseQueueProcessor<ReportDocument> {
     const toolNames = new Map<string, string>();
 
     try {
+      await requireConfiguredModel(client, model);
       const session = await client.createSession({
         model,
         streaming: true,

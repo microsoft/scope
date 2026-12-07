@@ -15,7 +15,7 @@ type RequestPreview = Pick<RequestDocument, "workerType" | "model" | "profileId"
   criteria?: string[];
   deletedAt?: Date;
   run?: Pick<RunState, "_id" | "status" | "outcome" | "attemptNumber" | "os" | "worker" | "lastHeartbeatAt" |
-    "startedAt" | "handlerStatus" | "taxonomyEvaluation">;
+    "startedAt" | "handlerStatus" | "taxonomyEvaluation" | "taxonomyNotEvaluable" | "taxonomyTarget">;
 };
 
 /** Member lists display a preview, never an entire user-authored prompt. */
@@ -107,6 +107,7 @@ export async function readMemberPage(
       taskPromptId: 1, reasoningEffort: 1, agentVersion: 1, mcpServers: 1, skillRevisions: 1, extensions: 1, priority: 1,
       "run._id": 1, "run.status": 1, "run.outcome": 1, "run.attemptNumber": 1, "run.os": 1, "run.worker": 1,
       "run.lastHeartbeatAt": 1, "run.startedAt": 1, "run.handlerStatus.pp-taxonomy": 1, "run.taxonomyEvaluation": 1,
+      "run.taxonomyNotEvaluable": 1, "run.taxonomyTarget.taxonomyRevisionId": 1,
       task: { $substrCP: [{ $ifNull: ["$scenario.task", ""] }, 0, TASK_PREVIEW_CODE_POINTS] },
     } },
   ]).toArray();
@@ -121,7 +122,8 @@ export async function readMemberPage(
     ? await ctx.runsCollection.find(
         { projectId, _id: { $in: archived.map((m) => m.runId) } },
         { projection: { _id: 1, requestId: 1, status: 1, outcome: 1, attemptNumber: 1, os: 1, worker: 1,
-            lastHeartbeatAt: 1, startedAt: 1, "handlerStatus.pp-taxonomy": 1, taxonomyEvaluation: 1 } },
+            lastHeartbeatAt: 1, startedAt: 1, "handlerStatus.pp-taxonomy": 1, taxonomyEvaluation: 1,
+            taxonomyNotEvaluable: 1, "taxonomyTarget.taxonomyRevisionId": 1 } },
       ).toArray()
     : [];
   const runsById = new Map(history.map((run) => [run._id, run]));
@@ -134,7 +136,7 @@ export async function readMemberPage(
       }
       const old = runsById.get(runId);
       const run = request.run?._id === runId ? request.run : old?.requestId === requestId ? old : undefined;
-      const taxonomyHandler = taxonomyHandlerSummary(run, Boolean(execution.taxonomy && run));
+      const taxonomyHandler = execution.taxonomy && taxonomyHandlerSummary(run, execution.taxonomy.taxonomyRevisionId);
       return {
         requestId, runId, status: request.deletedAt ? "deleted" : run?.status ?? "missing", outcome: run?.outcome,
         task: request.task || undefined, workerType: request.workerType, model: request.model, profileId: request.profileId,

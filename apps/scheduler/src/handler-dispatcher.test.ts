@@ -96,6 +96,13 @@ describe("HandlerDispatcher — drain detection", () => {
     expect(isDrained(HANDLERS, { "pp-atif": { status: "done", version: 1 } })).toBe(false);
   });
 
+  it("does not hold generic reports for unselected or processing Taxonome work", () => {
+    const handlers = [HANDLERS[0], { ...HANDLERS[1], _id: "pp-taxonomy" }];
+    const atif = { status: "done", version: 1 };
+    expect(isDrained(handlers, { "pp-atif": atif })).toBe(true);
+    expect(isDrained(handlers, { "pp-atif": atif, "pp-taxonomy": { status: "processing" } })).toBe(true);
+  });
+
   it("does not drain during a metadata upgrade until the requested version finishes", () => {
     expect(isDrained([{ ...HANDLERS[0], version: 2 }], { "pp-atif": { status: "done", version: 1 } })).toBe(false);
   });
@@ -140,6 +147,19 @@ describe("HandlerDispatcher — maybeTriggerReports", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("does not enqueue handler or report work when a paused run was cancelled", async () => {
+    const { dispatcher, queueClient } = makeDispatcherWithQueue(collection);
+    const run = { _id: "paused", status: "done", errorCode: "cancelled-while-paused", finishedAt: new Date() };
+    collection.findOne.mockImplementation(async (filter: Record<string, unknown>) =>
+      filter["run.errorCode"] ? null : { _id: "request", projectId: "project", run });
+    await dispatcher.onRunTerminal("request", "paused");
+    expect(collection.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({ "run.errorCode": { $ne: "cancelled-while-paused" } }), expect.anything());
+    expect(queueClient.sendMessage).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(collection.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
   it("POSTs to /api/v1/reports/trigger once the DAG drains", async () => {

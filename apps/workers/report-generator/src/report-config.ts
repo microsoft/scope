@@ -1,8 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-/** Provider-resolved model selection used when no report model is configured. */
-export const DEFAULT_REPORT_MODEL = "auto";
+/** Pinned run-report model used unless explicitly overridden. */
+export const DEFAULT_REPORT_MODEL = "gpt-5.4-mini";
 
 /** Resolves the report model while preserving the explicit environment override. */
 export function resolveReportModel(

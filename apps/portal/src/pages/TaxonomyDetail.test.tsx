@@ -131,8 +131,7 @@ const detail: TaxonomyDetailDocument = {
 
 const apiMocks = vi.hoisted(() => ({
   getTaxonomyDetail: vi.fn(),
-  createTaxonomyElementRevision: vi.fn(),
-  createTaxonomyRevision: vi.fn(),
+  editTaxonomyElementPrompt: vi.fn(),
   copyTaxonomyRevision: vi.fn(),
   deleteTaxonomy: vi.fn(),
 }));
@@ -180,15 +179,8 @@ describe("TaxonomyDetail", () => {
       .toBeGreaterThan(0);
   });
 
-  it("creates an element revision and a taxonomy revision when editing a prompt", async () => {
-    apiMocks.createTaxonomyElementRevision.mockResolvedValue({
-      ...detail.elements[0]!.revision,
-      _id: "element-revision-b-2",
-      revision: 2,
-      ref: "element-b@r2",
-      implementation: { type: "prompt", prompt: "Updated prompt" },
-    });
-    apiMocks.createTaxonomyRevision.mockResolvedValue({
+  it("submits one prompt edit against the two revisions the user viewed", async () => {
+    apiMocks.editTaxonomyElementPrompt.mockResolvedValue({
       ...detail.selectedRevision,
       _id: "taxonomy-revision-3",
       revision: 3,
@@ -207,19 +199,17 @@ describe("TaxonomyDetail", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create new revisions" }));
 
     await waitFor(() => {
-      expect(apiMocks.createTaxonomyElementRevision).toHaveBeenCalledWith(
+      expect(apiMocks.editTaxonomyElementPrompt).toHaveBeenCalledWith(
+        "taxonomy-root",
         "element-root-b",
-        expect.objectContaining({
-          implementation: { type: "prompt", prompt: "Updated prompt" },
-        }),
+        {
+          expectedTaxonomyRevisionId: "taxonomy-revision-2",
+          expectedElementRevisionId: "element-revision-b",
+          prompt: "Updated prompt",
+        },
       );
     });
-    expect(apiMocks.createTaxonomyRevision).toHaveBeenCalledWith(
-      "taxonomy-root",
-      expect.objectContaining({
-        elements: [{ ref: "element-b@r2" }, { ref: "element-a@r1" }],
-      }),
-    );
+    expect(apiMocks.editTaxonomyElementPrompt).toHaveBeenCalledOnce();
   });
 
   it("requests and marks a selected historical revision read-only", async () => {

@@ -7,6 +7,7 @@ import type { ExtensionConfig } from './extension.js';
 import type { ResourceBinding, ResourceConfig, ResourceRunOutcome } from './resource.js';
 import type { ToolCall } from '../har/types.js';
 import type { ToolCallObservation } from './tool-call-observation.js';
+import type { ExperimentTaxonomySelection } from '../experiments/types.js';
 
 // Re-export ToolCall so consumers can import from types
 export type { ToolCall } from '../har/types.js';
@@ -272,6 +273,8 @@ export interface OsInfo {
 
 // Request document stored in MongoDB
 export interface RequestDocument {
+  /** Revocable authorization for a member retry; deletion preflight may invalidate it. */
+  retryReservation?: string;
   _id: string;  // UUID as _id (for CosmosDB sharding compatibility)
   projectId: string;             // FK → ProjectDocument._id (immutable scope; set at submit)
   scenario: Scenario;            // The task + criteria (source of truth)
@@ -409,6 +412,8 @@ export interface HandlerRunStatus {
   targetVersion?: number;
   /** Queue marker ID, used to withdraw only a delivery whose parent generations became stale. */
   dispatchId?: string;
+  /** Source of this opt-in delivery; missing on legacy global Taxonome claims. */
+  taxonomyExecutionId?: string;
   /** Renewable, handler-scoped ownership deadline; only meaningful while processing. */
   leaseExpiresAt?: Date;
   version?: number;
@@ -502,8 +507,14 @@ export interface RunState {
   reportTemplateIds?: string[];
   /** Per-handler post-processing status. Keys are handler IDs (e.g. "pp-atif"). */
   handlerStatus?: Record<string, HandlerRunStatus>;
+  /** Scheduler opt-in set only by reconciliation of a published exact Experiment member. */
+  taxonomyTarget?: ExperimentTaxonomySelection & { experimentId: string; experimentExecutionId: string };
+  /** A completed ATIF producer with no trajectories has no input to evaluate. */
+  taxonomyNotEvaluable?: { taxonomyRevisionId: string; reason: "no-atif" };
   /** Immutable compressed Taxonome SDK result for this exact run attempt. */
   taxonomyEvaluation?: {
+    /** Absent on legacy artifacts, which cannot satisfy a new pin without reevaluation. */
+    taxonomyRevisionId?: string;
     url: string;
     schemaVersion: string;
     contentSha256: string;
@@ -514,7 +525,7 @@ export interface RunState {
   /** Set only after the API confirms publication for all matching templates. */
   reportsTriggeredAt?: Date;
   /** Automatic report publication finished for this exact attempt, including
-   * zero matching templates. Absence means the pipeline has not drained. */
+   * zero matching templates. Older or trigger-ineligible attempts may lack this marker. */
   reportsTriggerCompletedAt?: Date;
   /** Exact report IDs being published. Claims compete with deletion on this
    * embedded attempt and are released only after the report is durable. */
@@ -855,6 +866,10 @@ export interface ReportDocument {
   experimentGeneration?: { claimToken: string; version: number };
   /** Written only after the queue acknowledges the send for this logical report. */
   enqueuedAt?: Date;
+  /** Manual report outbox retry time; absent after delivery or worker progress. */
+  manualDeliveryAfter?: Date;
+  /** The durable pending row exists, but its exact attempt has not authorized delivery. */
+  manualApprovalPending?: boolean;
   error?: string;
   insightReferences?: InsightReference[];  // Insights discovered/referenced by this report
   createdAt: Date;

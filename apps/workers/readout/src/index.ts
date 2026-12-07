@@ -2,10 +2,8 @@
 // Licensed under the MIT License.
 
 import "dotenv/config";
-import {
-  ReadoutQueueProcessor,
-  type ReadoutQueueProcessorConfig,
-} from "./readout-queue-processor.js";
+import type { ReadoutQueueProcessorConfig } from "./readout-queue-processor.js";
+import { RegisteredReadoutQueueProcessor } from "./registered-readout-queue-processor.js";
 import { resolveReadoutModel } from "./readout-config.js";
 
 const config: ReadoutQueueProcessorConfig = {
@@ -33,7 +31,7 @@ const config: ReadoutQueueProcessorConfig = {
   tokenManagerUrl: process.env.TOKEN_MANAGER_URL,
 };
 
-const processor = new ReadoutQueueProcessor(config);
+const processor = new RegisteredReadoutQueueProcessor(config);
 processor.start().catch((error) => {
   console.error("[readout-handler] Fatal error:", error);
   process.exit(1);

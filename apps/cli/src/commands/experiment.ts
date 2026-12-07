@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Command } from "commander";
+import { registerExperimentTaxonomyReadout } from "./taxonomy.js";
 import EventSource from "eventsource";
 import { stringify as stringifyYaml } from "yaml";
 import { resolveScenarioAndPersona } from "../config-loader.js";
@@ -710,6 +711,7 @@ export function registerExperimentCommands(program: Command): void {
     .description("Create and inspect benchmark experiments")
     .action(() => experiment.help());
   configureHelp(experiment);
+  registerExperimentTaxonomyReadout(experiment);
 
   const create = addRunConfigurationOptions(
     withProjectOption(

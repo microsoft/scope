@@ -14,6 +14,8 @@ COPY tsconfig.base.json ./
 COPY packages/shared/package.json ./packages/shared/
 COPY packages/telemetry/package.json ./packages/telemetry/
 COPY packages/db-migrations/package.json ./packages/db-migrations/
+COPY packages/taxonomy-engine/package.json ./packages/taxonomy-engine/
+COPY packages/ax-taxonomy/package.json ./packages/ax-taxonomy/
 COPY apps/api/package.json ./apps/api/
 
 RUN NPM_CONFIG_REGISTRY="${NPM_CONFIG_REGISTRY}" pnpm install --frozen-lockfile
@@ -29,6 +31,11 @@ COPY packages/db-migrations/src ./packages/db-migrations/src/
 RUN pnpm --filter db-migrations build
 
 COPY packages/ax-taxonomy/taxonomy ./packages/ax-taxonomy/taxonomy/
+COPY packages/taxonomy-engine/tsconfig.json ./packages/taxonomy-engine/
+COPY packages/taxonomy-engine/src ./packages/taxonomy-engine/src/
+COPY packages/ax-taxonomy/tsconfig.json ./packages/ax-taxonomy/
+COPY packages/ax-taxonomy/src ./packages/ax-taxonomy/src/
+RUN pnpm --filter taxonomy-engine build && pnpm --filter ax-taxonomy build
 COPY apps/api/tsconfig.json ./apps/api/
 COPY apps/api/src ./apps/api/src/
 
@@ -59,6 +66,8 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY packages/shared/package.json ./packages/shared/
 COPY packages/telemetry/package.json ./packages/telemetry/
 COPY packages/db-migrations/package.json ./packages/db-migrations/
+COPY packages/taxonomy-engine/package.json ./packages/taxonomy-engine/
+COPY packages/ax-taxonomy/package.json ./packages/ax-taxonomy/
 COPY apps/api/package.json ./apps/api/
 
 RUN NPM_CONFIG_REGISTRY="${NPM_CONFIG_REGISTRY}" pnpm install --frozen-lockfile --prod
@@ -67,6 +76,8 @@ COPY --from=builder /app/packages/shared/dist ./packages/shared/dist/
 COPY --from=builder /app/packages/telemetry/dist ./packages/telemetry/dist/
 COPY --from=builder /app/packages/db-migrations/dist ./packages/db-migrations/dist/
 COPY --from=builder /app/packages/ax-taxonomy/taxonomy ./packages/ax-taxonomy/taxonomy/
+COPY --from=builder /app/packages/taxonomy-engine/dist ./packages/taxonomy-engine/dist/
+COPY --from=builder /app/packages/ax-taxonomy/dist ./packages/ax-taxonomy/dist/
 COPY --from=builder /app/apps/api/dist ./apps/api/dist/
 
 WORKDIR /app/apps/api

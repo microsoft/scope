@@ -9,8 +9,9 @@ import type {
   ExperimentHandlerServiceDocument,
   RequestDocument,
   ServiceHandlerDocument,
+  TaxonomyReadoutJob,
 } from "shared";
-import { ExperimentStore } from "shared";
+import { ExperimentStore, pendingTaxonomyReadout } from "shared";
 import { creationIntents } from "./experiment-creation.js";
 import {
   ExperimentCoordinator,
@@ -39,6 +40,7 @@ export class ExperimentDispatcher {
   private readonly queueClients = new Map<string, QueueClient>();
   private readonly coordinator: ExperimentCoordinator;
   private readonly lifecycle: ExperimentLifecycleCoordinator;
+  private readonly services: Collection<ServiceHandlerDocument>;
 
   constructor(
     private readonly requests: Collection<RequestDocument>,
@@ -49,7 +51,9 @@ export class ExperimentDispatcher {
     private readonly createQueueClient: (queueName: string) => QueueClient,
     private readonly pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
     private readonly batchSize = 30,
+    private readonly repairReportOutbox?: (limit: number) => Promise<void>,
   ) {
+    this.services = db.collection<ServiceHandlerDocument>("services");
     this.coordinator = new ExperimentCoordinator(
       {
         creationIntents: creationIntents(db),
@@ -57,7 +61,7 @@ export class ExperimentDispatcher {
         experiments,
         executions,
         chunks,
-        services: db.collection<ServiceHandlerDocument>("services"),
+        services: this.services,
         reportTemplates: db.collection("report-templates"),
         reportTemplateVersions: db.collection("report-template-versions-v2"),
         reports: db.collection("reports"),
@@ -65,6 +69,7 @@ export class ExperimentDispatcher {
       (service, message) => this.enqueue(service, message),
     );
     this.lifecycle = new ExperimentLifecycleCoordinator({
+      db,
       requests,
       reports: db.collection("reports"),
       experiments,
@@ -149,6 +154,10 @@ export class ExperimentDispatcher {
     if (this.dispatching) return;
     this.dispatching = true;
     try {
+      if (this.repairReportOutbox) {
+        try { await this.repairReportOutbox(this.batchSize); }
+        catch (error) { console.error("[report-outbox] Poll failed:", error); }
+      }
       await this.coordinator.recoverInterruptedCreations(this.batchSize);
       await this.coordinator.recoverInterruptedMemberships(this.batchSize);
       await this.lifecycle.repairActive(this.batchSize);
@@ -173,13 +182,26 @@ export class ExperimentDispatcher {
         )
         .sort({ _id: 1 })
         .limit(this.batchSize)
-        .project({ _id: 1, projectId: 1 })
+        .project<Parameters<typeof pendingTaxonomyReadout>[0]>({
+          _id: 1, projectId: 1, "execution.experimentExecutionId": 1, "execution.taxonomyReadout": 1,
+          "execution.frozenAt": 1, "execution.rollover.claimedAt": 1,
+        })
         .toArray();
       this.scanAfterExperimentId =
         candidates.length === this.batchSize
           ? candidates.at(-1)?._id ?? null
           : null;
       for (const candidate of candidates) {
+        // Independent, retryable outbox: neither job's success nor service readiness gates the generic readout.
+        const job = pendingTaxonomyReadout(candidate);
+        if (job) {
+          try {
+            const service = await this.services.findOne({ _id: "pp-readout", type: "experiment-handler" });
+            if (service?.type === "experiment-handler") await this.enqueue(service, job);
+          } catch (error) {
+            console.error("[ExperimentDispatcher] Typed readout notice will be retried:", error);
+          }
+        }
         try {
           await this.coordinator.reconcile(candidate.projectId, candidate._id);
         } catch (error) {
@@ -198,7 +220,7 @@ export class ExperimentDispatcher {
 
   private async enqueue(
     service: ExperimentHandlerServiceDocument,
-    message: ExperimentDispatchMessage | ExperimentTemplateDispatchMessage,
+    message: ExperimentDispatchMessage | ExperimentTemplateDispatchMessage | TaxonomyReadoutJob,
   ): Promise<void> {
     let client = this.queueClients.get(service.queue);
     if (!client) {

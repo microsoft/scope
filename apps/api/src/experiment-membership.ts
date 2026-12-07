@@ -14,6 +14,7 @@ import {
   type RequestDocument,
 } from "shared";
 import { publishExistingCreation, type ExperimentCreationIntents } from "./experiment-creation.js";
+import { armPublishedTaxonomyRuns } from "./experiment-taxonomy-targets.js";
 import { CLAIM_BATCH_SIZE, ExperimentMembershipError, claimBatch, memberProjection, releaseClaim } from "./experiment-request-claims.js";
 export { ExperimentMembershipError } from "./experiment-request-claims.js";
 
@@ -494,6 +495,10 @@ export class ExperimentMembershipCoordinator {
             experimentMembershipRevisionId: "",
             experimentMembershipRevisionNumber: "",
             experimentFinalizedAt: "",
+            // Withdraw dispatch eligibility and fence any pending worker. Keep the
+            // immutable outcome for historical reads and same-pin reattachment.
+            "run.taxonomyTarget": "",
+            "run.handlerStatus.pp-taxonomy": "",
           },
         } as Document,
       );
@@ -514,6 +519,14 @@ export class ExperimentMembershipCoordinator {
           $unset: { experimentMembershipOperationId: "" },
         } as Document,
       );
+    }
+    if (experiment.execution.taxonomy && attachedRequestIds.length) {
+      const members = await this.store.readExecutionRequests({
+        projectId, experimentId, experimentExecutionId: experiment.execution.experimentExecutionId,
+      });
+      if (!members) throw new Error("Missing published Experiment request vector");
+      const attached = new Set(attachedRequestIds);
+      await armPublishedTaxonomyRuns(this.collections.requests, experiment, members.filter(member => attached.has(member.requestId)));
     }
     await this.collections.experiments.updateOne({
       _id: experimentId, projectId, "revision.experimentRevisionId": revisionId, "membershipCleanup.operationId": operationId,

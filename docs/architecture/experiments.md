@@ -80,8 +80,10 @@ An **Experiment execution** is one processing attempt over that revision:
 ### Exact taxonomy selection and typed readout
 
 Taxonomy-enabled Experiments select one immutable `taxonomyRevisionId`.
-Creation verifies the revision belongs to the Experiment project and stores
-its canonical ref and content SHA alongside the database ID. Membership,
+Creation verifies the revision belongs to the Experiment project, resolves
+its exact element references and handler configurations, and requires a
+registered opt-in `pp-taxonomy` producer (v2+) with its `pp-atif` prerequisite.
+It stores the canonical ref and content SHA alongside the database ID. Membership,
 report-template, and execution retries preserve that pin; no execution
 duplicates the taxonomy's element vector.
 
@@ -91,6 +93,7 @@ result is stored as gzip-compressed JSON in Blob Storage and the run stores only
 
 ```typescript
 taxonomyEvaluation?: {
+  taxonomyRevisionId?: string; // absent from pre-upgrade references
   url: string;
   schemaVersion: string;
   contentSha256: string;
@@ -99,12 +102,16 @@ taxonomyEvaluation?: {
 ```
 
 The typed Experiment readout traverses the immutable request/run vector and
-keeps `completed`, `runtime-failure`, and `missing` states distinct. Successful
+keeps `completed`, `not-evaluable` (no ATIF), `runtime-failure`, and `missing`
+states distinct. Successful
 run bodies retain Taxonome's passed/negative and unknown/indeterminate
 assessment semantics. Readout generation emits structured JSON and deterministic
 Markdown without an additional generic LLM synthesis call. Publication is
 guarded by the exact execution ID and a readout claim token so a stale attempt
-cannot replace a newer execution's result.
+cannot replace a newer execution's result. The bounded worker and
+[artifact limits](post-processing.md#typed-experiment-readout) apply only to
+this typed readout. Generic readouts and template reports do not wait for
+Taxonome unless their own registrations declare it.
 
 Retry creates a new execution attempt over the same stored request vector. It
 does not create a new revision or retry member runs. A membership replacement
@@ -435,10 +442,10 @@ ID is never resolved globally.
 and [#1641](https://github.com/microsoft/scope/pull/1641) are one rollout.
 Do not deploy or roll back to the #1517-only build: it can delete queued or
 running work, and restore can clear a publication freeze or create a new
-execution. Keep delete and restore unavailable until the terminal-work and
-freeze-ownership guards are in place and the reader can load completed
-restores persisted by #1517 (`lifecycle.phase: "restored"` with
-`restoreCompletedAt`). Those records are active and appear in the default list.
+execution. Drain old lifecycle writers and apply migration 042 before starting
+strict readers or background repair. The reader rejects #1517's completed
+`restored` records; only after 042 removes their verified completion metadata
+are they active records in the default list.
 
 The API owns `ExperimentCoordinator`, including authoritative run projection,
 readiness, rollover, retry, publication repair, and Experiment-handler
@@ -456,11 +463,23 @@ publication claims, pending/generating reports, waiting/queued/processing
 Experiment reports, and execution publication/freeze intents reject deletion
 with `409` and exact conflicting IDs. An empty Experiment with no work remains
 deletable. The same run policy applies to single and bulk request deletion, with
-the whole bulk selection checked before membership edits or tombstones.
+the whole bulk selection checked before membership edits or tombstones. Preflight
+returns the full observed `conflictCount` alongside at most 32 exact `conflicts`
+(also included in CLI and Portal error text). A report linked to both the
+Experiment and a member counts once. Preflight and repair verify the fixed
+execution descriptor before streaming request/run pairs in pages of at most
+500; they do not retain all dependency and blocker states in memory. Report
+pages exclude report content. The immutable cascade target IDs still scale
+with Experiment size.
 
 Automatic report triggering records `run.reportsTriggerCompletedAt` only after
 the DAG has drained and the API has published its reports (including zero
-matches). `run.reportPublicationIds` identifies in-flight report inserts. These
+matches). The older `reportsTriggeredAt` acknowledgement also suffices. With
+no outstanding trigger claim, an attempt without a finish timestamp, one
+finished before migration 038's epoch, or a deployment without run handlers
+has no automatic trigger to await. A paused run must first be cancelled: this
+terminates the same attempt without resuming coding or scheduling post-processing.
+`run.reportPublicationIds` identifies in-flight automatic report inserts. These
 and its monotonic `run.reportPublicationVersion` fence are exact-attempt operation
 bookkeeping, not processing statuses. The version prevents an insert/release
 race from making an earlier empty-claim snapshot appear current. Report
@@ -471,6 +490,13 @@ compares both document and execution versions. Repair revalidates after the
 execution freeze. Cross-document writes are not a transaction: later contention
 is explicit progress/blockers, never a claim of atomic bulk mutation.
 
+For a member retry, single and bulk callers reserve the exact request attempt,
+then increment its active parent's `stateVersion`. A delete that read the root
+earlier loses its CAS. A delete that read the root later either sees the new
+attempt or revokes the reservation before freezing the old one. A crashed
+retry reservation is revocable, not a permanent lock. Report publication also
+invalidates earlier root snapshots after establishing its request-side fence.
+
 Exact immutable target
 snapshots reuse `FixedPayloadStore`; requests and reports are soft-deleted only
 when they were active and receive `{ experimentId, operationId }` provenance.
@@ -479,14 +505,24 @@ fence, so a delayed delete repair cannot re-tombstone a restored child. New
 operations compare and replace that fence; it is not a displayed lifecycle or
 processing state.
 Independent deletions are never claimed. Restore processes matching children
-first and verifies the unchanged exact request/run vector. Unexpected vector
-drift is an explicit blocker, never an automatic rollover. Successful restoration
+first and verifies the unchanged exact request/run vector. If an old writer
+admitted a retry, the original run must exist in the same project's history
+under the exact request ID; a replacement run alone is not proof. Unproven
+drift remains a blocker, never an automatic rollover. Successful restoration
 atomically clears `deletedAt`, the lifecycle object, and the execution freeze
 under project/operation/document/execution-version guards. It changes no coding
 status, outcome, execution identity, report, artifact, or history and schedules
 no new attempt. Already-active restore is an idempotent no-op unless a conflicting
 publication intent exists. Missing/independently deleted members remain blockers
 for normal processing rather than creating replacement executions.
+
+To exit a partially applied `deleting` operation with recorded blockers, use
+**Undo deletion** in Portal or `scope experiment restore <id>`. This switches
+the same operation to `restoring`, reverses only its own tombstones, and
+stamps its operation fence on still-active targets before reopening the root.
+A delayed deleter cannot re-tombstone those targets. Independently deleted
+children stay deleted. A normal multi-pass restore also rejects member retry
+until the root is active, even if an individual child is already visible.
 
 Restore returns `200` with the normal Experiment resource on completion or an
 already-active no-op, and `202` with operation progress only while pending.

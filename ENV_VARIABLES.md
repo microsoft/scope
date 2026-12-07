@@ -35,9 +35,10 @@ remains valid.
 **Default:** `10485760` (10 MiB)
 **Type:** positive integer bytes
 
-Maximum uncompressed Taxonome result size returned by the API's validated
-exact-run JSON view. The API rejects a larger persisted reference before
-downloading the blob and also enforces the limit while decompressing it.
+Maximum compressed **and** expanded bytes accepted per exact-run Taxonome
+artifact (hard ceiling 32 MiB). The API and typed readout worker reject a
+larger declared result before download and enforce the bound during reads
+and decompression. The verified gzip download is not HTTP-encoded a second time.
 
 ## Docker Development
 
@@ -497,21 +498,19 @@ a fallback or default.
 ## Judge Strategy Configuration
 
 ### JUDGE_MODEL
-**Default:** `auto`
+**Default:** `gpt-5.4-mini`
 **Type:** string
 
-Model used by the judge to evaluate agent output against criteria. `auto`
-delegates selection to the Copilot provider so local environments do not pin a
-model unavailable to the active credential. Override via `JUDGE_MODEL` (e.g. in
-`.env`) when a deployment requires an exact model.
+Model used by the judge to evaluate agent output against criteria. Configure a
+different ID if the credential cannot use this model. Model selection does not
+silently fall back to another ID.
 
 ### FEEDBACK_MODEL
-**Default:** `auto`
+**Default:** `gpt-5.4-mini`
 **Type:** string
 
 Model used by the feedback generator that produces actionable feedback for the
-coding agent between iterations. `auto` uses the Copilot provider's available
-model routing. Override via `FEEDBACK_MODEL` (e.g. in `.env`) to pin a model.
+coding agent between iterations. Override independently of `JUDGE_MODEL`.
 
 ### JUDGE_STRATEGY
 **Default:** `bundled`
@@ -938,13 +937,11 @@ FEEDBACK_DESCENDANT_GUARD=false
 Azure Storage Queue name for report generation jobs. The API enqueues messages here when a report is requested; the report-generator worker polls this queue.
 
 ### REPORT_MODEL
-**Default:** `auto`
+**Default:** `gpt-5.4-mini`
 **Type:** string
 
 The LLM model used by the report-generator worker (via the Copilot SDK) to
-generate run analysis reports. `auto` avoids pinning local Compose to a model
-outside the active credential's catalog. Set an exact provider-supported model
-only when deterministic deployment policy requires it.
+generate run analysis reports. An explicit report template model takes precedence.
 
 ### SCOPE_MT_API_URL
 **Default:** `http://localhost:3001` (local), `http://api:80` (Docker)
@@ -1017,13 +1014,12 @@ an exact execution message containing `projectId`, `experimentId`,
 version only after `pp-atif` is done for every exact request/run pair.
 
 ### READOUT_MODEL
-**Default:** `auto`
+**Default:** `gpt-5.4`
 **Type:** string
 
 The Copilot SDK model used by the dedicated `pp-readout` worker to synthesize a
-schema-validated structured Experiment readout. `auto` delegates selection to
-the provider so local Compose does not pin an unavailable model. Markdown is
-derived from the validated structured object.
+schema-validated structured Experiment readout. Markdown is derived from the
+validated structured object. This setting does not select `TAXONOME_MODEL`.
 
 ### READOUT_SESSION_TIMEOUT_MS
 **Default:** `300000` (5 minutes)

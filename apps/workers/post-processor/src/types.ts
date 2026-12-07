@@ -14,6 +14,8 @@ export interface PostProcessorMessage {
   /** Downstream deliveries pin their parent generations and identify their own queued marker. */
   dependencyClaims?: DependencyClaims;
   dispatchId?: string;
+  /** Exact pin permitting this optional producer delivery; absent on legacy messages. */
+  taxonomyTarget?: NonNullable<RequestDocument["run"]>["taxonomyTarget"];
   iteration?: number;  // If omitted, process all iterations in the run
 }
 

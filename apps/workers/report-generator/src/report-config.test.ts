@@ -8,9 +8,9 @@ import {
 } from "./report-config.js";
 
 describe("report generator model configuration", () => {
-  it("uses provider-resolved auto selection by default", () => {
-    expect(DEFAULT_REPORT_MODEL).toBe("auto");
-    expect(resolveReportModel({})).toBe("auto");
+  it("pins the default report model", () => {
+    expect(DEFAULT_REPORT_MODEL).toBe("gpt-5.4-mini");
+    expect(resolveReportModel({})).toBe("gpt-5.4-mini");
   });
 
   it("preserves an explicit REPORT_MODEL override", () => {

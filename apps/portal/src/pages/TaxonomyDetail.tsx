@@ -64,7 +64,11 @@ export function TaxonomyDetail({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const [editing, setEditing] = useState<ResolvedTaxonomyElement>();
+  const [editing, setEditing] = useState<{
+    taxonomyId: string;
+    taxonomyRevisionId: string;
+    element: ResolvedTaxonomyElement;
+  }>();
   const [prompt, setPrompt] = useState("");
 
   const detailQuery = useQuery({
@@ -112,38 +116,16 @@ export function TaxonomyDetail({
   });
   const revisePrompt = useMutation({
     mutationFn: async () => {
-      if (!detail || !editing) throw new Error("No prompt element selected");
-      if (editing.revision.implementation.type !== "prompt") {
-        throw new Error("Deterministic elements are read-only");
-      }
-      const elementRevision = await api.createTaxonomyElementRevision(
-        editing.root._id,
+      if (!editing) throw new Error("No prompt element selected");
+      return api.editTaxonomyElementPrompt(
+        editing.taxonomyId,
+        editing.element.root._id,
         {
-          schema_version: editing.revision.schema_version,
-          id: editing.revision.id,
-          label: editing.revision.label,
-          ...(editing.revision.description
-            ? { description: editing.revision.description }
-            : {}),
-          ...(editing.revision.category_id
-            ? { category_id: editing.revision.category_id }
-            : {}),
-          implementation: { type: "prompt", prompt },
-          preconditions: editing.revision.preconditions,
-          output: editing.revision.output,
+          expectedTaxonomyRevisionId: editing.taxonomyRevisionId,
+          expectedElementRevisionId: editing.element.revision._id,
+          prompt,
         },
       );
-      return api.createTaxonomyRevision(detail.taxonomy._id, {
-        schema_version: detail.selectedRevision.schema_version,
-        id: detail.selectedRevision.id,
-        version: detail.selectedRevision.version,
-        surfaces: detail.selectedRevision.surfaces,
-        elements: detail.selectedRevision.elements.map(reference =>
-          "ref" in reference && reference.ref === editing.revision.ref
-            ? { ref: elementRevision.ref }
-            : reference
-        ),
-      });
     },
     onSuccess: revision => {
       setEditing(undefined);
@@ -244,9 +226,13 @@ export function TaxonomyDetail({
       cell: element => {
         const editable =
           !isHistorical &&
-          !detail?.taxonomy.deletedAt &&
+          detail?.taxonomy.sourceType === "user" &&
+          !detail.taxonomy.deletedAt &&
           element.root.sourceType === "user" &&
           !element.root.deletedAt &&
+          (element.root.latestRevisionId
+            ? element.root.latestRevisionId === element.revision._id
+            : element.root.latestRevision === element.revision.revision) &&
           element.revision.implementation.type === "prompt";
         return editable ? (
           <Button
@@ -255,7 +241,8 @@ export function TaxonomyDetail({
             className="gap-1.5"
             onClick={event => {
               event.stopPropagation();
-              setEditing(element);
+              // Keep the pins seen when the editor opened, even after a refetch.
+              setEditing({ taxonomyId: detail.taxonomy._id, taxonomyRevisionId: detail.selectedRevision._id, element });
               setPrompt(
                 element.revision.implementation.type === "prompt"
                   ? element.revision.implementation.prompt
@@ -270,7 +257,7 @@ export function TaxonomyDetail({
         );
       },
     },
-  ], [detail?.taxonomy.deletedAt, isHistorical]);
+  ], [detail, isHistorical]);
 
   if (detailQuery.isLoading) {
     return (
@@ -476,7 +463,7 @@ export function TaxonomyDetail({
       >
         <DialogContent className="grid max-h-[85vh] max-w-3xl grid-rows-[auto_minmax(0,1fr)]">
           <DialogHeader>
-            <DialogTitle>Edit {editing?.revision.label} prompt</DialogTitle>
+            <DialogTitle>Edit {editing?.element.revision.label} prompt</DialogTitle>
             <DialogDescription>
               Creates a new element revision and taxonomy revision while
               preserving prior exact refs.

@@ -1,0 +1,221 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+import { Readable } from "node:stream";
+import { buffer } from "node:stream/consumers";
+import { gzipSync } from "node:zlib";
+import { describe, expect, it, vi } from "vitest";
+import {
+  TAXONOMY_LIMITS as L, taxonomySha256, type ExperimentCollections, type ExperimentRequestState,
+  type TaxonomyReadoutJob, type RunState, type RunHistoryDocument,
+} from "shared";
+import { processTaxonomyReadout } from "./taxonomy-readout.js";
+
+type Pair = Pick<ExperimentRequestState, "requestId" | "runId">;
+const job: TaxonomyReadoutJob = { type: "taxonomy-readout", projectId: "p", experimentId: "exp",
+  experimentExecutionId: "exec", claimToken: "generation", vectorFingerprint: "vector", taxonomyRevisionId: "rev" };
+const pin = { taxonomyRevisionId: "rev", ref: "catalog@r1", contentSha256: "a".repeat(64) };
+const handlerStatus = { "pp-taxonomy": { status: "done", updatedAt: new Date(), version: 1 } } as const;
+
+/** Drive the real streaming uploader, with deterministic per-page sources and an observable publication CAS. */
+function setup(pairs: Pair[], count = pairs.length) {
+  const blobs = new Map<string, Buffer>();
+  const updateOne = vi.fn().mockResolvedValue({ matchedCount: 1 });
+  const findOne = vi.fn().mockResolvedValue({ _id: "exp" });
+  const findOneAndUpdate = vi.fn().mockResolvedValue({ execution: {
+    taxonomy: pin, taxonomyReadout: { updatedAt: new Date() }, requests: { entryCount: count },
+  } });
+  const vector = vi.fn(async function* (_job: TaxonomyReadoutJob, size: number) {
+    for (let i = 0; i < pairs.length; i += size) yield pairs.slice(i, i + size);
+  });
+  const requests = vi.fn(async (_project: string, ids: string[]): Promise<{ _id: string; run?: RunState }[]> =>
+    ids.map(_id => ({ _id })));
+  const history = vi.fn(async (_project: string, _refs: readonly Pair[]): Promise<RunHistoryDocument[]> => []);
+  const storage = {
+    openBlobReadStream: vi.fn(async (url: string) => ({ body: Readable.from([blobs.get(url)!]) })),
+    uploadJsonStream: vi.fn(async (url: string, body: Readable) => { blobs.set(url, await buffer(body)); return url; }),
+    uploadText: vi.fn(async (url: string, body: string) => { blobs.set(url, Buffer.from(body)); return url; }),
+  };
+  const reader = { store: { iterateExecutionRequestPages: vector }, storage, requests, history,
+    experiments: { updateOne, findOneAndUpdate, findOne } as unknown as ExperimentCollections["experiments"] };
+  const terminal = () => updateOne.mock.calls.at(-1)?.[1].$set["execution.taxonomyReadout"];
+  return { reader, storage, requests, history, vector, blobs, terminal, updateOne, findOneAndUpdate, findOne };
+}
+
+function artifact(pair: Pair, overrides = {}) {
+  const result = {
+    run: { id: pair.runId, scenario: { id: "scenario", label: "S" }, profile: { id: "profile", label: "P" } },
+    results: [], metadata: { ...pair, experimentExecutionId: "older-source-execution", taxonomyRevisionId: "rev",
+      taxonomyRef: pin.ref, ...overrides },
+  };
+  const bytes = Buffer.from(JSON.stringify(result));
+  const ref = { taxonomyRevisionId: "rev", schemaVersion: "scope/taxonomy-run-result/v1", sizeBytes: bytes.length,
+    url: `blob/${pair.runId}`, contentSha256: taxonomySha256(bytes) };
+  return { run: { _id: pair.runId, status: "done", attemptNumber: 1, handlerStatus, taxonomyEvaluation: ref } as const,
+    ref, compressed: gzipSync(bytes), result };
+}
+
+describe("typed Taxonome worker", () => {
+  it("publishes an ordinary v1 JSON file and Markdown preview for a two-member execution", async () => {
+    const pairs = [{ requestId: "q0", runId: "r0" }, { requestId: "q1", runId: "r1" }];
+    const f = setup(pairs);
+    const completed = artifact(pairs[0]);
+    f.blobs.set(completed.ref.url, completed.compressed);
+    f.requests.mockResolvedValue([{ _id: "q0", run: completed.run }]);
+    await processTaxonomyReadout(f.reader, job);
+    const ref = f.terminal();
+    expect(ref.status).toBe("done");
+    expect(ref).not.toHaveProperty("partCount");
+    expect(JSON.parse(f.blobs.get(ref.jsonUrl)!.toString())).toMatchObject({
+      schemaVersion: "scope/taxonomy-experiment-readout/v1",
+      runs: [{ ...pairs[0], state: "completed", result: completed.result }, { ...pairs[1], state: "missing" }],
+    });
+    expect(f.blobs.get(ref.markdownUrl)!.toString()).toContain("Exact runs (2 of 2)");
+  });
+
+  it("pages project-scoped exact lookup keys, never substitutes a newer attempt, and verifies both staged artifacts", async () => {
+    const pairs = Array.from({ length: L.page + 1 }, (_, i) => ({ requestId: `q${i}`, runId: `r${i}` }));
+    const f = setup(pairs);
+    // The successful evidence is archived. Other rows include a stale pin, wrong metadata, no ATIF and a failed handler.
+    const archived = artifact(pairs[0]!);
+    const wrongIdentity = artifact(pairs[2]!, { requestId: "different" });
+    f.blobs.set(archived.ref.url, archived.compressed);
+    f.blobs.set(wrongIdentity.ref.url, wrongIdentity.compressed);
+    f.requests.mockImplementation(async (_project, ids) => ids.map(_id => {
+      const run = artifact(pairs.find(ref => ref.requestId === _id)!).run;
+      if (_id === "q0" || _id === "q1") return { _id, run: { ...run, _id: "newer" } };
+      if (_id === "q2") return { _id, run: wrongIdentity.run };
+      if (_id === "q3") return { _id, run: { ...run, taxonomyNotEvaluable: { taxonomyRevisionId: "rev", reason: "no-atif" } } };
+      if (_id === "q4") return { _id, run: { ...run, taxonomyTarget: { ...pin, experimentId: "exp", experimentExecutionId: "exec" },
+        handlerStatus: { "pp-taxonomy": { ...handlerStatus["pp-taxonomy"], status: "failed", taxonomyExecutionId: "exec", error: "bad" } } } };
+      return { _id };
+    }));
+    const stale = artifact(pairs[1]!);
+    f.history.mockResolvedValue([{ ...archived.run, requestId: "q0", projectId: "p" }, {
+      ...stale.run, requestId: "q1", projectId: "p", taxonomyEvaluation: { ...stale.ref, taxonomyRevisionId: "old" },
+    }]);
+    await processTaxonomyReadout(f.reader, job);
+
+    expect(f.vector).toHaveBeenCalledWith(job, L.page);
+    expect(f.requests.mock.calls.map(([project, ids]) => [project, ids.length])).toEqual([
+      ["p", L.page], ["p", 1], ["p", L.page], ["p", 1],
+    ]);
+    expect(f.history.mock.calls[0][1][0]).toEqual(pairs[0]);
+    expect(f.storage.openBlobReadStream.mock.calls.map(([url]) => url)).toEqual([archived.ref.url, wrongIdentity.ref.url]);
+    const published = f.terminal();
+    expect(published.status).toBe("done");
+    for (const format of ["json", "markdown"] as const) {
+      const bytes = f.blobs.get(published[`${format}Url`])!;
+      expect(published[`${format}Integrity`]).toEqual({ sizeBytes: bytes.length, sha256: taxonomySha256(bytes) });
+    }
+    const parsed: { runs: (Pair & { state: string; result?: unknown })[] } = JSON.parse(f.blobs.get(published.jsonUrl)!.toString());
+    expect(parsed.runs.map(({ requestId, runId }) => ({ requestId, runId }))).toEqual(pairs);
+    expect(parsed.runs.slice(0, 6).map(row => row.state)).toEqual([
+      "completed", "missing", "runtime-failure", "not-evaluable", "runtime-failure", "missing",
+    ]);
+    expect(parsed.runs[0].result).toEqual(archived.result);
+  });
+
+  it("waits durably for live pre-attach skip or stale-pin stamps without reading even the first ready member's blob", async () => {
+    const pairs = [{ requestId: "q0", runId: "r0" }, { requestId: "q1", runId: "r1" }];
+    const good = artifact(pairs[0]);
+    for (const oldRef of [undefined, { ...artifact(pairs[1]).ref, taxonomyRevisionId: "old" }]) {
+      const f = setup(pairs);
+      f.requests.mockResolvedValue([{ _id: "q0", run: good.run }, {
+        _id: "q1", run: { ...artifact(pairs[1]).run, taxonomyEvaluation: oldRef },
+      }]);
+      await processTaxonomyReadout(f.reader, job);
+      expect(f.storage.openBlobReadStream).not.toHaveBeenCalled();
+      expect(f.storage.uploadJsonStream).not.toHaveBeenCalled();
+      expect(f.updateOne.mock.calls[0]).toEqual([expect.objectContaining({
+        "execution.taxonomyReadout.ownerToken": expect.any(String), "execution.taxonomyReadout.claimToken": "generation",
+      }), { $set: { "execution.taxonomyReadout.leaseExpiresAt": expect.any(Date) }, $unset: { "execution.taxonomyReadout.ownerToken": "" } }]);
+    }
+  });
+
+  it("reads more than 32 MiB of valid expanded results and publishes complete v1 bytes in bounded fragments", async () => {
+    const pairs = Array.from({ length: 9 }, (_, i) => ({ requestId: `q${i}`, runId: `r${i}` }));
+    const f = setup(pairs);
+    const padding = "x".repeat(4 * 1024 * 1024);
+    f.requests.mockResolvedValue(pairs.map(pair => {
+      const result = artifact(pair, { padding });
+      f.blobs.set(result.ref.url, result.compressed);
+      return { _id: pair.requestId, run: result.run };
+    }));
+
+    // Measure the real production streams rather than buffering the whole readout in the test.
+    const sizes: number[] = [];
+    let largestWrite = 0;
+    f.storage.uploadJsonStream.mockImplementation(async (url, body) => {
+      let total = 0;
+      for await (const chunk of body as AsyncIterable<Buffer>) {
+        largestWrite = Math.max(chunk.length, largestWrite);
+        total += chunk.length;
+      }
+      sizes.push(total);
+      return url;
+    });
+    await processTaxonomyReadout(f.reader, job);
+    expect(f.terminal()).toMatchObject({ status: "done", partCount: 2, jsonGeneration: expect.any(String) });
+    expect(f.storage.openBlobReadStream).toHaveBeenCalledTimes(pairs.length);
+    expect(sizes[0]).toBe(32 * 1024 * 1024);
+    expect(sizes[1]).toBeGreaterThan(4 * 1024 * 1024);
+    expect(largestWrite).toBeLessThanOrEqual(128 * 1024);
+  });
+
+  it("fails instead of rescheduling forever when an armed producer never completes", async () => {
+    const pair = { requestId: "q", runId: "r" };
+    const f = setup([pair]);
+    f.findOneAndUpdate.mockResolvedValue({ execution: { taxonomy: pin, taxonomyReadout: { updatedAt: new Date(0) },
+      requests: { entryCount: 1 } } });
+    f.requests.mockResolvedValue([{ _id: "q", run: { ...artifact(pair).run, taxonomyEvaluation: undefined } }]);
+    await processTaxonomyReadout(f.reader, job);
+    expect(f.terminal()).toMatchObject({ status: "failed", error: "Timed out waiting for pinned Taxonome evaluations" });
+    expect(f.storage.openBlobReadStream).not.toHaveBeenCalled();
+  });
+
+  it("requires the same unexpired lease and exact generation for every terminal write, including bounded failures", async () => {
+    const f = setup([]);
+    f.storage.uploadJsonStream.mockImplementation(async (_path, stream) => {
+      stream.destroy();
+      throw new Error("x".repeat(9000));
+    });
+    await processTaxonomyReadout(f.reader, job);
+    expect(f.terminal()).toMatchObject({ status: "failed", error: "x".repeat(2048) });
+    const [claim, setLease] = f.findOneAndUpdate.mock.calls[0];
+    expect(claim).toMatchObject({ _id: "exp", projectId: "p", "execution.experimentExecutionId": "exec",
+      "execution.vectorFingerprint": "vector", "execution.taxonomyReadout.claimToken": "generation",
+      "execution.frozenAt": { $exists: false }, "execution.rollover": { $exists: false },
+      $or: [{ "execution.taxonomyReadout.leaseExpiresAt": { $exists: false } },
+        { "execution.taxonomyReadout.leaseExpiresAt": { $lte: expect.any(Date) } }] });
+    expect(f.updateOne.mock.calls[0][0]).toMatchObject({
+      "execution.experimentExecutionId": "exec", "execution.taxonomyReadout.claimToken": "generation",
+      "execution.taxonomyReadout.ownerToken": setLease.$set["execution.taxonomyReadout.ownerToken"],
+      "execution.taxonomyReadout.leaseExpiresAt": { $gt: expect.any(Date) },
+    });
+  });
+
+  it("drops duplicate deliveries without taking work, and cannot publish after losing a claim mid-build", async () => {
+    const f = setup([{ requestId: "r", runId: "a" }]);
+    f.findOneAndUpdate.mockResolvedValueOnce(null);
+    await processTaxonomyReadout(f.reader, job);
+    expect(f.vector).not.toHaveBeenCalled();
+
+    f.findOne.mockResolvedValue(null);
+    await processTaxonomyReadout(f.reader, job);
+    expect(f.requests).not.toHaveBeenCalled();
+    expect(f.updateOne).not.toHaveBeenCalled();
+  });
+
+  it("fails closed on a malformed page, an incomplete vector, or a descriptor over budget", async () => {
+    const pair = { requestId: "q", runId: "r" };
+    for (const count of [2, L.members + 1, L.page + 1]) {
+      const f = setup([pair], count);
+      if (count === L.page + 1) f.vector.mockImplementation(async function* () { yield Array(count).fill(pair); });
+      await processTaxonomyReadout(f.reader, job);
+      expect(f.terminal().status).toBe("failed");
+      expect(f.storage.uploadText).not.toHaveBeenCalled();
+      if (count > L.members) expect(f.vector).not.toHaveBeenCalled();
+    }
+  });
+});

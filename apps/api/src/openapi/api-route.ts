@@ -61,9 +61,10 @@ export interface ApiRouteConfig<
 
   /**
    * When true, the handler manages the response directly (SSE, binary, etc.).
-   * Body/query/params are still validated, but response is not documented as JSON.
+   * Body/query/params are still validated. Supply a response definition when the
+   * raw endpoint negotiates multiple media types or publishes response headers.
    */
-  rawResponse?: boolean;
+  rawResponse?: boolean | RouteConfig["responses"][string];
 
   /** Express middleware to run before the validation handler (e.g. multer). */
   middleware?: RequestHandler[];
@@ -170,9 +171,9 @@ export function apiRoute<
 
   const responses: Record<string, unknown> = {};
   if (rawResponse) {
-    responses[String(status)] = {
+    responses[String(status)] = rawResponse === true ? {
       description: responseDescription ?? "Success",
-    };
+    } : rawResponse;
   } else {
     responses[String(status)] = {
       description: responseDescription ?? "Success",

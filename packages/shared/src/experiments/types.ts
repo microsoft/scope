@@ -67,6 +67,8 @@ export interface ExperimentLifecycleState {
   deleteRequestedAt: Date;
   deleteCompletedAt?: Date;
   restoreRequestedAt?: Date;
+  /** Explicit restore of a blocked, partially applied delete; untouched targets need a stale-writer fence. */
+  undoPartialDelete?: true;
 }
 
 export type ExperimentDependencyState =
@@ -226,10 +228,19 @@ export interface ExperimentExecution {
   taxonomyReadout?: {
     status: "processing" | "done" | "failed";
     claimToken?: string;
+    /** Durable generation identity and optional worker lease (older references omit these). */
+    vectorFingerprint?: string;
+    ownerToken?: string;
+    leaseExpiresAt?: Date;
     experimentExecutionId: string;
     taxonomyRevisionId: string;
     jsonUrl?: string;
     markdownUrl?: string;
+    jsonIntegrity?: { sizeBytes: number; sha256: string };
+    /** Multipart only: pin verified reads to the winning immutable storage tree. */
+    jsonGeneration?: string;
+    partCount?: number;
+    markdownIntegrity?: { sizeBytes: number; sha256: string };
     updatedAt: Date;
     error?: string;
   };

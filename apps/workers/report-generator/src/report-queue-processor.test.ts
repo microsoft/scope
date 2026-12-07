@@ -45,6 +45,7 @@ vi.mock("shared", () => {
     PROCESSING_LEASE_MS: 120_000,
     startClaimRenewal: () => () => {},
     TokenManagerClient: StubTokenManagerClient,
+    requireConfiguredModel: vi.fn().mockResolvedValue(undefined),
     withRetry: vi.fn((fn: () => Promise<unknown>) => fn()),
   };
 });

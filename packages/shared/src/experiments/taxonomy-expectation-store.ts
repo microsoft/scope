@@ -72,8 +72,8 @@ export class TaxonomyExpectationStore {
   async findExpectedPairs(
     projectId: string,
     pairs: readonly ExperimentRunPair[],
-  ): Promise<Set<string>> {
-    if (pairs.length === 0) return new Set();
+  ): Promise<Map<string, string>> {
+    if (pairs.length === 0) return new Map();
 
     const requestedPairs = new Set(pairs.map(pairKey));
     const experimentIds = [...new Set(pairs.map(({ experimentId }) => experimentId))];
@@ -129,7 +129,7 @@ export class TaxonomyExpectationStore {
       if (matches.size > 0) chunkPairsByOwner.set(ownerKey, matches);
     }
 
-    const expected = new Set<string>();
+    const expected = new Map<string, string>();
     for (const root of rootDocuments) {
       if (!root.execution.taxonomy) continue;
       if (inlineContainsPair(root._id, root.execution, requestedPairs)) {
@@ -141,14 +141,14 @@ export class TaxonomyExpectationStore {
             requestId: state.requestId,
             runId: state.runId,
           });
-          if (requestedPairs.has(key)) expected.add(key);
+          if (requestedPairs.has(key)) expected.set(key, root.execution.taxonomy.taxonomyRevisionId);
         }
       }
       const chunkMatches = chunkPairsByOwner.get(
         `${root._id}\0${root.execution.experimentExecutionId}`,
       );
       if (chunkMatches) {
-        for (const key of chunkMatches) expected.add(key);
+        for (const key of chunkMatches) expected.set(key, root.execution.taxonomy.taxonomyRevisionId);
       }
     }
 
@@ -191,14 +191,16 @@ export class TaxonomyExpectationStore {
             requestId: state.requestId,
             runId: state.runId,
           });
-          if (requestedPairs.has(key)) expected.add(key);
+          if (requestedPairs.has(key) && !expected.has(key)) expected.set(key, history.taxonomy.taxonomyRevisionId);
         }
       }
       const chunkMatches = chunkPairsByOwner.get(
         `${history.experimentId}\0${history.experimentExecutionId}`,
       );
       if (chunkMatches) {
-        for (const key of chunkMatches) expected.add(key);
+        for (const key of chunkMatches) {
+          if (!expected.has(key)) expected.set(key, history.taxonomy.taxonomyRevisionId);
+        }
       }
     }
 

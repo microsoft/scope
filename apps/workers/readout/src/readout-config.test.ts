@@ -8,9 +8,9 @@ import {
 } from "./readout-config.js";
 
 describe("readout model configuration", () => {
-  it("uses provider-resolved auto selection by default", () => {
-    expect(DEFAULT_READOUT_MODEL).toBe("auto");
-    expect(resolveReadoutModel({})).toBe("auto");
+  it("pins the default readout model", () => {
+    expect(DEFAULT_READOUT_MODEL).toBe("gpt-5.4");
+    expect(resolveReadoutModel({})).toBe("gpt-5.4");
   });
 
   it("preserves an explicit READOUT_MODEL override", () => {

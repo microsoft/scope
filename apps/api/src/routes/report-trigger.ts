@@ -5,6 +5,7 @@ import { v4 as uuidv4, v5 as uuidv5 } from "uuid";
 import { evaluateTrigger, type ReportDocument, type ReportTemplateDocument } from "shared";
 import type { RequestDocument, RouteContext } from "../route-context.js";
 import { ProjectScopeError } from "../utils/project-scope.js";
+import { authorizeMemberMutation } from "../member-mutation.js";
 
 type TriggerContext = Pick<RouteContext,
   "requestCollection" | "reportCollection" | "reportTemplateCollection" | "taskPromptCollection" | "reportQueueClient" | "experimentCollection"
@@ -28,14 +29,12 @@ async function withPublicationClaim<T>(
   runId: string, reportId: string, publish: () => Promise<T>,
 ): Promise<T> {
   const identity = { _id: request._id, projectId: request.projectId, "run._id": runId };
-  const claim = await ctx.requestCollection.updateOne({ ...identity, deletedAt: { $exists: false } }, {
+  const claim = await ctx.requestCollection.updateOne({ ...identity, experimentId: request.experimentId ?? { $exists: false }, deletedAt: { $exists: false } }, {
     $addToSet: { "run.reportPublicationIds": reportId }, $inc: { "run.reportPublicationVersion": 1 },
   });
   if (!claim.matchedCount) throw new ProjectScopeError("Request was deleted or its attempt changed before report publication", 409);
   const release = () => ctx.requestCollection.updateOne(identity, { $pull: { "run.reportPublicationIds": reportId } });
-  if (request.experimentId && !await ctx.experimentCollection.findOne({
-    _id: request.experimentId, projectId: request.projectId, lifecycle: { $exists: false }, deletedAt: { $exists: false },
-  }, { projection: { _id: 1 } })) {
+  if (!await authorizeMemberMutation(ctx, request)) {
     await release();
     throw new ProjectScopeError("Experiment is not active for report publication", 409);
   }
@@ -45,8 +44,68 @@ async function withPublicationClaim<T>(
 }
 
 export async function publishRunReport(ctx: TriggerContext, request: RequestDocument, report: ReportDocument) {
-  if (!request.run) throw new ProjectScopeError("Request has no exact run for report publication", 409);
-  await withPublicationClaim(ctx, request, request.run._id, report._id, () => ctx.reportCollection.insertOne(report));
+  if (!request.run || report.runId !== request.run._id) throw new ProjectScopeError("Request has no exact run for report publication", 409);
+  // Persist the generated ID before authorization or send. Unlike an automatic
+  // plan, a manual caller won't know which random ID to replay after a crash.
+  const pending = { ...report, manualApprovalPending: true, manualDeliveryAfter: new Date(Date.now() + SEND_LEASE_MS) };
+  await ctx.reportCollection.insertOne(pending);
+  await finishManualDelivery(ctx, pending);
+}
+
+type DeliveryContext = Pick<TriggerContext, "requestCollection" | "reportCollection" | "experimentCollection" | "reportQueueClient">;
+
+async function finishManualDelivery(ctx: DeliveryContext, report: ReportDocument): Promise<void> {
+  const { _id, projectId, requestId, runId } = report;
+  if (!requestId || !runId) throw new Error(`Manual outbox row ${_id} has no exact attempt`);
+  const identity = { _id, projectId, requestId, runId };
+  if (report.deletedAt && report.manualApprovalPending) {
+    await ctx.reportCollection.deleteOne({ ...identity, manualApprovalPending: true, deletedAt: { $exists: true } });
+    return;
+  }
+  if (report.deletedAt || report.status !== "pending" || report.enqueuedAt) {
+    // A worker claim proves the message arrived, even when its queue ack was lost.
+    await ctx.reportCollection.updateOne(identity, { $unset: { manualDeliveryAfter: "", manualApprovalPending: "" } });
+    return;
+  }
+  if (report.manualApprovalPending) {
+    const request = await ctx.requestCollection.findOne({
+      _id: requestId, projectId, "run._id": runId, deletedAt: { $exists: false },
+    }, { projection: { projectId: 1, experimentId: 1 } });
+    // The pending report already fences new preflights. Invalidate those
+    // that observed the request or root before the insert, or lose to delete.
+    const requestClaim = request && await ctx.requestCollection.updateOne({
+      _id: requestId, projectId, "run._id": runId, experimentId: request.experimentId ?? { $exists: false },
+      deletedAt: { $exists: false },
+    }, { $inc: { "run.reportPublicationVersion": 1 } });
+    const authorized = request && requestClaim?.matchedCount && await authorizeMemberMutation(ctx, request);
+    const gate = { ...identity, manualApprovalPending: true, status: "pending" as const, deletedAt: { $exists: false } };
+    if (!authorized) {
+      // Discard ONLY the unpublished reservation. If another replay already
+      // admitted it, the predicate cannot delete that durable report.
+      await ctx.reportCollection.deleteOne(gate);
+      throw new ProjectScopeError("Exact request or Experiment changed before report admission", 409);
+    }
+    if (!(await ctx.reportCollection.updateOne(gate, { $unset: { manualApprovalPending: "" } })).matchedCount) {
+      throw new ReportTriggerError(503, "Manual report admission changed; retry delivery");
+    }
+  }
+  await enqueueReport(ctx, identity, true);
+}
+
+/** Re-drive only durable manual intents. Delay each selected row before I/O
+ * so a transiently failing report can't starve later ones in a bounded poll. */
+export async function repairManualReports(ctx: DeliveryContext, limit: number): Promise<void> {
+  const now = new Date();
+  const due = await ctx.reportCollection.find({ manualDeliveryAfter: { $lte: now } }, {
+    projection: { projectId: 1, requestId: 1, runId: 1, status: 1, enqueuedAt: 1, deletedAt: 1, manualApprovalPending: 1 },
+    sort: { manualDeliveryAfter: 1 }, limit,
+  }).toArray();
+  for (const report of due) {
+    if (!(await ctx.reportCollection.updateOne({ _id: report._id, projectId: report.projectId, manualDeliveryAfter: { $lte: now } },
+      { $set: { manualDeliveryAfter: new Date(now.getTime() + SEND_LEASE_MS) } })).matchedCount) continue;
+    try { await finishManualDelivery(ctx, report); }
+    catch (error) { console.error(`[report-outbox] ${report.projectId}/${report._id}:`, error); }
+  }
 }
 
 export async function createVersionedRunReport(input: {
@@ -73,6 +132,7 @@ async function versionedReport(ctx: TriggerContext, attempt: Attempt, template: 
     {
       ...attempt, templateId: template.id,
       templateVersionId: template.currentVersionId,
+      manualApprovalPending: { $exists: false },
     },
     { sort: { reportVersion: -1, createdAt: -1 } },
   );
@@ -161,11 +221,20 @@ async function deliverReport(ctx: TriggerContext, attempt: Attempt, template: Te
 
   // Worker progress is also evidence of delivery if the sender lost its acknowledgement.
   if (!report.enqueuedAt && report.status === "pending") {
+    await enqueueReport(ctx, identity, false);
+  }
+  return { id, requestId, templateId, status: report.status };
+}
+
+/** The same report ID and worker lease make ambiguous sends safely replayable. */
+async function enqueueReport(ctx: Pick<DeliveryContext, "reportCollection" | "reportQueueClient">,
+  identity: Attempt & { _id: string }, manual: boolean) {
     const now = new Date();
     const claimId = uuidv4();
     const lease = await ctx.reportCollection.updateOne(
       {
         ...identity, deletedAt: { $exists: false }, status: "pending", enqueuedAt: { $exists: false },
+        ...(manual && { manualApprovalPending: { $exists: false } }),
         $or: [{ enqueueLease: { $exists: false } }, { "enqueueLease.expiresAt": { $lte: now } }],
       },
       { $set: { enqueueLease: { claimId, expiresAt: new Date(now.getTime() + SEND_LEASE_MS) } } },
@@ -174,15 +243,13 @@ async function deliverReport(ctx: TriggerContext, attempt: Attempt, template: Te
 
     // Keep an ambiguous send leased on failure. After expiry, reuse this ID;
     // never claim completion merely because the pending document already exists.
-    const message = Buffer.from(JSON.stringify({ reportId: id })).toString("base64");
+    const message = Buffer.from(JSON.stringify({ reportId: identity._id })).toString("base64");
     await ctx.reportQueueClient.sendMessage(message, { abortSignal: AbortSignal.timeout(15_000) });
     const ack = await ctx.reportCollection.updateOne(
       { ...identity, deletedAt: { $exists: false }, "enqueueLease.claimId": claimId },
-      { $set: { enqueuedAt: new Date() }, $unset: { enqueueLease: "" } },
+      { $set: { enqueuedAt: new Date() }, $unset: { enqueueLease: "", ...(manual && { manualDeliveryAfter: "" }) } },
     );
     if (!ack.matchedCount) throw new ReportTriggerError(503, "Report delivery claim changed; retry trigger");
-  }
-  return { id, requestId, templateId, status: report.status };
 }
 
 /** Replay an automatic attempt, or explicitly create fresh reports for a manual re-trigger. */
@@ -200,7 +267,6 @@ export async function triggerReports(ctx: TriggerContext, input: Attempt | { req
     for (const template of await matchTemplates(ctx, request)) {
       const report = await versionedReport(ctx, attempt, template, uuidv4());
       await publishRunReport(ctx, request, report);
-      await ctx.reportQueueClient.sendMessage(Buffer.from(JSON.stringify({ reportId: report._id })).toString("base64"));
       reports.push({ id: report._id, requestId, templateId: template.id, status: report.status });
     }
   }

@@ -37,6 +37,7 @@ import { registerCriteriaRoutes } from "./routes/criteria.js";
 import { registerPromptFeaturesRoutes } from "./routes/prompt-features.js";
 import { registerTaskPromptsRoutes } from "./routes/task-prompts.js";
 import { registerReportsRoutes } from "./routes/reports.js";
+import { repairManualReports } from "./routes/report-trigger.js";
 import { registerReportTemplatesRoutes } from "./routes/report-templates.js";
 import { registerAgentsRoutes } from "./routes/agents.js";
 import { registerModelsRoutes } from "./routes/models.js";
@@ -51,6 +52,7 @@ import { registerProfilesRoutes } from "./routes/profiles.js";
 import { registerProjectsRoutes } from "./routes/projects.js";
 import { registerExperimentsRoutes } from "./routes/experiments.js";
 import { registerTaxonomyRoutes } from "./routes/taxonomies.js";
+import { initializeTaxonomyCatalog } from "./taxonomy-builtin-seeder.js";
 import { registerTaxonomyReadoutRoutes } from "./routes/taxonomy-readout.js";
 import { ProjectScopeError } from "./utils/project-scope.js";
 import { registerUsersRoutes } from "./routes/users.js";
@@ -152,6 +154,7 @@ let taxonomyStore: TaxonomyRootStore<TaxonomyDocument>;
 let taxonomyRevisionStore: TaxonomyRevisionStore<TaxonomyRevisionDocument, TaxonomyDocument, PortableTaxonomyDocument>;
 let taxonomyElementStore: TaxonomyRootStore<TaxonomyElementDocument>;
 let taxonomyElementRevisionStore: TaxonomyRevisionStore<TaxonomyElementRevisionDocument, TaxonomyElementDocument, PortableTaxonomyElementDocument>;
+let taxonomyCatalogReady = false;
 let blobStorage: BlobStorage;
 let heartbeatStore: HeartbeatStore;
 let reportQueueClient: QueueClient;
@@ -318,6 +321,7 @@ async function initializeClients(): Promise<void> {
     db,
     createQueueClient,
     experimentPollIntervalMs,
+    undefined, limit => repairManualReports(routeCtx, limit),
   );
 }
 
@@ -378,6 +382,7 @@ const routeCtx: RouteContext = {
   get taxonomyRevisionStore() { return taxonomyRevisionStore; },
   get taxonomyElementStore() { return taxonomyElementStore; },
   get taxonomyElementRevisionStore() { return taxonomyElementRevisionStore; },
+  get taxonomyCatalogReady() { return taxonomyCatalogReady; },
   get projectStore() { return projectStore; },
   get reportQueueClient() { return reportQueueClient; },
   get blobStorage() { return blobStorage; },
@@ -450,6 +455,22 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
 
 async function main(): Promise<void> {
   await initializeClients();
+  // Keep liveness and unrelated APIs available during a migration rollout.
+  // Retry on a timer, never from a GET. A successful backfill opens writes.
+  let shuttingDown = false;
+  let catalogTimer: NodeJS.Timeout | undefined;
+  const initializeCatalog = async (): Promise<void> => {
+    try {
+      taxonomyCatalogReady = await initializeTaxonomyCatalog(routeCtx);
+    } catch (error) {
+      console.error("Taxonomy catalog initialization failed; will retry", error);
+    }
+    if (!taxonomyCatalogReady && !shuttingDown) {
+      catalogTimer = setTimeout(() => { void initializeCatalog(); }, 15_000);
+      catalogTimer.unref();
+    }
+  };
+  void initializeCatalog();
   experimentDispatcher.start();
   console.log(
     `Experiment coordinator started (poll=${experimentPollIntervalMs}ms)`,
@@ -465,10 +486,10 @@ async function main(): Promise<void> {
   const server = app.listen(port, () => {
     console.log(`API server listening on port ${port}`);
   });
-  let shuttingDown = false;
   const shutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    clearTimeout(catalogTimer);
     server.close((error) => {
       if (error) {
         console.error("Failed to close API server:", error);

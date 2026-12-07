@@ -3,6 +3,7 @@
 
 import type { DequeuedMessageItem } from "@azure/storage-queue";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { BaseQueueProcessor, BlobStorage, dependencyClaimFilter, handlerEligibility, isDependencyClaims, PROCESSING_LEASE_MS, schedulerControlHeaders, startClaimRenewal, type BaseQueueProcessorConfig, type LogEvent, type VisibilityHeartbeat } from "shared";
 import type { RequestDocument } from "shared";
 import { trackMetric, trackEvent } from "telemetry";
@@ -42,6 +43,7 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
     if (!payload || typeof payload !== "object") return false;
     const msg = payload as Record<string, unknown>;
     return typeof msg.type === "string" && typeof msg.requestId === "string" && typeof msg.runId === "string"
+      && (msg.dispatchId === undefined || typeof msg.dispatchId === "string")
       && (msg.handlerVersion === undefined || (typeof msg.handlerVersion === "number" && Number.isSafeInteger(msg.handlerVersion) && msg.handlerVersion > 0))
       && (msg.dependencyClaims === undefined || (typeof msg.dispatchId === "string" && isDependencyClaims(msg.dependencyClaims)));
   }
@@ -98,7 +100,21 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
     const handlerId = `pp-${msg.type}`;
     const claimId = randomUUID();
     const path = `run.handlerStatus.${handlerId}`;
-    const attempt = { _id: doc._id, "run._id": msg.runId };
+    const taxonomy = handlerId === "pp-taxonomy";
+    const target = doc.run?.taxonomyTarget;
+    if (taxonomy && (!target || target.experimentId !== doc.experimentId || !isDeepStrictEqual(msg.taxonomyTarget, target) ||
+        !msg.dependencyClaims || !Object.hasOwn(msg.dependencyClaims, "pp-atif"))) {
+      // Old unbound deliveries and messages from another owner of this same run/pin
+      // cannot claim or publish. Withdraw only this message's own queued marker.
+      if (msg.dispatchId) await this.collection.updateOne({
+        _id: doc._id, "run._id": msg.runId, [`${path}.status`]: "queued", [`${path}.dispatchId`]: msg.dispatchId,
+      }, { $unset: { [path]: "" } });
+      await this.safeDeleteMessage(message.messageId, heartbeat.stop());
+      return;
+    }
+    const attempt = { _id: doc._id, "run._id": msg.runId,
+      ...(taxonomy && { experimentId: doc.experimentId, "run.taxonomyTarget": target, deletedAt: { $exists: false } }),
+    };
     const dependencies = dependencyClaimFilter(msg.dependencyClaims);
     const ownerFilter = {
       ...attempt, ...dependencies,
@@ -111,14 +127,15 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
     // have completed it. Only the worker can safely decide that by atomically
     // transitioning the specific run attempt into "processing".
     const claim = await this.collection.findOneAndUpdate(
-      { ...attempt, ...dependencies, "run.status": "done", deletedAt: { $exists: false },
-        ...handlerEligibility(handlerId, handler, "claim") },
+      { ...handlerEligibility(handlerId, handler, "claim"), ...attempt, ...dependencies,
+        "run.status": "done", deletedAt: { $exists: false } },
       {
         $set: {
-          "run.postProcessorStatus": "processing",
+          ...(!taxonomy && { "run.postProcessorStatus": "processing" }),
           [`run.handlerStatus.${handlerId}.status`]: "processing",
           [`${path}.claimId`]: claimId,
           [`${path}.targetVersion`]: handler.version,
+          ...(taxonomy && target && { [`${path}.taxonomyExecutionId`]: target.experimentExecutionId }),
           [`${path}.leaseExpiresAt`]: new Date(Date.now() + PROCESSING_LEASE_MS),
           [`run.handlerStatus.${handlerId}.updatedAt`]: new Date(),
         },
@@ -177,8 +194,7 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
         ownerFilter,
         {
           $set: {
-            "run.postProcessorVersion": handler.version,
-            "run.postProcessorStatus": "done",
+            ...(!taxonomy && { "run.postProcessorVersion": handler.version, "run.postProcessorStatus": "done" }),
             [`run.handlerStatus.${handlerId}.status`]: "done",
             [`run.handlerStatus.${handlerId}.version`]: handler.version,
             [`run.handlerStatus.${handlerId}.updatedAt`]: new Date(),
@@ -218,7 +234,7 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
         ownerFilter,
         {
           $set: {
-            "run.postProcessorStatus": "failed",
+            ...(!taxonomy && { "run.postProcessorStatus": "failed" }),
             [`run.handlerStatus.${handlerId}.status`]: "failed",
             [`run.handlerStatus.${handlerId}.version`]: handler.version,
             [`run.handlerStatus.${handlerId}.updatedAt`]: new Date(),

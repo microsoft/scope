@@ -58,6 +58,7 @@ describe("ensureBuiltinTaxonomy", () => {
         name: "ax-taxonomy",
         description: "ax-taxonomy 1.0.0",
       }),
+      expect.any(String),
     );
     expect(taxonomyRevisionStore.create).toHaveBeenCalledWith(
       "taxonomy-root",

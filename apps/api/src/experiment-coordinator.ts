@@ -28,6 +28,7 @@ import {
   type ServiceHandlerDocument,
 } from "shared";
 import { ExperimentMembershipCoordinator } from "./experiment-membership.js";
+import { armPublishedTaxonomyRuns, hasPinnedOutcome } from "./experiment-taxonomy-targets.js";
 import { repairExperimentCreations, type ExperimentCreationIntents } from "./experiment-creation.js";
 
 export interface ExperimentCoordinatorCollections {
@@ -94,9 +95,8 @@ interface RequiredProducer {
 function requiredProducers(
   consumers: readonly ExperimentHandlerServiceDocument[],
   registrations: readonly HandlerServiceDocument[],
-  additional: readonly string[],
 ): RequiredProducer[] {
-  const ids = [...new Set([...consumers.flatMap((handler) => handler.dependsOn), ...additional])].sort();
+  const ids = [...new Set(consumers.flatMap((handler) => handler.dependsOn))].sort();
   if (!ids.length) return [];
   const registeredIds = new Set(registrations.map((handler) => handler._id));
   const missing = new Set(
@@ -259,7 +259,8 @@ export class ExperimentCoordinator {
         type: { $in: ["post-process-handler", "experiment-handler"] },
       }).toArray();
       const consumers = registrations.filter((doc) => doc.type === "experiment-handler");
-      const producers = requiredProducers(consumers, registrations.filter((doc) => doc.type === "post-process-handler"), experiment.execution.taxonomy ? ["pp-taxonomy"] : []);
+      const producers = requiredProducers(consumers, registrations.filter((doc) => doc.type === "post-process-handler"));
+      const taxonomyRevisionId = experiment.execution.taxonomy?.taxonomyRevisionId;
 
       if (runVectorChanged) {
         const nextRequests = requests.map((request) => {
@@ -270,6 +271,7 @@ export class ExperimentCoordinator {
             current.run._id,
             current,
             producers,
+            taxonomyRevisionId,
           );
         });
         const next = await this.store.rollover({
@@ -287,12 +289,14 @@ export class ExperimentCoordinator {
         continue;
       }
 
+      await armPublishedTaxonomyRuns(this.collections.requests, experiment, requests, byId);
       const projected = requests.map((request) =>
         this.projectRequest(
           request.requestId,
           request.runId,
           byId.get(request.requestId),
           producers,
+          taxonomyRevisionId,
         ),
       );
       const blockers = projected
@@ -424,6 +428,7 @@ export class ExperimentCoordinator {
     runId: string,
     request: RequestDocument | undefined,
     producers: readonly RequiredProducer[],
+    taxonomyRevisionId?: string,
   ): ExperimentRequestState {
     if (!request?.run) {
       return {
@@ -443,7 +448,9 @@ export class ExperimentCoordinator {
     const status = request.run.handlerStatus;
     const dependencies = producers.map((producer) => {
       const source = status?.[producer.id];
-      const state = namedHandlerState(producer, status);
+      const observed = namedHandlerState(producer, status);
+      const state = producer.id === "pp-taxonomy" && observed === "ready" &&
+        (!taxonomyRevisionId || !hasPinnedOutcome(request.run!, taxonomyRevisionId)) ? "waiting" : observed;
       return {
         handlerId: producer.id,
         state,

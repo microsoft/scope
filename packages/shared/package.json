@@ -64,6 +64,11 @@
       "source": "./src/types/tool-call-observation.ts",
       "types": "./dist/types/tool-call-observation.d.ts",
       "import": "./dist/types/tool-call-observation.js"
+    },
+    "./taxonomy-readout-parts": {
+      "source": "./src/taxonomies/taxonomy-readout-parts.ts",
+      "types": "./dist/taxonomies/taxonomy-readout-parts.d.ts",
+      "import": "./dist/taxonomies/taxonomy-readout-parts.js"
     }
   },
   "scripts": {
