@@ -36,7 +36,7 @@ section { scroll-margin-top: 24px; border-top: 1px solid hsl(var(--input)); padd
 .section-description { max-width: 1000px; margin: 0 0 24px; }
 .selected-metric { font-size: 22px; margin: 16px 0; color: hsl(var(--foreground)); }
 .metric-identity { font: 12px var(--font-mono); color: hsl(var(--muted-foreground)); overflow-wrap: anywhere; }
-.surface-comparison { max-height: none; }
+.table-scroll.surface-comparison { max-height: none; }
 .surface-comparison > table { min-width: 1060px; }
 .group-overview > td { font-variant-numeric: tabular-nums; }
 .group-overview > td:first-child { width: 28%; min-width: 260px; }

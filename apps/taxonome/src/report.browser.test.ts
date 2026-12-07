@@ -89,6 +89,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.locator('meta[name="viewport"]').getAttribute("content")).not.toContain("maximum-scale");
     expect(await page.locator("#comparison svg").count()).toBe(1);
     expect(await page.locator(".group-overview").count()).toBe(10);
+    expect(await page.locator(".surface-comparison").evaluate(element => element.scrollHeight <= element.clientHeight + 1)).toBe(true);
     expect(await page.locator(".profile-card").count()).toBe(0);
     expect(await page.getByLabel("Headline metric", { exact: true }).count()).toBe(0);
     expect(await page.locator(".selected-metric").innerText()).toBe("Upgrade success");

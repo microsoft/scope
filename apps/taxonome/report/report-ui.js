@@ -484,9 +484,10 @@ export async function renderReport(surface, report, vega, presentation = {}) {
       const overview = node("tr", undefined, "group-overview");
       const name = node("td");
       name.append(node("strong", `${group.baseline ? "Baseline · " : ""}${group.label}`, "surface-label"));
-      const expand = node("button", `+ ${group.variants.length} variant${group.variants.length === 1 ? "" : "s"}`);
+      const expand = node("button", `+ ${group.variants.length}`);
       expand.type = "button";
       expand.setAttribute("aria-label", `Show variants for ${group.label}`);
+      expand.title = `${group.variants.length} variant${group.variants.length === 1 ? "" : "s"} · expand`;
       expand.setAttribute("aria-controls", `surface-variants-${index}`);
       expand.setAttribute("aria-expanded", String(expandedGroups.has(group.key)));
       name.append(expand);
@@ -516,7 +517,7 @@ export async function renderReport(surface, report, vega, presentation = {}) {
       expand.addEventListener("click", () => {
         detailRow.hidden = !detailRow.hidden;
         expand.setAttribute("aria-expanded", String(!detailRow.hidden));
-        expand.textContent = `${detailRow.hidden ? "+" : "−"} ${group.variants.length} variant${group.variants.length === 1 ? "" : "s"}`;
+        expand.textContent = `${detailRow.hidden ? "+" : "−"} ${group.variants.length}`;
         if (detailRow.hidden) expandedGroups.delete(group.key);
         else expandedGroups.add(group.key);
       });
