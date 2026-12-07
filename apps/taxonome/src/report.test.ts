@@ -127,7 +127,11 @@ describe("deterministic report CLI and output", () => {
     const fixtures = join(root, "packages/taxonomy-engine/conformance/trajectory-taxonomy-format/valid");
     const taxonomyPath = join(fixtures, "taxonomy.yaml");
     const taxonomy = await loadTaxonomy(taxonomyPath, { handlers: createHandlerRegistry() });
-    const raw = await readFile(join(fixtures, "atif-v17.json"), "utf8");
+    const source = ingestAtifJson(await readFile(join(fixtures, "atif-v17.json"), "utf8")).atif;
+    const scope = source.extra?.scope;
+    if (!scope) throw new Error("Conformance fixture must retain Scope metadata");
+    scope.configured_capabilities = { mcp_servers: ["explicit-server"], resources: ["tool@r1"] };
+    const raw = JSON.stringify(source);
     const identity = createInputIdentity(ingestAtifJson(raw).atif);
     const inputs = [join(directory, "first.json"), join(directory, "second.json")];
     await Promise.all(inputs.map(path => writeFile(path, raw)));
@@ -152,6 +156,7 @@ describe("deterministic report CLI and output", () => {
     const report = await readPrepared(join(output, "report.json"));
     expect(report.members.map(member => member.run.id)).toEqual(["run-0", "run-1"]);
     expect(report.evaluations.map(record => record.member_id)).toEqual(["member-1", "member-2"]);
+    expect(report.profiles[0].metadata).toEqual({ configured_capabilities: scope.configured_capabilities });
 
     // Without origin provenance two independently named runs cannot be inferred.
     await writeFile(stored, JSON.stringify(results.map(({ metadata: _metadata, ...envelope }) => envelope)));
@@ -159,6 +164,14 @@ describe("deterministic report CLI and output", () => {
       .catch((error: { code: number; stderr: string }) => error);
     expect(failed).toHaveProperty("code", 1);
     expect(failed.stderr).toContain("matches multiple run identities");
+    expect((await readPrepared(join(output, "report.json"))).evaluations).toHaveLength(2);
+    // A profile ID may not silently overwrite one capability snapshot with another.
+    scope.configured_capabilities = { mcp_servers: ["changed-server"], resources: ["tool@r1"] };
+    await writeFile(inputs[1], JSON.stringify(source));
+    const inconsistent = await exec(process.execPath, args.filter(arg => arg !== "--results" && arg !== stored), { cwd: root })
+      .catch((error: { code: number; stderr: string }) => error);
+    expect(inconsistent).toHaveProperty("code", 1);
+    expect(inconsistent.stderr).toContain("Conflicting recorded product configuration");
     expect((await readPrepared(join(output, "report.json"))).evaluations).toHaveLength(2);
   }, 20_000);
 

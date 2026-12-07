@@ -394,9 +394,27 @@ export function registerReportCommands(cli: Command, loadTaxonomy: (options: { t
           };
           return { id: `member-${index + 1}`, run: metadata, input };
         });
+        const profiles = new Map<string, ReportProfile>();
+        const inventories = new Map<string, string>();
+        // Retain declared inventory, not observed tool calls. Conflicting snapshots
+        // need distinct version identities rather than an arbitrary last writer.
+        for (const member of members) {
+          const definition = profiles.get(member.run.profile.id) ?? { ...member.run.profile };
+          if (member.input.kind !== "invalid") {
+            const capabilities = member.input.atif.extra?.scope?.configured_capabilities;
+            const identity = canonicalJsonSha256(capabilities ?? null);
+            const previous = inventories.get(definition.id);
+            if (previous !== undefined && previous !== identity) {
+              throw new Error(`Conflicting recorded product configuration for profile '${definition.id}'; retain distinct exact profile-version identities`);
+            }
+            inventories.set(definition.id, identity);
+            if (capabilities !== undefined) definition.metadata = { configured_capabilities: structuredClone(capabilities) };
+          }
+          profiles.set(definition.id, definition);
+        }
         prepared = {
           title: "Taxonome trajectory report", members, results: [],
-          profiles: [...new Map(members.map(member => [member.run.profile.id, member.run.profile])).values()],
+          profiles: [...profiles.values()],
         };
       }
       const data = buildInteractiveReport({
