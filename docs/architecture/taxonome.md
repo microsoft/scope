@@ -963,6 +963,14 @@ present even with no supplied evaluation. A single assessment is never copied
 onto multiple trajectories. Full local normalized evidence and pre-resolved
 nodes allow inspection without Scope downloads or a second JSONPath parser.
 
+Dataset exclusions happen before preparation, not through a default UI filter.
+Retain only selected members, matching evaluations, imported attempts, profile
+versions and source payloads in the generated report. Reuse unchanged matching
+evaluations; do not rerun inference merely to narrow a selection. Record the
+exclusion rule and original artifact hashes in selection provenance, keeping
+the untouched full-source artifacts outside the report. Excluded trajectories
+must not remain in downloaded JSON, local evidence or aggregates.
+
 For imported criteria/gates, pass rate is `pass / (pass + fail)`. Absent,
 skipped and other verdicts are not failures and do not enter that denominator.
 For taxonomy behavior, prevalence is `observed / (observed + negative)`.
