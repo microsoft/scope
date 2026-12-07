@@ -16,6 +16,7 @@ describe("complete run metric distributions", () => {
     expect(summarizeRunMetric([3, 3, 3])).toMatchObject({ median: 3, density_state: "constant", density: [] });
     expect(summarizeRunMetric([])).toMatchObject({ n: 0, density_state: "unavailable", density: [] });
     expect(() => summarizeRunMetric([Infinity])).toThrow("finite");
+    expect(() => summarizeRunMetric([0, Number.MIN_VALUE, Number.MIN_VALUE * 2])).toThrow("numeric precision");
   });
 
   it("retains each run once across roots, explicitly classifies gaps, and never infers duration aliases", () => {

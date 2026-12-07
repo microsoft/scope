@@ -65,6 +65,9 @@ export function summarizeRunMetric(values: readonly number[]): {
   const deviation = Math.sqrt(sorted.reduce((total, value) => total + (value - mean) ** 2, 0) / (n - 1));
   const scale = iqr > 0 ? Math.min(deviation, iqr / 1.34) : deviation;
   const bandwidth = 0.9 * scale * n ** -0.2;
+  if (!Number.isFinite(bandwidth) || bandwidth <= 0) {
+    throw new Error("Run metric density exceeds supported numeric precision; correct the source measurement scale");
+  }
   const density = Array.from({ length: 64 }, (_, index) => {
     const value = min + (max - min) * index / 63;
     const weight = sorted.reduce((total, sample) => total + Math.exp(-0.5 * ((value - sample) / bandwidth) ** 2), 0);
