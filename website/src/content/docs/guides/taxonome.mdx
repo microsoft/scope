@@ -247,11 +247,22 @@ counts the selected trajectories. Exact profile revisions and diagnostic
 tasks stay separate. A report-default baseline revision is labeled as such,
 not presented as a user-authored experimental pin.
 
-Generic ATIF can lack discovery, validation or timing annotations. Known
-instrumentation gaps stay visible without changing persisted assessments:
-discovery-dependent zeroes mean **no recorded discovery evidence**, not
-proof that tools were undiscovered or skipped/wrong-discovery behavior was
-absent. Such measurements are Not comparable, not favorable lift.
+Historical annotation-only evaluations can lack discovery, validation or
+timing evidence. Their known instrumentation gaps stay visible without
+changing persisted assessments: discovery-dependent zeroes mean **no recorded
+discovery evidence**, not proof that tools were undiscovered or
+skipped/wrong-discovery behavior was absent. Such measurements are Not
+comparable, not favorable lift.
+
+Current canonical discovery and Malformed Invocation assessments inspect
+native ATIF evidence instead of requiring Scope annotations. A refreshed
+report needs a fresh, consistent taxonomy-digest evaluation set; old envelopes
+must never be relabeled with a new digest. Keep captured tool definitions
+alongside call/result evidence so schema-grounded findings can be reviewed
+even when a tool accepted the call. Missing or ambiguous evidence can still
+produce indeterminate assessments, and captured iteration sessions do not
+establish what happened in unrecorded later iterations. Timeout's timing
+evidence requirements are unchanged.
 
 The SPFx ZIP contains 50 trajectories and 10 profiles, but **no persisted
 taxonomy evaluations**. Its report therefore retains all **300 missing

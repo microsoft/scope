@@ -1062,6 +1062,14 @@ unrecorded later iterations or independent coding attempts. Keep imported outcom
 audited attempt-token components, metric samples/statistics and profile contexts
 unchanged when refreshing only taxonomy assessments.
 
+Retain captured `agent.tool_definitions` in packaged trajectory evidence when
+reviewing schema-grounded Malformed Invocation findings, including findings
+with only a call citation. A successful tool result does not itself establish
+conformance to its recorded argument contract. Distinguish machine-schema
+constraints from constraints described in recorded tool documentation so
+reviewers can audit the classifier's interpretation without fetching source
+files or assuming undocumented validation.
+
 ### Primary comparison and surface groups
 
 The report's **Group simulator versions** checkbox is off by default and appears
