@@ -110,6 +110,71 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(geometry).toHaveLength(14);
     expect(geometry.every(shape => shape.area > 1 && shape.symmetric)).toBe(true);
 
+    // Full names must retain variant suffixes, without six empty duration columns.
+    const profileLabels = await tokens.locator(".role-axis-label text").evaluateAll(labels =>
+      labels.filter(label => label.querySelector("tspan")).map(label =>
+        [...label.querySelectorAll("tspan")].map(line => line.textContent).join(" ")));
+    expect(profileLabels).toHaveLength(10);
+    expect(profileLabels).toContain("CLI for M365 (emulated report, summary first) n=5");
+    expect(profileLabels).toContain("CLI for M365 (emulated report, PS language) n=5");
+    expect(profileLabels).toContain("CLI for M365 (JSONL report) n=5");
+    expect(await seconds.locator(".role-axis-label text").evaluateAll(labels =>
+      labels.filter(label => label.querySelector("tspan")).length)).toBe(4);
+    expect(await seconds.innerText()).toContain("6 of 10 profiles have no recorded duration measurements");
+    expect(await seconds.locator("table").first().locator("tbody tr").count()).toBe(10);
+    expect((await seconds.locator(".role-axis-label text").allTextContents()).some(label => /e\+\d/.test(label))).toBe(false);
+    // Actual SVG bounds prove labels neither collide with samples nor clip at edges.
+    const labelGeometry = () => page.locator("#metrics svg").evaluateAll(charts => charts.map(svg => {
+      const bounds = svg.getBoundingClientRect();
+      const medians = [...svg.querySelectorAll(".median_labels text")].map(label => label.getBoundingClientRect());
+      const points = [...svg.querySelectorAll(".mark-symbol path")].map(point => point.getBoundingClientRect());
+      const names = [...svg.querySelectorAll(".role-axis-label text")].filter(label => label.querySelector("tspan"))
+        .map(label => label.getBoundingClientRect());
+      return {
+        mediansAbove: medians.every(label => points.every(point => label.bottom < point.top)),
+        contained: [...medians, ...names].every(label => label.left >= bounds.left && label.right <= bounds.right &&
+          label.top >= bounds.top && label.bottom <= bounds.bottom),
+        separated: names.every((label, index) => !index || label.left > names[index - 1].right),
+      };
+    }));
+    expect((await labelGeometry()).every(result => result.mediansAbove && result.contained && result.separated)).toBe(true);
+
+    // Zoom changes only the visible axis window, not any sample, density or summary.
+    const statistics = await seconds.locator("table").first().innerText();
+    const runPointY = () => seconds.locator(".mark-symbol path").evaluateAll(paths =>
+      paths.filter(path => (path as SVGPathElement & { __data__: { datum: { value: number } } }).__data__.datum.value === 255)
+        .map(path => path.getBoundingClientRect().y - path.closest("svg")!.getBoundingClientRect().y)[0]);
+    const fullY = await runPointY();
+    const range = page.getByLabel("Coding duration view", { exact: true });
+    expect(await range.inputValue()).toBe("full");
+    await range.focus();
+    await range.selectOption("central");
+    await expect.poll(() => seconds.locator(".range-status").innerText()).toContain("2 of 20 recorded samples are outside");
+    expect(Math.abs(await runPointY() - fullY)).toBeGreaterThan(50);
+    expect(await seconds.locator(".median_labels text").count()).toBe(4);
+    expect((await labelGeometry()).every(result => result.contained && result.separated)).toBe(true);
+    expect(await seconds.locator(".role-axis-label text").allTextContents()).toContain("320");
+    expect(await seconds.locator(".mark-symbol path").count()).toBe(20);
+    expect(await seconds.locator("table").first().innerText()).toBe(statistics);
+    expect(await range.evaluate(input => input === document.activeElement)).toBe(true);
+    await range.selectOption("full");
+    await expect.poll(() => seconds.locator(".range-status").innerText()).toContain("all 20 recorded samples");
+    expect(await runPointY()).toBeCloseTo(fullY, 2);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const tokenRegion = tokens.locator(".vega-chart");
+    await tokenRegion.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(() => tokenRegion.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
+    await tokenRegion.evaluate(element => { element.scrollLeft = element.scrollWidth; });
+    expect(await tokens.locator(".role-axis-label text").evaluateAll(labels => {
+      const last = labels.filter(label => label.querySelector("tspan")).at(-1)!;
+      const bounds = last.getBoundingClientRect();
+      const region = last.closest(".vega-chart")!.getBoundingClientRect();
+      return bounds.left >= region.left && bounds.right <= region.right;
+    })).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.setViewportSize({ width: 1280, height: 720 });
+
     // Clicking an actual run dot selects its original trajectory, not a surrogate.
     const firstDot = seconds.locator(".mark-symbol path").first();
     const selectedRun = await firstDot.evaluate(path =>

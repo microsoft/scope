@@ -105,9 +105,38 @@ function barSpec(rows, { x, label, title, zero = false, width = 620 }) {
 /** Native Vega violins with every run dot, an IQR box, observed whiskers and median. */
 function violinSpec(summaries, samples, definition, width) {
   const color = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  const font = getComputedStyle(document.body).fontFamily;
+  const measure = document.createElement("canvas").getContext("2d");
+  if (!measure) throw new Error("Run metric charts require browser text measurement support");
+  measure.font = `12px ${font}`;
+  const largestTick = new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 })
+    .format(Math.max(...summaries.map(row => row.max)) * 1.2);
+  const leftPadding = definition.unit === "tokens" ? 64 : Math.max(64, Math.ceil(measure.measureText(largestTick).width) + 36);
+  const plotWidth = width - leftPadding - 28;
+  const labelWidth = Math.min(180, plotWidth / summaries.length - 20);
+  // Keep the entire name, including distinguishing suffixes, within its column.
+  const wrapLabel = label => {
+    const lines = [];
+    let line = "";
+    for (const word of label.split(/\s+/)) {
+      if (line && measure.measureText(`${line} ${word}`).width > labelWidth) {
+        lines.push(line);
+        line = "";
+      }
+      for (const character of `${line ? " " : ""}${word}`) {
+        if (line && measure.measureText(line + character).width > labelWidth) {
+          lines.push(line);
+          line = "";
+        }
+        line += character;
+      }
+    }
+    if (line) lines.push(line);
+    return lines;
+  };
   const rows = summaries.map((summary, index) => ({
     ...summary, profile_index: index,
-    axis_label: `${summary.profile_label.length > 22 ? `${summary.profile_label.slice(0, 20)}…` : summary.profile_label} (n=${summary.n})`,
+    axis_label: [...wrapLabel(summary.profile_label), `n=${summary.n}`],
     annotation: summary.median === undefined ? "" : `${new Intl.NumberFormat("en-US", {
       notation: definition.unit === "tokens" ? "compact" : "standard", maximumFractionDigits: 2,
     }).format(summary.median)}${definition.unit === "seconds" ? " s" : ""}`,
@@ -125,31 +154,42 @@ function violinSpec(summaries, samples, definition, width) {
   const min = stats.length ? Math.min(...stats.map(row => row.min)) : 0;
   const max = stats.length ? Math.max(...stats.map(row => row.max)) : 1;
   const span = max - min || Math.max(1, max * 0.1);
+  const centralMin = Math.min(...stats.map(row => row.whisker_low));
+  const centralMax = Math.max(...stats.map(row => row.whisker_high));
+  const centralSpan = centralMax - centralMin || Math.max(1, centralMax * 0.1);
   return {
     $schema: "https://vega.github.io/schema/vega/v6.json",
     description: `${definition.label} by profile; all valid run samples, IQR box, median and 1.5 IQR whiskers.`,
-    width, height: 480, padding: { left: 8, right: 28, top: 24, bottom: 8 },
-    autosize: { type: "fit", contains: "padding" },
+    width: plotWidth, height: 380,
+    padding: { left: leftPadding, right: 28, top: 48, bottom: 24 + Math.max(...rows.map(row => row.axis_label.length)) * 14 },
+    // Fixed plot bounds prevent off-window tails from changing zoomed SVG layout.
+    autosize: "none",
     data: [
       { name: "summaries", values: rows }, { name: "stats", values: stats },
       { name: "samples", values: points }, { name: "density", values: density },
     ],
-    signals: [{ name: "selected_run", value: null, on: [{ events: "@run_points:click", update: "datum" }] }],
+    signals: [
+      { name: "selected_run", value: null, on: [{ events: "@run_points:click", update: "datum" }] },
+      { name: "central_range", value: false },
+      { name: "full_domain", value: [Math.max(0, min - span * 0.08), max + span * 0.12] },
+      { name: "central_domain", value: [Math.max(0, centralMin - centralSpan * 0.08), centralMax + centralSpan * 0.12] },
+    ],
     scales: [
       { name: "profile", type: "band", domain: { data: "summaries", field: "profile_index" }, range: "width", padding: 0.15 },
-      { name: "value", type: "linear", domain: [Math.max(0, min - span * 0.08), max + span * 0.12], range: "height", zero: false, nice: true },
+      { name: "value", type: "linear", domain: { signal: "central_range ? central_domain : full_domain" }, range: "height", zero: false, nice: true },
     ],
     axes: [
-      { orient: "left", scale: "value", title: definition.unit, grid: true, format: definition.unit === "tokens" ? "~s" : "~g" },
-      { orient: "bottom", scale: "profile", labelAngle: -40, labelAlign: "right", labelLimit: 160, labelFontSize: 10,
+      { orient: "left", scale: "value", title: definition.unit, grid: true, tickCount: 6, format: definition.unit === "tokens" ? "~s" : ",.6~f" },
+      { orient: "bottom", scale: "profile", labelAlign: "center", labelBaseline: "top", labelLimit: 0, labelFontSize: 12, labelPadding: 12,
         encode: { labels: { update: {
           text: { signal: "data('summaries')[datum.value].axis_label" },
           tooltip: { signal: "data('summaries')[datum.value].profile_label + ' (n=' + data('summaries')[datum.value].n + ')'" },
+          lineHeight: { value: 14 },
         } } } },
     ],
     marks: [
-      { type: "group", aria: false, from: { facet: { data: "density", name: "profile_density", groupby: "profile_index" } },
-        encode: { enter: { x: { scale: "profile", field: "profile_index" }, width: { scale: "profile", band: 1 }, height: { signal: "height" } } },
+      { type: "group", aria: false, clip: true, from: { facet: { data: "density", name: "profile_density", groupby: "profile_index" } },
+        encode: { update: { x: { scale: "profile", field: "profile_index" }, width: { scale: "profile", band: 1 }, height: { signal: "height" } } },
         marks: [{ type: "area", aria: false, from: { data: "profile_density" },
           encode: { update: {
             orient: { value: "horizontal" },
@@ -158,37 +198,37 @@ function violinSpec(summaries, samples, definition, width) {
             y: { scale: "value", field: "value" },
             fill: { value: color("--cp-accent-soft") }, stroke: { value: color("--cp-accent") },
           } } }] },
-      { type: "rule", aria: false, from: { data: "stats" }, encode: { enter: {
+      { type: "rule", aria: false, clip: true, from: { data: "stats" }, encode: { update: {
         x: { scale: "profile", field: "profile_index", band: 0.5 },
         y: { scale: "value", field: "whisker_low" }, y2: { scale: "value", field: "whisker_high" },
         stroke: { value: color("--cp-text") },
       } } },
-      ...["whisker_low", "whisker_high"].map(field => ({ type: "rule", aria: false, from: { data: "stats" }, encode: { enter: {
+      ...["whisker_low", "whisker_high"].map(field => ({ type: "rule", aria: false, clip: true, from: { data: "stats" }, encode: { update: {
         x: { scale: "profile", field: "profile_index", band: 0.36 }, x2: { scale: "profile", field: "profile_index", band: 0.64 },
         y: { scale: "value", field }, stroke: { value: color("--cp-text") },
       } } })),
-      { type: "rect", aria: false, from: { data: "stats" }, encode: { enter: {
+      { type: "rect", aria: false, clip: true, from: { data: "stats" }, encode: { update: {
         x: { scale: "profile", field: "profile_index", band: 0.35 }, x2: { scale: "profile", field: "profile_index", band: 0.65 },
         y: { scale: "value", field: "q3" }, y2: { scale: "value", field: "q1" },
         fill: { value: color("--cp-surface") }, stroke: { value: color("--cp-text") },
       } } },
-      { type: "rule", aria: false, from: { data: "stats" }, encode: { enter: {
+      { type: "rule", aria: false, clip: true, from: { data: "stats" }, encode: { update: {
         x: { scale: "profile", field: "profile_index", band: 0.35 }, x2: { scale: "profile", field: "profile_index", band: 0.65 },
         y: { scale: "value", field: "median" }, stroke: { value: color("--cp-text") }, strokeWidth: { value: 2 },
       } } },
-      { type: "symbol", name: "run_points", aria: false, from: { data: "samples" }, encode: { enter: {
+      { type: "symbol", name: "run_points", aria: false, clip: true, from: { data: "samples" }, encode: { update: {
         x: { signal: "scale('profile', datum.profile_index) + bandwidth('profile') * (0.5 + datum.offset)" },
         y: { scale: "value", field: "value" }, size: { value: 28 },
         fill: { value: color("--cp-accent") }, stroke: { value: color("--cp-surface") }, strokeWidth: { value: 0.75 },
         cursor: { value: "pointer" }, tooltip: { signal: "datum" },
       } } },
-      { type: "text", aria: false, interactive: false, from: { data: "stats" }, encode: { enter: {
-        x: { scale: "profile", field: "profile_index", band: 0.5 }, y: { scale: "value", field: "median", offset: -12 },
-        text: { field: "annotation" }, align: { value: "center" }, fontWeight: { value: "bold" }, fontSize: { value: 11 },
+      { type: "text", name: "median_labels", aria: false, interactive: false, from: { data: "stats" }, encode: { update: {
+        x: { scale: "profile", field: "profile_index", band: 0.5 }, y: { value: -24 },
+        text: { signal: "'Median ' + datum.annotation" }, align: { value: "center" }, fontWeight: { value: "bold" }, fontSize: { value: 12 },
         fill: { value: color("--cp-text") },
       } } },
     ],
-    config: { axis: { labelColor: color("--cp-text-soft"), titleColor: color("--cp-text"), gridColor: color("--cp-border") } },
+    config: { font, axis: { labelColor: color("--cp-text-soft"), titleColor: color("--cp-text"), gridColor: color("--cp-border") } },
   };
 }
 
@@ -332,7 +372,7 @@ export async function renderReport(surface, report, vega) {
     coverage.append(table(["Imported run status", "Run count"], outcomes.map(item => [item.status, item.count]), "Imported outcome coverage"));
 
     const metricSection = section("metrics", "03 / Coding duration & token distributions",
-      "All valid recorded samples are shown, including tails. Coding-stage seconds are not wall-clock elapsed time; reported tokens are not dollar cost. Small-sample densities are descriptive only.");
+      "All valid recorded samples are retained; full-range view shows every tail. Coding-stage seconds are not wall-clock elapsed time; reported tokens are not dollar cost. Small-sample densities are descriptive only.");
     if (report.run_metrics) {
       const metricGrid = node("div", undefined, "distribution-grid");
       metricSection.append(metricGrid, node("p", report.run_metrics.methodology, "muted"));
@@ -354,17 +394,53 @@ export async function renderReport(surface, report, vega) {
             report.profiles.findIndex(item => item.id === a.profile_id) - report.profiles.findIndex(item => item.id === b.profile_id));
         const samples = report.run_metrics.samples.filter(item => item.metric_id === definition.id &&
           item.scenario_id === scenario.value && (!profile.value || item.profile_id === profile.value));
+        const measured = summaries.filter(item => item.n > 0);
+        const missingRuns = summaries.reduce((count, item) => count + item.missing, 0);
+        const invalidRuns = summaries.reduce((count, item) => count + item.invalid, 0);
+        if (missingRuns || invalidRuns) block.append(node("p",
+          `${summaries.length - measured.length} of ${summaries.length} profiles have no recorded ${definition.unit === "seconds" ? "duration" : "token"} measurements (n=0). ${missingRuns} missing run values; ${invalidRuns} invalid. Every cohort remains in the statistics table and complete JSON.`,
+          "notice"));
         if (samples.some(sample => sample.state === "available")) {
+          const rangeLabel = node("label", `${definition.label} view`, "distribution-controls");
+          const range = node("select");
+          range.setAttribute("aria-label", `${definition.label} view`);
+          for (const [value, text] of [["full", "Full range · every recorded sample (default)"],
+            ["central", "Central range · 1.5 IQR whisker window (tails may be outside view)"]]) {
+            const option = node("option", text);
+            option.value = value;
+            range.append(option);
+          }
+          rangeLabel.append(range);
+          const rangeStatus = node("p", undefined, "muted range-status");
+          rangeStatus.setAttribute("role", "status");
+          block.append(rangeLabel, rangeStatus);
           const target = node("div", undefined, "vega-chart");
           target.tabIndex = 0;
           target.setAttribute("role", "region");
           target.setAttribute("aria-label", `${definition.label} violin plot; scroll horizontally on narrow screens`);
           block.append(target);
-          const view = new vega.View(vega.parse(violinSpec(summaries, samples, definition,
-            Math.max(640, Math.min(1100, target.clientWidth)))), { renderer: "svg" }).initialize(target).hover();
+          const view = new vega.View(vega.parse(violinSpec(measured, samples, definition,
+            Math.max(640, target.clientWidth, measured.length * 150 + 100))), { renderer: "svg" }).initialize(target).hover();
           views.push(view);
           view.addSignalListener("selected_run", (_name, sample) => { if (sample) inspect(sample); });
-          await view.runAsync();
+          // Change only the axis window: never refit density or recompute summaries.
+          const updateRange = async () => {
+            await view.signal("central_range", range.value === "central").runAsync();
+            if (current !== generation) return;
+            const [low, high] = view.scale("value").domain();
+            const valid = samples.filter(sample => sample.state === "available");
+            const outside = valid.filter(sample => sample.value < low || sample.value > high).length;
+            rangeStatus.textContent = range.value === "central"
+              ? `Central range: ${outside} of ${valid.length} recorded samples are outside this axis window. Choose Full range to see every tail. Densities and summary statistics still use every sample.`
+              : `Full range: all ${valid.length} recorded samples and tails are plotted. Median labels are above their profile columns; scroll horizontally if more profiles extend beyond the chart.`;
+          };
+          range.addEventListener("change", () => {
+            void updateRange().catch(error => {
+              rangeStatus.setAttribute("role", "alert");
+              rangeStatus.textContent = `Chart range update failed: ${error.message}`;
+            });
+          });
+          await updateRange();
           if (current !== generation) { view.finalize(); return; }
         } else block.append(node("p", `No recorded ${definition.unit === "seconds" ? "duration" : "token"} measurements for this selection. Missing values are not zero.`, "notice"));
         block.append(table(["Profile", "n / population", "Missing", "Invalid", "Min", "Q1", "Median", "Q3", "Max", "Whiskers", "Tail samples", "Density"],

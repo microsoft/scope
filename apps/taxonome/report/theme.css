@@ -72,9 +72,11 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 600px; overflo
 .filters label { font-size: 12px; font-weight: 600; color: var(--cp-text-soft); }
 select { display: block; width: 100%; margin-top: 6px; min-height: 44px; background: var(--cp-surface); color: var(--cp-text); border: 1px solid var(--cp-border-strong); border-radius: 0.625rem; padding: 10px; font: inherit; }
 button { background: var(--cp-surface); color: var(--cp-accent); border: 1px solid var(--cp-border-strong); border-radius: 0.625rem; padding: 8px 12px; cursor: pointer; }
-.distribution-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 24px; }
+.distribution-grid { display: grid; grid-template-columns: minmax(0,1fr); gap: 32px; }
 .distribution { min-width: 0; }
 .distribution h3 { font-size: 20px; }
+.distribution-controls { display: block; max-width: 620px; font-size: 13px; font-weight: 600; }
+.range-status { font-size: 13px; }
 :focus-visible { outline: 3px solid var(--cp-accent); outline-offset: 3px; }
 section { scroll-margin-top: 24px; border-top: 1px solid var(--cp-border); padding: 32px 0; }
 .section-description, .muted { color: var(--cp-text-soft); }
