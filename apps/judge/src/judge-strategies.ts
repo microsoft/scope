@@ -15,6 +15,7 @@ import {
   ToolCall,
   IterationToolCalls,
   TokenManagerClient,
+  requireConfiguredModel,
   withRetry,
 } from "shared";
 import {
@@ -24,6 +25,7 @@ import {
   type FlatToolCall,
   type ToolCallHistory,
 } from "./tool-call-history.js";
+import { resolveJudgeModel } from "./model-config.js";
 
 export interface JudgeStrategyContext {
   workspacePath: string;
@@ -252,7 +254,7 @@ export abstract class JudgeStrategy {
   protected tokenClient: TokenManagerClient;
 
   constructor(model?: string) {
-    this.model = model || process.env.JUDGE_MODEL || "gpt-5.4-mini";
+    this.model = resolveJudgeModel(model);
     this.timeout = parseInt(process.env.JUDGE_TIMEOUT || String(DEFAULT_JUDGE_TIMEOUT));
     this.maxRetries = parseInt(process.env.JUDGE_RETRIES || String(DEFAULT_JUDGE_RETRIES));
     this.tokenClient = new TokenManagerClient();
@@ -863,6 +865,7 @@ export abstract class JudgeStrategy {
     let fullResponse = "";
 
     try {
+      await requireConfiguredModel(client, this.model);
       const session = await client.createSession(
         this.buildSessionConfig(tools, systemPrompt) as any
       );

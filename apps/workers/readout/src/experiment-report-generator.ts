@@ -7,6 +7,7 @@ import {
   SessionEvent,
 } from "@github/copilot-sdk";
 import {
+  requireConfiguredModel,
   stringifyExperimentEvidence,
   type LinkedRunReportEvidence,
   type LogEvent,
@@ -72,6 +73,7 @@ export async function generateExperimentTemplateReport(input: {
   let latestMessage = "";
   let streamedResponse = "";
   try {
+    await requireConfiguredModel(client, input.model);
     const session = await client.createSession({
       model: input.model,
       streaming: true,

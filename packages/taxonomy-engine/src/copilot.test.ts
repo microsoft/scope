@@ -12,6 +12,11 @@ const sdkMocks = vi.hoisted(() => ({
   }>,
   start: vi.fn(async (): Promise<void> => {}),
   getAuthStatus: vi.fn(async () => ({ isAuthenticated: true })),
+  listModels: vi.fn(async () => [{
+    id: "mock-model",
+    name: "Mock model",
+    capabilities: {},
+  }]),
   stop: vi.fn(async (): Promise<Error[]> => []),
   forceStop: vi.fn(async () => {}),
   creating: vi.fn(async (): Promise<void> => {}),
@@ -25,6 +30,7 @@ vi.mock("@github/copilot-sdk", () => ({
   CopilotClient: class {
     start = sdkMocks.start;
     getAuthStatus = sdkMocks.getAuthStatus;
+    listModels = sdkMocks.listModels;
     stop = sdkMocks.stop;
     forceStop = sdkMocks.forceStop;
     deleteSession = sdkMocks.deleteSession;
@@ -68,6 +74,11 @@ beforeEach(() => {
   sdkMocks.sessionOptions.length = 0;
   sdkMocks.start.mockResolvedValue(undefined);
   sdkMocks.getAuthStatus.mockResolvedValue({ isAuthenticated: true });
+  sdkMocks.listModels.mockResolvedValue([{
+    id: "mock-model",
+    name: "Mock model",
+    capabilities: {},
+  }]);
   sdkMocks.stop.mockResolvedValue([]);
 });
 
@@ -95,7 +106,7 @@ describe("Copilot SDK authentication boundary (offline)", () => {
     const controller = new AbortController();
     let finishStartup!: () => void;
     sdkMocks.start.mockImplementationOnce(() => new Promise(resolve => { finishStartup = resolve; }));
-    const opening = openCopilotTransport("fixture", async () => ({ token: "fixture", source: "environment" }), controller.signal);
+    const opening = openCopilotTransport("mock-model", async () => ({ token: "fixture", source: "environment" }), { signal: controller.signal });
     await vi.waitFor(() => expect(sdkMocks.start).toHaveBeenCalledOnce());
     const home = sdkMocks.clientOptions[0].env!.HOME!;
     const rejection = expect(opening).rejects.toThrow(`startup ${mode === "cancel" ? "cancelled" : "timed out"}`);
@@ -114,7 +125,7 @@ describe("Copilot SDK authentication boundary (offline)", () => {
   it.each(["cancel", "timeout"])("never submits to a late-created session: %s", async mode => {
     vi.useFakeTimers();
     const controller = new AbortController();
-    const transport = await openCopilotTransport("fixture", async () => ({ token: "fixture", source: "environment" }));
+    const transport = await openCopilotTransport("mock-model", async () => ({ token: "fixture", source: "environment" }));
     let finishCreation!: () => void;
     sdkMocks.creating.mockImplementationOnce(() => new Promise(resolve => { finishCreation = resolve; }));
 
@@ -135,14 +146,14 @@ describe("Copilot SDK authentication boundary (offline)", () => {
 
   it("does not start credential resolution or a client after pre-cancellation", async () => {
     const credential = vi.fn(async () => ({ token: "fixture", source: "environment" as const }));
-    await expect(openCopilotTransport("fixture", credential, AbortSignal.abort())).rejects.toThrow("cancelled");
+    await expect(openCopilotTransport("mock-model", credential, { signal: AbortSignal.abort() })).rejects.toThrow("cancelled");
     expect(credential).not.toHaveBeenCalled();
     expect(sdkMocks.start).not.toHaveBeenCalled();
   });
 
   it("bounds shutdown after interrupted session creation even when forceStop stalls", async () => {
     vi.useFakeTimers();
-    const transport = await openCopilotTransport("fixture", async () => ({ token: "fixture", source: "environment" }));
+    const transport = await openCopilotTransport("mock-model", async () => ({ token: "fixture", source: "environment" }));
     const home = sdkMocks.clientOptions[0].env!.HOME!;
     sdkMocks.creating.mockImplementationOnce(() => new Promise(() => {}));
     sdkMocks.forceStop.mockImplementationOnce(() => new Promise(() => {}));
@@ -272,6 +283,7 @@ describe("Copilot SDK authentication boundary (offline)", () => {
         infiniteSessions: { enabled: false },
         systemMessage: { mode: "replace", content: "trusted system" },
       });
+
       const permission = sdkMocks.sessionOptions[0]?.onPermissionRequest;
       expect(typeof permission).toBe("function");
       expect((permission as () => unknown)()).toEqual({
@@ -289,6 +301,47 @@ describe("Copilot SDK authentication boundary (offline)", () => {
     } finally {
       await transport.close();
     }
+  });
+
+  it("omits reasoning effort when the caller delegates capability choice", async () => {
+    const transport = await openCopilotTransport(
+      "mock-model",
+      async () => ({ token: "test-token", source: "environment" }),
+      { reasoningEffort: false },
+    );
+    try {
+      await transport.complete("trusted system", "evidence");
+      expect(sdkMocks.sessionOptions[0]).not.toHaveProperty("reasoningEffort");
+    } finally {
+      await transport.close();
+    }
+  });
+
+  it("rejects an unavailable explicit model before session creation", async () => {
+    sdkMocks.listModels.mockResolvedValueOnce([{
+      id: "available-model",
+      name: "Available model",
+      capabilities: {},
+    }]);
+
+    await expect(openCopilotTransport(
+      "invalid-model",
+      async () => ({ token: "test-token", source: "environment" }),
+    )).rejects.toThrow(
+      "Configured Taxonome model 'invalid-model' is not available",
+    );
+    expect(sdkMocks.sessionOptions).toHaveLength(0);
+    expect(sdkMocks.stop).toHaveBeenCalledOnce();
+  });
+
+  it("accepts provider-resolved auto without requiring a catalog entry", async () => {
+    sdkMocks.listModels.mockResolvedValueOnce([]);
+    const transport = await openCopilotTransport(
+      "auto",
+      async () => ({ token: "test-token", source: "environment" }),
+      { reasoningEffort: false },
+    );
+    await expect(transport.close()).resolves.toBeUndefined();
   });
 
   it("reports SDK authentication guidance without exposing credentials", async () => {
@@ -316,6 +369,27 @@ describe("Ax custom SDK provider contract (offline)", () => {
     await expect(ai.chat({ chatPrompt: [] }, { stream: true })).rejects.toThrow("Streaming");
     await expect(ai.chat({ chatPrompt: [], responseFormat: { type: "json_schema", schema: {} } })).rejects.toThrow("Native structured");
     await expect(ai.chat({ chatPrompt: [], model: "different-model" })).rejects.toThrow("pinned");
+  });
+
+  it("allows provider-resolved auto usage but rejects explicit substitution", async () => {
+    const complete = vi.fn(async () => ({
+      content: "ok",
+      usage: { model: "provider-selected-model" },
+    }));
+
+    await expect(
+      copilotAI({ complete, close: async () => { } }, "auto").chat({
+        chatPrompt: [{ role: "user", content: "data" }],
+      }),
+    ).resolves.toMatchObject({ results: [{ content: "ok" }] });
+    await expect(
+      copilotAI(
+        { complete, close: async () => { } },
+        "configured-model",
+      ).chat({
+        chatPrompt: [{ role: "user", content: "data" }],
+      }),
+    ).rejects.toThrow("unexpected model");
   });
 
   it("accepts Ax text-part correction messages and still rejects media", async () => {

@@ -54,6 +54,11 @@
       "source": "./src/schemas/request.ts",
       "types": "./dist/schemas/request.d.ts",
       "import": "./dist/schemas/request.js"
+    },
+    "./taxonomy-readout-parts": {
+      "source": "./src/taxonomies/taxonomy-readout-parts.ts",
+      "types": "./dist/taxonomies/taxonomy-readout-parts.d.ts",
+      "import": "./dist/taxonomies/taxonomy-readout-parts.js"
     }
   },
   "scripts": {

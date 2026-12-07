@@ -22,6 +22,7 @@ import {
   type ExperimentCoordinatorCollections,
 } from "./experiment-coordinator.js";
 
+const taxonomy = { taxonomyRevisionId: "revision-taxonomy", ref: "catalog@r1", contentSha256: "a".repeat(64) };
 const now = new Date("2026-01-01T00:00:00.000Z");
 const atif: ServiceHandlerDocument = parseYaml(readFileSync(
   new URL("../../workers/post-processor/handler.yaml", import.meta.url), "utf8",
@@ -120,7 +121,7 @@ afterEach(() => {
 });
 
 describe("ExperimentCoordinator", () => {
-  it("queues ready Experiment reports independently from unused linked templates", async () => {
+  it("queues ready Experiment reports independently from unused linked templates and Taxonome failures", async () => {
     const requestState: ExperimentRequestState = {
       requestId: "request-1",
       runId: "run-1",
@@ -128,6 +129,7 @@ describe("ExperimentCoordinator", () => {
       blockers: [],
     };
     const initial = experiment([requestState], {
+      taxonomy,
       handlerSummary: {
         "pp-readout": {
           status: "done",
@@ -227,6 +229,7 @@ describe("ExperimentCoordinator", () => {
         status: "done",
         logsUrl: "https://logs",
         reportTemplateIds: [],
+        handlerStatus: { "pp-taxonomy": { status: "failed", error: "taxonomy runtime failed", updatedAt: now } },
       },
     } as RequestDocument;
 
@@ -528,6 +531,151 @@ describe("ExperimentCoordinator", () => {
         experimentId: "experiment-1",
         experimentExecutionId: "execution-1",
         handlerId: "experiment-processing",
+        handlerVersion: 2,
+        claimToken: expect.any(String),
+        executionVersion: 3,
+      },
+    );
+  });
+
+  it.each([false, true])("dispatches the generic readout after ATIF even if Taxonome failed (pinned=%s)", async (pinned) => {
+    const initialRequest: ExperimentRequestState = {
+      requestId: "request-1",
+      runId: "run-1",
+      dependencies: [],
+      blockers: [],
+    };
+    const projectedRequest: ExperimentRequestState = {
+      ...initialRequest,
+      dependencies: [
+        {
+          handlerId: "pp-atif",
+          state: "ready",
+          version: 3,
+          updatedAt: now,
+        },
+      ],
+    };
+    const initial = experiment([initialRequest], pinned ? { taxonomy } : {});
+    const projected = experiment([projectedRequest], { version: 2 });
+    const queued = experiment([projectedRequest], {
+      version: 3,
+      handlerSummary: {
+        "pp-readout": {
+          status: "queued",
+          version: 2,
+          claimToken: "claim-1",
+          updatedAt: now,
+        },
+      },
+    });
+
+    vi.spyOn(ExperimentStore.prototype, "get").mockResolvedValue(initial);
+    vi.spyOn(FixedPayloadStore.prototype, "readRequests").mockResolvedValue([
+      initialRequest,
+    ]);
+    vi.spyOn(
+      ExperimentStore.prototype,
+      "casUpdateRequestStates",
+    ).mockResolvedValue({
+      status: "applied",
+      experiment: projected,
+      requests: [projectedRequest],
+    });
+    const enqueue = vi.fn().mockResolvedValue(undefined);
+    const coordinator = new ExperimentCoordinator(
+      collections({
+        requests: [
+          {
+            _id: "request-1",
+            projectId: "project-1",
+            scenario: { task: "task", criteria: [] },
+            workerType: "worker",
+            createdAt: now,
+            taskPromptId: "prompt-1",
+            priority: 0,
+            run: {
+              _id: "run-1",
+              attemptNumber: 1,
+              status: "done",
+              outcome: "failed",
+              logsUrl: "https://logs",
+              handlerStatus: {
+                "pp-atif": {
+                  status: "done",
+                  version: 3,
+                  updatedAt: now,
+                },
+                ...(pinned ? { "pp-taxonomy": { status: "failed" as const, version: 3, updatedAt: now } } : {}),
+                "unrelated-handler": {
+                  status: "failed",
+                  version: 1,
+                  updatedAt: now,
+                  error: "Unrelated failure",
+                },
+              },
+            },
+          },
+        ],
+        services: [
+          // A stale registration must not add another prerequisite to this vector.
+          {
+            _id: "pp-observations",
+            type: "post-process-handler",
+            version: 1,
+            queue: "post-processor-queue",
+            selector: "observations",
+            autoBackfill: false,
+            dependsOn: [],
+          },
+          {
+            _id: "pp-atif",
+            type: "post-process-handler",
+            version: 3,
+            queue: "post-processor-queue",
+            selector: "atif",
+            autoBackfill: true,
+            dependsOn: [],
+          },
+          {
+            _id: "pp-taxonomy",
+            type: "post-process-handler",
+            version: 3,
+            queue: "post-processor-queue",
+            selector: "taxonomy",
+            autoBackfill: true,
+            dependsOn: ["pp-atif"],
+          },
+          {
+            _id: "pp-readout",
+            type: "experiment-handler",
+            version: 2,
+            queue: "pp-readout-queue",
+            selector: "readout",
+            autoBackfill: false,
+            dependsOn: ["pp-atif"],
+            dependencyMode: "all-runs",
+          },
+        ],
+        updatedExperiments: [queued],
+      }),
+      enqueue,
+    );
+
+    const result = await coordinator.reconcile("project-1", "experiment-1");
+
+    expect(result?.dispatched).toBe(true);
+    expect(ExperimentStore.prototype.casUpdateRequestStates).toHaveBeenCalledWith(
+      expect.objectContaining({ requests: [projectedRequest] }),
+    );
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: "pp-readout" }),
+      {
+        type: "readout",
+        projectId: "project-1",
+        experimentId: "experiment-1",
+        experimentExecutionId: "execution-1",
+        handlerId: "pp-readout",
         handlerVersion: 2,
         claimToken: expect.any(String),
         executionVersion: 3,

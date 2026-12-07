@@ -1,0 +1,41 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+import type { DequeuedMessageItem } from "@azure/storage-queue";
+import {
+  TaxonomyReadoutJobSchema, type ExperimentDocument, type LogEvent, type RequestDocument,
+  type RunHistoryDocument, type VisibilityHeartbeat,
+} from "shared";
+import { ReadoutQueueProcessor } from "./readout-queue-processor.js";
+import { processTaxonomyReadout } from "./taxonomy-readout.js";
+
+/** Multiplex the registered queue; generic reports/readouts keep their existing independent consumer. */
+export class RegisteredReadoutQueueProcessor extends ReadoutQueueProcessor {
+  protected override async handleRequest(
+    experiment: ExperimentDocument, message: DequeuedMessageItem, heartbeat: VisibilityHeartbeat,
+    log: (level: LogEvent["level"], message: string, data?: Record<string, unknown>) => Promise<void>,
+    payload?: Record<string, unknown>,
+  ): Promise<void> {
+    if (payload?.type !== "taxonomy-readout") return super.handleRequest(experiment, message, heartbeat, log, payload);
+    const job = TaxonomyReadoutJobSchema.safeParse(payload);
+    if (!job.success) {
+      await log("warn", "Discarding malformed typed readout notice");
+    } else {
+      await processTaxonomyReadout({
+        experiments: this.collection, store: this.experimentStore(), storage: this.blobStorage,
+        requests: (projectId, ids) => this.db.collection<RequestDocument>("requests").find(
+          { projectId, _id: { $in: ids } },
+          { projection: { "run._id": 1, "run.handlerStatus.pp-atif": 1, "run.handlerStatus.pp-taxonomy": 1, "run.taxonomyTarget": 1,
+            "run.taxonomyEvaluation": 1, "run.taxonomyNotEvaluable": 1 }, limit: ids.length },
+        ).toArray(),
+        history: (projectId, pairs) => this.db.collection<RunHistoryDocument>("runs").find(
+          { projectId, $or: pairs.map(({ requestId, runId }) => ({ _id: runId, requestId })) },
+          { projection: { requestId: 1, "handlerStatus.pp-atif": 1, "handlerStatus.pp-taxonomy": 1, taxonomyTarget: 1,
+            taxonomyEvaluation: 1, taxonomyNotEvaluable: 1 }, limit: pairs.length },
+        ).toArray(),
+      }, job.data);
+    }
+    // Unknown storage outcomes throw into the base's durable defer path.
+    await this.safeDeleteMessage(message.messageId, heartbeat.stop());
+  }
+}

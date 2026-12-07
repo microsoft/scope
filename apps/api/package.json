@@ -7,7 +7,7 @@
     "build": "tsc",
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
-    "generate:openapi": "pnpm --dir ../.. --filter shared --filter db-migrations build && tsx src/openapi/generate.ts",
+    "generate:openapi": "pnpm --dir ../.. --filter shared --filter db-migrations --filter ax-taxonomy... build && tsx src/openapi/generate.ts",
     "lint": "eslint src/"
   },
   "dependencies": {
@@ -20,6 +20,7 @@
     "@azure/storage-queue": "^12.24.0",
     "@github/copilot": "1.0.63",
     "@github/copilot-sdk": "1.0.24",
+    "ax-taxonomy": "workspace:*",
     "cors": "^2.8.5",
     "db-migrations": "workspace:*",
     "dotenv": "^16.4.5",

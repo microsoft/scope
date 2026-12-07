@@ -21,6 +21,7 @@ vi.mock("./readout-generator.js", () => ({
 }));
 
 import { ReadoutQueueProcessor } from "./readout-queue-processor.js";
+import { RegisteredReadoutQueueProcessor } from "./registered-readout-queue-processor.js";
 import * as templateGenerator from "./experiment-report-generator.js";
 import type { ExperimentEvidence } from "./readout-builder.js";
 import { emptyCounts, ReadoutManifest } from "./readout-manifest.js";
@@ -98,7 +99,7 @@ const heartbeat = {
 function processor() {
   // These process-lifetime shutdown listeners belong to a real worker, not a per-test fixture.
   const signals = vi.spyOn(process, "on").mockReturnValue(process);
-  const instance = new ReadoutQueueProcessor({
+  const instance = new RegisteredReadoutQueueProcessor({
     mongoUri: "mongodb://localhost:27017",
     mongoDatabase: "scope",
     mongoCollection: "experiments",
@@ -199,6 +200,22 @@ describe("readout queue orchestration", () => {
     expect(updateOne).not.toHaveBeenCalled();
     expect(safeDeleteMessage).toHaveBeenCalledOnce();
     expect(safeDeferMessage).toHaveBeenCalledOnce();
+  });
+
+  it("routes typed notices to their own generation CAS, never to the generic synthesis or Report publisher", async () => {
+    const { instance, safeDeleteMessage, updateOne } = processor();
+    const findOneAndUpdate = vi.fn().mockResolvedValue(null);
+    Object.assign(instance, { collection: { findOneAndUpdate } });
+    const typed = { type: "taxonomy-readout", experimentId: "experiment-1", projectId: "project-1",
+      experimentExecutionId: "execution-1", claimToken: "older-job", vectorFingerprint: "v", taxonomyRevisionId: "rev" };
+
+    await instance["handleRequest"](experiment, message, heartbeat, vi.fn(), typed);
+    expect(findOneAndUpdate).toHaveBeenCalledWith(expect.objectContaining({
+      "execution.taxonomyReadout.claimToken": "older-job", "execution.taxonomy.taxonomyRevisionId": "rev",
+    }), expect.anything(), expect.anything());
+    expect(generate).not.toHaveBeenCalled();
+    expect(updateOne).not.toHaveBeenCalled();
+    expect(safeDeleteMessage).toHaveBeenCalledOnce();
   });
 
   it("uses only the first eight exact evidence pairs for linked-report reads without reopening membership", async () => {

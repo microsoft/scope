@@ -36,6 +36,7 @@ vi.mock("@/lib/api", () => ({
     listMcpServers: vi.fn(async () => []),
     listRuns: vi.fn(async () => ({ data: [] })),
     listModels: vi.fn(async () => []),
+    listTaxonomies: vi.fn(async () => []),
     listCriteria: vi.fn(async () => []),
     listTaskPrompts: vi.fn(async () => ({ data: [] })),
     listResources: vi.fn(),

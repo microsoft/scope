@@ -114,12 +114,19 @@ export interface ExperimentMetadata {
   createdBy?: string;
 }
 
+export interface ExperimentTaxonomySelection {
+  taxonomyRevisionId: string;
+  ref: string;
+  contentSha256: string;
+}
+
 export interface ExperimentRevision {
   experimentRevisionId: string;
   revisionNumber: number;
   memberCount: number;
   membershipFingerprint: string;
   reportTemplateIds: string[];
+  taxonomy?: ExperimentTaxonomySelection;
   definitionFingerprint: string;
   createdAt: Date;
 }
@@ -211,12 +218,32 @@ export interface ExperimentExecution {
   version: number;
   requests: FixedPayload<ExperimentRequestState>;
   vectorFingerprint: string;
+  taxonomy?: ExperimentTaxonomySelection;
   handlerSummary: Record<string, ExperimentHandlerSummary>;
   reportTemplates: Record<string, ExperimentTemplateReportSummary>;
   /** Number of distinct candidates when the execution's 64 slots would overflow. */
   reportTemplateOverflow?: number;
   blocking: ExperimentBlocker[];
   report?: ExperimentReportReference;
+  taxonomyReadout?: {
+    status: "processing" | "done" | "failed";
+    claimToken?: string;
+    /** Durable generation identity and optional worker lease (older references omit these). */
+    vectorFingerprint?: string;
+    ownerToken?: string;
+    leaseExpiresAt?: Date;
+    experimentExecutionId: string;
+    taxonomyRevisionId: string;
+    jsonUrl?: string;
+    markdownUrl?: string;
+    jsonIntegrity?: { sizeBytes: number; sha256: string };
+    /** Multipart only: pin verified reads to the winning immutable storage tree. */
+    jsonGeneration?: string;
+    partCount?: number;
+    markdownIntegrity?: { sizeBytes: number; sha256: string };
+    updatedAt: Date;
+    error?: string;
+  };
   createdAt: Date;
   updatedAt: Date;
   startedAt?: Date;

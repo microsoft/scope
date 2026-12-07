@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   HandlerRegistry,
   loadTaxonomy,
+  normalizePinnedTaxonomy,
   type NormalizedTaxonomy,
 } from "taxonomy-engine";
 import { discoveredHandler } from "./handlers/discovered/handler.js";
@@ -18,7 +19,7 @@ export * from "./handlers/discovered/handler.js";
 export * from "./handlers/malformed-invocation/handler.js";
 export * from "./handlers/timeout/handler.js";
 
-/** Absolute path to the shipped agent-behavior taxonomy manifest. */
+/** Absolute path to the shipped Ax taxonomy manifest. */
 export const agentBehaviorTaxonomyPath = fileURLToPath(
   new URL("../taxonomy/taxonomy.yaml", import.meta.url),
 );
@@ -32,7 +33,7 @@ export function agentBehaviorFixturePath(name: string): string {
   return fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
 }
 
-/** Registers reviewed agent-behavior deterministic handlers explicitly. */
+/** Registers the Ax taxonomy's reviewed deterministic handlers explicitly. */
 export function registerAgentBehaviorHandlers(
   registry: HandlerRegistry,
 ): HandlerRegistry {
@@ -61,6 +62,14 @@ export function registerAgentBehaviorHandlers(
 /** Creates a registry containing only this catalog's reviewed handlers. */
 export function createAgentBehaviorHandlerRegistry(): HandlerRegistry {
   return registerAgentBehaviorHandlers(new HandlerRegistry());
+}
+
+/** Validate an exact stored pin with the same reviewed registry at admission and execution. */
+export function normalizePinnedAgentBehaviorTaxonomy(
+  revision: Parameters<typeof normalizePinnedTaxonomy>[0],
+  elements: Parameters<typeof normalizePinnedTaxonomy>[1],
+) {
+  return normalizePinnedTaxonomy(revision, elements, createAgentBehaviorHandlerRegistry());
 }
 
 /** Loads the shipped taxonomy with its catalog-owned deterministic handlers. */

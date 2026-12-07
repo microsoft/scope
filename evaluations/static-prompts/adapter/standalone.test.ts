@@ -73,7 +73,7 @@ describe("static prompt family composition and curated contract (offline, not mo
           calls++;
           expect(system.startsWith(YAML_OBSERVATION_CONTRACT)).toBe(true);
           expect(system).toContain("output constraint");
-          expect(system).toContain("Assess Skipped Invocation");
+          expect(system).toContain("Instruction: Assess Skipped Invocation");
           expect(system).toContain("Preconditions:");
           expect(system).toContain("requires_complete_trajectory");
           expect(system).toContain("requires_recorded_discovery");
@@ -188,7 +188,7 @@ describe("static prompt family composition and curated contract (offline, not mo
             calls++;
             expect(system.startsWith(YAML_OBSERVATION_CONTRACT)).toBe(true);
             expect(system).toContain("output constraint");
-            expect(system).toContain(instruction);
+            expect(system).toContain(`Instruction: ${instruction}`);
             expect(system).toContain('"required":["evidence"]');
             expect(system).not.toContain('"required":["Evidence"]');
             expect(user).toContain(input.atif.session_id);

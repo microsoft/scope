@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 import { CopilotClient, SessionEvent } from "@github/copilot-sdk";
-import { CriteriaConfig, CriterionResult, DependencyGraph, TokenManagerClient } from "shared";
+import { ConfiguredModelError, CriteriaConfig, CriterionResult, DependencyGraph, TokenManagerClient, requireConfiguredModel } from "shared";
+import { resolveFeedbackModel } from "./model-config.js";
 
 export interface FeedbackContext {
   judgeResults: CriterionResult[];
@@ -147,7 +148,7 @@ export class FeedbackGenerator {
   private tokenClient: TokenManagerClient;
 
   constructor(model?: string) {
-    this.model = model || process.env.FEEDBACK_MODEL || "gpt-5.4-mini";
+    this.model = resolveFeedbackModel(model);
     this.tokenClient = new TokenManagerClient();
   }
 
@@ -186,6 +187,7 @@ export class FeedbackGenerator {
     let fullResponse = "";
 
     try {
+      await requireConfiguredModel(client, this.model);
       const session = await client.createSession({
         model: this.model,
         streaming: true,
@@ -200,13 +202,14 @@ export class FeedbackGenerator {
 
       const timeout = parseInt(process.env.JUDGE_TIMEOUT || "300000");
       await session.sendAndWait({ prompt: userPrompt }, timeout);
-      await client.stop();
-
       return fullResponse.trim();
     } catch (error) {
+      if (error instanceof ConfiguredModelError) throw error;
       console.error("[feedback-generator] Error:", error);
       // Fallback to raw feedback if LLM fails
       return fallbackFeedback;
+    } finally {
+      await client.stop().catch((error: unknown) => console.warn("[feedback-generator] SDK cleanup failed:", error));
     }
   }
 }

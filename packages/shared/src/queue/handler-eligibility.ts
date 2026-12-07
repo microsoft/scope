@@ -8,6 +8,18 @@ import { isSafeHandlerId } from "../handler-document.js";
 /** Snapshot of the immediate parents that permitted this delivery (null = legacy done row). */
 export type DependencyClaims = Record<string, string | null>;
 
+/** V1 marked ordinary runs done. Do not admit or dispatch pinned work until the
+ * opt-in producer and its actual ATIF prerequisite are registered together. */
+export function supportsPinnedTaxonomy(handlers: readonly HandlerServiceDocument[]): boolean {
+  const producer = handlers.find(service => service._id === "pp-taxonomy");
+  const atif = handlers.find(service => service._id === "pp-atif");
+  return Boolean(producer?.selector === "taxonomy" && Number.isSafeInteger(producer.version) && producer.version >= 2 &&
+    producer.autoBackfill === false && Array.isArray(producer.dependsOn) &&
+    producer.dependsOn.length === 1 && producer.dependsOn[0] === "pp-atif" &&
+    atif?.selector === "atif" && Number.isSafeInteger(atif.version) && atif.version >= 1 &&
+    Array.isArray(atif.dependsOn) && atif.dependsOn.length === 0);
+}
+
 export function isDependencyClaims(value: unknown): value is DependencyClaims {
   return value !== null && typeof value === "object" && !Array.isArray(value) &&
     Object.entries(value).every(([key, claim]) => isSafeHandlerId(key) && (claim === null || typeof claim === "string"));
@@ -34,6 +46,12 @@ export function handlerEligibility(
   if (mode === "dispatch") excluded.push("queued");
   if (!handler.autoBackfill) excluded.push("done");
   return {
+    // Taxonome is opt-in. A terminal coding run (or mere request ownership)
+    // is not evidence that a published execution selected this exact attempt.
+    ...(handlerId === "pp-taxonomy" && {
+      "run.taxonomyTarget.taxonomyRevisionId": { $exists: true },
+      experimentId: { $exists: true },
+    }),
     // A legacy delivery without a target in the payload cannot downgrade a newer claim.
     [`${path}.targetVersion`]: { $not: { $gt: handler.version } },
     $or: [{
