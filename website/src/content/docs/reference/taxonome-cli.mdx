@@ -229,6 +229,14 @@ a 64-point Gaussian KDE with robust Silverman bandwidth. Width is
 normalized per profile. Fewer than three or constant samples omit density;
 empty metric views show a missing-count table without an invented axis.
 Plot dots and native run-table actions select exact packaged evidence.
+Charts use full wrapped names and separate median annotations. Profiles
+without valid measurements do not consume empty violin columns; notices
+count unavailable profiles and missing/invalid runs, and every cohort stays
+in the tables and JSON. **Full range** is the default. The optional
+**Central range** axis window uses the padded, rounded extent of observed
+cohort whiskers and explicitly counts off-window samples. It never refits
+density or changes summary statistics. Scenario/profile changes reset the
+window to full range; chart regions support keyboard horizontal scrolling.
 
 The implementation is intentionally in-memory: ZIP/prepared-file reads,
 serialized complete JSON and ZIP retained JSON are bounded at 128 MiB;

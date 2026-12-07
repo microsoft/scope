@@ -1011,6 +1011,20 @@ Unsupported numerical precision fails preparation rather than emitting
 non-finite density values. Entirely unmeasured metric selections show an
 explicit empty state and missing-count table, not a fictional numeric axis.
 
+Plots use full-width rows and wrapped, complete profile names. Median
+annotations sit above the plot rather than over its run dots. Only cohorts
+with valid measurements occupy violin columns; a prominent notice counts
+unavailable profiles and missing/invalid runs. Every missing cohort remains
+in the statistics table and complete JSON.
+
+**Full range** is the default and plots every valid sample and tail. The
+optional **Central range** control zooms the axis to the padded, rounded
+extent of the measured cohorts' observed 1.5 IQR whiskers. Its status counts
+samples outside that window and explains how to restore the full view.
+Zoom never refits density, excludes records, or changes summary statistics.
+New scenario/profile selections start at the full range. Narrow screens
+can keyboard-scroll the chart without abbreviating distinguishing names.
+
 Profile/scenario filters apply to both plots. Every dot and keyboard-usable
 run-table action selects its exact packaged trajectory/evidence. Full-value
 statistics and every raw/missing metric have accessible table equivalents.
