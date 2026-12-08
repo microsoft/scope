@@ -1319,3 +1319,30 @@ describe("extractToolCalls malformed input", () => {
     expect(calls[0].name).toBe("read_file");
   });
 });
+
+
+describe("extractToolCalls malformed tool-call entries", () => {
+  it.each([null, false, 42, "invalid"])("keeps valid calls around %j in a JSON response", (invalid) => {
+    const call = (id: string) => ({ id, function: { name: "read_file", arguments: '{"path":"a.ts"}' } });
+    const har = makeHar([
+      makeEntry({ responseBody: { choices: [{ message: { tool_calls: [call("before"), invalid, call("after")] } }] } }),
+      makeEntry({ responseBody: { choices: [{ message: { tool_calls: [call("other_entry")] } }] } }),
+    ]);
+    const calls = extractToolCalls(har);
+    expect(calls.map((entry) => entry.id)).toEqual(["before", "after", "other_entry"]);
+    expect(calls.map((entry) => entry.arguments)).toEqual([{ path: "a.ts" }, { path: "a.ts" }, { path: "a.ts" }]);
+  });
+
+  it("continues streaming extraction past malformed choices, call lists, and call entries", () => {
+    const chunks = [
+      { choices: [null, { delta: { tool_calls: {} } }, { delta: { tool_calls: [null,
+        { id: "call_ok", index: 1, function: { name: "read_file", arguments: '{"path":' } },
+      ] } }] },
+      { choices: [{ delta: { tool_calls: [false, { index: 1, function: { arguments: '"a.ts"}' } }] } }] },
+    ];
+    const har = makeHar([makeEntry({ responseBody: chunks.map((chunk) => `data: ${JSON.stringify(chunk)}`).join("\n\n") })]);
+    expect(extractToolCalls(har)).toEqual([
+      expect.objectContaining({ id: "call_ok", name: "read_file", arguments: { path: "a.ts" } }),
+    ]);
+  });
+});
