@@ -87,6 +87,16 @@ It stores the canonical ref and content SHA alongside the database ID. Membershi
 report-template, and execution retries preserve that pin; no execution
 duplicates the taxonomy's element vector.
 
+Taxonomy comparisons designate the already-selected composition base before
+variation/repetition fan-out. The API resolves its existing `profileId` and
+immutable `profileVersionId` and stores only that reference under
+`taxonomy.baseline` on the revision/execution pin; the existing definition
+fingerprint and publication CAS include it. Entries must designate the same
+exact resolved base. Distinct bases, base-less configurations, empty creation,
+and from-existing creation with a taxonomy are ordinary validation errors,
+not requests to infer a baseline. No second selector, profile snapshot,
+backfill, or migration is introduced. Non-taxonomy creation is unchanged.
+
 Each exact request/run pair is evaluated by `pp-taxonomy` from its ATIF
 artifacts, without a Judge service or user-selected observation criteria. The complete SDK
 result is stored as gzip-compressed JSON in Blob Storage and the run stores only:
@@ -120,6 +130,53 @@ cannot replace a newer execution's result. The in-memory builder and explicit
 this typed readout; there is no bounded-memory large-population guarantee.
 Generic readouts and template reports do not wait for
 Taxonome unless their own registrations declare it.
+
+The worker also publishes a **separate complete artifact**,
+`taxonome/interactive-report/v1`, through
+`generateScopeInteractiveReport()`. It reuses the exact ATIF/result loader and
+the shared interactive builder; it does not evaluate again or substitute the
+aggregate summary for full evidence. One exact attempt is one merged member;
+original evaluation envelopes, normalized evidence, reasons, associated
+failures, imported attempt verdict histories and recorded provenance remain
+available. Only recorded token totals and timestamp-derived elapsed time are
+projected; absent coding time stays missing. Incomplete/unversioned or mixed
+execution contexts are explicit and cannot support cross-profile deltas.
+
+`execution.taxonomyReadout.interactive` independently records `done`,
+`unavailable` (over the 10,000-member safety limit), or bounded `failed`.
+Complete JSON is capped at 128 MiB. A complete-generation failure does not
+discard valid summary JSON/Markdown; cancellation or lost ownership cannot
+publish either result. The public status exposes its schema version,
+generation, member count, whole-document SHA-256/size, and optional part count,
+never blob paths or lease/claim credentials.
+
+The authenticated, project-scoped download is
+`GET /experiments/:id/taxonomy-readout/interactive/json`, with required
+`projectId`, `executionId`, `taxonomyRevisionId`, and `generation` selectors.
+Multipart downloads use the existing verified index/byte-fragment protocol
+with optional `part`. OpenAPI distinguishes complete/index JSON from binary
+fragments; the complete document's domain shape remains engine-owned.
+A changed execution/pin/generation fails instead of
+substituting current data. Portal joins bytes before UTF-8 decoding and checks
+the full size/hash and complete schema before injecting the document into the
+lazy-loaded, trusted `taxonome-report` Observable host. Artifact Markdown,
+HTML, scripts and URLs never become executable input. Unmount/account change
+cancels loading and disposes the isolated runtime, including delayed mounts;
+finding navigation and light/dark changes update the mounted controller rather
+than resetting report filters.
+
+CLI parity uses
+`scope experiment taxonomy-readout <id> --format interactive-json -o report.json`;
+it pins the same publication, authenticates every part and verifies the whole
+document before replacing the output. Existing `--format json` and
+`--format markdown` remain summary downloads. Standalone GitHub/SPFx report
+baseline rules are unchanged.
+
+The Portal image installs the transitive `portal...` workspace closure and builds
+`shared` → `taxonomy-engine` → `taxonome-report` before Portal. Its trusted report
+build inputs include `apps/portal/src/styles/scope-theme.css` and the repository
+template `apps/taxonome/report/index.md`; `.dockerignore` explicitly retains that
+template. Existing local `dist` or `node_modules` directories are not build inputs.
 
 Retry creates a new execution attempt over the same stored request vector. It
 does not create a new revision or retry member runs. A membership replacement

@@ -43,6 +43,12 @@ describe("Taxonome Ax output contract", () => {
     }]);
     expect(signature.description).toContain("Shared assessment schema:");
     expect(signature.description).toContain('"required":["evidence"]');
+    expect(signature.description).toContain('"required":["state","observed","reason","occurrences"]');
+    expect(signature.description).toContain('"required":["state","observed","reason"]');
+    expect(YAML_OBSERVATION_CONTRACT).toContain("one assessment-level reason");
+    expect(YAML_OBSERVATION_CONTRACT).toContain("concretely connecting the occurrences and their evidence roles");
+    expect(YAML_OBSERVATION_CONTRACT).toContain("do not make universal absence claims");
+    expect(YAML_OBSERVATION_CONTRACT).toContain("not a long reasoning trace");
     expect(signature.description).not.toContain('"required":["Evidence"]');
     expect(signature.description).toContain(
       "Assessment JSON property-name casing is significant.",

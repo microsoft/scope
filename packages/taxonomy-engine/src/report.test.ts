@@ -7,14 +7,15 @@ import { join } from "node:path";
 import { createServer, type Server } from "node:http";
 import { gzipSync } from "node:zlib";
 import { parse, stringify } from "yaml";
-import { afterEach, expect, it } from "vitest";
-import { generateTaxonomyReport, mergeAtifDocuments, REPORT_LIMITS, type ReportMember } from "./report.js";
+import { afterEach, expect, it, vi } from "vitest";
+import { generateTaxonomyReport, mergeAtifDocuments, REPORT_LIMITS, type TaxonomyReportMember as ReportMember } from "./report.js";
 import { createHandlerRegistry } from "./handlers.js";
 import { loadTaxonomy } from "./taxonomy.js";
 import { parseScopeAtif } from "./scope-atif.js";
 import { createInputIdentity } from "./input-identity.js";
 import { buildReadoutV2, readoutMarkdownV2 } from "./readout-v2.js";
 import { loadBytes } from "./input.js";
+import { generateScopeInteractiveReport } from "./scope-interactive-report.js";
 
 const fixture = new URL("../conformance/trajectory-taxonomy-format/valid/", import.meta.url);
 const cleanups: (() => Promise<void>)[] = [];
@@ -34,9 +35,9 @@ function member(taxonomy: Awaited<ReturnType<typeof fixtures>>["taxonomy"],
     run, metadata: { requestId, runId },
     results: [{ schema_version: "scope/taxonomy-evaluation/v1", taxonomy: {
       id: taxonomy.id, version: taxonomy.version, digest: taxonomy.digest },
-      element: { id: "malformed", label: "Malformed" }, input: createInputIdentity(atif, { requestId, runId }),
+      element: { id: "malformed", label: "Malformed Invocation" }, input: createInputIdentity(atif, { requestId, runId }),
       implementation: { type: "prompt", attempts: [{ attempt: 1, kind: "initial", outcome: "succeeded" }] },
-      status: "succeeded", result: { state: "completed", observed: true, occurrences: [{
+      status: "succeeded", result: { state: "completed", observed: true, reason: "Recorded malformed tool call.", occurrences: [{
         evidence: [{ role: "call", path: "$.steps[1].tool_calls[0]" }, { role: "issue",
           path: "$.steps[1].tool_calls[0].extra.scope.input_validation.issues[0]" }],
       }] } }],
@@ -68,6 +69,36 @@ it("delegates aggregation and Markdown with exact shared semantics and no execut
   expect(output.report.groups).toHaveLength(1);
   expect(output.report.groups[0].behaviors.find(item => item.element_id === "malformed"))
     .toMatchObject({ distinct_runs: 2, occurrences: 2, coverage: { total: 2, assessed: 2 } });
+});
+
+it("publishes complete validated evaluations, exact evidence, and honest missing members", async () => {
+  const { taxonomy, atif, bytes } = await fixtures();
+  const evaluated = member(taxonomy, atif);
+  const missing: ReportMember = { requestId: "q2", run: { ...evaluated.run, id: "r2" }, state: "missing" };
+  const failed: ReportMember = { requestId: "q3", run: { ...evaluated.run, id: "r3" },
+    state: "runtime-failure", error: "Recorded processing failure" };
+  const complete = await generateScopeInteractiveReport({
+    taxonomy, title: "Complete Scope report", members: [evaluated, missing, failed],
+    baselineProfileId: evaluated.run.profile.id, comparisonContexts: { [evaluated.run.profile.id]: {} },
+    provenance: { exact: true }, readResource: async () => bytes,
+  });
+  expect(complete.report.schema_version).toBe("taxonome/interactive-report/v1");
+  expect(complete.report.members).toHaveLength(3);
+  expect(complete.report.evaluations).toHaveLength(1);
+  expect(complete.report.members[0].evidence).toEqual(atif);
+  expect(complete.report.failure_records.some(value => value.failure.error === failed.error)).toBe(true);
+  expect(JSON.parse(complete.json)).toEqual(complete.report);
+});
+
+it("requires the designated baseline in the actual vector and bounds interactive sources before reading", async () => {
+  const { taxonomy, atif } = await fixtures();
+  const selected = member(taxonomy, atif);
+  const readResource = vi.fn();
+  const options = { taxonomy, title: "Bounded report", members: [selected], baselineProfileId: "absent",
+    comparisonContexts: {}, provenance: {}, readResource };
+  await expect(generateScopeInteractiveReport(options)).rejects.toThrow("designated exact baseline");
+  await expect(generateScopeInteractiveReport({ ...options, members: Array(10_001).fill(selected) })).rejects.toThrow("1..10000");
+  expect(readResource).not.toHaveBeenCalled();
 });
 
 it("accounts for all terminal members in denominators without fabricated assessments", async () => {

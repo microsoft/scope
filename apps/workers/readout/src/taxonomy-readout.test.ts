@@ -60,7 +60,7 @@ function artifact(pair: Pair, overrides = {}) {
     results: [{ schema_version: "scope/taxonomy-evaluation/v1", taxonomy: { id: taxonomy.id, version: taxonomy.version, digest: taxonomy.digest },
       element: { id: "behavior", label: "Behavior" }, input: createInputIdentity(atif, pair),
       implementation: { type: "prompt", attempts: [{ attempt: 1, kind: "initial", outcome: "succeeded" }] },
-      status: "succeeded", result: { state: "completed", observed: false } }],
+      status: "succeeded", result: { state: "completed", observed: false, reason: "No behavior observed in the retained trajectory." } }],
     metadata: { ...pair, experimentId: "exp", experimentExecutionId: "older-source-execution", taxonomyRevisionId: "rev",
       taxonomyRef: pin.ref, ...overrides },
   };
@@ -73,6 +73,34 @@ function artifact(pair: Pair, overrides = {}) {
 }
 
 describe("typed Taxonome worker", () => {
+  it("publishes separately versioned complete evidence without altering summary artifacts", async () => {
+    const pair = { requestId: "q", runId: "r" };
+    const f = setup([pair]);
+    const selected = artifact(pair);
+    f.blobs.set(selected.ref.url, selected.compressed);
+    f.requests.mockResolvedValue([{ _id: "q", run: { ...selected.run,
+      tokenUsage: { promptTokens: 7, completionTokens: 3, totalTokens: 10 } } }]);
+    f.findOneAndUpdate.mockResolvedValue({ execution: {
+      taxonomy: { ...pin, baseline: { profileId: "profile", profileVersionId: "profile" } },
+      taxonomyReadout: { updatedAt: new Date() }, requests: { entryCount: 1 },
+    } });
+    await processTaxonomyReadout(f.reader, job);
+    const publication = f.terminal();
+    expect(publication.status).toBe("done");
+    expect(publication.interactive).toMatchObject({
+      status: "done", schemaVersion: "taxonome/interactive-report/v1", memberCount: 1,
+    });
+    const bytes = f.blobs.get(publication.interactive.jsonUrl)!;
+    expect(publication.interactive.contentIntegrity).toEqual({ sizeBytes: bytes.length, sha256: taxonomySha256(bytes) });
+    const complete: { members: unknown[]; evaluations: unknown[]; envelopes: unknown[]; imported_results: { runs: unknown[] } } = JSON.parse(bytes.toString());
+    expect(complete.members).toHaveLength(1);
+    expect(complete.evaluations).toHaveLength(1);
+    expect(complete.envelopes).toHaveLength(1);
+    expect(complete.imported_results.runs[0]).toMatchObject({ id: "r", source_metrics: { tokens: 10 } });
+    expect(JSON.parse(f.blobs.get(publication.jsonUrl)!.toString()).schema_version).toBe("scope/taxonomy-readout/v1");
+    expect(publication.interactive.jsonUrl).not.toBe(publication.jsonUrl);
+  });
+
   it("publishes an ordinary v1 JSON file and Markdown preview for a two-member execution", async () => {
     const pairs = [{ requestId: "q0", runId: "r0" }, { requestId: "q1", runId: "r1" }];
     const f = setup(pairs);

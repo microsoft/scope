@@ -68,7 +68,7 @@ describe("requires_recorded_discovery precondition", () => {
       if (observed === undefined) {
         expect(result).toBeUndefined();
       } else {
-        expect(result).toEqual({ state: "completed", observed });
+        expect(result).toEqual({ state: "completed", observed, reason: expect.any(String) });
       }
     },
   );

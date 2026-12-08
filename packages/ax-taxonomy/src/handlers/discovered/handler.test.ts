@@ -2,8 +2,23 @@
 // Licensed under the MIT License.
 
 import { describe, expect, it } from "vitest";
-import { evaluate, parseScopeAtif } from "taxonomy-engine";
-import { loadAgentBehaviorTaxonomy } from "../../index.js";
+import { evaluate, normalizeTaxonomyDocuments, parseScopeAtif } from "taxonomy-engine";
+import { createAgentBehaviorHandlerRegistry } from "../../index.js";
+
+/** Historical pins keep their annotation-only handler and exact role contract. */
+async function loadAgentBehaviorTaxonomy() {
+  const element = {
+    id: "beh-discovered", label: "Discovered",
+    implementation: { type: "deterministic", handler: "scope/discovered-v1" },
+    output: { evidence_roles: {
+      discovery: { type: "scope.discovery", max: 1, description: "Recorded event." },
+    } },
+  };
+  return normalizeTaxonomyDocuments({
+    schema_version: "scope/taxonomy/v1", id: "historical-discovery", version: "1.0.0",
+    surfaces: [{ id: "surface-mcp", label: "MCP" }], elements: [element],
+  }, [element], { handlers: createAgentBehaviorHandlerRegistry() });
+}
 
 /** Builds ATIF with explicit discovery evidence and optional trajectory state. */
 function input(options: {
@@ -58,6 +73,7 @@ describe("scope/discovered-v1", () => {
     expect(evaluation.result).toEqual({
       state: "completed",
       observed: true,
+      reason: expect.any(String),
       occurrences: [{
         evidence: [{
           role: "discovery",
@@ -108,6 +124,7 @@ describe("scope/discovered-v1", () => {
     expect(evaluation.result).toEqual({
       state: "completed",
       observed: true,
+      reason: expect.any(String),
       occurrences: [
         { evidence: [{ role: "discovery", path: "$.steps[0].extra.scope.discoveries[0]" }] },
         { evidence: [{ role: "discovery", path: "$.steps[1].extra.scope.discoveries[0]" }] },

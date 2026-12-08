@@ -1,0 +1,96 @@
+/*
+ * Copyright (c) Microsoft Corporation.
+ * Licensed under the MIT License.
+ *
+ * Shared Scope design tokens. Portal and standalone Taxonome reports consume
+ * this stylesheet without importing each other's runtime.
+ */
+@layer base {
+  :root {
+    /* Tailwind's default stacks, shared explicitly by both presentation layers. */
+    --font-sans: ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+
+    /* shadcn semantic tokens — mapped onto the Ink/Action palette.
+       See docs/design/palette.md for token roles. */
+    --background: 0 0% 100%;
+    --foreground: 230 43% 14%;
+    --card: 0 0% 100%;
+    --card-foreground: 230 43% 14%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 230 43% 14%;
+    --primary: 230 58% 52%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 230 33% 97%;
+    --secondary-foreground: 230 43% 14%;
+    --muted: 230 33% 97%;
+    --muted-foreground: 230 18% 38%;
+    --accent: 230 33% 97%;
+    --accent-foreground: 230 43% 14%;
+    --destructive: 0 84.2% 60.2%;
+    --destructive-foreground: 210 40% 98%;
+    --border: 230 49% 90%;
+    --input: 230 16% 59%;
+    --ring: 230 58% 52%;
+    --radius: 0.5rem;
+
+    /* Scope Lens brand is separate from the interactive Action color. */
+    --brand-50: 180 44% 95%;
+    --brand-300: 179 44% 69%;
+    --brand-500: 179 47% 56%;
+    --brand-700: 179 50% 36%;
+    --brand-900: 179 51% 18%;
+    --brand: var(--brand-500);
+    --brand-hover: var(--brand-700);
+    --brand-foreground: 0 0% 100%;
+
+    /* Single-hue neutral ramp; each token has exactly one role. */
+    --ink-0: 0 0% 100%;
+    --ink-50: 230 33% 97%;
+    --ink-100: 230 49% 90%;
+    --ink-300: 230 16% 59%;
+    --ink-500: 230 18% 38%;
+    --ink-900: 230 43% 14%;
+    --action: 230 58% 52%;
+    --action-foreground: 0 0% 100%;
+
+    /* Existing Portal status hues: Tailwind emerald-600 / red-600.
+       Full CSS colors (unlike the HSL channels above). */
+    --status-success: #059669;
+    --status-danger: #dc2626;
+  }
+
+  .dark,
+  html[data-theme="dark"] {
+    --background: 230 18% 7%;
+    --foreground: 230 33% 93%;
+    --card: 230 18% 9%;
+    --card-foreground: 230 33% 93%;
+    --popover: 230 18% 9%;
+    --popover-foreground: 230 33% 93%;
+    --primary: 230 60% 65%;
+    --primary-foreground: 230 43% 14%;
+    --secondary: 230 16% 14%;
+    --secondary-foreground: 230 33% 93%;
+    --muted: 230 16% 14%;
+    --muted-foreground: 230 14% 64%;
+    --accent: 230 16% 14%;
+    --accent-foreground: 230 33% 93%;
+    --destructive: 0 62.8% 30.6%;
+    --destructive-foreground: 210 40% 98%;
+    --border: 230 14% 19%;
+    --input: 230 14% 32%;
+    --ring: 230 60% 65%;
+    --ink-0: 230 18% 7%;
+    --ink-50: 230 16% 11%;
+    --ink-100: 230 14% 19%;
+    --ink-300: 230 14% 32%;
+    --ink-500: 230 14% 64%;
+    --ink-900: 230 33% 93%;
+    --action: 230 60% 65%;
+    --action-foreground: 230 43% 14%;
+    /* Existing Portal dark status hues: emerald-400 / red-400. */
+    --status-success: #34d399;
+    --status-danger: #f87171;
+  }
+}

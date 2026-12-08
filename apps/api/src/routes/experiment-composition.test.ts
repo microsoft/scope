@@ -1,0 +1,59 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { RouteContext } from "../route-context.js";
+import { newPendingRequest, resolveSubmissionConfig } from "./requests/submission-config.js";
+import { prepareSubmissionHarness } from "./requests/submission-harness.js";
+import { ExperimentRequestInputSchema, prepareExperimentRequests } from "./experiment-composition.js";
+
+vi.mock("./requests/submission-harness.js", () => ({ prepareSubmissionHarness: vi.fn() }));
+vi.mock("./requests/submission-config.js", async original => {
+  const module = await original<typeof import("./requests/submission-config.js")>();
+  return { ...module, resolveSubmissionConfig: vi.fn(), newPendingRequest: vi.fn() };
+});
+
+describe("taxonomy composition baseline designation", () => {
+  const materialize = vi.fn(async () => ({}));
+  const context = {} as RouteContext;
+  const now = new Date();
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(prepareSubmissionHarness).mockResolvedValue(materialize as never);
+    vi.mocked(resolveSubmissionConfig).mockImplementation(async (_ctx, _project, entry) => ({
+      fields: { profileId: entry.profileId, profileVersionId: entry.profileId ? `${entry.profileId}@1` : undefined },
+    }) as Awaited<ReturnType<typeof resolveSubmissionConfig>>);
+    vi.mocked(newPendingRequest).mockImplementation((_ctx, fields) => ({
+      ...fields, _id: "q", run: { _id: "r", status: "pending" },
+    }) as ReturnType<typeof newPendingRequest>);
+  });
+  const entry = (profileId?: string, variations?: string[]) => ExperimentRequestInputSchema.parse({
+    scenario: { name: "Scenario", task: "Task", criteria: [] }, profileId, profileVariations: variations,
+    ...(!profileId ? { workerType: "worker" } : {}),
+  });
+
+  it("designates the original base once, independently of variations and repetitions", async () => {
+    const output = await prepareExperimentRequests(context, "p", "e",
+      [entry("base", ["other"]), entry("base")], now, true);
+    expect(output.baseline).toEqual({ profileId: "base", profileVersionId: "base@1" });
+    expect(output.requests.map(request => request.profileVersionId)).toEqual(["base@1", "other@1", "base@1"]);
+  });
+
+  it("rejects ambiguous or absent exact bases before materialization", async () => {
+    await expect(prepareExperimentRequests(context, "p", "e", [entry("base"), entry("other")], now, true))
+      .rejects.toMatchObject({ status: 400 });
+    await expect(prepareExperimentRequests(context, "p", "e", [entry()], now, true))
+      .rejects.toMatchObject({ status: 400 });
+    await expect(prepareExperimentRequests(context, "p", "e", [], now, true))
+      .rejects.toMatchObject({ status: 400 });
+    expect(materialize).not.toHaveBeenCalled();
+    expect(newPendingRequest).not.toHaveBeenCalled();
+  });
+
+  it("leaves non-taxonomy mixed bases and empty compositions unchanged", async () => {
+    const output = await prepareExperimentRequests(context, "p", "e", [entry("base"), entry("other")], now);
+    expect(output.requests).toHaveLength(2);
+    expect(output.baseline).toBeUndefined();
+    expect((await prepareExperimentRequests(context, "p", "e", [], now)).requests).toEqual([]);
+  });
+});

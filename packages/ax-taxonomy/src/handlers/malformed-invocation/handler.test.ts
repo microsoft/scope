@@ -2,8 +2,27 @@
 // Licensed under the MIT License.
 
 import { describe, expect, it } from "vitest";
-import { evaluate, parseScopeAtif } from "taxonomy-engine";
-import { loadAgentBehaviorTaxonomy } from "../../index.js";
+import { evaluate, normalizeTaxonomyDocuments, parseScopeAtif } from "taxonomy-engine";
+import { createAgentBehaviorHandlerRegistry } from "../../index.js";
+
+/** Historical pins retain their original annotation-only handler and issue role. */
+async function loadAgentBehaviorTaxonomy() {
+  const element = {
+    id: "beh-malformed-invocation", label: "Malformed Invocation",
+    implementation: { type: "deterministic", handler: "scope/malformed-invocation-v1" },
+    output: {
+      evidence_roles: {
+        call: { type: "atif.tool_call", max: 1, description: "Invalid call." },
+        issue: { type: "scope.input_validation_issue", description: "Recorded issue." },
+      },
+      constraints: [{ kind: "descendant_of", role: "issue", reference_role: "call" }],
+    },
+  };
+  return normalizeTaxonomyDocuments({
+    schema_version: "scope/taxonomy/v1", id: "historical-malformed", version: "1.0.0",
+    surfaces: [{ id: "surface-mcp", label: "MCP" }], elements: [element],
+  }, [element], { handlers: createAgentBehaviorHandlerRegistry() });
+}
 
 /** Builds one trajectory with optional calls and validation evidence. */
 function input(
@@ -53,7 +72,7 @@ const call = (
   },
 });
 
-/** Evaluates the catalog's Malformed Invocation element. */
+/** Evaluates the historically pinned deterministic Malformed Invocation element. */
 async function result(
   calls: unknown[],
   trajectoryState: "complete" | "partial" | "unknown" = "complete",
@@ -81,6 +100,7 @@ describe("scope/malformed-invocation-v1", () => {
     })], "partial")).resolves.toEqual({
       state: "completed",
       observed: true,
+      reason: expect.any(String),
       occurrences: [{
         evidence: [
           { role: "call", path: "$.steps[1].tool_calls[0]" },

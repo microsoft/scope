@@ -23,6 +23,7 @@ import {
 import { toast } from "sonner";
 import { ExperimentReportCard } from "@/components/ExperimentReportCard";
 import { ExperimentStatusCard } from "@/components/ExperimentStatusCard";
+import { TaxonomyInteractiveReport } from "@/components/TaxonomyInteractiveReport";
 import { ShortId } from "@/components/ShortId";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -750,9 +751,9 @@ export function ExperimentDetail() {
   const showTaxonomyReadout = Boolean(taxonomeEnabled && selectedTaxonomy && !isViewingHistorical &&
     activeExecution?.experimentExecutionId === currentExecutionId);
   const taxonomyReadoutQuery = useQuery({
-    queryKey: ["experiment-taxonomy-readout", id, activeExecutionId, selectedTaxonomy?.taxonomyRevisionId],
-    queryFn: async () => {
-      const readout = await api.getTaxonomyReadout(id!);
+    queryKey: ["experiment-taxonomy-readout", id, experimentQuery.data?.projectId, activeExecutionId, selectedTaxonomy?.taxonomyRevisionId],
+    queryFn: async ({ signal }) => {
+      const readout = await api.getTaxonomyReadout(id!, signal);
       if (readout.experimentExecutionId !== activeExecutionId ||
           readout.taxonomyRevisionId !== selectedTaxonomy?.taxonomyRevisionId) {
         throw new Error("The current Taxonome execution has changed. Refresh the experiment.");
@@ -1537,6 +1538,25 @@ export function ExperimentDetail() {
                           To save the complete JSON file, use{" "}
                           <code>scope experiment taxonomy-readout &lt;id&gt; --format json -o readout.json</code>.
                         </p>
+                      )}
+                      {selectedReadout.status === "done" && selectedReadout.interactive?.status === "done" && (
+                        <TaxonomyInteractiveReport
+                          key={`${experiment.projectId}:${activeExecution.experimentExecutionId}:${selectedReadout.interactive.generation}`}
+                          projectId={experiment.projectId}
+                          experimentId={experiment.experimentId}
+                          executionId={activeExecution.experimentExecutionId}
+                          taxonomyRevisionId={selectedReadout.taxonomyRevisionId}
+                          reference={selectedReadout.interactive}
+                        />
+                      )}
+                      {selectedReadout.interactive?.status === "unavailable" && (
+                        <p className="text-muted-foreground">
+                          Interactive view unavailable: {selectedReadout.interactive.memberCount.toLocaleString()} members exceeds the
+                          {" "}{selectedReadout.interactive.limit.toLocaleString()}-member safety limit. Use the JSON or Markdown downloads above.
+                        </p>
+                      )}
+                      {selectedReadout.interactive?.status === "failed" && (
+                        <p role="alert">Interactive view failed: {selectedReadout.interactive.error} Summary downloads remain available.</p>
                       )}
                     </>
                   ) : (

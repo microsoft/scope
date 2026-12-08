@@ -15,10 +15,10 @@ import { loadBytes } from "./input.js";
 import {
   buildEvidenceIndex,
   parseDefiniteJsonPath,
-  validateAssessment,
+  validatePersistedAssessment,
 } from "./evidence.js";
 import {
-  evaluationSchema,
+  persistedEvaluationSchema,
   type Evaluation,
   type SucceededEvaluation,
 } from "./engine.js";
@@ -27,6 +27,7 @@ import type { InputIdentity } from "./assessment.js";
 import type { InputIdentityContext } from "./input-identity.js";
 import {
   atifInputOriginKey,
+  sourceScopedRunId,
   loadAtifInputs,
   createAtifInputOrigin,
   type AtifInputOrigin,
@@ -53,7 +54,7 @@ export const taxonomyRunResultSchema = z.object({
       label: z.string().min(1),
     }).strict(),
   }).strict(),
-  results: z.array(evaluationSchema),
+  results: z.array(persistedEvaluationSchema),
   metadata: z.unknown().optional(),
 }).strict();
 
@@ -599,7 +600,10 @@ export function buildReadoutV2(
         ? originResult.data
         : undefined;
       if (sourceMetadata?.input_origin !== undefined && !originResult.success) throw new Error("Invalid readout source origin");
-      if (evaluation.input.run_id !== undefined && evaluation.input.run_id !== run.run.id) {
+      // CLI batch wrappers are source-scoped; the retained assessment still belongs
+      // to the physical run, which is independently checked against matched ATIF below.
+      if (evaluation.input.run_id !== undefined && evaluation.input.run_id !== run.run.id &&
+          (!origin || sourceScopedRunId(evaluation.input.run_id, origin) !== run.run.id)) {
         throw new Error("Readout evaluation does not belong to its exact run");
       }
       if (typeof metadata?.requestId === "string" && evaluation.input.request_id !== undefined &&
@@ -651,7 +655,7 @@ export function buildReadoutV2(
       }
       matchedInputs.set(evaluation.element.id, matched.atif);
       if (evaluation.status === "succeeded") {
-        const validation = validateAssessment(
+        const validation = validatePersistedAssessment(
           evaluation.result,
           element.output,
           matched.atif,

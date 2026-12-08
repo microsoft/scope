@@ -3,6 +3,7 @@
   "assessment": {
     "state": "completed",
     "observed": true,
+    "reason": "The call and its owned input-validation issue establish a malformed invocation.",
     "occurrences": [
       {
         "evidence": [

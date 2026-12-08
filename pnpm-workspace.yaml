@@ -17,6 +17,7 @@ packages:
   - packages/db-migrations
   - packages/llm-eval
   - packages/taxonomy-engine
+  - packages/taxonome-report
   - packages/ax-taxonomy
   - packages/telemetry
   - packages/test-utils

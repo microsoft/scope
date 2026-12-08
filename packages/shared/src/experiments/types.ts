@@ -118,7 +118,25 @@ export interface ExperimentTaxonomySelection {
   taxonomyRevisionId: string;
   ref: string;
   contentSha256: string;
+  /** Original composition's designated base, resolved once before profile fan-out. */
+  baseline?: { profileId: string; profileVersionId: string };
 }
+
+/** A separately versioned complete document; summary JSON/Markdown are independent. */
+export type TaxonomyInteractiveArtifact =
+  | {
+      status: "done";
+      schemaVersion: "taxonome/interactive-report/v1";
+      generation: string;
+      memberCount: number;
+      contentIntegrity: { sizeBytes: number; sha256: string };
+      jsonUrl: string;
+      jsonIntegrity: { sizeBytes: number; sha256: string };
+      jsonGeneration?: string;
+      partCount?: number;
+    }
+  | { status: "unavailable"; reason: "population-limit"; memberCount: number; limit: number }
+  | { status: "failed"; error: string };
 
 export interface ExperimentRevision {
   experimentRevisionId: string;
@@ -241,6 +259,7 @@ export interface ExperimentExecution {
     jsonGeneration?: string;
     partCount?: number;
     markdownIntegrity?: { sizeBytes: number; sha256: string };
+    interactive?: TaxonomyInteractiveArtifact;
     updatedAt: Date;
     error?: string;
   };

@@ -2096,6 +2096,26 @@
           "taxonomy": {
             "additionalProperties": false,
             "properties": {
+              "baseline": {
+                "additionalProperties": false,
+                "properties": {
+                  "profileId": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "profileVersionId": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "profileId",
+                  "profileVersionId"
+                ],
+                "type": "object"
+              },
               "contentSha256": {
                 "pattern": "^[a-f0-9]{64}$",
                 "type": "string"
@@ -2775,6 +2795,26 @@
               "taxonomy": {
                 "additionalProperties": false,
                 "properties": {
+                  "baseline": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "profileId": {
+                        "maxLength": 200,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "profileVersionId": {
+                        "maxLength": 200,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "profileId",
+                      "profileVersionId"
+                    ],
+                    "type": "object"
+                  },
                   "contentSha256": {
                     "pattern": "^[a-f0-9]{64}$",
                     "type": "string"
@@ -2991,14 +3031,40 @@
                 "type": "integer"
               },
               "taxonomy": {
+                "additionalProperties": false,
                 "properties": {
+                  "baseline": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "profileId": {
+                        "maxLength": 200,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "profileVersionId": {
+                        "maxLength": 200,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "profileId",
+                      "profileVersionId"
+                    ],
+                    "type": "object"
+                  },
                   "contentSha256": {
+                    "pattern": "^[a-f0-9]{64}$",
                     "type": "string"
                   },
                   "ref": {
+                    "maxLength": 200,
+                    "minLength": 1,
                     "type": "string"
                   },
                   "taxonomyRevisionId": {
+                    "maxLength": 200,
+                    "minLength": 1,
                     "type": "string"
                   }
                 },
@@ -6120,6 +6186,21 @@
         ],
         "type": "object"
       },
+      "TaxonomeInteractiveDocument": {
+        "additionalProperties": {},
+        "properties": {
+          "schema_version": {
+            "enum": [
+              "taxonome/interactive-report/v1"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema_version"
+        ],
+        "type": "object"
+      },
       "TaxonomyDetailResponse": {
         "additionalProperties": false,
         "properties": {
@@ -6884,6 +6965,112 @@
           "experimentExecutionId": {
             "type": "string"
           },
+          "interactive": {
+            "oneOf": [
+              {
+                "properties": {
+                  "contentIntegrity": {
+                    "properties": {
+                      "sha256": {
+                        "pattern": "^[a-f0-9]{64}$",
+                        "type": "string"
+                      },
+                      "sizeBytes": {
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "sizeBytes",
+                      "sha256"
+                    ],
+                    "type": "object"
+                  },
+                  "generation": {
+                    "type": "string"
+                  },
+                  "memberCount": {
+                    "exclusiveMinimum": 0,
+                    "type": "integer"
+                  },
+                  "partCount": {
+                    "minimum": 2,
+                    "type": "integer"
+                  },
+                  "schemaVersion": {
+                    "enum": [
+                      "taxonome/interactive-report/v1"
+                    ],
+                    "type": "string"
+                  },
+                  "status": {
+                    "enum": [
+                      "done"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "status",
+                  "schemaVersion",
+                  "generation",
+                  "memberCount",
+                  "contentIntegrity"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "limit": {
+                    "exclusiveMinimum": 0,
+                    "type": "integer"
+                  },
+                  "memberCount": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "reason": {
+                    "enum": [
+                      "population-limit"
+                    ],
+                    "type": "string"
+                  },
+                  "status": {
+                    "enum": [
+                      "unavailable"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "status",
+                  "reason",
+                  "memberCount",
+                  "limit"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "error": {
+                    "maxLength": 2048,
+                    "type": "string"
+                  },
+                  "status": {
+                    "enum": [
+                      "failed"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "status",
+                  "error"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "jsonUrl": {
             "type": "string"
           },
@@ -7330,6 +7517,12 @@
                               "minItems": 1,
                               "type": "array"
                             },
+                            "reason": {
+                              "maxLength": 2000,
+                              "minLength": 1,
+                              "pattern": "\\S",
+                              "type": "string"
+                            },
                             "state": {
                               "enum": [
                                 "completed"
@@ -7340,6 +7533,7 @@
                           "required": [
                             "state",
                             "observed",
+                            "reason",
                             "occurrences"
                           ],
                           "type": "object"
@@ -7353,6 +7547,12 @@
                               ],
                               "type": "boolean"
                             },
+                            "reason": {
+                              "maxLength": 2000,
+                              "minLength": 1,
+                              "pattern": "\\S",
+                              "type": "string"
+                            },
                             "state": {
                               "enum": [
                                 "completed"
@@ -7362,7 +7562,8 @@
                           },
                           "required": [
                             "state",
-                            "observed"
+                            "observed",
+                            "reason"
                           ],
                           "type": "object"
                         },
@@ -7372,6 +7573,7 @@
                             "reason": {
                               "maxLength": 2000,
                               "minLength": 1,
+                              "pattern": "\\S",
                               "type": "string"
                             },
                             "state": {
@@ -10891,6 +11093,144 @@
           }
         },
         "summary": "Get typed Taxonome readout status",
+        "tags": [
+          "Experiments"
+        ]
+      }
+    },
+    "/api/v1/experiments/{id}/taxonomy-readout/interactive/json": {
+      "get": {
+        "parameters": [
+          {
+            "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+            "in": "query",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+              "example": "00000000-0000-0000-0000-000000000000",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "generation",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "executionId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "taxonomyRevisionId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "part",
+            "required": false,
+            "schema": {
+              "pattern": "^\\d+$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/TaxonomeInteractiveDocument"
+                    },
+                    {
+                      "properties": {
+                        "generation": {
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "memberCount": {
+                          "maximum": 250000,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "partCount": {
+                          "maximum": 1048576,
+                          "minimum": 2,
+                          "type": "integer"
+                        },
+                        "schemaVersion": {
+                          "enum": [
+                            "scope/taxonomy-readout-parts/v1"
+                          ],
+                          "type": "string"
+                        },
+                        "sha256": {
+                          "pattern": "^[a-f0-9]{64}$",
+                          "type": "string"
+                        },
+                        "totalBytes": {
+                          "exclusiveMinimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "schemaVersion",
+                        "generation",
+                        "memberCount",
+                        "partCount",
+                        "totalBytes",
+                        "sha256"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Complete engine-owned taxonome/interactive-report/v1 JSON, or a generation-pinned parts index. Concatenate byte fragments in order before UTF-8 decoding and verify the whole-document size and SHA-256.",
+            "headers": {
+              "X-Taxonome-Parts": {
+                "description": "Present only on a multipart index; equals partCount.",
+                "schema": {
+                  "maximum": 4,
+                  "minimum": 2,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Selected execution, taxonomy revision or report generation changed"
+          },
+          "416": {
+            "description": "Part number outside the published range or report is not multipart"
+          }
+        },
+        "summary": "Download generation-pinned complete Taxonome JSON without executing artifact code",
         "tags": [
           "Experiments"
         ]

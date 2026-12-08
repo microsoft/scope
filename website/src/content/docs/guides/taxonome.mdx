@@ -29,7 +29,7 @@ The [CLI reference](/reference/taxonome-cli/) lists options and defaults. The [e
 
 ## Run code elements without a model
 
-The shipped Discovered, Malformed Invocation, and Timeout elements use deterministic handlers. Select them to run without model credentials:
+The shipped Timeout element uses a deterministic handler. Select it to run without model credentials:
 
 ```bash
 export TAXONOMY="packages/ax-taxonomy/taxonomy/taxonomy.yaml"
@@ -37,15 +37,38 @@ export ATIF="packages/ax-taxonomy/fixtures/deterministic-elements.atif.json"
 
 pnpm --silent taxonome run "$ATIF" \
   --taxonomy "$TAXONOMY" \
-  --elements beh-discovered,beh-malformed-invocation,beh-timeout
+  --elements beh-timeout
 ```
 
 Read each assessment alongside its evidence. `completed` with `observed: false` means the detector returned a negative. `indeterminate` means the available evidence cannot support a decision. A failed evaluation means execution or validation failed; do not count it as a negative.
+
+Malformed Invocation is a model-based assessment over native calls, arguments,
+recorded tool definitions and parser/validation observations. It does not require
+Scope `input_validation` annotations, invent missing schemas, or classify every
+tool error as malformed. Authentication, permission, missing resources,
+network, runtime and business failures are distinct. Ambiguous or incomplete
+evidence stays indeterminate; supported malformed calls can still be found in
+partial traces. Each finding cites an exact call and, when used, a validation
+result owned by that call. Historical pinned deterministic handlers remain
+available; existing reports are not silently reclassified.
 
 Plain inputs must declare a supported ATIF version and satisfy that version's schema. Taxonome validates ATIF v1.6, v1.7, or v1.8 before converting to normalized v1.8. Evidence paths refer to this normalized document. See [taxonomy and evidence contracts](/reference/taxonome-taxonomy/).
 
 Use the [ATIF Scope extension schemas](/reference/taxonome-atif-scope/) to
 interpret recorded run context, step discoveries, and tool-call evidence.
+
+Discovered, Skipped Invocation and Wrong Discovery use the LLM evaluator and
+inspect native ATIF evidence, including CLI help/results and MCP calls or tool
+listings. Each finding cites the exact containing step. Configuration or a user
+mention alone is not discovery; successful invocation establishes encounter by
+that call, not an earlier event. Uncertain evidence remains indeterminate.
+Skipped/Wrong are assessed independently and do not require Scope discovery
+annotations. Scope's HAR exporter does not currently calculate those annotations;
+Taxonome preserves supplied annotations and never writes LLM findings into source ATIF.
+
+To evaluate all six canonical elements, omit `--elements` and provide an evaluator
+model with `--model`. This makes real model calls; report refreshes only consume
+the saved evaluations and do not rerun inference.
 
 ## Process a Scope archive
 
@@ -109,22 +132,566 @@ pnpm --silent taxonome readout "$RESULTS/*.json" \
 
 Keep the glob quoted so Taxonome resolves it. Readout prints JSON to stdout and writes the Markdown preview through `--markdown`. Count occurrences as findings: several evidence references inside one occurrence still describe one finding. Inspect coverage, indeterminate assessments, and failed runs alongside positive counts.
 
-The readout pipeline reuses saved evaluations and makes no AI calls. Taxonomy
-YAML, referenced elements, result JSON/gzip and exact ATIF inputs may also be
-unauthenticated HTTP(S) URLs. Relative elements resolve from the actual
+The aggregate readout pipeline reuses saved evaluations and makes no AI calls.
+Taxonomy YAML, referenced elements, result JSON/gzip and exact ATIF inputs may
+also be unauthenticated HTTP(S) URLs. Relative elements resolve from the actual
 manifest after safe redirects; resources requiring authentication fail
 explicitly. Authenticated access is deferred.
 
-Scope uses this same Taxonome-owned pipeline, automatically generating the
-initial Experiment report when all exact pinned evaluations or terminal
-outcomes are ready. The Reports card downloads shared JSON and Markdown;
-Retry remains recovery. The JSON includes member outcomes and coverage, not
-the former Scope-specific envelope. Generic narrative readouts are independent.
+Scope automatically generates the initial Experiment aggregate report when
+all exact pinned evaluations or terminal outcomes are ready. Its Reports card
+downloads shared JSON and Markdown; Retry remains recovery. This aggregate JSON
+includes member outcomes and coverage, not the complete interactive dataset
+described below. Generic narrative readouts are independent.
 
-Aggregation remains in memory, with explicit 128 MiB retained-input, 64 MiB
-JSON, 256 KiB full-Markdown and 32 MiB resource limits. Reports fail at those
-limits instead of dropping findings or evidence. Large-experiment streaming,
-authenticated inputs, charts and HTML export are not supported by this work.
+For up to 10,000 selected members, Scope also publishes the complete interactive
+dataset and renders this same trusted Observable report inside the Reports tab.
+The existing selected Base Profile supplies the pinned comparison reference;
+there is no second baseline picker. All taxonomy composition entries must name
+the same resolved base profile version. Empty or from-existing compositions
+cannot silently guess that reference.
+
+The separate complete download is available through
+`scope experiment taxonomy-readout "$EXPERIMENT_ID" --project "$SCOPE_PROJECT" --format interactive-json -o interactive-report.json`.
+It retains assessments, explanations and local evidence as well as aggregates;
+the original JSON and Markdown downloads remain summary formats. Above 10,000
+members the interactive preview is explicitly unavailable, without truncating
+the population or removing summary downloads. A complete-generation or loading
+failure is surfaced separately.
+
+Aggregate generation remains in memory, with explicit 128 MiB retained-input,
+64 MiB JSON, 256 KiB full-Markdown and 32 MiB resource limits. Reports fail at
+those limits instead of dropping findings. Streaming and authenticated inputs
+remain deferred; standalone interactive reports have their own bounds.
+
+## Build an interactive deterministic report
+
+Use `report prepare` once to normalize inputs and retain complete evaluations
+and evidence. Then build HTML or iterate the presentation without
+reevaluating trajectories. No report-generation AI call or credentials are
+required, even when the pinned taxonomy contains prompt elements.
+
+This example runs from the repository root and uses the committed SPFx ZIP.
+The exact baseline ID is intentional, not the first or best-performing
+profile. The explicit headline is a stored **legacy criterion**, not a
+Taxonome behavior. For the friendly **Upgrade success** label, save this
+optional display configuration as `/tmp/taxonome-spfx-presentation.json`:
+
+```json
+{
+  "schema_version": "taxonome/report-presentation/v1",
+  "primary_outcome": {
+    "kind": "imported-criterion",
+    "metric_key": "Upgraded to SPFx v1.22.0",
+    "label": "Upgrade success"
+  }
+}
+```
+
+Then prepare once and use that display file when building or previewing:
+
+```bash
+pnpm --silent taxonome report prepare \
+  --taxonomy packages/ax-taxonomy/taxonomy/taxonomy.yaml \
+  --legacy-zip docs/ax-playbook/assets/SPFx_upgrade_to_v1220_April-2026.zip \
+  --scenario-id spfx-upgrade-v1.22.0 \
+  --baseline-profile 690dce549e549cecbbe58b2e \
+  --headline-criterion 'Upgraded to SPFx v1.22.0' \
+  --output /tmp/taxonome-spfx-data
+
+pnpm --silent taxonome report build \
+  --data /tmp/taxonome-spfx-data/report.json \
+  --presentation /tmp/taxonome-spfx-presentation.json \
+  --output /tmp/taxonome-spfx-site --base /spfx/
+
+pnpm --silent taxonome report preview \
+  --data /tmp/taxonome-spfx-data/report.json \
+  --presentation /tmp/taxonome-spfx-presentation.json \
+  --output /tmp/taxonome-spfx-preview --port 3047
+```
+
+Open `http://127.0.0.1:3047/` for the local watch preview. Changes to trusted
+Taxonome report templates refresh the same URL using the copied prepared
+JSON; they do not call an evaluator or regenerate data. Keep this process
+running for review. Restart preview after an explicit data refresh. Deploy
+the static build directory beneath `/spfx/` on your own HTTP server; its
+generated data and required assets are packaged locally. An ordinary
+Markdown viewer cannot execute the Observable cells.
+
+The report starts with an **Overview** containing the primary outcome and a compact surface-combination
+table: each profile's outcome rate, Multi-Turn lift, behavioral-assessment coverage, turn
+distribution, coding duration and reported tokens. Expand a combination to inspect its individual
+variants. Multi-variant groups show per-variant values rather than a pooled
+effect and **never pool rates or medians**. Charts and comparable alternative
+measurements live in secondary details; unavailable measurements have a
+coverage explanation instead of a blank picker option.
+
+The completion curve follows the table, then three compact violin plots:
+**completion turns, coding/elapsed duration, and tokens**. They share configuration
+colors; short `P1`, `P2`, … labels map to full profile names in the curve legend.
+The three plots sit side by side in wide reports and stack in narrow panels.
+Definitions, exact statistics, coverage assumptions and source records remain
+expandable underneath; missing-measurement warnings stay visible.
+
+**Detailed metrics** follows Overview with output-token scatter plots, optional
+bagplots and additional measurements. **Coverage** then sits immediately before
+**Behaviors**, so assessment completeness and behavior prevalence are adjacent.
+The key charts appear only once rather than being repeated in both sections.
+
+Every data-column header has rich help on hover, keyboard focus or tap;
+the first profile/configuration header remains plain. These tooltips
+explain each row's outcome rate, the Integrated Completion Lift formula,
+behavioral-assessment coverage, turns, duration units and token accounting.
+Distribution help explains the mini-plots and excluded samples. Escape
+dismisses a tooltip, and the popup stays above scrollable table boundaries.
+Data cells have no tooltips or extra help tab stops; exact distribution statistics
+remain in accessible SVG descriptions, and incomplete coverage retains its
+expandable explanation.
+**Behavior assessments** shows recorded results / expected trajectory × behavior
+pairs, across all behaviors or the selected Behavior filter. Observed, negative,
+indeterminate and inapplicable results count as assessed; failed evaluations,
+missing assessments and unevaluable trajectories do not. This measures coverage,
+not behavior prevalence or task success.
+Rates and coverage counts belong only to the row's profile; baseline values
+appear in the baseline row rather than being repeated in every row.
+Multi-Turn lift still uses the pinned baseline, even when a profile filter
+hides its row.
+
+Groups come automatically from recorded **tools, resources, skills, MCP
+servers and extensions**. Model settings, harness settings and instructions
+are variant context, not product surface. Expand a variant to inspect both
+its excluded context and complete recorded resource bindings/parameters.
+There is no manual classification form, and the baseline stays separate.
+
+Duration and token cells show miniature horizontal distributions with a
+median and valid/population count. Boxes are Q1–Q3, the stroke is the median,
+whiskers end at observed values within 1.5 IQR, and all tails remain dots.
+One or two observations use actual dots/ranges; constants share one position.
+Missing measurements have no fabricated marks. Each metric shares a
+full-range linear scale across the currently selected profiles, including
+expanded variants; filter changes update the common scale. Accessible text
+exposes full statistics and units without hover. The larger charts below
+remain available for detail.
+
+The **Turn distribution** column uses the same mini-plot geometry and a
+shared full-range scale across visible profiles. Its median is labeled in
+turns and describes **observed completions only**: coding/evaluation
+iterations to first overall primary-gate pass. Noncompleters are not
+assigned zero, a stopping turn or the maximum budget. Incomplete `n=x/y`
+coverage separately explains not-reached, missing and invalid histories.
+With no observed completions the cell has no fabricated plot. Version
+aggregation pools original attempt samples, not profile medians. Unlike
+this completers-only distribution, Multi-Turn lift includes known
+noncompleters in its denominator.
+
+Metric labels use roughly three significant digits (`685 s`, `927K`, `1.07M`);
+tooltips, accessible descriptions and the downloadable JSON retain exact values.
+Inline `n=x/y` appears only for incomplete/empty measurement coverage. Focus and
+open that indicator for usable-count and missing/partial/invalid exclusions:
+it is not a success rate. Full coverage counts remain in the statistics tables.
+Distribution axes fit both ends of the selected raw sample extent with modest
+padding, rather than forcing zero or expanding to generous rounded limits.
+All tails remain in Full range; Central range explicitly reports off-window
+samples. Ordinary count/rate bars retain their zero baselines.
+
+The SPFx export has opaque extension strings rather than original separate
+product and instruction settings. Those exact strings are preserved, not
+parsed into guessed skill/MCP/CLI identities or merged by display name.
+Likewise, historical resource revisions or parameter changes remain distinct
+configurations. Missing source configuration is not treated as an empty
+surface. See the [presentation contract](/reference/taxonome-cli/#report-build-and-report-preview).
+
+**Aggregate versions** starts checked and applies to the **whole report**,
+not only the opening table. It appears when recorded component metadata has
+supported version boundaries: structured `slug@rN` reference objects, canonical
+skill commit refs or extension version pins, or explicit stable component IDs
+with pinned version/revision fields. Tools, resources, skills, MCP servers and
+extensions can participate when that metadata exists. Opaque prose, bare MCP
+slugs and moving labels are not guessed into versioned identities.
+Each cohort gets one overview row/mini-plot, full-size series, statistics row,
+behavior/source summary and profile option. Duration/token distributions pool
+original eligible attempt samples and recompute quartiles, medians, tails and
+densities; they never average profile medians. Partial token subtotals stay
+excluded, with missing/partial/invalid populations visible. Taxonomy prevalence
+uses trajectory slots; imported rates use distinct attempts; source counts retain
+their original member/occurrence grain. Percentages are never averaged.
+The cohort containing the explicit baseline pin is the pooled reference, with
+that original pin and membership retained as provenance. Surface comparisons
+deliberately pool models, harnesses and instructions to measure product-surface
+experience across configurations. Each eligible record counts once; this is
+the observed context mix, not an equally weighted or matched-context estimate.
+Inspect execution-context balance for the configuration breakdown. Missing
+assessments and measurement limitations still prevent rate deltas; no causal
+claim is made. Expand a group to inspect original versions and their
+measurements, or return to an exact profile. Component identity, project scope,
+parameters and non-version configuration remain exact. The checkbox changes
+only presentation, not the downloadable JSON or source configuration;
+switching it off restores the
+original views and retains the selected original profile/trajectory.
+
+The population/coverage section includes an **execution-context balance**
+heatmap. Columns are chosen product configurations, not dimensions to balance.
+Rows are recorded model, harness/version, effort, instruction and other
+non-product context combinations within the selected scenario. Compare counts
+**across columns within each row**. Cells count distinct coding attempts,
+including failed attempts and attempts missing trajectories or assessments.
+They do not count trajectory slots or successful completions only.
+**Aggregate versions** changes product columns, never context versions.
+
+The accessible count table is the heatmap; color is not required to read it.
+Open a context or cell to inspect exact values, original profiles/attempts and
+source references. Configured context is labeled **profile-scoped**, not
+independently observed per attempt. Native agent identities remain separate;
+multiple identities within one attempt are retained without counting it twice.
+Native step model/effort strings and differing source strings are inspectable,
+not inferred primary/subagent settings or semantic aliases. Missing revisions,
+effort or instructions remain unknown, not matching known values. A row of
+unknown values does not establish that executions matched.
+
+Zero means **0 recorded attempts; availability/feasibility not established**,
+not a supported or missing-valid configuration. This diagnostic describes
+observed balance only. Without an explicit target context mix it does not
+assess representativeness, invent a target or recommend additional submissions.
+Scenario/profile filters scope the matrix; behavior selection does not exclude
+attempts according to their findings. The source JSON is unchanged.
+
+Scenario/profile/behavior controls and chart selections lead
+to the contributing manifest, full retained assessments, readable trajectory
+steps and resolved evidence. Accessible tables accompany charts. Filters
+change the view, never the packaged dataset.
+The findings workspace has a searchable index, verdict/trajectory filters and
+one selected assessment. Individual `#evaluation-N` links are preserved; use
+arrow keys to move through the index. **Evaluator explanation** displays the
+assessment's recorded `reason`, ahead of role-aware source evidence.
+Historical results without that field explicitly say **Explanation not recorded**;
+the report never invents a reason from a trace or runs inference on refresh.
+Evaluator execution status is secondary metadata, not coding-task success.
+Exact role/JSONPath citations open the owning steps. Tool arguments and source
+text are readable, with labeled excerpts and **Expand full content** for long
+values. Original fields, all items and full JSON remain available on demand
+and in the download. Classifier findings remain assessments, not proof
+established by schema validation.
+
+Read differences in **percentage points**: 1/5 (20%) → 2/5 (40%) is **+20
+pp**, not +20%. Missing, skipped and non-applicable verdicts are not failures.
+Up/down arrows mean Lift/Drag, not the numerical sign of the delta; verdict
+text and signed pp remain visible, and neutral/reference rows have no arrow.
+Incomplete or absent baseline cohorts are **Not comparable**. Taxonomy
+frequency is not inherently good or bad; leave it undirected, or supply an
+explicit direction map before interpreting it as lift/drag. Mixed dimensions
+are not averaged into an overall quality score. Comparisons are unpaired
+and descriptive, not causal or statistically significant.
+
+Modern complete-source reports distinguish **coding attempts** from
+**trajectory slots**: an attempt may contain several iteration trajectories.
+Criteria/gates and attempt metrics count each attempt once; taxonomy coverage
+counts the selected trajectories. Exact profile revisions and diagnostic
+tasks stay separate. A report-default baseline revision is labeled as such,
+not presented as a user-authored experimental pin.
+
+Historical annotation-only evaluations can lack discovery, validation or
+timing evidence. Their known instrumentation gaps stay visible without
+changing persisted assessments: discovery-dependent zeroes mean **no recorded
+discovery evidence**, not proof that tools were undiscovered or
+skipped/wrong-discovery behavior was absent. Such measurements are Not
+comparable, not favorable lift.
+
+Current canonical discovery and Malformed Invocation assessments inspect
+native ATIF evidence instead of requiring Scope annotations. A refreshed
+report needs a fresh, consistent taxonomy-digest evaluation set; old envelopes
+must never be relabeled with a new digest. Keep captured tool definitions
+alongside call/result evidence so schema-grounded findings can be reviewed
+even when a tool accepted the call. Missing or ambiguous evidence can still
+produce indeterminate assessments, and captured iteration sessions do not
+establish what happened in unrecorded later iterations. Timeout's timing
+evidence requirements are unchanged.
+
+The SPFx ZIP contains 50 trajectories and 10 profiles, but **no persisted
+taxonomy evaluations**. Its report therefore retains all **300 missing
+taxonomy slots** for the six-element pin, rather than borrowing conclusions
+from the legacy report's AI-authored behavior sections. Structured run-level
+criteria and gates remain separately labeled. Generating new taxonomy
+assessments requires a separate evaluation decision, never a report refresh.
+
+For other datasets, use repeatable `--inputs` and `--results` selections.
+See the [report CLI contract](/reference/taxonome-cli/#report) for options,
+complete JSON fields, output layout and resource boundaries.
+
+### Read the duration, token and turns violins
+
+The standalone report uses Scope Portal's shared light/dark design tokens
+and sans/mono typography for both HTML and native Vega charts. Styling is
+bundled locally; viewing it does not require the Portal, remote fonts or
+any report-data refresh.
+
+The report also shows profile-grouped violins with every valid run dot,
+an IQR box, 1.5 IQR observed whiskers, median labels and n. **No outliers
+are excluded.** Click a dot or use its run-table action to inspect the exact
+trajectory and original source field. Scenario/profile filters apply to
+all plots; full statistics and all missing values remain in tables.
+
+Duration means the explicitly recorded `results.durations.codingSeconds`,
+not end-to-end wall-clock elapsed time or coding plus evaluation time.
+The SPFx archive has 20 such measurements and 30 missing seconds-specific
+fields; unqualified `coding` values are preserved but not guessed to be
+seconds. All 50 runs have reported `results.tokens`; this is not dollar
+cost or billable-token accounting.
+
+When a modern source supplies exact `attempt.durationMs`, the report adds a
+separate **Attempt elapsed duration (seconds)** distribution. It divides the
+recorded milliseconds by 1000, counts each attempt once and does not invent
+a coding/evaluation stage breakdown. The first table uses elapsed medians
+only when coding-stage seconds are unavailable for the scenario. Token
+totals may combine captured iteration sessions only when their per-call
+counters reconcile and their session identities and timestamp ranges prove
+non-overlap. These totals use prompt plus completion; cached input is
+already included in prompt and is not added again. Each complete attempt
+contributes one median sample. Missing artifacts leave a **partial**
+attempt with its known subtotal retained but excluded from complete-token
+medians. Without audited source semantics, missing totals remain missing.
+
+**Turns to first gate pass** counts benchmark coding/evaluation iterations
+until the first recorded overall pass of the configured primary/headline
+imported gate. It does not count ATIF steps, messages or tool calls, or
+combine individual criteria's first-pass indices: criteria can regress.
+Unique, contiguous `1..N` gate histories with boolean verdicts are required.
+Other headline kinds and unavailable histories show a missing/unavailable
+state rather than selecting a gate implicitly.
+
+Nonpassing attempts are **not reached through their last recorded
+iteration**, not zero-turn or last-turn successes. They remain in the
+attempt population and provenance table, separately from missing or invalid
+histories, but do not enter the completion violin, median or mean. These
+are success-observed statistics, not an all-attempt efficiency estimate.
+Version aggregation pools original attempt samples; integer iteration
+ticks and the existing violin/whisker/tail presentation are retained.
+Any KDE is descriptive smoothing of discrete observations. Inspect exact
+attempt/profile IDs, source paths and readable overall gate histories in
+the run details. Downloaded JSON remains unchanged and contains the source
+histories used by this deterministic presentation calculation.
+
+**Completion by turn** answers a different question: what share of attempts
+first passed the overall configured gate by budget `k`? Each configuration
+gets a step curve with integer turn budgets, exact cumulative counts and a
+fixed denominator that includes known noncompleters. A later regression
+does not undo a first completion. This is neither the completers-only
+violin nor the final completion rate, and it is not a survival estimator.
+Missing or invalid histories remain explicitly unknown and excluded:
+with incomplete coverage the plot describes known-history shares, not
+all-submission estimates.
+
+All curves share a supported budget. When every known attempt has a
+linked recorded configured limit, the smallest limit is used; otherwise
+the ceiling uses actual observed histories and any known smaller limits.
+An open or unconfirmed no-pass history limits the plot to its last observed
+turn. A confirmed finished failure, with matching complete gate history,
+terminal source fields and recorded budget, instead remains a noncompletion
+of that submitted attempt. This does **not** invent more executed turns or
+claim what a hypothetical continuation would have done.
+
+Open the count table to inspect numerators, denominators, original attempt
+membership and terminal/budget/history source references. Distinct curve
+colors match the legend and remain stable under filtering. Lines stay solid
+while distinct colors are available; dash patterns distinguish reused hues
+only after the five-color palette is exhausted, including for exact versions.
+Colors identify configurations,
+not Lift/Drag. Text labels, dash patterns and accessible exact counts keep
+the plot readable without relying on color. Scenario/profile filters apply;
+unsupported SPFx histories show an explicit unavailable/coverage state.
+
+### Integrated Completion Lift
+
+The comparison table labels this metric **Multi-Turn lift**. Its formal
+name is **Integrated Completion Lift**: it summarizes multi-turn agent
+experience in one signed number per profile, combining whether attempts
+complete with how soon they first pass the configured primary overall
+gate. It complements, rather than replaces, final success rate and the
+completion-by-turn curves.
+The opening table has only this lift column, with green up arrows for
+positive Lift and red down arrows for Drag; reference, ties and unavailable
+values have no movement arrow. Text and signed percentage points remain
+authoritative without color. Ordinary final-outcome differences remain in
+the secondary comparison details, not a second opening-table lift column.
+
+For a common supported horizon of `B` turns:
+
+```text
+F_g(k) = (1 / N_g) × Σ[i=1..N_g] 1[T_g,i ≤ k]
+
+L_B = (100 / B) × Σ[k=1..B] (F_profile(k) − F_baseline(k))
+```
+
+Here `g` denotes either the profile or the baseline, and `N_g` is its
+original-attempt count. `T_g,i` is the turn when attempt `i` first completes
+the task. If no completion is recorded, we use infinity. Completion means passing
+the report's main success check. The indicator
+`1[T_g,i ≤ k]` is 1 if the attempt has passed by budget `k` and 0 otherwise.
+Thus `F_g(k)` is **completed attempts by turn `k` / all attempts in group `g`**.
+Known noncompleters remain in `N_g` and contribute zero; missing or invalid
+histories are unknown and prevent a numeric lift, not zero-valued attempts.
+
+`L_B` is in **percentage points**, between -100 and +100. Positive means
+**Lift**, negative means **Drag**, and zero means **No change** in the
+integrated score; different curves can still have equal scores. This is
+an absolute difference, not a relative percentage improvement or a
+statistical-significance claim.
+
+Each integer **budget checkpoint** receives equal weight. An attempt that
+first completes at turn `t` earns credit at every checkpoint from `t`
+through `B`. Its contribution to its profile's mean score is:
+
+```text
+score(t, B) = (B − t + 1) / B   if completion occurs by B
+              0                if no completion occurs by B
+
+L_B = 100 × (mean profile score − mean baseline score)
+```
+
+The `+1` matters: completion at the final allowed turn earns `1/B`, rather
+than being indistinguishable from failure. With `B=10`, these examples
+give:
+
+| Attempt outcome | Budget checkpoints completed | Score |
+| --- | --- | --- |
+| First pass at turn 3 | 3 through 10 | 80% |
+| First pass at turn 5 | 5 through 10 | 60% |
+| No pass by turn 10 | None | 0% |
+
+If every profile attempt finishes at turn 3 and every baseline attempt at
+turn 5, Integrated Completion Lift is **+20 pp**, even though both final
+success rates are 100%. With **`B=1`**, the formula reduces exactly to the
+ordinary single-turn absolute success-rate difference. For example, 80%
+versus 60% success gives +20 pp, not +33.3% relative lift.
+
+**Interpretation and safeguards**
+
+- **Speed and completion are traded off.** Some fast successes plus
+  failures can outscore universal late success. The metric does not give
+  final success absolute priority. It is a defined Scope experience
+  measure, not an industry-standard benchmark or a causal treatment effect.
+- **One horizon per scenario.** The column names its horizon, using the
+  completion curve's common configured/observed support across that
+  scenario, including the pinned baseline. Profile filters hide rows but
+  do not change this reference or horizon. Changing the scenario or
+  version aggregation can change the horizon; compare numbers only at
+  the same `B` and gate.
+- **Turns have a precise meaning.** They are coding/evaluation iterations,
+  not ATIF steps, messages or tool calls. The gate is always the
+  explicitly configured primary/headline imported overall gate; selecting
+  an alternative comparison measurement does not redefine completion.
+- **All attempts count.** Known noncompleters remain in their profile's
+  fixed denominator and earn no completion credit. Unequal profile sizes
+  are normalized separately. Version aggregation pools original attempts,
+  not previously calculated profile scores or lift values.
+- **Unknown is not failure.** Missing/invalid histories, absent baseline
+  attempts, or incompatible recorded model/harness/instruction contexts
+  produce **Not comparable**, never a zero or favorable lift. The table
+  shows known/total history coverage for profile and baseline. Partial
+  completion curves can remain visible, but do not produce a scored
+  incomplete-cohort comparison.
+- **No invented continuation.** Open or unconfirmed nonpassing histories
+  shorten the common horizon to observed support. Verified terminal
+  failures remain noncompletions of the recorded submission; they are not
+  assigned extra executed turns or a successful completion time.
+
+Open **What is Multi-Turn lift?** below the report's comparison
+table for the formula, units, example, current gate and horizon. This
+native disclosure works with mouse, touch and keyboard. Hover, focus or
+tap the column header for a rich tooltip: Integrated Completion Lift appears with
+a typeset lift equation and cumulative completion-share equation, defining its group,
+original-attempt count, first-pass turn and 0/1 indicator.
+Symbols inside the explanatory prose are typeset too,
+including subscripts.
+Escape dismisses it. Native MathML keeps the equations
+accessible and self-contained without remote fonts or math scripts.
+Like the completion
+curves, the metric is deterministically derived from retained source
+histories; it neither reevaluates trajectories nor changes downloaded JSON.
+
+### Output tokens and completion effort
+
+**Output tokens vs turns** pairs each original attempt's first overall pass
+with cumulative recorded output (`completion_tokens`) through that same
+iteration. Prompt/input tokens are not output tokens, and later iterations
+are excluded. Circles show observed completions. Downward triangles show
+confirmed terminal failures at their actual stopping iteration; crosses
+show other no-pass-observed endpoints, not necessarily finished attempts.
+Neither is assigned a successful completion time.
+
+The diagram shows exact scatter points only: no smoothing, jitter or
+binning. Shared linear axes preserve integer turn coordinates and every
+observed tail, including singleton groups. Colors match the completion
+curves; outcome markers, text labels and exact-point tooltips remain
+available. Use the exact-point table to distinguish attempts with identical
+coordinates. The existing completion curves and violin distributions are
+unchanged.
+
+Coverage counts are original distinct attempts, not iteration slots.
+Incomplete output prefixes, unknown gate histories and unsupported sources
+remain excluded with explicit reasons. Pairing needs explicit numbered
+attempt/iteration manifest identities and audited, distinct, non-overlapping
+session counters with matching input hashes; arbitrary trajectory order is
+not guessed. Open the exact-point table for values, original identities,
+source paths and evidence navigation. SPFx's undifferentiated token totals
+and absent gate histories cannot establish these pairs, so its plot is
+explicitly unavailable rather than an invented output/turn relationship.
+
+**Output tokens vs steps** is a separate scatter plot with **one point per
+attempt**, not one independent observation per step. X sums all canonical
+ATIF records (user/system/agent) in the same coding sessions used for Y's
+output-token prefix: through first overall pass, or the actual observed
+endpoint without a pass. Nested tool calls/results are not extra steps;
+judge/taxonomy evaluations are not included. Counts can depend on how a
+harness represents its trajectory, so they are not standardized action costs.
+
+The view requires complete aligned ATIF and output-token coverage, matching
+input/session identity, unique step IDs and unambiguous original ownership.
+Missing/partial evidence and shared/repeated, continued, nested or copied
+sessions are explicitly excluded, not guessed or counted twice. Known tokens
+alone do not establish steps. The table exposes per-session record counts,
+user/system/agent subtotals, hashes and source references. Filters and
+**Aggregate versions** operate on original attempts; integer coordinates,
+outcome markers, configuration colors and every tail are preserved without
+smoothing, jitter or binning. The turns scatter remains available separately.
+
+The steps plot alone has **Show bagplot / small-sample median and spokes**,
+**off by default**, replacing the former density contours. It summarizes
+completed paired attempts only, below every original point. Failed and other
+nonpassing markers stay visible but never enter the completion summary.
+
+Following the original Rousseeuw/Ruts/Tukey bagplot construction, n >= 15
+gets a halfspace-depth median, a central bag targeting half the observations,
+a fence at 3x the bag about that median (not drawn), and an outer loop around
+the bag and nonoutliers. Diamonds identify medians; rings identify geometric
+fence outliers, **not failed benchmarks or significance**. Exact bag counts,
+ties, vertices and member identities are available in the geometry details;
+discrete/tied samples need not put exactly 50% inside.
+
+For **n < 15**, the paper recommends the median and spokes only: no bag,
+fence or outlier classification. Constant/collinear groups have a univariate
+median, not invented bivariate polygons. The legend gives each group's
+method and contributing n. The calculation uses shared measurement-space
+axes, not screen-space smoothing or confidence regions. Groups above 100
+completed pairs keep scatter with an explicit unsupported-summary notice.
+Filters and **Aggregate versions** recompute the selected geometry and reset
+the toggle off. OFF/ON/OFF preserves exact points, tails, tables, axes and
+pairing. The turns view stays scatter-only.
+
+All samples, including the baseline's 668-second/4,175,020-token tail, stay
+visible. Width is normalized separately per profile, not proportional to n.
+Small n is disclosed; fewer than three or constant samples do not get an
+invented density. An entirely unmeasured metric selection shows a clear
+empty state, never a zero-valued axis.
+
+Profile names wrap in full, and median labels sit above the run dots.
+Duration columns include only profiles with measured seconds; a prominent
+notice counts unavailable profiles/runs, and their table rows remain.
+The default **Full range** shows every tail. Choose **Central range** to
+zoom to the measured cohorts' observed 1.5 IQR whisker window. A status
+reports how many samples are outside the window; all density and summary
+statistics stay unchanged. Restore **Full range** to see those tails.
+On narrow screens, focus the chart and use arrow keys to scroll through
+full profile names.
 
 ## Run prompt elements
 
@@ -309,8 +876,10 @@ export const questionStepHandler: DeterministicHandler<
         : [];
     });
     return occurrences.length
-      ? { state: "completed", observed: true, occurrences }
-      : { state: "completed", observed: false };
+      ? { state: "completed", observed: true, occurrences,
+          reason: `${occurrences.length} recorded agent messages satisfy the configured question rule; each occurrence cites its matching step.` }
+      : { state: "completed", observed: false,
+          reason: "No recorded agent message in this supplied trajectory satisfies the configured question rule." };
   },
 };
 
@@ -449,6 +1018,7 @@ describe("new question-step taxonomy", () => {
     if (result.status !== "succeeded") throw new Error(result.error.message);
     expect(result.result).toEqual({
       state: "completed", observed: true,
+      reason: "2 recorded agent messages satisfy the configured question rule; each occurrence cites its matching step.",
       occurrences: [1, 3].map(index => ({
         evidence: [{ role: "question", path: `$.steps[${index}]` }],
       })),

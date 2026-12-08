@@ -30,16 +30,18 @@ import {
   parseTaxonomyRunResult,
   type TaxonomyRunResult,
 } from "./taxonomy-result";
+import type { InteractiveReference } from "./taxonomy-interactive";
 
 const BASE = "/api/v1";
 
-interface TaxonomyReadoutStatus {
+export interface TaxonomyReadoutStatus {
   experimentExecutionId: string;
   taxonomyRevisionId: string;
   status: "processing" | "done" | "failed";
   /** Present only when the JSON download is a verified multipart index. */
   partCount?: number;
   error?: string;
+  interactive?: InteractiveReference;
 }
 
 /** Browser-safe response from the Scope identity endpoint (not IdP claims). */
@@ -1500,8 +1502,8 @@ export const api = {
     }, { scoped: true });
   },
 
-  getTaxonomyReadout: (experimentId: string): Promise<TaxonomyReadoutStatus> => {
-    return request(`/experiments/${encodeURIComponent(experimentId)}/taxonomy-readout`, undefined, { scoped: true });
+  getTaxonomyReadout: (experimentId: string, signal?: AbortSignal): Promise<TaxonomyReadoutStatus> => {
+    return request(`/experiments/${encodeURIComponent(experimentId)}/taxonomy-readout`, { signal }, { scoped: true });
   },
 
   retryTaxonomyReadout: (experimentId: string): Promise<TaxonomyReadoutStatus> => {

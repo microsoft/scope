@@ -126,7 +126,7 @@ function success(
       runId: "run-a",
     }),
     status: "succeeded" as const,
-    result: { state: "completed", observed: false },
+    result: { state: "completed", observed: false, reason: "The supplied fixture trajectory does not establish this behavior." },
   }));
   return {
     run: {
@@ -297,6 +297,17 @@ describe("multi-run batch support", () => {
     expect((await planRunBatch([source], directory, compatibility, false)).jobs).toHaveLength(1);
     await writeRunBatchRecordAtomic(output, success(source.root, "stale"));
     expect((await planRunBatch([source], directory, compatibility, false)).jobs).toHaveLength(1);
+
+    // Historical files remain readable, but cannot masquerade as fresh resumed results.
+    const legacy = success(source.root, source.fingerprint);
+    legacy.results.forEach(evaluation => {
+      if (evaluation.status === "succeeded" && evaluation.result.state === "completed") {
+        delete evaluation.result.reason;
+      }
+    });
+    await writeRunBatchRecordAtomic(output, legacy);
+    expect((await planRunBatch([source], directory, compatibility, false)).jobs).toHaveLength(1);
+
     await writeRunBatchRecordAtomic(output, {
       ...success(source.root, source.fingerprint),
       metadata: {
