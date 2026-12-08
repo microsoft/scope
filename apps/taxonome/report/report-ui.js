@@ -126,7 +126,6 @@ function inlineMetricCell(model, profileId, definition) {
     label.append(coverage);
   }
   cell.append(label);
-  if (summary.partial) cell.append(node("small", `${summary.partial} partial; excluded`, "muted"));
   return cell;
 }
 

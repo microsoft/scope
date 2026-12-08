@@ -1137,6 +1137,8 @@ Complete inline cohorts omit the visible `n=x/y` suffix. Incomplete/empty cohort
 retain it as a keyboard-openable explanation of usable measurements versus
 attempts/runs, including missing/partial/invalid exclusions—not a pass rate.
 Explicit statistics tables and full plot descriptions always retain exact n/population.
+Partial exclusions are explained by that coverage control, without a duplicate
+warning line underneath each mini-plot.
 
 Each metric uses one full-range linear scale across the profiles selected by
 the current scenario/profile filters, including every tail. Expanded variants

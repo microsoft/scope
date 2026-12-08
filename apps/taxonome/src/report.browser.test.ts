@@ -12,6 +12,7 @@ import { aggregateAttemptTokenUsage, buildInteractiveReport, createHandlerRegist
 import { aggregateReportProfiles } from "./report-aggregation.js";
 import { compactMetric } from "./report-format.js";
 import { distributionDomain } from "./report-comparison.js";
+import { summarizeRunMetric } from "../../../packages/taxonomy-engine/dist/interactive-report-metrics.js";
 
 /** Explicit real-data acceptance check; ordinary unit tests do not need a browser build. */
 it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a non-root base with charts, filters and readable evidence, without external assets", async () => {
@@ -732,6 +733,39 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       expect(await page.getByLabel("Profile", { exact: true }).locator("optgroup").count()).toBe(0);
       expect(await picker.inputValue()).toBe(selectedMember);
     }
+    // A genuine partial-record presentation keeps one explanation, keyboard-accessible.
+    const partialReport = structuredClone(simulatorReport);
+    const partial = partialReport.run_metrics.samples.find(sample => sample.metric_id === "total_tokens" &&
+      sample.scenario_id === "s" && sample.profile_id === "base")!;
+    partial.state = "partial";
+    partial.reason = "Only one of two selected sessions captured";
+    const summary = partialReport.run_metrics.summaries.find(item => item.metric_id === "total_tokens" &&
+      item.scenario_id === "s" && item.profile_id === "base")!;
+    const valid = partialReport.run_metrics.samples.filter(sample => sample.metric_id === "total_tokens" &&
+      sample.scenario_id === "s" && sample.profile_id === "base" && sample.state === "available");
+    Object.assign(summary, summarizeRunMetric(valid.map(sample => sample.value!)), {
+      partial: 1, valid_sample_ids: valid.map(sample => sample.id), outlier_sample_ids: [],
+    });
+    await page.evaluate(report => {
+      document.querySelector("#simulator-fixture-data")!.textContent = JSON.stringify(report);
+    }, partialReport);
+    await page.addScriptTag({ type: "module", content: `
+      import { renderReport } from ${JSON.stringify(`/spfx/_import/${ui}`)};
+      import * as runtime from ${JSON.stringify(`/spfx/_import/${vega}`)};
+      document.querySelector("#simulator-fixture").replaceChildren();
+      await renderReport(document.querySelector("#simulator-fixture"),
+        JSON.parse(document.querySelector("#simulator-fixture-data").textContent), runtime);
+    ` });
+    await page.waitForSelector("#methodology");
+    const incomplete = page.locator('.group-overview .inline-distribution[data-profile-id="base"][data-inline-metric="total_tokens"]');
+    expect(await incomplete.innerText()).toContain("(n=2/3)");
+    expect(await incomplete.locator(":scope > small").count()).toBe(0);
+    const explanation = incomplete.locator(".measurement-coverage summary");
+    expect(await explanation.getAttribute("title")).toContain("1 partial");
+    expect(await explanation.getAttribute("aria-label")).toContain("not a success rate");
+    await explanation.focus();
+    await page.keyboard.press("Enter");
+    expect(await incomplete.locator(".coverage-explanation").isVisible()).toBe(true);
     expect(external).toEqual([]);
     expect(errors).toEqual([]);
   } finally {
