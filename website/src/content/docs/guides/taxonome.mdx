@@ -438,6 +438,24 @@ source paths and evidence navigation. SPFx's undifferentiated token totals
 and absent gate histories cannot establish these pairs, so its plot is
 explicitly unavailable rather than an invented output/turn relationship.
 
+**Output tokens vs steps** is a separate scatter plot with **one point per
+attempt**, not one independent observation per step. X sums all canonical
+ATIF records (user/system/agent) in the same coding sessions used for Y's
+output-token prefix: through first overall pass, or the actual observed
+endpoint without a pass. Nested tool calls/results are not extra steps;
+judge/taxonomy evaluations are not included. Counts can depend on how a
+harness represents its trajectory, so they are not standardized action costs.
+
+The view requires complete aligned ATIF and output-token coverage, matching
+input/session identity, unique step IDs and unambiguous original ownership.
+Missing/partial evidence and shared/repeated, continued, nested or copied
+sessions are explicitly excluded, not guessed or counted twice. Known tokens
+alone do not establish steps. The table exposes per-session record counts,
+user/system/agent subtotals, hashes and source references. Filters and
+**Aggregate versions** operate on original attempts; integer coordinates,
+outcome markers, configuration colors and every tail are preserved without
+smoothing, jitter or binning. The turns scatter remains available separately.
+
 All samples, including the baseline's 668-second/4,175,020-token tail, stay
 visible. Width is normalized separately per profile, not proportional to n.
 Small n is disclosed; fewer than three or constant samples do not get an

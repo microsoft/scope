@@ -1261,6 +1261,31 @@ including small/constant/singleton groups and all tails. The exact-point table
 also distinguishes attempts with identical coordinates. Completion curves and
 the existing one-dimensional violin distributions are unchanged.
 
+**Output tokens vs steps** is a separate scatter-only view with **one point per
+original attempt**, not one sample per ATIF step. It reuses the same audited
+output-token prefix and endpoint as the turns diagram: first overall gate pass
+for completers, actual observed endpoint for nonpassers. X sums the number of
+canonical `ATIF.steps` records in exactly those coding sessions; Y retains the
+same cumulative `completion_tokens`. All user, system and agent records count
+once. Nested tool calls/results do not count as additional steps, and taxonomy
+assessments or judge/evaluation trajectories are not traversed. Record
+granularity is representation/harness-dependent, not a standardized action cost.
+
+Step pairing additionally requires full retained ATIF evidence with matching
+session/input identity and original attempt/profile/scenario ownership, unique
+positive integer step IDs and supported record sources. Shared session
+ownership is checked against the entire retained manifest, even after filtering;
+an ambiguous shared/repeated snapshot is excluded, not independently counted.
+Continued, nested and copied-context sessions require explicit accounting and
+are not expanded or counted here. Missing/partial canonical evidence, or invalid
+output-prefix coverage, remains visibly excluded; known output usage alone
+cannot establish a step/output pair. Complete prefixes do not require later
+sessions. Exact member-level counts, user/system/agent subtotals, input hashes,
+session IDs and `$.members[...].evidence.steps` references remain inspectable.
+Grouping pools original paired attempts, never step records or pre-averaged
+counts. Integer step coordinates, all tails, configuration colors and outcome
+markers are retained without smoothing, jitter, binning or imputation.
+
 Curves use discrete step lines, integer budget ticks and a zero-to-100% Y axis.
 Colors and matching legend swatches reuse existing theme tokens categorically,
 not as Lift/Drag verdicts. Full-report product identities keep hues stable under

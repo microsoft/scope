@@ -91,8 +91,12 @@ export function deriveOutputTurns(source: Source, attempts: readonly Attempt[]) 
       reason: outcome === "completed" ? `Audited output tokens summed over iterations 1..${turn}, ending at the first overall gate pass.`
         : `Audited output tokens summed over actual observed iterations 1..${turn}; no completion is assigned.` };
   });
-  const profiles = [...new Set(pairs.map(pair => pair.profile_id))];
-  return { pairs, summaries: profiles.map(profile_id => {
+  return { pairs, summaries: outputPairSummaries(pairs) };
+}
+
+/** Counts paired and excluded original attempts consistently across aligned scatter views. */
+export function outputPairSummaries(pairs: readonly { profile_id: string; state: State; outcome: string }[]) {
+  return [...new Set(pairs.map(pair => pair.profile_id))].map(profile_id => {
     const cohort = pairs.filter(pair => pair.profile_id === profile_id);
     return { profile_id, population: cohort.length, paired: cohort.filter(pair => pair.state === "available").length,
       completed: cohort.filter(pair => pair.state === "available" && pair.outcome === "completed").length,
@@ -100,7 +104,7 @@ export function deriveOutputTurns(source: Source, attempts: readonly Attempt[]) 
       missing: cohort.filter(pair => pair.state === "missing").length,
       partial: cohort.filter(pair => pair.state === "partial").length,
       invalid: cohort.filter(pair => pair.state === "invalid").length };
-  }) };
+  });
 }
 
 /** Exact observed scatter pairs on shared linear scales, without smoothing or jitter. */
@@ -108,20 +112,46 @@ export function outputTurnsSpec(
   points: Array<{ run_id: string; profile_id: string; turn: number; output_tokens: number; outcome: string; label: string }>,
   configurations: Array<{ id: string; color: string }>,
 ): Spec {
+  return outputScatterSpec(points, configurations, "turn");
+}
+
+/** One canonical ATIF-step total per attempt, with the original endpoint turn retained. */
+export function outputStepsSpec(
+  points: Array<{ run_id: string; profile_id: string; turn: number; steps: number; output_tokens: number; outcome: string; label: string }>,
+  configurations: Array<{ id: string; color: string }>,
+): Spec {
+  return outputScatterSpec(points, configurations, "steps");
+}
+
+/** Shared presentation only: both coordinates keep their exact, separately derived measurements. */
+function outputScatterSpec(
+  points: Array<{ run_id: string; profile_id: string; turn: number; steps?: number; output_tokens: number; outcome: string; label: string }>,
+  configurations: Array<{ id: string; color: string }>,
+  coordinate: "turn" | "steps",
+): Spec {
   if (!points.length) throw new Error("Output/turn plot requires at least one complete observed pair");
-  const turns = points.map(point => point.turn), outputs = points.map(point => point.output_tokens);
-  const x = distributionDomain(Math.min(...turns), Math.max(...turns));
+  const coordinates = points.map(point => {
+    const value = point[coordinate];
+    if (value === undefined || !Number.isSafeInteger(value) || value <= 0) throw new Error("Output scatter coordinate must be a positive safe integer");
+    return value;
+  });
+  const outputs = points.map(point => point.output_tokens);
+  const minimum = Math.min(...coordinates), maximum = Math.max(...coordinates);
+  const x = distributionDomain(minimum, maximum);
   const y = distributionDomain(Math.min(...outputs), Math.max(...outputs));
-  const stride = Math.max(1, Math.ceil(Math.max(...turns) / 12));
+  const stride = Math.max(1, Math.ceil(maximum / 12));
+  const ticks = new Set([minimum, maximum]);
+  for (let value = Math.ceil(minimum / stride) * stride; value <= maximum; value += stride) ticks.add(value);
+  const steps = coordinate === "steps";
   return {
     $schema: "https://vega.github.io/schema/vega/v6.json", width: 640, height: 340,
-    description: "Output tokens vs turns; exact observed scatter points. Exact paired values and provenance follow. Scroll horizontally on narrow screens.",
+    description: `Output tokens vs ${steps ? "steps" : "turns"}; exact observed scatter points. Exact paired values and provenance follow. Scroll horizontally on narrow screens.`,
     padding: { left: 90, right: 28, top: 24, bottom: 60 }, autosize: "pad",
     signals: [{ name: "output_ticks", value: [] }, { name: "output_labels", value: {} },
       { name: "selected_pair", value: null, on: [{ events: "@output_points:click", update: "datum" }] }],
     data: [{ name: "pairs", values: points }],
     scales: [
-      { name: "turn", type: "linear", domain: x, range: "width", zero: false, nice: false },
+      { name: coordinate, type: "linear", domain: x, range: "width", zero: false, nice: false },
       { name: "output", type: "linear", domain: y, range: "height", zero: false, nice: false },
       { name: "configuration", type: "ordinal", domain: configurations.map(item => item.id),
         range: configurations.map(item => item.color) },
@@ -129,22 +159,24 @@ export function outputTurnsSpec(
         range: ["circle", "triangle-down", "cross"] },
     ],
     axes: [
-      { scale: "turn", orient: "bottom", title: "Endpoint iteration · first pass / observed stop", grid: true,
-        values: Array.from({ length: Math.max(...turns) }, (_, index) => index + 1)
-          .filter(turn => turn >= Math.min(...turns) &&
-            (turn === Math.min(...turns) || turn === Math.max(...turns) || turn % stride === 0)) },
+      { scale: coordinate, orient: "bottom", title: steps ? "Canonical ATIF step records through endpoint"
+        : "Endpoint iteration · first pass / observed stop", grid: true, values: [...ticks].sort((a, b) => a - b) },
       { scale: "output", orient: "left", title: "Cumulative output tokens through that endpoint (linear)",
         grid: true, values: { signal: "output_ticks" },
         encode: { labels: { update: { text: { signal: "output_labels[datum.value]" } } } } },
     ],
     marks: [
       { name: "output_points", type: "symbol", from: { data: "pairs" },
-        encode: { update: { x: { scale: "turn", field: "turn" }, y: { scale: "output", field: "output_tokens" },
+        encode: { update: { x: { scale: coordinate, field: coordinate }, y: { scale: "output", field: "output_tokens" },
           size: { value: 85 }, shape: { scale: "outcome", field: "outcome" },
           fill: { scale: "configuration", field: "profile_id" },
           stroke: { value: "currentColor" }, strokeWidth: { value: 1 },
-          tooltip: { signal: "{'Configuration': datum.label, 'Attempt': datum.run_id, 'Endpoint turn': datum.turn, 'Output tokens': datum.output_tokens, 'Outcome': datum.outcome}" },
-          description: { signal: "datum.label + '; attempt ' + datum.run_id + '; endpoint turn ' + datum.turn + '; output tokens ' + datum.output_tokens + '; ' + datum.outcome" } } } },
+          tooltip: { signal: steps
+            ? "{'Configuration': datum.label, 'Attempt': datum.run_id, 'Canonical ATIF steps': datum.steps, 'Endpoint turn': datum.turn, 'Output tokens': datum.output_tokens, 'Outcome': datum.outcome}"
+            : "{'Configuration': datum.label, 'Attempt': datum.run_id, 'Endpoint turn': datum.turn, 'Output tokens': datum.output_tokens, 'Outcome': datum.outcome}" },
+          description: { signal: "datum.label + '; attempt ' + datum.run_id + " +
+            (steps ? "'; canonical ATIF steps ' + datum.steps + " : "") +
+            "'; endpoint turn ' + datum.turn + '; output tokens ' + datum.output_tokens + '; ' + datum.outcome" } } } },
     ],
   };
 }

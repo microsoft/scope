@@ -86,6 +86,8 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       expect(await page.locator("#completion-by-turn").innerText()).toContain("0/50 attempts have known histories; 50 unknown");
       expect(await page.locator("#completion-by-turn").innerText()).toContain("curve unavailable");
       expect(await page.locator("#completion-by-turn svg").count()).toBe(0);
+      expect(await page.locator("#output-tokens-vs-steps").innerText()).toContain("0/50 selected attempts have complete paired data");
+      expect(await page.locator("#output-tokens-vs-steps").innerText()).toContain("Output tokens vs steps unavailable");
       for (const stylesheet of await page.locator('link[rel="stylesheet"]').evaluateAll(links =>
         links.map(link => (link as HTMLLinkElement).href))) {
         const response = await page.request.get(stylesheet);
@@ -906,6 +908,19 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       } } }).__data__.datum).map(({ run_id, turn, output_tokens, outcome }) => ({ run_id, turn, output_tokens, outcome }))
       .sort((a, b) => a.run_id.localeCompare(b.run_id)));
     const allPairs = await outputPoints();
+    const stepsPlot = page.locator("#output-tokens-vs-steps");
+    const stepPoints = () => stepsPlot.locator(".output_points path").evaluateAll(points => points.map(point =>
+      (point as SVGPathElement & { __data__: { datum: {
+        run_id: string; turn: number; steps: number; output_tokens: number; outcome: string;
+      } } }).__data__.datum).map(({ run_id, turn, steps, output_tokens, outcome }) => ({ run_id, turn, steps, output_tokens, outcome }))
+      .sort((a, b) => a.run_id.localeCompare(b.run_id)));
+    const expectedStepPoints = allPairs.map(point => ({ ...point, steps: Array.from({ length: point.turn }, (_, index) =>
+      pairedMembers.find(member => member.id === `${point.run_id}/iteration/${index + 1}`)!.input.atif.steps.length)
+      .reduce((sum, count) => sum + count, 0) }));
+    expect(await stepPoints()).toEqual(expectedStepPoints);
+    expect(await stepsPlot.innerText()).toContain("9/9 selected attempts have complete paired data");
+    expect(await stepsPlot.innerText()).toContain("ALL canonical coding ATIF step records (user/system/agent)");
+    expect(await stepsPlot.locator(".exploratory_contours path").count()).toBe(0);
     expect(allPairs).toHaveLength(9);
     expect(await outputPlot.innerText()).toContain("9/9 selected attempts have complete paired data");
     expect(await outputPlot.locator(".exploratory_contours path").count()).toBe(0);
@@ -915,17 +930,22 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await page.getByRole("checkbox", { name: "Aggregate versions", exact: true }).uncheck();
     await page.waitForSelector("#methodology");
     expect(await outputPoints()).toEqual(allPairs);
+    expect(await stepPoints()).toEqual(expectedStepPoints);
     await page.getByLabel("Profile", { exact: true }).selectOption("variant-alt");
     await page.waitForSelector("#methodology");
     expect(await outputPoints()).toEqual(allPairs.filter(point => point.run_id.startsWith("variant-alt-")));
+    expect(await stepPoints()).toEqual(expectedStepPoints.filter(point => point.run_id.startsWith("variant-alt-")));
     await page.getByLabel("Profile", { exact: true }).selectOption("");
     await page.getByLabel("Scenario", { exact: true }).selectOption("other-scenario");
     await page.waitForSelector("#methodology");
     expect(await outputPoints()).toMatchObject([{ run_id: "other-attempt", turn: 2 }]);
+    expect(await stepPoints()).toMatchObject([{ run_id: "other-attempt", turn: 2,
+      steps: pairedMembers.find(member => member.run.id === "other-attempt")!.input.atif.steps.length * 2 }]);
     await page.getByLabel("Scenario", { exact: true }).selectOption("s");
     await page.getByRole("checkbox", { name: "Aggregate versions", exact: true }).check();
     await page.waitForSelector("#methodology");
     expect(await outputPoints()).toEqual(allPairs);
+    expect(await stepPoints()).toEqual(expectedStepPoints);
     // Constant fixture points overlap exactly; click the actual topmost drawn observation.
     await outputPlot.locator(".output_points path").last().click();
     await page.waitForSelector("#methodology");

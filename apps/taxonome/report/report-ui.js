@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { aggregateReportProfiles, completionByTurn, completionSeriesStyles, deriveOutputTurns, outputTurnsSpec, deriveContextBalance, deriveTurnsMetric, compactMetric, exactMetric, measurementCoverage, comparisonGroups, comparisonSelection, distributionDomain, inlineDistributions, metricIdentity, reportProfilePresentation, componentVersions, variantEffects } from "./comparison.js";
+import { aggregateReportProfiles, completionByTurn, completionSeriesStyles, deriveOutputTurns, deriveOutputSteps, outputTurnsSpec, outputStepsSpec, deriveContextBalance, deriveTurnsMetric, compactMetric, exactMetric, measurementCoverage, comparisonGroups, comparisonSelection, distributionDomain, inlineDistributions, metricIdentity, reportProfilePresentation, componentVersions, variantEffects } from "./comparison.js";
 
 /** Text-only DOM construction: report strings never become HTML or executable cells. */
 function node(tag, text, className) {
@@ -958,76 +958,88 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         focusEvidence = true;
         refresh();
       };
-      const paired = deriveOutputTurns(sourceReport, curve.attempts);
-      const plot = node("article", undefined, "output-turns");
-      plot.id = "output-tokens-vs-turns";
-      plot.append(node("h3", "Output tokens vs turns"),
-        node("p", "One point per original coding attempt: first overall gate-pass iteration paired with cumulative recorded OUTPUT tokens through that SAME iteration. Circles are observed completions; downward triangles are confirmed terminal failures at their actual stopping iteration; crosses mean no pass observed through that recorded iteration (not necessarily terminal). Prompt/input/cached tokens are not output tokens. Linear scales; no zero imputation or run-total relabeling.", "muted"),
-        node("p", `${paired.pairs.filter(pair => pair.state === "available").length}/${paired.pairs.length} selected attempts have complete paired data. Missing, partial and invalid prefixes remain excluded with exact reasons below. Pairing requires explicit attempt/iteration manifest identities and audited, distinct, non-overlapping captured sessions; arbitrary trajectory order is not guessed.`, "muted"));
-      plot.append(table(["Product configuration", "Paired / selected attempts", "Completed pairs",
-        "Observed no-pass endpoints", "Missing", "Partial", "Invalid"],
-      paired.summaries.map(summary => [
-        `${summary.profile_id === report.baseline_profile_id ? "Baseline/reference · " : ""}${profileLabel(summary.profile_id)}`,
-        `${summary.paired} / ${summary.population}`, summary.completed, summary.stopped, summary.missing, summary.partial, summary.invalid,
-      ]), "Output/turn pairing coverage · original distinct attempts, not trajectory slots"));
-      metricSection.append(plot);
-      const points = paired.pairs.filter(pair => pair.state === "available");
-      if (points.length) {
-        const configurations = paired.summaries.map(summary => {
-          const style = styles.get(summary.profile_id);
-          if (!style) throw new Error(`Missing output/turn configuration style ${summary.profile_id}`);
-          return { id: summary.profile_id, color: themeColor(style.color_token) };
-        });
-        const target = node("div", undefined, "vega-chart output-turns-plot");
-        target.tabIndex = 0;
-        target.setAttribute("role", "region");
-        target.setAttribute("aria-label", "Output tokens vs turns; exact observed scatter points. Exact paired values and provenance follow. Scroll horizontally on narrow screens.");
-        plot.append(target);
-        const spec = outputTurnsSpec(points.map(pair => ({ ...pair, label: profileLabel(pair.profile_id) })), configurations);
-        spec.config = { font: getComputedStyle(document.body).fontFamily,
-          axis: { labelColor: themeColor("--muted-foreground"), titleColor: themeColor("--foreground"),
-            gridColor: themeColor("--border"), domainColor: themeColor("--border"), tickColor: themeColor("--border") } };
-        const view = new vega.View(vega.parse(spec), { renderer: "svg" }).initialize(target).hover();
-        views.push(view);
-        view.addSignalListener("selected_pair", (_name, pair) => {
-          if (pair) inspect(points.find(point => point.run_id === pair.run_id));
-        });
-        await view.runAsync();
-        if (current !== generation) { view.finalize(); return; }
-        const ticks = view.scale("output").ticks(6);
-        await view.signal("output_ticks", ticks).signal("output_labels",
-          Object.fromEntries(ticks.map(value => [value, compactMetric(value)]))).runAsync();
-        if (current !== generation) return;
-        const legend = node("ul", undefined, "completion-legend");
-        for (const summary of paired.summaries) {
-          const style = styles.get(summary.profile_id);
-          const swatch = svgNode("svg", { width: 48, height: 16, "aria-hidden": "true" });
-          swatch.append(svgNode("circle", { class: "completion-point", cx: 24, cy: 8, r: 4,
-            style: `--completion-color: ${style.color}` }));
-          const item = node("li");
-          item.append(swatch, node("span", `${summary.profile_id === report.baseline_profile_id ? "Baseline/reference · " : ""}${profileLabel(summary.profile_id)} · paired n=${summary.paired}/${summary.population}`));
-          legend.append(item);
-        }
-        plot.append(legend);
-      } else plot.append(node("p", "Output tokens vs turns unavailable: no complete, supported pairs in this selection. Total input+output tokens cannot be treated as output tokens, and missing histories are not zero turns.", "notice"));
-      const pairData = node("details");
-      pairData.append(node("summary", "Exact paired points, exclusions and source provenance"));
-      pairData.append(table(["Product configuration / original", "Attempt", "State / endpoint", "Turn", "Output tokens", "Source details"],
-        paired.pairs.map(pair => {
-          const evidence = node("details");
-          evidence.append(node("summary", "Gate and output-component citations"), node("p", pair.reason));
-          const gate = node("code", `${pair.gate_source_path}${pair.first_pass_source_path ? `; first pass: ${pair.first_pass_source_path}` : ""}`);
-          evidence.append(gate);
-          for (const ref of pair.component_refs) evidence.append(node("p",
-            `Iteration ${ref.iteration}; member ${ref.member_id}; ${exactMetric(ref.completion_tokens)} output tokens; ${ref.source_path}; input SHA256 ${ref.input_sha256}; session ${ref.session_id}`));
-          const inspectButton = node("button", "Inspect original evidence");
-          inspectButton.type = "button";
-          inspectButton.addEventListener("click", () => inspect(pair));
-          evidence.append(inspectButton);
-          return [`${profileLabel(pair.profile_id)} / ${pair.original_profile_id}`, pair.run_id,
-            `${pair.state} / ${pair.outcome}`, pair.turn ?? "Unknown", metricValue(pair.output_tokens, "output tokens"), evidence];
-        }), "Exact output/turn observations and exclusions · no sampling or imputation"));
-      plot.append(pairData);
+      const outputTurns = deriveOutputTurns(sourceReport, curve.attempts);
+      const outputSteps = deriveOutputSteps(sourceReport, outputTurns.pairs);
+      for (const [dimension, paired] of [["turns", outputTurns], ["steps", outputSteps]]) {
+        const isSteps = dimension === "steps";
+        const plot = node("article", undefined, "output-turns");
+        plot.id = `output-tokens-vs-${dimension}`;
+        plot.append(node("h3", `Output tokens vs ${dimension}`),
+          node("p", isSteps
+            ? "One point per original coding attempt. X counts ALL canonical coding ATIF step records (user/system/agent), summed over the same captured sessions as Y's cumulative OUTPUT tokens: iterations 1 through first overall gate pass, or through the actual observed stop without a pass. Nested tool calls/results are not additional steps; turns and judge/taxonomy evaluations are not step samples. Record granularity can vary by harness; this is not a standardized action count. Circles are completions; downward triangles are confirmed terminal failures; crosses mean other no-pass-observed endpoints. Shared linear scales; no smoothing, jitter or imputation."
+            : "One point per original coding attempt: first overall gate-pass iteration paired with cumulative recorded OUTPUT tokens through that SAME iteration. Circles are observed completions; downward triangles are confirmed terminal failures at their actual stopping iteration; crosses mean no pass observed through that recorded iteration (not necessarily terminal). Prompt/input/cached tokens are not output tokens. Linear scales; no zero imputation or run-total relabeling.", "muted"),
+          node("p", `${paired.pairs.filter(pair => pair.state === "available").length}/${paired.pairs.length} selected attempts have complete paired data. Missing, partial and invalid prefixes remain excluded with exact reasons below. Pairing requires explicit attempt/iteration manifest identities and audited, distinct, non-overlapping captured sessions; arbitrary trajectory order is not guessed.`, "muted"));
+        if (isSteps) plot.append(node("p", "Step coverage additionally requires full canonical ATIF evidence with matching input hashes/session IDs, unique step IDs and exactly one original-attempt owner per session. Shared/repeated snapshots and continued, nested or copied-context sessions are excluded rather than counted twice. Known output tokens alone do not establish a step/output pair.", "muted"));
+        plot.append(table(["Product configuration", "Paired / selected attempts", "Completed pairs",
+          "Observed no-pass endpoints", "Missing", "Partial", "Invalid"],
+        paired.summaries.map(summary => [
+          `${summary.profile_id === report.baseline_profile_id ? "Baseline/reference · " : ""}${profileLabel(summary.profile_id)}`,
+          `${summary.paired} / ${summary.population}`, summary.completed, summary.stopped, summary.missing, summary.partial, summary.invalid,
+        ]), `Output/${isSteps ? "steps" : "turn"} pairing coverage · original distinct attempts, not trajectory slots`));
+        metricSection.append(plot);
+        const points = paired.pairs.filter(pair => pair.state === "available");
+        if (points.length) {
+          const configurations = paired.summaries.map(summary => {
+            const style = styles.get(summary.profile_id);
+            if (!style) throw new Error(`Missing output/turn configuration style ${summary.profile_id}`);
+            return { id: summary.profile_id, color: themeColor(style.color_token) };
+          });
+          const target = node("div", undefined, "vega-chart output-turns-plot");
+          target.tabIndex = 0;
+          target.setAttribute("role", "region");
+          target.setAttribute("aria-label", `Output tokens vs ${dimension}; exact observed scatter points. Exact paired values and provenance follow. Scroll horizontally on narrow screens.`);
+          plot.append(target);
+          const spec = (isSteps ? outputStepsSpec : outputTurnsSpec)(
+            points.map(pair => ({ ...pair, label: profileLabel(pair.profile_id) })), configurations);
+          spec.config = { font: getComputedStyle(document.body).fontFamily,
+            axis: { labelColor: themeColor("--muted-foreground"), titleColor: themeColor("--foreground"),
+              gridColor: themeColor("--border"), domainColor: themeColor("--border"), tickColor: themeColor("--border") } };
+          const view = new vega.View(vega.parse(spec), { renderer: "svg" }).initialize(target).hover();
+          views.push(view);
+          view.addSignalListener("selected_pair", (_name, pair) => {
+            if (pair) inspect(points.find(point => point.run_id === pair.run_id));
+          });
+          await view.runAsync();
+          if (current !== generation) { view.finalize(); return; }
+          const ticks = view.scale("output").ticks(6);
+          await view.signal("output_ticks", ticks).signal("output_labels",
+            Object.fromEntries(ticks.map(value => [value, compactMetric(value)]))).runAsync();
+          if (current !== generation) return;
+          const legend = node("ul", undefined, "completion-legend");
+          for (const summary of paired.summaries) {
+            const style = styles.get(summary.profile_id);
+            const swatch = svgNode("svg", { width: 48, height: 16, "aria-hidden": "true" });
+            swatch.append(svgNode("circle", { class: "completion-point", cx: 24, cy: 8, r: 4,
+              style: `--completion-color: ${style.color}` }));
+            const item = node("li");
+            item.append(swatch, node("span", `${summary.profile_id === report.baseline_profile_id ? "Baseline/reference · " : ""}${profileLabel(summary.profile_id)} · paired n=${summary.paired}/${summary.population}`));
+            legend.append(item);
+          }
+          plot.append(legend);
+        } else plot.append(node("p", `Output tokens vs ${dimension} unavailable: no complete, supported pairs in this selection. Total input+output tokens cannot be treated as output tokens, and missing histories/evidence are not zero ${dimension}.`, "notice"));
+        const pairData = node("details");
+        pairData.append(node("summary", "Exact paired points, exclusions and source provenance"));
+        pairData.append(table(["Product configuration / original", "Attempt", "State / endpoint",
+          ...(isSteps ? ["Canonical ATIF steps"] : []), "Turn", "Output tokens", "Source details"],
+          paired.pairs.map(pair => {
+            const evidence = node("details");
+            evidence.append(node("summary", "Gate and output-component citations"), node("p", pair.reason));
+            const gate = node("code", `${pair.gate_source_path}${pair.first_pass_source_path ? `; first pass: ${pair.first_pass_source_path}` : ""}`);
+            evidence.append(gate);
+            for (const ref of pair.component_refs) evidence.append(node("p",
+              `Iteration ${ref.iteration}; member ${ref.member_id}; ${exactMetric(ref.completion_tokens)} output tokens; ${ref.source_path}; input SHA256 ${ref.input_sha256}; session ${ref.session_id}`));
+            if (isSteps) for (const ref of pair.step_refs) evidence.append(node("p",
+              `Iteration ${ref.iteration}; member ${ref.member_id}; ${exactMetric(ref.steps)} canonical step records (user ${ref.sources.user}, system ${ref.sources.system}, agent ${ref.sources.agent}); ${ref.source_path}; input SHA256 ${ref.input_sha256}; session ${ref.session_id}`));
+            const inspectButton = node("button", "Inspect original evidence");
+            inspectButton.type = "button";
+            inspectButton.addEventListener("click", () => inspect(pair));
+            evidence.append(inspectButton);
+            return [`${profileLabel(pair.profile_id)} / ${pair.original_profile_id}`, pair.run_id,
+              `${pair.state} / ${pair.outcome}`, ...(isSteps ? [pair.steps ?? "Unknown"] : []),
+              pair.turn ?? "Unknown", metricValue(pair.output_tokens, "output tokens"), evidence];
+          }), `Exact output/${isSteps ? "steps" : "turn"} observations and exclusions · no sampling or imputation`));
+        plot.append(pairData);
+      }
       metricSection.append(metricGrid, node("p", report.run_metrics.methodology, "muted"));
       for (const definition of metrics.definitions) {
         const isTurns = definition.unit === "iterations";
