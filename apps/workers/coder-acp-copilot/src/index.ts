@@ -6,6 +6,7 @@ import { initTelemetry, trackMetric, trackTrace, trackEvent } from "telemetry";
 import { runACPSession } from "./acp-client.js";
 import { access, constants as fsConstants } from "node:fs/promises";
 import dotenv from "dotenv";
+import { assertNoPublishChannelCollision } from "shared";
 
 dotenv.config();
 
@@ -69,18 +70,7 @@ export function isFirstAiCallSignal(msg: string): boolean {
  *
  * @throws if any key appears in both maps.
  */
-export function assertNoPublishChannelCollision(
-  values: Record<string, string>,
-  concealed: Record<string, string>,
-): void {
-  const collisions = Object.keys(concealed).filter((key) => key in values);
-  if (collisions.length > 0) {
-    throw new Error(
-      `Resource setup published the same key to both the public and concealed channels: ${collisions.sort().join(", ")}. `
-      + "Publish each key to exactly one of $SCOPE_SETUP_ENV or $SCOPE_CONCEALED_ENV."
-    );
-  }
-}
+export { assertNoPublishChannelCollision } from "shared";
 
 export function buildSubprocessEnv(  githubToken: string,
   devProxyEnabled: boolean,

@@ -8,4 +8,4 @@ capabilities:
   supportsMcpServers: true
   supportsSkills: true
   supportsExtensions: false
-  supportsResources: false
+  supportsResources: true
