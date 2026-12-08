@@ -1141,6 +1141,12 @@ Explicit statistics tables and full plot descriptions always retain exact n/popu
 Each metric uses one full-range linear scale across the profiles selected by
 the current scenario/profile filters, including every tail. Expanded variants
 use that same scale, not row autoscaling. No duration types or units are mixed.
+Full-size quantitative charts fit both selected sample-extent boundaries with
+2% padding, clamp the lower bound to nonnegative values, and disable Vega's
+nice-domain expansion. Constant positive values use relative padding; zero
+uses a finite zero-to-one window. The explicit central option uses the same
+padding around observed whiskers and reports off-window tails. Count/rate bar
+charts retain their zero baselines.
 Median/n text remains visible; each SVG exposes units, all summary values and
 whisker/scale semantics as accessible text. Full-size charts and evidence
 remain available. This is a presentation-only projection of frozen JSON.

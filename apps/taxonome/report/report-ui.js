@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { aggregateReportProfiles, compactMetric, exactMetric, measurementCoverage, comparisonGroups, comparisonSelection, inlineDistributions, metricIdentity, reportProfilePresentation, simulatorVersions, variantEffects } from "./comparison.js";
+import { aggregateReportProfiles, compactMetric, exactMetric, measurementCoverage, comparisonGroups, comparisonSelection, distributionDomain, inlineDistributions, metricIdentity, reportProfilePresentation, simulatorVersions, variantEffects } from "./comparison.js";
 
 /** Text-only DOM construction: report strings never become HTML or executable cells. */
 function node(tag, text, className) {
@@ -248,10 +248,8 @@ function violinSpec(summaries, samples, definition, width, domainSummaries = sum
   // Facets share the selected population's original full and central axis windows.
   const min = Math.min(...domainSummaries.map(row => row.min));
   const max = Math.max(...domainSummaries.map(row => row.max));
-  const span = max - min || Math.max(1, max * 0.1);
   const centralMin = Math.min(...domainSummaries.map(row => row.whisker_low));
   const centralMax = Math.max(...domainSummaries.map(row => row.whisker_high));
-  const centralSpan = centralMax - centralMin || Math.max(1, centralMax * 0.1);
   return {
     $schema: "https://vega.github.io/schema/vega/v6.json",
     description: `${definition.label} by profile; all valid run samples, IQR box, median and 1.5 IQR whiskers.`,
@@ -268,12 +266,12 @@ function violinSpec(summaries, samples, definition, width, domainSummaries = sum
       { name: "central_range", value: false },
       { name: "value_ticks", value: [] },
       { name: "value_labels", value: {} },
-      { name: "full_domain", value: [Math.max(0, min - span * 0.08), max + span * 0.12] },
-      { name: "central_domain", value: [Math.max(0, centralMin - centralSpan * 0.08), centralMax + centralSpan * 0.12] },
+      { name: "full_domain", value: distributionDomain(min, max) },
+      { name: "central_domain", value: distributionDomain(centralMin, centralMax) },
     ],
     scales: [
       { name: "profile", type: "band", domain: { data: "summaries", field: "profile_index" }, range: "width", padding: 0.15 },
-      { name: "value", type: "linear", domain: { signal: "central_range ? central_domain : full_domain" }, range: "height", zero: false, nice: true },
+      { name: "value", type: "linear", domain: { signal: "central_range ? central_domain : full_domain" }, range: "height", zero: false, nice: false },
     ],
     axes: [
       { orient: "left", scale: "value", title: definition.unit, grid: true, values: { signal: "value_ticks" }, encode: { labels: { update: {

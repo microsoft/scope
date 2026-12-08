@@ -14,6 +14,15 @@ type Metric = Pick<Comparison, "kind" | "metric_key" | "label">;
 type RunMetrics = InteractiveReport["run_metrics"];
 type MetricSummary = RunMetrics["summaries"][number];
 
+/** Tight nonnegative linear extent: 2% padding, with a usable constant-value window. */
+export function distributionDomain(minimum: number, maximum: number): [number, number] {
+  if (!Number.isFinite(minimum) || !Number.isFinite(maximum) || minimum < 0 || maximum < minimum) {
+    throw new Error("Distribution extent must be finite, ordered and nonnegative");
+  }
+  const padding = maximum === 0 ? 1 : Math.max(Number.MIN_VALUE, (maximum - minimum || maximum) * 0.02);
+  return [Math.max(0, minimum - padding), maximum + padding];
+}
+
 /** Fixed SVG geometry keeps every comparison cell on the same pixel scale. */
 export interface InlineDistribution {
   summary: MetricSummary;

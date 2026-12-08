@@ -215,6 +215,10 @@ tooltips, accessible descriptions and the downloadable JSON retain exact values.
 Inline `n=x/y` appears only for incomplete/empty measurement coverage. Focus and
 open that indicator for usable-count and missing/partial/invalid exclusions:
 it is not a success rate. Full coverage counts remain in the statistics tables.
+Distribution axes fit both ends of the selected raw sample extent with modest
+padding, rather than forcing zero or expanding to generous rounded limits.
+All tails remain in Full range; Central range explicitly reports off-window
+samples. Ordinary count/rate bars retain their zero baselines.
 
 The SPFx export has opaque extension strings rather than original separate
 product and instruction settings. Those exact strings are preserved, not

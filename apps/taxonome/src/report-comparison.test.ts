@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import { describe, expect, it } from "vitest";
-import { comparisonGroups, comparisonSelection, inlineDistributions, metricIdentity, profileGrouping, reportProfilePresentation, simulatorVersions, variantEffects } from "./report-comparison.js";
+import { comparisonGroups, comparisonSelection, distributionDomain, inlineDistributions, metricIdentity, profileGrouping, reportProfilePresentation, simulatorVersions, variantEffects } from "./report-comparison.js";
 import { buildRunMetricData } from "../../../packages/taxonomy-engine/src/interactive-report-metrics.js";
 import type { ReportMember } from "taxonomy-engine";
 
@@ -22,6 +22,19 @@ function distributionFixture() {
 }
 
 describe("inline distribution projection", () => {
+  it("fits full-size axes to both extent boundaries without sacrificing positive tiny or constant values", () => {
+    expect(distributionDomain(100, 200)).toEqual([98, 202]);
+    expect(distributionDomain(10, 10)).toEqual([9.8, 10.2]);
+    expect(distributionDomain(0, 0)).toEqual([0, 1]);
+    expect(distributionDomain(0, 100)).toEqual([0, 102]);
+    expect(distributionDomain(1e-20, 1e-20)[0]).toBeGreaterThan(0);
+    const [low, high] = distributionDomain(725491, 6759449);
+    expect(low).toBeGreaterThan(0);
+    expect(low).toBeLessThan(725491);
+    expect(high).toBeGreaterThan(6759449);
+    expect(high).toBeLessThan(7000000);
+    expect(() => distributionDomain(2, 1)).toThrow("ordered");
+  });
   it("uses retained quartiles/whiskers and one full tail-inclusive scale across all rows", () => {
     const metrics = distributionFixture();
     const before = JSON.stringify(metrics);

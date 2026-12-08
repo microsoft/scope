@@ -11,6 +11,7 @@ import { expect, it } from "vitest";
 import { aggregateAttemptTokenUsage, buildInteractiveReport, createHandlerRegistry, createInputIdentity, ingestAtifJson, loadTaxonomy, type InteractiveReport, type ReportMember } from "taxonomy-engine";
 import { aggregateReportProfiles } from "./report-aggregation.js";
 import { compactMetric } from "./report-format.js";
+import { distributionDomain } from "./report-comparison.js";
 
 /** Explicit real-data acceptance check; ordinary unit tests do not need a browser build. */
 it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a non-root base with charts, filters and readable evidence, without external assets", async () => {
@@ -236,6 +237,11 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     const values = await page.locator("#metrics .mark-symbol path").evaluateAll(paths => paths.map(path =>
       (path as SVGPathElement & { __data__: { datum: { value: number } } }).__data__.datum.value));
     expect(values).toEqual(expect.arrayContaining([668, 752, 4175020]));
+    for (const [metric, block] of [["coding_seconds", seconds], ["total_tokens", tokens]] as const) {
+      const selected = packaged.run_metrics.samples.filter(sample => sample.metric_id === metric && sample.state === "available");
+      const expected = distributionDomain(Math.min(...selected.map(sample => sample.value!)), Math.max(...selected.map(sample => sample.value!)));
+      expect(JSON.parse((await block.locator(".vega-chart").getAttribute("data-value-domain"))!)).toEqual(expected);
+    }
 
     // Measure the rendered closed polygons, not merely the presence of Vega area nodes.
     const geometry = await page.locator("#metrics .mark-area path").evaluateAll(paths => paths.map(path => {
@@ -298,7 +304,6 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(Math.abs(await runPointY() - fullY)).toBeGreaterThan(50);
     expect(await seconds.locator(".median_labels text").count()).toBe(4);
     expect((await labelGeometry()).every(result => result.contained && result.separated)).toBe(true);
-    expect(await seconds.locator(".role-axis-label text").allTextContents()).toContain("320");
     expect(await seconds.locator(".mark-symbol path").count()).toBe(20);
     expect(await seconds.locator("table").first().innerText()).toBe(statistics);
     expect(await range.evaluate(input => input === document.activeElement)).toBe(true);
