@@ -124,13 +124,25 @@ before comparing it with the reviewed expectation. Invalid output scores zero.
 
 | Argument or option | Contract |
 | --- | --- |
-| `<results...>` | Result files, directories, or quoted globs. |
-| `--taxonomy <path>` | Required manifest for digest and role-contract verification. |
-| `--inputs <pattern>` | Repeatable exact ATIF files, local Scope archives, or quoted globs for evidence verification. |
+| `<results...>` | Result files (JSON or bounded gzip JSON), directories, unauthenticated HTTP(S) URLs, or quoted local globs. |
+| `--taxonomy <path>` | Required manifest file or unauthenticated HTTP(S) URL for digest and role-contract verification. Relative elements resolve from the actual manifest after safe redirects. |
+| `--inputs <pattern>` | Repeatable exact ATIF files/unauthenticated HTTP(S) URLs, Scope archives, or quoted local globs for evidence verification. |
 | `--plugin <specifier>` | Repeatable plugin needed to resolve a custom deterministic taxonomy. |
 | `--markdown <path>` | Write a Markdown preview; stdout still contains JSON. |
 
 Readout has no `--json` switch because it emits JSON by default. It rechecks exact-input binding, assessments, typed references, and constraints rather than trusting result payloads. Failed runs produce a nonzero exit status. Inspect failures and coverage as well as occurrence totals.
+
+CLI `readout` and Scope share `generateTaxonomyReport()`, without classification
+or AI calls. Its JSON is the aggregate `scope/taxonomy-readout/v1` report:
+`taxonomy_digest`, exact `members`, outcome `coverage`, `failed_runs`, and
+scenario/profile `groups`. Non-success members remain visible and do not
+create assessments. Every occurrence keeps its evidence references.
+
+Aggregate processing is in memory: retained input is limited to 128 MiB, JSON
+to 64 MiB, full Markdown to 256 KiB and each resource to 32 MiB. Excesses fail
+rather than truncate. The 250,000-member structural ceiling is not a
+bounded-memory guarantee. Streaming and authenticated URL loading are deferred.
+HTTP 401/403, URL userinfo and unsafe redirects fail explicitly.
 
 ## `report`
 

@@ -10,6 +10,8 @@
     "lint": "eslint src/"
   },
   "dependencies": {
+    "taxonomy-engine": "workspace:*",
+    "ax-taxonomy": "workspace:*",
     "shared": "workspace:*",
     "@azure/storage-queue": "^12.25.0",
     "@github/copilot-sdk": "1.0.1",

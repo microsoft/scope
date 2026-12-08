@@ -18,17 +18,14 @@ import { Command, Option } from "commander";
 import { registerReportCommands } from "./report.js";
 import { parse as parseYaml, parseDocument, stringify as stringifyYaml } from "yaml";
 import {
-  buildReadoutV2,
+  generateTaxonomyReport,
   ATIF_INGESTION_POLICY_HASH,
   evaluate,
   evaluateElement,
   loadAtifInputs,
   createAtifInputOrigin,
-  loadReadoutCollection,
-  loadReadoutInputs,
   loadPlugins,
   loadTaxonomy,
-  readoutMarkdownV2,
   type Evaluation,
   type AtifInputOrigin,
   type NormalizedTaxonomy,
@@ -2067,11 +2064,11 @@ export function createCli(style: TaxonomeStyle = createTaxonomeStyle()): Command
 
   const readoutCommand = cli.command("readout <results...>")
     .description("Build deterministic counts from result files, directories, or quoted globs")
-    .requiredOption("--taxonomy <path>", "Taxonomy YAML used to validate results")
+    .requiredOption("--taxonomy <path>", "Taxonomy YAML file or unauthenticated HTTP(S) URL used to validate results")
     .addOption(
       new Option(
         "--inputs <pattern>",
-        "Repeatable exact ATIF file, local Scope archive, or quoted glob",
+        "Repeatable exact ATIF file/HTTP(S) URL, Scope archive, or quoted local glob",
       ).argParser(collect).default([]),
     )
     .addOption(
@@ -2087,17 +2084,12 @@ export function createCli(style: TaxonomeStyle = createTaxonomeStyle()): Command
       plugin: options.plugin,
       elementOverride: [],
     });
-    const inputs = await loadReadoutInputs(options.inputs, taxonomy);
-    const report = buildReadoutV2(
-      await loadReadoutCollection(paths),
-      taxonomy,
-      inputs,
-    );
+    const { report, markdown } = await generateTaxonomyReport({ taxonomy, results: paths, inputs: options.inputs });
     if (options.markdown) {
-      await writeFile(options.markdown, readoutMarkdownV2(report));
+      await writeFile(options.markdown, markdown);
     }
     emitJson(report);
-    if (report.failed_runs.length) process.exitCode = 1;
+    if (report.coverage.runtime_failure || report.coverage.missing) process.exitCode = 1;
   });
 
   return cli;

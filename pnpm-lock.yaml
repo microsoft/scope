@@ -140,6 +140,9 @@ importers:
       tarn:
         specifier: 3.0.2
         version: 3.0.2
+      taxonomy-engine:
+        specifier: workspace:*
+        version: link:../../packages/taxonomy-engine
       telemetry:
         specifier: workspace:*
         version: link:../../packages/telemetry
@@ -825,12 +828,18 @@ importers:
       '@github/copilot-sdk':
         specifier: 1.0.1
         version: 1.0.1(typescript@5.9.3)
+      ax-taxonomy:
+        specifier: workspace:*
+        version: link:../../../packages/ax-taxonomy
       dotenv:
         specifier: 16.6.1
         version: 16.6.1
       shared:
         specifier: workspace:*
         version: link:../../../packages/shared
+      taxonomy-engine:
+        specifier: workspace:*
+        version: link:../../../packages/taxonomy-engine
       zod:
         specifier: ^4.3.6
         version: 4.3.6

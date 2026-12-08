@@ -161,12 +161,13 @@ export function aggregateReportProfiles(source: InteractiveReport, enabled: bool
     const cohort = members.filter(member => member.run.scenario.id === scenario.id && member.run.profile.id === profile.id);
     if (!cohort.length) return [];
     const originals = projection.groups.find(group => group.id === profile.id)!.profileIds;
+    const originalGroups = source.aggregates.groups.filter(group => group.scenario.id === scenario.id && originals.includes(group.profile.id));
     const behaviors = source.taxonomy.elements.map(element => {
       const states = cohort.map(member => member.coverage.find(item => item.element_id === element.id)!.state);
       const evaluations = source.evaluations.filter(record => cohort.some(member => member.id === record.member_id) &&
         record.evaluation.element.id === element.id);
       const sources = new Map<string, { source: Record<string, unknown>; evidence: Map<string, unknown>; runs: Set<string> }>();
-      for (const group of source.aggregates.groups.filter(group => group.scenario.id === scenario.id && originals.includes(group.profile.id))) {
+      for (const group of originalGroups) {
         for (const attribution of group.behaviors.find(item => item.element_id === element.id)?.sources ?? []) {
           const key = canonical([attribution.source.surface_id, attribution.source.id]);
           const target = sources.get(key) ?? { source: attribution.source, evidence: new Map(), runs: new Set<string>() };
@@ -190,10 +191,13 @@ export function aggregateReportProfiles(source: InteractiveReport, enabled: bool
           negative: states.filter(state => state === "negative").length,
           unknown: states.filter(state => ["indeterminate", "missing", "not-evaluable"].includes(state)).length,
           inapplicable: states.filter(state => state === "inapplicable").length, error: states.filter(state => state === "failed").length,
-          missing: states.filter(state => ["missing", "not-evaluable"].includes(state)).length },
+          missing: states.filter(state => ["missing", "not-evaluable"].includes(state)).length,
+          not_evaluable: originalGroups.reduce((count, group) =>
+            count + (group.behaviors.find(item => item.element_id === element.id)?.coverage.not_evaluable ?? 0), 0) },
         distinct_runs: states.filter(state => state === "observed").length,
         occurrences: evaluations.reduce((count, record) => count + (record.evaluation.status === "succeeded" && record.evaluation.result.state === "completed" &&
           record.evaluation.result.observed ? record.evaluation.result.occurrences.length : 0), 0),
+        evidence: originalGroups.flatMap(group => group.behaviors.find(item => item.element_id === element.id)?.evidence ?? []),
         sources: [...sources.values()].map(item => ({ source: item.source, occurrences: item.evidence.size,
           distinct_runs: item.runs.size, evidence: [...item.evidence.values()] })) };
     });

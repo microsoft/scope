@@ -2,25 +2,27 @@
 // Licensed under the MIT License.
 
 import { randomUUID } from "node:crypto";
-import { isUtf8 } from "node:buffer";
+import { generateTaxonomyReport, REPORT_LIMITS, type TaxonomyReportOptions, type TaxonomyReportMember } from "taxonomy-engine";
 import {
   PROCESSING_LEASE_MS, TAXONOMY_LIMITS as L, TaxonomyArtifactError, parseTaxonomyEvaluation,
   readTaxonomyEvaluation, startClaimRenewal, taxonomyExecutionFilter, taxonomySha256, withRetry,
+  inspectTaxonomyMember, taxonomyReportRun, readTaxonomyBytes, type TaxonomyAttempt,
   type BlobStorage, type ExperimentCollections, type ExperimentDocument, type ExperimentRequestState,
   type ExperimentStore, type ExperimentTaxonomySelection, type RequestDocument, type RunHistoryDocument,
-  type RunState, type TaxonomyReadoutJob,
+  type TaxonomyReadoutJob,
 } from "shared";
 import { writeTaxonomyParts } from "./taxonomy-part-writer.js";
 
 type Member = Pick<ExperimentRequestState, "requestId" | "runId">;
 type Storage = Pick<BlobStorage, "openBlobReadStream" | "uploadJsonStream" | "uploadText">;
-type Attempts = Pick<RunState, "_id" | "taxonomyTarget" | "taxonomyEvaluation" | "taxonomyNotEvaluable" | "handlerStatus">;
 
 interface Reader {
   experiments: ExperimentCollections["experiments"];
   store: Pick<ExperimentStore, "iterateExecutionRequestPages">;
   storage: Storage;
-  requests(projectId: string, ids: string[]): Promise<Pick<RequestDocument, "_id" | "run">[]>;
+  taxonomy(projectId: string, pin: ExperimentTaxonomySelection): Promise<TaxonomyReportOptions["taxonomy"]>;
+  requests(projectId: string, ids: string[]): Promise<(Pick<RequestDocument, "_id" | "run"> &
+    Partial<Pick<RequestDocument, "scenario" | "taskPromptId" | "profileId" | "profileVersionId">>)[]>;
   history(projectId: string, pairs: readonly Member[]): Promise<RunHistoryDocument[]>;
 }
 
@@ -28,37 +30,17 @@ class Superseded extends Error {}
 class AwaitingTaxonomy extends Error {}
 const DEPENDENCY_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
-/** Untrusted identities are represented as text, never as active Markdown or HTML. */
-function markdownText(value: string): string {
-  return value.replace(/[^\p{L}\p{N} ._-]/gu, c => `&#${c.codePointAt(0)};`);
-}
-
 /** Only live attempts can be (re)armed. Never snapshot a pre-attach skip or an active producer as missing. */
-function inspectMember(run: Attempts | undefined, live: boolean, pin: ExperimentTaxonomySelection, experimentId: string) {
-  if (!run) return { state: "missing" } as const;
-  const handler = run.handlerStatus?.["pp-taxonomy"];
-  if (handler?.status === "done") {
-    if (run.taxonomyNotEvaluable?.taxonomyRevisionId === pin.taxonomyRevisionId) {
-      return { state: "not-evaluable", reason: run.taxonomyNotEvaluable.reason } as const;
-    }
-    if (run.taxonomyEvaluation?.taxonomyRevisionId === pin.taxonomyRevisionId) {
-      return { state: "completed", ref: run.taxonomyEvaluation } as const;
-    }
-  }
-  const target = run.taxonomyTarget;
-  if (handler?.status === "failed" && target?.taxonomyRevisionId === pin.taxonomyRevisionId &&
-      target.experimentId === experimentId && handler.taxonomyExecutionId === target.experimentExecutionId) {
-    return { state: "runtime-failure", error: handler.error?.slice(0, 2048) } as const;
-  }
-  const atif = run.handlerStatus?.["pp-atif"];
-  if (atif?.status === "failed") return { state: "runtime-failure", error: atif.error?.slice(0, 2048) ?? "ATIF failed" } as const;
-  if (live) throw new AwaitingTaxonomy("Waiting for pinned Taxonome evaluations");
-  return { state: "missing" } as const;
+function inspectMember(run: TaxonomyAttempt | undefined, live: boolean, pin: ExperimentTaxonomySelection, experimentId: string) {
+  const outcome = inspectTaxonomyMember(run, live, pin, experimentId);
+  if (outcome.state === "pending") throw new AwaitingTaxonomy("Waiting for pinned Taxonome evaluations");
+  return outcome;
 }
 
 /** Reused immutable evaluations need the same request, run and taxonomy, not the original execution ID. */
 async function memberOutcome(
   storage: Storage, pair: Member, inspected: ReturnType<typeof inspectMember>, pin: ExperimentTaxonomySelection,
+  experimentId: string,
 ) {
   if (inspected.state !== "completed") return inspected;
   try {
@@ -72,34 +54,19 @@ async function memberOutcome(
         !("requestId" in metadata) || metadata.requestId !== pair.requestId ||
         !("runId" in metadata) || metadata.runId !== pair.runId ||
         !("taxonomyRevisionId" in metadata) || metadata.taxonomyRevisionId !== pin.taxonomyRevisionId ||
-        !("taxonomyRef" in metadata) || metadata.taxonomyRef !== pin.ref) {
+        !("taxonomyRef" in metadata) || metadata.taxonomyRef !== pin.ref ||
+        !("experimentId" in metadata) || metadata.experimentId !== experimentId) {
       throw new TaxonomyArtifactError(409, "Taxonomy evaluation does not match the pinned member");
     }
-    // Embed verified JSON without reserializing the whole member into another, potentially
-    // larger buffer. In valid JSON literal CR/LF can only be insignificant whitespace.
-    if (bytes.includes(10) || bytes.includes(13)) {
-      for (let i = 0; i < bytes.length; i++) if (bytes[i] === 10 || bytes[i] === 13) bytes[i] = 32;
-    }
-    return { state: "completed", resultBytes: bytes } as const;
+    return { state: "completed", result } as const;
   } catch (error) {
     // Invalid evidence remains visible for this exact position. Resource/transport failures fail the generation.
-    if (error instanceof TaxonomyArtifactError && error.status === 409) return { state: "runtime-failure", error: error.message };
+    if (error instanceof TaxonomyArtifactError && error.status === 409) return { state: "runtime-failure", error: error.message } as const;
     throw error;
   }
 }
 
-/** Preserve the original JSON view's UTF-8 replacement semantics without re-encoding an entire member. */
-function* jsonBytes(bytes: Buffer) {
-  if (isUtf8(bytes)) { yield bytes; return; }
-  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
-  const blockBytes = 64 * 1024;
-  for (let i = 0; i < bytes.length; i += blockBytes) {
-    yield Buffer.from(decoder.decode(bytes.subarray(i, i + blockBytes), { stream: true }));
-  }
-  yield Buffer.from(decoder.decode());
-}
-
-/** Stream the verified vector in order; hold one page of projections, one result and a bounded Markdown preview. */
+/** Scope selects exact members; Taxonome owns all evidence validation and report content. */
 async function stageReadout(
   reader: Reader, job: TaxonomyReadoutJob, execution: ExperimentDocument["execution"], prefix: string, generation: string,
   assertOwned: () => Promise<void>,
@@ -108,12 +75,7 @@ async function stageReadout(
   if (!taxonomy || taxonomy.taxonomyRevisionId !== job.taxonomyRevisionId || execution.requests.entryCount > L.members) {
     throw new Error("Invalid taxonomy pin or member count for typed readout");
   }
-  const { projectId, experimentId, experimentExecutionId } = job;
-  const header = { schemaVersion: "scope/taxonomy-experiment-readout/v1", projectId, experimentId,
-    experimentExecutionId, taxonomy, generatedAt: new Date().toISOString() };
-  const counts = new Map<string, number>();
-  const preview: string[] = [];
-  let members = 0;
+  const { projectId, experimentId } = job;
 
   async function* inspectedMembers(pin: ExperimentTaxonomySelection) {
     let seen = 0;
@@ -125,15 +87,16 @@ async function stageReadout(
       }
       const current = new Map((await withRetry(() => reader.requests(projectId, page.map(ref => ref.requestId))))
         .map(row => [row._id, row]));
-      const archived = page.filter(ref => current.has(ref.requestId) && current.get(ref.requestId)?.run?._id !== ref.runId);
+      const archived = page.filter(ref => current.get(ref.requestId)?.run?._id !== ref.runId);
       const history = new Map((archived.length ? await withRetry(() => reader.history(projectId, archived)) : [])
-        .map(row => [row.requestId, row]));
+        .map(row => [row._id, row]));
 
       for (const pair of page) {
         const run = current.get(pair.requestId)?.run;
         const live = run?._id === pair.runId;
-        const exact = live ? run : history.get(pair.requestId);
-        yield { pair, inspected: inspectMember(exact?._id === pair.runId ? exact : undefined, live, pin, experimentId) };
+        const exact = live ? run : history.get(pair.runId);
+        yield { pair, request: current.get(pair.requestId), exact: exact?._id === pair.runId ? exact : undefined,
+          inspected: inspectMember(exact?._id === pair.runId ? exact : undefined, live, pin, experimentId) };
       }
     }
     if (seen !== execution.requests.entryCount) throw new Error("Incomplete typed readout vector");
@@ -141,32 +104,36 @@ async function stageReadout(
 
   // Preflight without opening blobs: a pending last member shouldn't repeatedly transfer gigabytes across polls.
   for await (const _member of inspectedMembers(taxonomy)) { /* readiness only */ }
-  async function* json(pin: ExperimentTaxonomySelection) {
-    yield Buffer.from(`${JSON.stringify(header).slice(0, -1)},"runs":[\n`);
-    for await (const { pair, inspected } of inspectedMembers(pin)) {
-      const outcome = await memberOutcome(reader.storage, pair, inspected, pin);
-      counts.set(outcome.state, (counts.get(outcome.state) ?? 0) + 1);
-      if (preview.length < 32) preview.push(`| ${markdownText(pair.requestId)} | ${markdownText(pair.runId)} | ${outcome.state} |`);
-      const separator = members++ ? ",\n" : "";
-      if ("resultBytes" in outcome && outcome.resultBytes) {
-        yield Buffer.from(`${separator}${JSON.stringify({ ...pair, state: outcome.state }).slice(0, -1)},"result":`);
-        yield* jsonBytes(outcome.resultBytes);
-        yield Buffer.from("}");
-      } else {
-        yield Buffer.from(`${separator}${JSON.stringify({ ...pair, ...outcome })}`);
-      }
+  const members: TaxonomyReportMember[] = [];
+  let retainedBytes = 0;
+  for await (const { pair, request, exact, inspected } of inspectedMembers(taxonomy)) {
+    const outcome = await memberOutcome(reader.storage, pair, inspected, taxonomy, experimentId);
+    const run = outcome.state === "completed" && !request?.scenario
+      ? outcome.result.run : taxonomyReportRun(pair.runId, pair.requestId, request);
+    if (outcome.state === "completed") {
+      // Historical results used request IDs as scenario IDs. Correct only grouping metadata,
+      // never the evaluation's exact-input identities, hashes or assessments.
+      const result = { ...outcome.result, run };
+      retainedBytes += Buffer.byteLength(JSON.stringify(result));
+      if (retainedBytes > REPORT_LIMITS.retainedBytes) throw new Error("Report exceeds the retained input byte limit");
+      members.push({ requestId: pair.requestId, run, state: "completed", result,
+        trajectories: exact?.turns?.flatMap(turn => turn.atifUrl ? [turn.atifUrl] : []) });
+    } else {
+      members.push({ requestId: pair.requestId, run, ...outcome });
     }
-    yield Buffer.from("\n]}");
   }
-  const jsonRef = await writeTaxonomyParts(reader.storage, prefix, generation, execution.requests.entryCount, json(taxonomy), assertOwned);
+  const normalized = await reader.taxonomy(projectId, taxonomy);
+  const { json, markdown } = await generateTaxonomyReport({
+    taxonomy: normalized, members,
+    readResource: async (url, signal) => {
+      await assertOwned();
+      return readTaxonomyBytes(reader.storage, url, REPORT_LIMITS.resourceBytes, signal);
+    },
+  });
+  async function* content() { yield Buffer.from(json); }
+  const jsonRef = await writeTaxonomyParts(reader.storage, prefix, generation, execution.requests.entryCount, content(), assertOwned);
   await assertOwned();
 
-  const markdown = [
-    "# Taxonome readout", "", `- Experiment: ${markdownText(experimentId)}`, `- Execution: ${markdownText(experimentExecutionId)}`,
-    `- Taxonomy: ${markdownText(taxonomy.ref)}`, `- Runs: ${members}`, "", "## States", "",
-    ...Array.from(counts, ([state, count]) => `- ${state}: ${count}`), "", `## Exact runs (${preview.length} of ${members})`,
-    "", "| Request | Run | State |", "|---|---|---|", ...preview, "",
-  ].join("\n");
   const bytes = Buffer.from(markdown);
   if (bytes.length > L.markdownBytes) throw new Error("Typed readout Markdown exceeds the output byte limit");
   const markdownUrl = await reader.storage.uploadText(`${prefix}/readout.md`, markdown, "text/markdown; charset=utf-8");

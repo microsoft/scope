@@ -39,6 +39,11 @@ The production catalog consists of exactly four project-scoped collections:
 `taxonomy-element-revisions`. Roots are mutable metadata records. Revisions
 are immutable, monotonically numbered, and addressed as `{id}@rN`.
 
+`GET /api/v1/taxonomy-revisions/:revisionId/export` emits a complete portable
+YAML manifest with the exact referenced element revisions embedded. It never
+resolves a newer taxonomy or element head. Revision database IDs are exact keys;
+slug/ref lookups remain project-scoped.
+
 The canonical `packages/ax-taxonomy/taxonomy/taxonomy.yaml` and referenced
 element files seed a per-project **ax-taxonomy** root as `sourceType: builtin`.
 Built-ins are read-only. Copying an exact built-in revision creates a new user
@@ -105,6 +110,62 @@ Artifact paths are attempt/claim specific:
 The worker publishes the complete bounded run reference atomically only while
 the exact run and `pp-taxonomy` claim still match. Duplicate queue delivery,
 stale claims, and historical attempts therefore cannot overwrite one another.
+
+### Shared report generation
+
+The CLI and Scope use `taxonomy-engine.generateTaxonomyReport()` for one
+loading/validation/aggregation/JSON/Markdown pipeline. Scope only selects exact
+members, resolves their pinned stored references, schedules, stores and
+publishes. Reporting reuses existing evaluations and must never call
+`evaluate()` or initialize an AI client.
+
+Exact-member descriptors accept caller-supplied result data or a `resultSource`
+pointing to the stored JSON/gzip evaluation, plus exact trajectory locations.
+This explicit context supports Scope's exact-attempt URLs even when the ATIF
+does not embed request/run identifiers. URLs are transport, not evidence
+identity: normalized hashes, supplied identities and any intrinsic identifiers
+must agree. Merged turns retain the existing evaluation hash and canonical
+evidence indices; diagnostics map those indices back to the original turn.
+
+The shared report contains `schema_version: scope/taxonomy-readout/v1`,
+`taxonomy_digest`, exact `members`, total outcome `coverage`, `failed_runs`,
+and scenario/profile `groups`. Completed, runtime-failure, missing and
+not-evaluable members remain distinct. Behavior denominators include all
+members in the group; missing/no-ATIF/failure members do not create
+assessments. All occurrence evidence references are retained, including those
+without a source attribution.
+
+Scope automatically admits the initial report after all exact pinned results
+or terminal outcomes are ready. Completion events and a durable poll recover
+missed events/restarts. Admission, renewable worker leases and publication
+guard the exact execution, vector, pin and generation; manual retry recovers
+failures. Generic narrative readouts remain independent.
+
+Taxonomy YAML (including safe relative element references), ATIF and saved
+result inputs support local files and unauthenticated HTTP(S). Relative
+elements resolve against the actual manifest after safe redirects. URLs are
+transport, not evidence identity. Userinfo, unsafe redirects and HTTP auth
+failures are explicit errors; token plumbing is deferred. Scope's exact
+revision export and exact-attempt ATIF/result routes can be used in an
+isolated instance with the existing anonymous configuration (all IdP auth
+settings absent), never by disabling authentication on shared deployments.
+
+This API uses the existing array/map-based `buildReadoutV2()` and
+`readoutMarkdownV2()`. It is limited to 128 MiB retained input, 64 MiB JSON,
+256 KiB full Markdown, 32 MiB per resource and the native 250,000-member
+structural ceiling. It fails rather than silently truncating. It does not
+promise bounded-memory support for large experiments. Streaming, incremental
+aggregation, disk-backed processing, authenticated input, charts and HTML
+exports are deferred. Generic artifact partitioning is transport only.
+
+Real Scope-hosted URL parity is opt-in:
+`TAXONOME_REPORT_TEST_MONGO_URI` and
+`TAXONOME_REPORT_TEST_STORAGE_CONNECTION_STRING` must point to isolated
+loopback MongoDB/Azurite. Run
+`pnpm exec vitest run --config vitest.integration.config.ts apps/api/src/routes/taxonome-report-url.integration.test.ts`.
+The test uses a fresh database, real stored revisions/archived attempts and
+Blob Storage, and a private loopback API with existing anonymous auth config;
+no model is called.
 
 ### Feature flag and product surfaces
 

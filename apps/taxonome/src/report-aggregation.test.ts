@@ -85,6 +85,9 @@ it("pools original attempts and trajectory verdicts at different grains, retaini
   const behavior = report.aggregates.groups.find(group => group.profile.id === pooledId)!.behaviors
     .find(item => item.element_id === "malformed")!;
   expect(behavior).toMatchObject({ distinct_runs: 4, occurrences: 4, coverage: { total: 8, assessed: 8, negative: 4 } });
+  // The merged aggregate contract retains occurrence evidence independently of source attribution.
+  expect(behavior.evidence).toEqual(source.aggregates.groups.filter(group => ["a", "b"].includes(group.profile.id))
+    .flatMap(group => group.behaviors.find(item => item.element_id === "malformed")!.evidence));
   for (const attribution of behavior.sources) {
     expect(attribution.occurrences).toBe(attribution.evidence.length);
     for (const evidence of attribution.evidence) {

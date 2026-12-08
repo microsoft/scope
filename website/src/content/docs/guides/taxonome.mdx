@@ -132,6 +132,23 @@ pnpm --silent taxonome readout "$RESULTS/*.json" \
 
 Keep the glob quoted so Taxonome resolves it. Readout prints JSON to stdout and writes the Markdown preview through `--markdown`. Count occurrences as findings: several evidence references inside one occurrence still describe one finding. Inspect coverage, indeterminate assessments, and failed runs alongside positive counts.
 
+The aggregate readout pipeline reuses saved evaluations and makes no AI calls.
+Taxonomy YAML, referenced elements, result JSON/gzip and exact ATIF inputs may
+also be unauthenticated HTTP(S) URLs. Relative elements resolve from the actual
+manifest after safe redirects; resources requiring authentication fail
+explicitly. Authenticated access is deferred.
+
+Scope automatically generates the initial Experiment aggregate report when
+all exact pinned evaluations or terminal outcomes are ready. Its Reports card
+downloads shared JSON and Markdown; Retry remains recovery. This aggregate JSON
+includes member outcomes and coverage, not the complete interactive dataset
+described below. Generic narrative readouts are independent.
+
+Aggregate generation remains in memory, with explicit 128 MiB retained-input,
+64 MiB JSON, 256 KiB full-Markdown and 32 MiB resource limits. Reports fail at
+those limits instead of dropping findings. Streaming and authenticated inputs
+remain deferred; standalone interactive reports have their own bounds.
+
 ## Build an interactive deterministic report
 
 Use `report prepare` once to normalize inputs and retain complete evaluations

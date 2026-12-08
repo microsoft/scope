@@ -24,6 +24,7 @@ import {
 } from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { extract, pack } from "tar-stream";
+import { createHandlerRegistry, generateTaxonomyReport, loadPlugins, taxonomyReportSchema } from "taxonomy-engine";
 import { runBatchFilename } from "./run-batch.js";
 
 const exec = promisify(execFile);
@@ -1501,7 +1502,7 @@ output:
         "--markdown",
         markdownPath,
       ], example);
-      const report = JSON.parse(stdout);
+      const report = taxonomyReportSchema.parse(JSON.parse(stdout) as unknown);
       expect(report.schema_version).toBe("scope/taxonomy-readout/v1");
       expect(report.groups[0].behaviors.find(
         (behavior: { element_id: string }) =>
@@ -1514,6 +1515,15 @@ output:
       expect(await readFile(markdownPath, "utf8")).toContain(
         "Recovered Retry Loop",
       );
+      // The process CLI and integrations must use precisely the same report semantics and renderer.
+      const handlers = createHandlerRegistry();
+      await loadPlugins([pluginSpecifier], example, handlers);
+      const shared = await generateTaxonomyReport({
+        taxonomy: { source: join(example, "taxonomy.yaml"), options: { handlers } },
+        results: [resultsPath], inputs: [join(example, "inputs/run.atif.json")],
+      });
+      expect(report).toEqual(shared.report);
+      expect(await readFile(markdownPath, "utf8")).toBe(shared.markdown);
 
       evaluated.results[0] = {
         ...(evaluated.results[0] as Record<string, unknown>),

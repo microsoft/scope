@@ -6312,150 +6312,538 @@
         "type": "object"
       },
       "TaxonomyExperimentReadout": {
+        "additionalProperties": false,
         "properties": {
-          "experimentExecutionId": {
-            "type": "string"
+          "coverage": {
+            "additionalProperties": false,
+            "properties": {
+              "completed": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "missing": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "not_evaluable": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "runtime_failure": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "total": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "total",
+              "completed",
+              "runtime_failure",
+              "missing",
+              "not_evaluable"
+            ],
+            "type": "object"
           },
-          "experimentId": {
-            "type": "string"
-          },
-          "generatedAt": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "projectId": {
-            "type": "string"
-          },
-          "runs": {
+          "failed_runs": {
             "items": {
-              "allOf": [
-                {
+              "additionalProperties": false,
+              "properties": {
+                "atif_diagnostic": {
+                  "additionalProperties": false,
                   "properties": {
-                    "requestId": {
+                    "archive_entry": {
                       "type": "string"
                     },
-                    "runId": {
+                    "code": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "file": {
+                      "type": "string"
+                    },
+                    "generated_by": {
+                      "type": "string"
+                    },
+                    "jsonl_line": {
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991,
+                      "type": "integer"
+                    },
+                    "message": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "normalized_path": {
+                      "type": "string"
+                    },
+                    "original_path": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "source_version": {
+                      "enum": [
+                        "ATIF-v1.6",
+                        "ATIF-v1.7",
+                        "ATIF-v1.8"
+                      ],
+                      "type": "string"
+                    },
+                    "stage": {
+                      "enum": [
+                        "decoding",
+                        "container",
+                        "version",
+                        "source_validation",
+                        "upcasting",
+                        "target_validation",
+                        "scope_normalization",
+                        "result_validation"
+                      ],
+                      "type": "string"
+                    },
+                    "target_version": {
+                      "enum": [
+                        "ATIF-v1.6",
+                        "ATIF-v1.7",
+                        "ATIF-v1.8"
+                      ],
+                      "type": "string"
+                    },
+                    "upcaster": {
                       "type": "string"
                     }
                   },
                   "required": [
-                    "requestId",
-                    "runId"
+                    "code",
+                    "stage",
+                    "message",
+                    "original_path"
                   ],
                   "type": "object"
                 },
-                {
-                  "oneOf": [
-                    {
-                      "properties": {
-                        "result": {
-                          "$ref": "#/components/schemas/TaxonomyRunResultResponse"
-                        },
-                        "state": {
-                          "enum": [
-                            "completed"
-                          ],
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "state",
-                        "result"
-                      ],
-                      "type": "object"
+                "atif_provenance": {},
+                "error": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "input_origin": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "archive_root": {
+                      "minLength": 1,
+                      "type": "string"
                     },
-                    {
-                      "properties": {
-                        "error": {
-                          "type": "string"
-                        },
-                        "state": {
-                          "enum": [
-                            "runtime-failure"
-                          ],
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "state"
-                      ],
-                      "type": "object"
-                    },
-                    {
-                      "properties": {
-                        "reason": {
-                          "enum": [
-                            "no-atif"
-                          ],
-                          "type": "string"
-                        },
-                        "state": {
-                          "enum": [
-                            "not-evaluable"
-                          ],
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "state",
-                        "reason"
-                      ],
-                      "type": "object"
-                    },
-                    {
-                      "properties": {
-                        "state": {
-                          "enum": [
-                            "missing"
-                          ],
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "state"
-                      ],
-                      "type": "object"
+                    "selected_input": {
+                      "minLength": 1,
+                      "type": "string"
                     }
-                  ]
+                  },
+                  "required": [
+                    "selected_input"
+                  ],
+                  "type": "object"
+                },
+                "request_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "root": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "run_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "schema_version": {
+                  "enum": [
+                    "scope/taxonome-run-error/v1"
+                  ],
+                  "type": "string"
+                },
+                "stage": {
+                  "enum": [
+                    "parse",
+                    "evaluation",
+                    "cleanup",
+                    "cancelled"
+                  ],
+                  "type": "string"
                 }
-              ]
+              },
+              "required": [
+                "schema_version",
+                "root",
+                "stage",
+                "error"
+              ],
+              "type": "object"
             },
             "type": "array"
           },
-          "schemaVersion": {
+          "groups": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "behaviors": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "category_id": {
+                        "type": "string"
+                      },
+                      "coverage": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "assessed": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "error": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "inapplicable": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "missing": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "negative": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "not_evaluable": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "total": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "unknown": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "total",
+                          "assessed",
+                          "negative",
+                          "unknown",
+                          "inapplicable",
+                          "error",
+                          "missing",
+                          "not_evaluable"
+                        ],
+                        "type": "object"
+                      },
+                      "distinct_runs": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "element_id": {
+                        "type": "string"
+                      },
+                      "evidence": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "occurrence": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "references": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "path": {
+                                    "type": "string"
+                                  },
+                                  "role": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "role",
+                                  "path"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "run_id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "run_id",
+                            "occurrence",
+                            "references"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "occurrences": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "sources": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "distinct_runs": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "evidence": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "occurrence": {
+                                    "maximum": 9007199254740991,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "references": {
+                                    "items": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "path": {
+                                          "type": "string"
+                                        },
+                                        "role": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "role",
+                                        "path"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "type": "array"
+                                  },
+                                  "run_id": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "run_id",
+                                  "occurrence",
+                                  "references"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "occurrences": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "source": {
+                              "additionalProperties": {},
+                              "type": "object"
+                            }
+                          },
+                          "required": [
+                            "source",
+                            "distinct_runs",
+                            "occurrences",
+                            "evidence"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "element_id",
+                      "label",
+                      "coverage",
+                      "distinct_runs",
+                      "occurrences",
+                      "evidence",
+                      "sources"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "profile": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "label": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label"
+                  ],
+                  "type": "object"
+                },
+                "scenario": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "label": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "task": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "scenario",
+                "profile",
+                "behaviors"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "members": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "error": {
+                  "type": "string"
+                },
+                "profile": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "label": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label"
+                  ],
+                  "type": "object"
+                },
+                "reason": {
+                  "enum": [
+                    "no-atif"
+                  ],
+                  "type": "string"
+                },
+                "request_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "run_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "scenario": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "label": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "task": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label"
+                  ],
+                  "type": "object"
+                },
+                "state": {
+                  "enum": [
+                    "completed",
+                    "runtime-failure",
+                    "missing",
+                    "not-evaluable"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "run_id",
+                "scenario",
+                "profile",
+                "state"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "schema_version": {
             "enum": [
-              "scope/taxonomy-experiment-readout/v1"
+              "scope/taxonomy-readout/v1"
             ],
             "type": "string"
           },
-          "taxonomy": {
-            "properties": {
-              "contentSha256": {
-                "type": "string"
-              },
-              "ref": {
-                "type": "string"
-              },
-              "taxonomyRevisionId": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "taxonomyRevisionId",
-              "ref",
-              "contentSha256"
-            ],
-            "type": "object"
+          "taxonomy_digest": {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
           }
         },
         "required": [
-          "schemaVersion",
-          "projectId",
-          "experimentId",
-          "experimentExecutionId",
-          "taxonomy",
-          "generatedAt",
-          "runs"
+          "schema_version",
+          "taxonomy_digest",
+          "failed_runs",
+          "members",
+          "coverage",
+          "groups"
         ],
         "type": "object"
       },
@@ -6486,48 +6874,6 @@
             "type": "object"
           }
         ]
-      },
-      "TaxonomyReadoutPartsIndex": {
-        "properties": {
-          "generation": {
-            "maxLength": 200,
-            "minLength": 1,
-            "type": "string"
-          },
-          "memberCount": {
-            "maximum": 250000,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "partCount": {
-            "maximum": 1048576,
-            "minimum": 2,
-            "type": "integer"
-          },
-          "schemaVersion": {
-            "enum": [
-              "scope/taxonomy-readout-parts/v1"
-            ],
-            "type": "string"
-          },
-          "sha256": {
-            "pattern": "^[a-f0-9]{64}$",
-            "type": "string"
-          },
-          "totalBytes": {
-            "exclusiveMinimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "schemaVersion",
-          "generation",
-          "memberCount",
-          "partCount",
-          "totalBytes",
-          "sha256"
-        ],
-        "type": "object"
       },
       "TaxonomyReadoutReference": {
         "properties": {
@@ -10599,7 +10945,46 @@
                       "$ref": "#/components/schemas/TaxonomyExperimentReadout"
                     },
                     {
-                      "$ref": "#/components/schemas/TaxonomyReadoutPartsIndex"
+                      "properties": {
+                        "generation": {
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "memberCount": {
+                          "maximum": 250000,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "partCount": {
+                          "maximum": 1048576,
+                          "minimum": 2,
+                          "type": "integer"
+                        },
+                        "schemaVersion": {
+                          "enum": [
+                            "scope/taxonomy-readout-parts/v1"
+                          ],
+                          "type": "string"
+                        },
+                        "sha256": {
+                          "pattern": "^[a-f0-9]{64}$",
+                          "type": "string"
+                        },
+                        "totalBytes": {
+                          "exclusiveMinimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "schemaVersion",
+                        "generation",
+                        "memberCount",
+                        "partCount",
+                        "totalBytes",
+                        "sha256"
+                      ],
+                      "type": "object"
                     }
                   ]
                 }
