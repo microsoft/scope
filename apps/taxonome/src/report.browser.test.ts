@@ -908,9 +908,10 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     const allPairs = await outputPoints();
     expect(allPairs).toHaveLength(9);
     expect(await outputPlot.innerText()).toContain("9/9 selected attempts have complete paired data");
-    expect(await outputPlot.locator(".exploratory_contours path").count()).toBeGreaterThan(0);
+    expect(await outputPlot.locator(".exploratory_contours path").count()).toBe(0);
+    expect(await outputPlot.innerText()).not.toContain("density");
     expect(allPairs.find(point => point.run_id === "variant-alt-2")).toMatchObject({ turn: 2, outcome: "no-pass-observed" });
-    expect(await outputPlot.locator(".output-turns-plot").getAttribute("aria-label")).toContain("points above");
+    expect(await outputPlot.locator(".output-turns-plot").getAttribute("aria-label")).toContain("scatter points");
     await page.getByRole("checkbox", { name: "Aggregate versions", exact: true }).uncheck();
     await page.waitForSelector("#methodology");
     expect(await outputPoints()).toEqual(allPairs);

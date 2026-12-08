@@ -103,10 +103,10 @@ export function deriveOutputTurns(source: Source, attempts: readonly Attempt[]) 
   }) };
 }
 
-/** Shared linear scales and fixed screen-space bandwidth; densities integrate per group, not per n. */
+/** Exact observed scatter pairs on shared linear scales, without smoothing or jitter. */
 export function outputTurnsSpec(
   points: Array<{ run_id: string; profile_id: string; turn: number; output_tokens: number; outcome: string; label: string }>,
-  configurations: Array<{ id: string; color: string; dash: number[] }>,
+  configurations: Array<{ id: string; color: string }>,
 ): Spec {
   if (!points.length) throw new Error("Output/turn plot requires at least one complete observed pair");
   const turns = points.map(point => point.turn), outputs = points.map(point => point.output_tokens);
@@ -115,26 +115,16 @@ export function outputTurnsSpec(
   const stride = Math.max(1, Math.ceil(Math.max(...turns) / 12));
   return {
     $schema: "https://vega.github.io/schema/vega/v6.json", width: 640, height: 340,
-    description: "Output tokens vs turns; points above exploratory completed-pair density contours. Exact paired values and provenance follow. Scroll horizontally on narrow screens.",
+    description: "Output tokens vs turns; exact observed scatter points. Exact paired values and provenance follow. Scroll horizontally on narrow screens.",
     padding: { left: 90, right: 28, top: 24, bottom: 60 }, autosize: "pad",
     signals: [{ name: "output_ticks", value: [] }, { name: "output_labels", value: {} },
       { name: "selected_pair", value: null, on: [{ events: "@output_points:click", update: "datum" }] }],
-    data: [
-      { name: "pairs", values: points },
-      { name: "completed", source: "pairs", transform: [{ type: "filter", expr: "datum.outcome === 'completed'" }] },
-      { name: "density", source: "completed", transform: [{ type: "kde2d", groupby: ["profile_id"],
-        size: [{ signal: "width" }, { signal: "height" }],
-        x: { expr: "scale('turn', datum.turn)" }, y: { expr: "scale('output', datum.output_tokens)" },
-        bandwidth: [28, 28], counts: false }] },
-      { name: "contours", source: "density", transform: [{ type: "isocontour", field: "grid", resolve: "shared", levels: 4 }] },
-    ],
+    data: [{ name: "pairs", values: points }],
     scales: [
       { name: "turn", type: "linear", domain: x, range: "width", zero: false, nice: false },
       { name: "output", type: "linear", domain: y, range: "height", zero: false, nice: false },
       { name: "configuration", type: "ordinal", domain: configurations.map(item => item.id),
         range: configurations.map(item => item.color) },
-      { name: "pattern", type: "ordinal", domain: configurations.map(item => item.id),
-        range: configurations.map(item => item.dash) },
       { name: "outcome", type: "ordinal", domain: ["completed", "terminal-failure", "no-pass-observed"],
         range: ["circle", "triangle-down", "cross"] },
     ],
@@ -148,11 +138,6 @@ export function outputTurnsSpec(
         encode: { labels: { update: { text: { signal: "output_labels[datum.value]" } } } } },
     ],
     marks: [
-      { name: "exploratory_contours", type: "path", clip: true, from: { data: "contours" },
-        encode: { update: { fill: { scale: "configuration", field: "profile_id" }, fillOpacity: { value: 0.035 },
-          stroke: { scale: "configuration", field: "profile_id" }, strokeOpacity: { value: 0.65 },
-          strokeWidth: { value: 1 }, strokeDash: { scale: "pattern", field: "profile_id" } } },
-        transform: [{ type: "geopath", field: "datum.contour" }] },
       { name: "output_points", type: "symbol", from: { data: "pairs" },
         encode: { update: { x: { scale: "turn", field: "turn" }, y: { scale: "output", field: "output_tokens" },
           size: { value: 85 }, shape: { scale: "outcome", field: "outcome" },

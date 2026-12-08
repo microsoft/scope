@@ -101,25 +101,24 @@ it("pools original attempts and filters paired records without averaging or mult
   expect(pooled.pairs.filter(pair => pair.turn === 2)).toHaveLength(2);
 });
 
-it("normalizes each completed configuration density independently of n and renders every point above contours", async () => {
+it("renders every exact pair, including repeated coordinates and failure endpoints, without density transforms", async () => {
   const points = [
     { run_id: "a1", profile_id: "a", turn: 1, output_tokens: 0, outcome: "completed", label: "A" },
     { run_id: "a2", profile_id: "a", turn: 2, output_tokens: 20, outcome: "completed", label: "A" },
   ];
-  // Doubling repeated coordinates doubles n, not probability density.
+  // Repeated coordinates remain distinct attempts; no binning, smoothing or jitter is applied.
   const doubled = [0, 1].flatMap(copy => points.map(point => ({ ...point, run_id: `${point.run_id}-${copy}`, profile_id: "b" })));
   const failed = { ...points[0]!, run_id: "failed", turn: 3, outcome: "terminal-failure" };
   const spec = outputTurnsSpec([...points, ...doubled, failed],
-    [{ id: "a", color: "#123456", dash: [] }, { id: "b", color: "#654321", dash: [4, 3] }]);
+    [{ id: "a", color: "#123456" }, { id: "b", color: "#654321" }]);
   const view = await new View(parse(spec), { renderer: "none" }).runAsync();
   try {
-    expect(view.data("pairs")).toHaveLength(7);
-    expect(view.data("completed")).toHaveLength(6);
-    const grids: Array<{ grid: { values: number[] } }> = view.data("density");
-    expect(grids).toHaveLength(2);
-    expect(Array.from(grids[0]!.grid.values)).toEqual(Array.from(grids[1]!.grid.values));
-    expect(view.data("contours").length).toBeGreaterThan(0);
-    expect(spec.marks?.map(mark => mark.name)).toEqual(["exploratory_contours", "output_points"]);
+    const observed: typeof points = view.data("pairs");
+    expect(observed.map(({ run_id, turn, output_tokens, outcome }) =>
+      ({ run_id, turn, output_tokens, outcome }))).toEqual([...points, ...doubled, failed].map(
+        ({ run_id, turn, output_tokens, outcome }) => ({ run_id, turn, output_tokens, outcome })));
+    expect(spec.data).toHaveLength(1);
+    expect(spec.marks?.map(mark => mark.name)).toEqual(["output_points"]);
   } finally { view.finalize(); }
 });
 
@@ -128,9 +127,9 @@ it("supports zero/constant singleton pairs and explicit unavailable output rathe
   delete (source.imported_results.runs[0]!.source_metrics as { token_usage?: Usage }).token_usage;
   expect(deriveOutputTurns(source, derive(source)).pairs[0]!.state).toBe("missing");
   const spec = outputTurnsSpec([{ run_id: "one", profile_id: "a", turn: 1, output_tokens: 0,
-    outcome: "completed", label: "A" }], [{ id: "a", color: "#123456", dash: [] }]);
+    outcome: "completed", label: "A" }], [{ id: "a", color: "#123456" }]);
   const view = await new View(parse(spec), { renderer: "none" }).runAsync();
   expect(view.data("pairs")).toHaveLength(1);
-  expect(view.data("contours").length).toBeGreaterThan(0);
+  expect(spec.marks?.map(mark => mark.name)).toEqual(["output_points"]);
   view.finalize();
 });

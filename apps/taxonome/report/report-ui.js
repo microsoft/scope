@@ -963,9 +963,8 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       plot.id = "output-tokens-vs-turns";
       plot.append(node("h3", "Output tokens vs turns"),
         node("p", "One point per original coding attempt: first overall gate-pass iteration paired with cumulative recorded OUTPUT tokens through that SAME iteration. Circles are observed completions; downward triangles are confirmed terminal failures at their actual stopping iteration; crosses mean no pass observed through that recorded iteration (not necessarily terminal). Prompt/input/cached tokens are not output tokens. Linear scales; no zero imputation or run-total relabeling.", "muted"),
-        node("p", `${paired.pairs.filter(pair => pair.state === "available").length}/${paired.pairs.length} selected attempts have complete paired data. Missing, partial and invalid prefixes remain excluded with exact reasons below. Pairing requires explicit attempt/iteration manifest identities and audited, distinct, non-overlapping captured sessions; arbitrary trajectory order is not guessed.`, "muted"),
-        node("p", "Contours show EXPLORATORY DENSITY of completed pairs only, not confidence regions, significance or probability boundaries. Turns are discrete and groups may be small, including singletons. Every observed pair is drawn above the shading. Each configuration's KDE is normalized to its own sample count, using shared linear scales, fixed 28-pixel bandwidths and shared density thresholds: larger n alone does not increase density. Smoothing is view-dependent and not evidence of an unobserved completion.", "muted"));
-      plot.append(table(["Product configuration", "Paired / selected attempts", "Completed pairs / density n",
+        node("p", `${paired.pairs.filter(pair => pair.state === "available").length}/${paired.pairs.length} selected attempts have complete paired data. Missing, partial and invalid prefixes remain excluded with exact reasons below. Pairing requires explicit attempt/iteration manifest identities and audited, distinct, non-overlapping captured sessions; arbitrary trajectory order is not guessed.`, "muted"));
+      plot.append(table(["Product configuration", "Paired / selected attempts", "Completed pairs",
         "Observed no-pass endpoints", "Missing", "Partial", "Invalid"],
       paired.summaries.map(summary => [
         `${summary.profile_id === report.baseline_profile_id ? "Baseline/reference · " : ""}${profileLabel(summary.profile_id)}`,
@@ -977,13 +976,12 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         const configurations = paired.summaries.map(summary => {
           const style = styles.get(summary.profile_id);
           if (!style) throw new Error(`Missing output/turn configuration style ${summary.profile_id}`);
-          return { id: summary.profile_id, color: themeColor(style.color_token),
-            dash: style.dash ? style.dash.split(" ").map(Number) : [] };
+          return { id: summary.profile_id, color: themeColor(style.color_token) };
         });
         const target = node("div", undefined, "vega-chart output-turns-plot");
         target.tabIndex = 0;
         target.setAttribute("role", "region");
-        target.setAttribute("aria-label", "Output tokens vs turns; points above exploratory completed-pair density contours. Exact paired values and provenance follow. Scroll horizontally on narrow screens.");
+        target.setAttribute("aria-label", "Output tokens vs turns; exact observed scatter points. Exact paired values and provenance follow. Scroll horizontally on narrow screens.");
         plot.append(target);
         const spec = outputTurnsSpec(points.map(pair => ({ ...pair, label: profileLabel(pair.profile_id) })), configurations);
         spec.config = { font: getComputedStyle(document.body).fontFamily,
@@ -1004,10 +1002,10 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         for (const summary of paired.summaries) {
           const style = styles.get(summary.profile_id);
           const swatch = svgNode("svg", { width: 48, height: 16, "aria-hidden": "true" });
-          swatch.append(svgNode("line", { class: "completion-series", x1: 0, x2: 48, y1: 8, y2: 8,
-            "stroke-dasharray": style.dash, style: `--completion-color: ${style.color}` }));
+          swatch.append(svgNode("circle", { class: "completion-point", cx: 24, cy: 8, r: 4,
+            style: `--completion-color: ${style.color}` }));
           const item = node("li");
-          item.append(swatch, node("span", `${summary.profile_id === report.baseline_profile_id ? "Baseline/reference · " : ""}${profileLabel(summary.profile_id)} · paired n=${summary.paired}/${summary.population} · density n=${summary.completed}`));
+          item.append(swatch, node("span", `${summary.profile_id === report.baseline_profile_id ? "Baseline/reference · " : ""}${profileLabel(summary.profile_id)} · paired n=${summary.paired}/${summary.population}`));
           legend.append(item);
         }
         plot.append(legend);

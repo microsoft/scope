@@ -420,15 +420,13 @@ confirmed terminal failures at their actual stopping iteration; crosses
 show other no-pass-observed endpoints, not necessarily finished attempts.
 Neither is assigned a successful completion time.
 
-Colored contours are **exploratory density of completed pairs only**, not
-confidence regions, significance or probability boundaries. Every paired
-point is drawn above the shading. Each configuration is normalized by its
-own sample count, with shared linear axes, fixed 28-pixel bandwidths and
-shared density thresholds: more samples alone do not mean higher density.
-Turns are discrete and groups may be small, including singletons; smoothing
-depends on the selected view and does not establish unobserved completions.
-Colors match the completion curves, with labeled line patterns and outcome
-markers rather than color-only identification.
+The diagram shows exact scatter points only: no smoothing, jitter or
+binning. Shared linear axes preserve integer turn coordinates and every
+observed tail, including singleton groups. Colors match the completion
+curves; outcome markers, text labels and exact-point tooltips remain
+available. Use the exact-point table to distinguish attempts with identical
+coordinates. The existing completion curves and violin distributions are
+unchanged.
 
 Coverage counts are original distinct attempts, not iteration slots.
 Incomplete output prefixes, unknown gate histories and unsupported sources
