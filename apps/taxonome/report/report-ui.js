@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { aggregateReportProfiles, completionByTurn, completionSeriesStyles, deriveOutputTurns, deriveOutputSteps, outputTurnsSpec, outputStepsSpec, deriveContextBalance, deriveTurnsMetric, compactMetric, exactMetric, measurementCoverage, comparisonGroups, comparisonSelection, distributionDomain, inlineDistributions, metricIdentity, reportProfilePresentation, componentVersions, variantEffects } from "./comparison.js";
+import { aggregateReportProfiles, completionByTurn, completionSeriesStyles, deriveOutputTurns, deriveOutputSteps, outputTurnsSpec, outputStepsSpec, outputStepsBagplots, deriveContextBalance, deriveTurnsMetric, compactMetric, exactMetric, measurementCoverage, comparisonGroups, comparisonSelection, distributionDomain, inlineDistributions, metricIdentity, reportProfilePresentation, componentVersions, variantEffects } from "./comparison.js";
 
 /** Text-only DOM construction: report strings never become HTML or executable cells. */
 function node(tag, text, className) {
@@ -966,7 +966,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         plot.id = `output-tokens-vs-${dimension}`;
         plot.append(node("h3", `Output tokens vs ${dimension}`),
           node("p", isSteps
-            ? "One point per original coding attempt. X counts ALL canonical coding ATIF step records (user/system/agent), summed over the same captured sessions as Y's cumulative OUTPUT tokens: iterations 1 through first overall gate pass, or through the actual observed stop without a pass. Nested tool calls/results are not additional steps; turns and judge/taxonomy evaluations are not step samples. Record granularity can vary by harness; this is not a standardized action count. Circles are completions; downward triangles are confirmed terminal failures; crosses mean other no-pass-observed endpoints. Shared linear scales; no jitter or imputation. Optional exploratory contour lines are off by default."
+            ? "One point per original coding attempt. X counts ALL canonical coding ATIF step records (user/system/agent), summed over the same captured sessions as Y's cumulative OUTPUT tokens: iterations 1 through first overall gate pass, or through the actual observed stop without a pass. Nested tool calls/results are not additional steps; turns and judge/taxonomy evaluations are not step samples. Record granularity can vary by harness; this is not a standardized action count. Circles are completions; downward triangles are confirmed terminal failures; crosses mean other no-pass-observed endpoints. Shared linear scales; no jitter or imputation. Optional bagplot summaries are off by default."
             : "One point per original coding attempt: first overall gate-pass iteration paired with cumulative recorded OUTPUT tokens through that SAME iteration. Circles are observed completions; downward triangles are confirmed terminal failures at their actual stopping iteration; crosses mean no pass observed through that recorded iteration (not necessarily terminal). Prompt/input/cached tokens are not output tokens. Linear scales; no zero imputation or run-total relabeling.", "muted"),
           node("p", `${paired.pairs.filter(pair => pair.state === "available").length}/${paired.pairs.length} selected attempts have complete paired data. Missing, partial and invalid prefixes remain excluded with exact reasons below. Pairing requires explicit attempt/iteration manifest identities and audited, distinct, non-overlapping captured sessions; arbitrary trajectory order is not guessed.`, "muted"));
         if (isSteps) plot.append(node("p", "Step coverage additionally requires full canonical ATIF evidence with matching input hashes/session IDs, unique step IDs and exactly one original-attempt owner per session. Shared/repeated snapshots and continued, nested or copied-context sessions are excluded rather than counted twice. Known output tokens alone do not establish a step/output pair.", "muted"));
@@ -985,17 +985,39 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
             return { id: summary.profile_id, color: themeColor(style.color_token),
               dash: style.dash ? style.dash.split(" ").map(Number) : [] };
           });
-          let contourToggle;
+          const bagplots = isSteps ? outputStepsBagplots(points) : [];
+          let bagplotToggle;
           if (isSteps) {
-            const control = node("label", undefined, "step-contour-control");
-            contourToggle = node("input");
-            contourToggle.type = "checkbox";
-            contourToggle.checked = false;
-            control.append(contourToggle, document.createTextNode(" Show exploratory completion-density contours"));
-            contourToggle.disabled = !paired.summaries.some(summary => summary.completed > 0);
+            const control = node("label", undefined, "step-bagplot-control");
+            bagplotToggle = node("input");
+            bagplotToggle.type = "checkbox";
+            bagplotToggle.checked = false;
+            control.append(bagplotToggle, document.createTextNode(" Show bagplot / small-sample median and spokes"));
+            bagplotToggle.disabled = !bagplots.some(group => group.median);
             plot.append(control, node("p",
-              "Optional overlay: two thin unfilled lines per completed configuration, never shaded regions. Completed pairs only; failed/nonpassing points remain visible but do not enter density. Equal per-configuration probability normalization (not counts), fixed shared 28-pixel bandwidth on the shared axes. Common levels are 25% and 50% of the lowest selected positive density peak, not enclosed probability percentages. These are exploratory smoothing, not confidence regions; small or discrete samples do not establish a population distribution. Filters/version aggregation recompute the selected density and reset the toggle off.",
+              "Completed paired attempts only. n ≥ 15: Tukey halfspace-depth median (open diamond), central bag targeting half the observations, 3× bag fence about that median (not drawn), and outer loop enclosing bag plus nonoutliers. Actual bag membership and ties are reported below, not forced to exactly 50%. Rings flag geometric fence outliers, NOT benchmark failure or significance. Following Rousseeuw, Ruts and Tukey (1999), n < 15 uses the depth median and spokes only: no bag, fence or outlier classification. Constant/collinear cohorts have a univariate median and no bivariate fence. All raw points remain on top, including nonpassing outcomes excluded from these summaries. Filters/version aggregation recompute geometry and reset the toggle off. No smoothing or confidence regions.",
               "muted"));
+            const geometry = node("div", undefined, "bagplot-data");
+            for (const group of bagplots.filter(group => group.method === "unsupported")) {
+              plot.append(node("p", `${profileLabel(group.profile_id)} · completed n=${group.n}: ${group.note}`, "notice"));
+            }
+            const details = node("details");
+            details.append(node("summary", "Bagplot methods, exact geometry and completed-attempt membership"));
+            details.append(table(["Product configuration", "Completed paired n", "Method", "Depth median: steps / output tokens",
+              "Actual bag / n", "Geometric fence outliers", "Finite-sample details"],
+              bagplots.map(group => [profileLabel(group.profile_id), group.n, group.method,
+                group.median ? `${exactMetric(group.median.x)} / ${exactMetric(group.median.y)}` : "Unavailable",
+                group.method === "bagplot" ? `${group.bag_count} / ${group.n}` : "Not classified",
+                group.method === "bagplot" ? group.members.filter(member => member.region === "geometric-outlier").length : "Not classified",
+                group.note]), "Completed-pair bagplot summary · geometry is not benchmark success/failure"));
+            for (const group of bagplots) {
+              const entry = node("details");
+              entry.append(node("summary", `${profileLabel(group.profile_id)} · n=${group.n} · ${group.method}`),
+                node("pre", JSON.stringify(group, null, 2)));
+              details.append(entry);
+            }
+            geometry.append(details);
+            plot.append(geometry);
           }
           const target = node("div", undefined, "vega-chart output-turns-plot");
           target.tabIndex = 0;
@@ -1003,14 +1025,14 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
           target.setAttribute("aria-label", `Output tokens vs ${dimension}; exact observed scatter points. Exact paired values and provenance follow. Scroll horizontally on narrow screens.`);
           plot.append(target);
           const spec = (isSteps ? outputStepsSpec : outputTurnsSpec)(
-            points.map(pair => ({ ...pair, label: profileLabel(pair.profile_id) })), configurations);
+            points.map(pair => ({ ...pair, label: profileLabel(pair.profile_id) })), configurations, bagplots);
           spec.config = { font: getComputedStyle(document.body).fontFamily,
             axis: { labelColor: themeColor("--muted-foreground"), titleColor: themeColor("--foreground"),
               gridColor: themeColor("--border"), domainColor: themeColor("--border"), tickColor: themeColor("--border") } };
           const view = new vega.View(vega.parse(spec), { renderer: "svg" }).initialize(target).hover();
           views.push(view);
-          if (contourToggle) contourToggle.addEventListener("change", async () => {
-            await view.signal("show_step_contours", contourToggle.checked).runAsync();
+          if (bagplotToggle) bagplotToggle.addEventListener("change", async () => {
+            await view.signal("show_step_bagplot", bagplotToggle.checked).runAsync();
           });
           view.addSignalListener("selected_pair", (_name, pair) => {
             if (pair) inspect(points.find(point => point.run_id === pair.run_id));
@@ -1030,7 +1052,8 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
             swatch.append(svgNode("circle", { class: "completion-point", cx: 24, cy: 8, r: 4,
               style: `--completion-color: ${style.color}` }));
             const item = node("li");
-            item.append(swatch, node("span", `${summary.profile_id === report.baseline_profile_id ? "Baseline/reference · " : ""}${profileLabel(summary.profile_id)} · paired n=${summary.paired}/${summary.population}${isSteps ? ` · completion-density n=${summary.completed} (excludes ${summary.stopped} nonpassing pair${summary.stopped === 1 ? "" : "s"})` : ""}`));
+            const bagplot = bagplots.find(group => group.profile_id === summary.profile_id);
+            item.append(swatch, node("span", `${summary.profile_id === report.baseline_profile_id ? "Baseline/reference · " : ""}${profileLabel(summary.profile_id)} · paired n=${summary.paired}/${summary.population}${isSteps ? ` · completed-summary n=${summary.completed} · ${bagplot.method}${bagplot.method === "bagplot" ? ` · bag ${bagplot.bag_count}/${bagplot.n}` : " · no fence classification"} (excludes ${summary.stopped} nonpassing pair${summary.stopped === 1 ? "" : "s"})` : ""}`));
             legend.append(item);
           }
           plot.append(legend);

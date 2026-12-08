@@ -5,6 +5,7 @@ import type { Spec } from "vega";
 import type { InteractiveReport } from "taxonomy-engine";
 import type { completionByTurn } from "./report-completion.js";
 import { distributionDomain } from "./report-comparison.js";
+import { computeBagplot } from "./report-bagplot.js";
 
 type Attempt = ReturnType<typeof completionByTurn>["attempts"][number];
 type Source = {
@@ -119,8 +120,22 @@ export function outputTurnsSpec(
 export function outputStepsSpec(
   points: Array<{ run_id: string; profile_id: string; turn: number; steps: number; output_tokens: number; outcome: string; label: string }>,
   configurations: Array<{ id: string; color: string; dash?: number[] }>,
+  bagplots = outputStepsBagplots(points),
 ): Spec {
-  return outputScatterSpec(points, configurations, "steps");
+  return outputScatterSpec(points, configurations, "steps", bagplots);
+}
+
+/** Completed original-attempt pairs only; unsuccessful endpoints never enter depth geometry. */
+export function outputStepsBagplots(points: readonly {
+  run_id: string; profile_id: string; steps?: number; output_tokens: number; outcome: string;
+}[]) {
+  return [...new Set(points.map(point => point.profile_id))].map(profile_id => ({
+    profile_id, ...computeBagplot(points.filter(point => point.profile_id === profile_id && point.outcome === "completed")
+      .map(point => {
+        if (point.steps === undefined) throw new Error("Completed bagplot pair is missing its step coordinate");
+        return { id: point.run_id, x: point.steps, y: point.output_tokens };
+      })),
+  }));
 }
 
 /** Shared presentation only: both coordinates keep their exact, separately derived measurements. */
@@ -128,6 +143,7 @@ function outputScatterSpec(
   points: Array<{ run_id: string; profile_id: string; turn: number; steps?: number; output_tokens: number; outcome: string; label: string }>,
   configurations: Array<{ id: string; color: string; dash?: number[] }>,
   coordinate: "turn" | "steps",
+  bagplots: ReturnType<typeof outputStepsBagplots> = [],
 ): Spec {
   if (!points.length) throw new Error("Output/turn plot requires at least one complete observed pair");
   const coordinates = points.map(point => {
@@ -148,25 +164,26 @@ function outputScatterSpec(
     description: `Output tokens vs ${steps ? "steps" : "turns"}; exact observed scatter points. Exact paired values and provenance follow. Scroll horizontally on narrow screens.`,
     padding: { left: 90, right: 28, top: 24, bottom: 60 }, autosize: "pad",
     signals: [{ name: "output_ticks", value: [] }, { name: "output_labels", value: {} },
-      ...(steps ? [{ name: "show_step_contours", value: false }] : []),
+      ...(steps ? [{ name: "show_step_bagplot", value: false }] : []),
       { name: "selected_pair", value: null, on: [{ events: "@output_points:click", update: "datum" }] }],
-    data: [{ name: "pairs", values: points }, ...(steps ? [
-      { name: "step_completed", source: "pairs", transform: [
-        { type: "filter" as const, expr: "show_step_contours && datum.outcome === 'completed'" },
-      ] },
-      { name: "step_density", source: "step_completed", transform: [
-        { type: "kde2d" as const, groupby: ["profile_id"], size: [{ signal: "width" }, { signal: "height" }],
-          x: { expr: "scale('steps', datum.steps)" }, y: { expr: "scale('output', datum.output_tokens)" },
-          bandwidth: [28, 28], counts: false },
-      ] },
-      // Two common positive probability-density levels, reachable even by the most diffuse group.
-      { name: "step_density_peak", source: "step_density", transform: [
-        { type: "formula" as const, expr: "extent(datum.grid.values)[1]", as: "peak" },
-        { type: "aggregate" as const, fields: ["peak"], ops: ["min" as const], as: ["peak"] },
-      ] },
-      { name: "step_contours", source: "step_density", transform: [
-        { type: "isocontour" as const, field: "grid", resolve: "shared" as const,
-          thresholds: { signal: "length(data('step_density_peak')) && data('step_density_peak')[0].peak > 0 ? [data('step_density_peak')[0].peak * 0.25, data('step_density_peak')[0].peak * 0.5] : []" } },
+    data: [{ name: "pairs", values: points.map(point => ({ ...point, ...(steps ? {
+      bagplot_region: point.outcome !== "completed" ? "Not summarized: noncompletion"
+        : bagplots.find(group => group.profile_id === point.profile_id)?.members.find(member => member.id === point.run_id)?.region,
+    } : {}) })) }, ...(steps ? [
+      { name: "bagplot_vertices", values: bagplots.flatMap(group => ["loop", "bag"].flatMap(kind => {
+        const polygon = kind === "bag" ? group.bag : group.loop;
+        return polygon.length < 3 ? [] : [...polygon, polygon[0]!].map(point => ({ ...point, kind, profile_id: group.profile_id }));
+      })), transform: [{ type: "filter" as const, expr: "show_step_bagplot" }] },
+      { name: "bagplot_median_data", values: bagplots.filter(group => group.median).map(group => ({
+        ...group.median, profile_id: group.profile_id, n: group.n, method: group.method,
+      })), transform: [{ type: "filter" as const, expr: "show_step_bagplot" }] },
+      { name: "bagplot_spoke_data", values: bagplots.filter(group => group.median && group.method !== "bagplot").flatMap(group =>
+        points.filter(point => point.profile_id === group.profile_id && point.outcome === "completed")
+          .map(point => ({ profile_id: group.profile_id, x: point.steps, y: point.output_tokens,
+            mx: group.median!.x, my: group.median!.y }))),
+        transform: [{ type: "filter" as const, expr: "show_step_bagplot" }] },
+      { name: "bagplot_outlier_data", source: "pairs", transform: [
+        { type: "filter" as const, expr: "show_step_bagplot && datum.bagplot_region === 'geometric-outlier'" },
       ] },
     ] : [])],
     scales: [
@@ -187,19 +204,41 @@ function outputScatterSpec(
         encode: { labels: { update: { text: { signal: "output_labels[datum.value]" } } } } },
     ],
     marks: [
-      ...(steps ? [{ name: "step_contour_lines", type: "path" as const, clip: true, interactive: false,
-        from: { data: "step_contours" },
-        encode: { update: { fill: { value: null }, stroke: { scale: "configuration", field: "profile_id" },
-          strokeWidth: { value: 1 }, strokeDash: { scale: "step_pattern", field: "profile_id" },
-          description: { signal: "'Exploratory completed-pair density; configuration ' + datum.profile_id + '; common density level ' + datum.contour.value + '; not a confidence region'" } } },
-        transform: [{ type: "geopath" as const, field: "datum.contour" }] }] : []),
+      ...(steps ? [
+        { name: "bagplot_shapes", type: "group" as const,
+          from: { facet: { name: "polygon", data: "bagplot_vertices", groupby: ["profile_id", "kind"] } },
+          marks: [{ name: "bagplot_polygon", type: "line" as const, from: { data: "polygon" },
+            interactive: false, encode: { update: {
+              x: { scale: "steps", field: "x" }, y: { scale: "output", field: "y" },
+              stroke: { scale: "configuration", field: "profile_id" }, strokeWidth: { value: 1.25 },
+              strokeDash: { scale: "step_pattern", field: "profile_id" },
+              fill: { scale: "configuration", field: "profile_id" },
+              fillOpacity: { signal: "datum.kind === 'bag' ? 0.06 : 0" },
+              description: { signal: "'Depth bagplot ' + datum.kind + '; configuration ' + datum.profile_id + '; not a confidence region'" },
+            } } }] },
+        { name: "bagplot_spokes", type: "rule" as const, from: { data: "bagplot_spoke_data" }, interactive: false,
+          encode: { update: { x: { scale: "steps", field: "mx" }, y: { scale: "output", field: "my" },
+            x2: { scale: "steps", field: "x" }, y2: { scale: "output", field: "y" },
+            stroke: { scale: "configuration", field: "profile_id" }, strokeWidth: { value: 1 }, opacity: { value: 0.4 } } } },
+        { name: "bagplot_medians", type: "symbol" as const, from: { data: "bagplot_median_data" },
+          encode: { update: { x: { scale: "steps", field: "x" }, y: { scale: "output", field: "y" },
+            shape: { value: "diamond" }, size: { value: 180 }, fill: { value: null },
+            stroke: { scale: "configuration", field: "profile_id" }, strokeWidth: { value: 2 },
+            tooltip: { signal: "{'Configuration': datum.profile_id, 'Depth median steps': datum.x, 'Depth median output tokens': datum.y, 'Completed n': datum.n, 'Method': datum.method}" },
+            description: { signal: "'Depth median, not a recorded attempt; configuration ' + datum.profile_id + '; completed n=' + datum.n + '; steps=' + datum.x + '; output tokens=' + datum.y" },
+          } } },
+        { name: "bagplot_outliers", type: "symbol" as const, from: { data: "bagplot_outlier_data" }, interactive: false,
+          encode: { update: { x: { scale: "steps", field: "steps" }, y: { scale: "output", field: "output_tokens" },
+            size: { value: 185 }, fill: { value: null }, stroke: { scale: "configuration", field: "profile_id" },
+            strokeWidth: { value: 1.5 } } } },
+      ] : []),
       { name: "output_points", type: "symbol", from: { data: "pairs" },
         encode: { update: { x: { scale: coordinate, field: coordinate }, y: { scale: "output", field: "output_tokens" },
           size: { value: 85 }, shape: { scale: "outcome", field: "outcome" },
           fill: { scale: "configuration", field: "profile_id" },
           stroke: { value: "currentColor" }, strokeWidth: { value: 1 },
           tooltip: { signal: steps
-            ? "{'Configuration': datum.label, 'Attempt': datum.run_id, 'Canonical ATIF steps': datum.steps, 'Endpoint turn': datum.turn, 'Output tokens': datum.output_tokens, 'Outcome': datum.outcome}"
+            ? "{'Configuration': datum.label, 'Attempt': datum.run_id, 'Canonical ATIF steps': datum.steps, 'Endpoint turn': datum.turn, 'Output tokens': datum.output_tokens, 'Outcome': datum.outcome, 'Bagplot geometry (not task outcome)': datum.bagplot_region}"
             : "{'Configuration': datum.label, 'Attempt': datum.run_id, 'Endpoint turn': datum.turn, 'Output tokens': datum.output_tokens, 'Outcome': datum.outcome}" },
           description: { signal: "datum.label + '; attempt ' + datum.run_id + " +
             (steps ? "'; canonical ATIF steps ' + datum.steps + " : "") +

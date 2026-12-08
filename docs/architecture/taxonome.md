@@ -1286,27 +1286,43 @@ Grouping pools original paired attempts, never step records or pre-averaged
 counts. Integer step coordinates, all tails, configuration colors and outcome
 markers are retained without smoothing, jitter, binning or imputation.
 
-Its optional **Show exploratory completion-density contours** toggle starts
-**off** on a fresh page and resets off after report filters or version aggregation
-change. Only this steps plot supports the overlay; the turns plot stays
-scatter-only. When enabled, exactly two thin, unfilled contour levels per
-configuration with completed pairs are drawn **below every original point**.
-No density background, filled region, step-level observations or fabricated
-samples are added. Failed/nonpassing markers remain visible but are excluded
-from completion density. The legend reports each group's exact completed-pair
-density n alongside paired/selected coverage and nonpassing exclusions.
+Its optional **Show bagplot / small-sample median and spokes** toggle starts
+**off** and resets off after filters/version aggregation. It replaces the former
+KDE overlay; the turns plot remains scatter-only. Summaries use **completed
+paired attempts only**, never failed/nonpassing endpoints or unpaired completions.
+All raw points remain above the overlay with unchanged outcome markers.
 
-Vega `kde2d` uses `counts: false` to normalize each configuration independently
-of sample size, with a fixed shared 28-pixel bandwidth on the unchanged shared
-linear axes. Both absolute density thresholds are common across configurations:
-25% and 50% of the lowest selected positive grid peak. This keeps both levels
-reachable in diffuse groups; thresholds are **not** enclosed probability
-percentages. Density/thresholds depend on the selected cohort; a fixed selection
-restores identical contours on OFF/ON/OFF/ON. Thus contours are exploratory smoothing,
-not confidence regions or evidence of a well-established population distribution,
-especially for small, constant or discrete samples. Colors and redundant dash
-patterns match configuration identities. OFF/ON/OFF changes neither pairing,
-original counts, endpoints, axes, exact tables nor source/evaluation JSON.
+The construction follows [Rousseeuw, Ruts and Tukey (1999), sections 3 and
+5](https://wis.kuleuven.be/statdatascience/robust/papers/1999/rousseeuwrutstukey-bagplot-amstat-1999-color.pdf).
+For n >= 15, closed Tukey halfspace-depth regions are intersected over both
+critical orientations perpendicular to every distinct observation pair. This
+is depth geometry, not convex-hull peeling, covariance ellipses or KDE. The
+median is the deepest region's area centroid (midpoint/point when degenerate).
+The bag interpolates radially about that median between nested depth regions
+whose observation counts bracket floor(n/2); the interpolated vertex rays'
+convex boundary is retained. An empty inner region limits to the depth median.
+Actual closed-bag membership, interpolation weight, both region counts and
+contributing identities are reported: ties/discrete samples need not put exactly
+50% inside the resulting bag, and tied observations are never handpicked/split.
+
+The undisplayed fence is 3x the bag about the depth median. The loop is the
+convex hull of bag plus all nonoutliers; boundary points count as inside. The
+bag has a restrained fill, the outer loop is unfilled, diamonds identify depth
+medians, and rings identify geometric fence outliers. These labels are neither
+benchmark outcomes nor significance/confidence statements.
+
+Following the original paper's explicit small-sample recommendation, **n < 15**
+gets the depth median and spokes to its completed observations, with **no bag,
+fence or outlier classification**. Constant/collinear cohorts use a univariate
+median with no fabricated bivariate polygon or fence. Empty cohorts have no
+summary. All methods and exact n are visible in the legend and accessible
+geometry/membership details. At most 100 completed observations per group are
+supported; larger groups explicitly retain scatter with an unsupported-summary
+notice, never sampling. Computation conditions coordinates by independent axis
+ranges and uses 1e-10 normalized numerical tolerance; it is deterministic and
+affine-equivariant to floating-point tolerance. Geometry is computed in the
+original linear measurement space, not screen pixels. OFF/ON/OFF preserves
+axes, pairs, original counts, provenance and frozen JSON/evaluations.
 
 Curves use discrete step lines, integer budget ticks and a zero-to-100% Y axis.
 Colors and matching legend swatches reuse existing theme tokens categorically,

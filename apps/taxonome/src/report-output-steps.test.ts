@@ -4,7 +4,7 @@
 import { expect, it } from "vitest";
 import { parse, View } from "vega";
 import { deriveOutputSteps } from "./report-output-steps.js";
-import { outputStepsSpec } from "./report-output-turns.js";
+import { outputStepsBagplots, outputStepsSpec } from "./report-output-turns.js";
 
 type Source = Parameters<typeof deriveOutputSteps>[0];
 type Pair = Parameters<typeof deriveOutputSteps>[1][number];
@@ -100,20 +100,20 @@ it("defaults to exact integer-coordinate scatter points, including constant and 
     expect(observed.map(({ run_id, steps, turn, output_tokens }) => ({ run_id, steps, turn, output_tokens }))).toEqual([
       { run_id: "a", steps: 7, turn: 2, output_tokens: 30 }, { run_id: "b", steps: 7, turn: 2, output_tokens: 30 },
     ]);
-    expect(view.signal("show_step_contours")).toBe(false);
-    expect(view.data("step_contours")).toEqual([]);
-    expect(spec.marks?.map(mark => mark.name)).toEqual(["step_contour_lines", "output_points"]);
+    expect(view.signal("show_step_bagplot")).toBe(false);
+    expect(view.data("bagplot_vertices")).toEqual([]);
+    expect(spec.marks?.at(-1)?.name).toBe("output_points");
     expect(spec.axes?.[0]?.values).toEqual([7]);
     expect(spec.description).toContain("steps");
-    // A singleton completed point can be explored, but neither a second sample nor confidence is invented.
-    await view.signal("show_step_contours", true).runAsync();
-    expect(view.data("step_completed")).toHaveLength(1);
-    expect(view.data("step_contours")).toHaveLength(2);
+    // A singleton has a median only, not a fictional polygon or a fence classification.
+    await view.signal("show_step_bagplot", true).runAsync();
+    expect(view.data("bagplot_median_data")).toHaveLength(1);
+    expect(view.data("bagplot_vertices")).toEqual([]);
     expect(view.data("pairs")).toHaveLength(2);
   } finally { view.finalize(); }
 });
 
-it("toggles exactly two shared unfilled completed-only levels below unchanged points", async () => {
+it("toggles completed-only small-sample medians/spokes below unchanged exact points", async () => {
   const points = [3, 7, 10, 5, 8, 15, 7].map((steps, index) => ({
     run_id: String(index), profile_id: index < 3 || index === 6 ? "p" : "q",
     turn: 2, steps, output_tokens: [15, 30, 65, 30, 50, 45, 30][index]!,
@@ -123,58 +123,51 @@ it("toggles exactly two shared unfilled completed-only levels below unchanged po
   const view = await new View(parse(spec), { renderer: "none" }).runAsync();
   try {
     const before = JSON.stringify(view.data("pairs")), x = view.scale("steps").domain(), y = view.scale("output").domain();
-    expect(view.data("step_contours")).toEqual([]);
-    await view.signal("show_step_contours", true).runAsync();
-    const contours: Array<{ profile_id: string; contour: { value: number; coordinates: unknown[] } }> = view.data("step_contours");
-    expect(view.data("step_completed")).toHaveLength(6);
-    expect(contours).toHaveLength(4);
-    expect(new Set(contours.map(row => row.contour.value)).size).toBe(2);
-    expect(contours.every(row => row.contour.coordinates.length > 0)).toBe(true);
-    expect(contours.filter(row => row.profile_id === "p").map(row => row.contour.value))
-      .toEqual(contours.filter(row => row.profile_id === "q").map(row => row.contour.value));
-    expect(spec.marks?.[0]?.encode?.update).toMatchObject({
-      fill: { value: null }, strokeWidth: { value: 1 }, strokeDash: { scale: "step_pattern", field: "profile_id" },
-    });
+    expect(view.data("bagplot_median_data")).toEqual([]);
+    await view.signal("show_step_bagplot", true).runAsync();
+    expect(view.data("bagplot_median_data")).toHaveLength(2);
+    expect(view.data("bagplot_spoke_data")).toHaveLength(6);
+    expect(view.data("bagplot_vertices")).toEqual([]);
+    const groups = outputStepsBagplots(points);
+    expect(groups.map(group => group.n)).toEqual([3, 3]);
+    expect(groups.flatMap(group => group.members).some(member => member.id === "6")).toBe(false);
     expect(spec.marks?.at(-1)?.name).toBe("output_points");
-    await view.signal("show_step_contours", false).runAsync();
-    expect(view.data("step_contours")).toEqual([]);
+    await view.signal("show_step_bagplot", false).runAsync();
+    expect(view.data("bagplot_median_data")).toEqual([]);
+    expect(view.data("bagplot_spoke_data")).toEqual([]);
     expect(JSON.stringify(view.data("pairs"))).toBe(before);
     expect(view.scale("steps").domain()).toEqual(x);
     expect(view.scale("output").domain()).toEqual(y);
-    await view.signal("show_step_contours", true).runAsync();
-    expect(view.data("step_contours")).toHaveLength(4);
+    await view.signal("show_step_bagplot", true).runAsync();
+    expect(view.data("bagplot_median_data")).toHaveLength(2);
     expect(JSON.stringify(view.data("pairs"))).toBe(before);
   } finally { view.finalize(); }
 });
 
-it("normalizes each completed configuration density independently of its sample count", async () => {
-  const configurations = [{ id: "p", color: "#123456" }];
-  const points = [7, 14, 21].map((steps, index) => ({ run_id: String(index), profile_id: "p",
-    turn: 1, steps, output_tokens: steps * 10, outcome: "completed", label: "P" }));
-  const original = new View(parse(outputStepsSpec(points, configurations)), { renderer: "none" });
-  const replicated = new View(parse(outputStepsSpec([...points, ...points.map(point =>
-    ({ ...point, run_id: `other-${point.run_id}` }))], configurations)), { renderer: "none" });
+it("draws full bag/loop geometry at n>=15 while keeping failed observations outside all summaries", async () => {
+  const points = [1, 3].flatMap(steps => [10, 30].flatMap(output_tokens => Array.from({ length: 4 }, (_, index) =>
+    ({ run_id: `${steps}/${output_tokens}/${index}`, profile_id: "p", steps, output_tokens,
+      turn: 1, outcome: "completed", label: "P" }))));
+  points.push({ run_id: "failure", profile_id: "p", steps: 50, output_tokens: 300, turn: 1, outcome: "terminal-failure", label: "P" });
+  const view = new View(parse(outputStepsSpec(points, [{ id: "p", color: "#123456" }])), { renderer: "none" });
   try {
-    await original.signal("show_step_contours", true).runAsync();
-    await replicated.signal("show_step_contours", true).runAsync();
-    const grid = (view: View) => {
-      const density: Array<{ grid: { values: number[] } }> = view.data("step_density");
-      return [...density[0]!.grid.values];
-    };
-    expect(grid(replicated)).toEqual(grid(original));
-    expect(original.data("pairs")).toHaveLength(3);
-    expect(replicated.data("pairs")).toHaveLength(6);
-  } finally { original.finalize(); replicated.finalize(); }
+    await view.signal("show_step_bagplot", true).runAsync();
+    expect(view.data("bagplot_median_data")).toMatchObject([{ n: 16, method: "bagplot", x: 2, y: 20 }]);
+    expect(view.data("bagplot_spoke_data")).toEqual([]);
+    expect(view.data("bagplot_vertices")).toHaveLength(10);
+    expect(view.data("bagplot_outlier_data")).toEqual([]);
+    expect(view.data("pairs")).toHaveLength(17);
+  } finally { view.finalize(); }
 });
 
-it("never invents completion density when only nonpassing endpoints are paired", async () => {
+it("never invents a completion summary when only nonpassing endpoints are paired", async () => {
   const view = new View(parse(outputStepsSpec([
     { run_id: "failed", profile_id: "p", turn: 2, steps: 87, output_tokens: 21356, outcome: "terminal-failure", label: "P" },
   ], [{ id: "p", color: "#123456" }])), { renderer: "none" });
   try {
-    await view.signal("show_step_contours", true).runAsync();
+    await view.signal("show_step_bagplot", true).runAsync();
     expect(view.data("pairs")).toHaveLength(1);
-    expect(view.data("step_completed")).toEqual([]);
-    expect(view.data("step_contours")).toEqual([]);
+    expect(view.data("bagplot_median_data")).toEqual([]);
+    expect(view.data("bagplot_vertices")).toEqual([]);
   } finally { view.finalize(); }
 });
