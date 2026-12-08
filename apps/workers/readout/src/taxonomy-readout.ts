@@ -2,16 +2,18 @@
 // Licensed under the MIT License.
 
 import { randomUUID } from "node:crypto";
-import { generateTaxonomyReport, REPORT_LIMITS, type TaxonomyReportOptions, type TaxonomyReportMember } from "taxonomy-engine";
+import { generateTaxonomyReport, generateScopeInteractiveReport, INTERACTIVE_REPORT_LIMITS, REPORT_LIMITS,
+  type ImportedReportRun, type TaxonomyReportOptions, type TaxonomyReportMember } from "taxonomy-engine";
 import {
   PROCESSING_LEASE_MS, TAXONOMY_LIMITS as L, TaxonomyArtifactError, parseTaxonomyEvaluation,
   readTaxonomyEvaluation, startClaimRenewal, taxonomyExecutionFilter, taxonomySha256, withRetry,
   inspectTaxonomyMember, taxonomyReportRun, readTaxonomyBytes, type TaxonomyAttempt,
   type BlobStorage, type ExperimentCollections, type ExperimentDocument, type ExperimentRequestState,
   type ExperimentStore, type ExperimentTaxonomySelection, type RequestDocument, type RunHistoryDocument,
-  type TaxonomyReadoutJob,
+  type TaxonomyReadoutJob, type TaxonomyInteractiveArtifact,
 } from "shared";
 import { writeTaxonomyParts } from "./taxonomy-part-writer.js";
+import { interactiveAttempt } from "./taxonomy-interactive-source.js";
 
 type Member = Pick<ExperimentRequestState, "requestId" | "runId">;
 type Storage = Pick<BlobStorage, "openBlobReadStream" | "uploadJsonStream" | "uploadText">;
@@ -22,7 +24,9 @@ interface Reader {
   storage: Storage;
   taxonomy(projectId: string, pin: ExperimentTaxonomySelection): Promise<TaxonomyReportOptions["taxonomy"]>;
   requests(projectId: string, ids: string[]): Promise<(Pick<RequestDocument, "_id" | "run"> &
-    Partial<Pick<RequestDocument, "scenario" | "taskPromptId" | "profileId" | "profileVersionId">>)[]>;
+    Partial<Pick<RequestDocument, "scenario" | "taskPromptId" | "profileId" | "profileVersionId" |
+      "model" | "workerType" | "agentVersion" | "reasoningEffort" | "agentsMdPromptId" | "personaInstructions" |
+      "mcpServers" | "skillRevisions" | "codebaseRevisionId" | "resources" | "extensions" | "maxIterations">>)[]>;
   history(projectId: string, pairs: readonly Member[]): Promise<RunHistoryDocument[]>;
 }
 
@@ -105,11 +109,42 @@ async function stageReadout(
   // Preflight without opening blobs: a pending last member shouldn't repeatedly transfer gigabytes across polls.
   for await (const _member of inspectedMembers(taxonomy)) { /* readiness only */ }
   const members: TaxonomyReportMember[] = [];
+  const importedRuns: ImportedReportRun[] = [];
+  const comparisonContexts: Record<string, unknown> = {};
+  const contextVariants = new Map<string, Map<string, unknown>>();
+  const recordedSources: unknown[] = [];
   let retainedBytes = 0;
   for await (const { pair, request, exact, inspected } of inspectedMembers(taxonomy)) {
     const outcome = await memberOutcome(reader.storage, pair, inspected, taxonomy, experimentId);
     const run = outcome.state === "completed" && !request?.scenario
       ? outcome.result.run : taxonomyReportRun(pair.runId, pair.requestId, request);
+    if (members.length < INTERACTIVE_REPORT_LIMITS.members) {
+      if (exact) importedRuns.push(interactiveAttempt(exact, run.profile.id, run.scenario.id));
+      if (exact) recordedSources.push({
+        request: { _id: pair.requestId, scenario: request?.scenario, profileId: request?.profileId,
+          profileVersionId: request?.profileVersionId, taskPromptId: request?.taskPromptId,
+          maxIterations: request?.maxIterations },
+        attempts: [{ _id: exact._id, requestId: pair.requestId, status: exact.status,
+          attemptNumber: exact.attemptNumber, outcome: exact.outcome, error: exact.error,
+          startedAt: exact.startedAt, finishedAt: exact.finishedAt, tokenUsage: exact.tokenUsage,
+          workerVersion: exact.workerVersion, turns: exact.turns }],
+      });
+      // Unversioned MCP slugs cannot establish equal runtime configuration.
+      const context = request?.workerType && request.model && request.agentVersion && !request.mcpServers?.length
+        ? { workerType: request.workerType, model: request.model, agentVersion: request.agentVersion,
+            reasoningEffort: request.reasoningEffort ?? null, agentsMdPromptId: request.agentsMdPromptId ?? null,
+            personaInstructions: request.personaInstructions ?? null, skillRevisions: request.skillRevisions ?? [],
+            codebaseRevisionId: request.codebaseRevisionId ?? null, resources: request.resources ?? [],
+            extensions: request.extensions ?? [], recordedWorkerVersion: exact?.workerVersion ?? null }
+        : { state: "recorded-context-incomplete", profileVersionId: run.profile.id };
+      const variants = contextVariants.get(run.profile.id) ?? new Map<string, unknown>();
+      variants.set(JSON.stringify(context), context);
+      contextVariants.set(run.profile.id, variants);
+    } else if (members.length === INTERACTIVE_REPORT_LIMITS.members) {
+      importedRuns.length = 0;
+      recordedSources.length = 0;
+      contextVariants.clear();
+    }
     if (outcome.state === "completed") {
       // Historical results used request IDs as scenario IDs. Correct only grouping metadata,
       // never the evaluation's exact-input identities, hashes or assessments.
@@ -119,17 +154,24 @@ async function stageReadout(
       members.push({ requestId: pair.requestId, run, state: "completed", result,
         trajectories: exact?.turns?.flatMap(turn => turn.atifUrl ? [turn.atifUrl] : []) });
     } else {
-      members.push({ requestId: pair.requestId, run, ...outcome });
+      members.push({ requestId: pair.requestId, run, ...outcome,
+        trajectories: exact?.turns?.flatMap(turn => turn.atifUrl ? [turn.atifUrl] : []) });
     }
   }
   const normalized = await reader.taxonomy(projectId, taxonomy);
-  const { json, markdown } = await generateTaxonomyReport({
+  for (const [profileVersionId, variants] of contextVariants) {
+    // Same exact profile can have request overrides; disclose the discrepancy without nesting by population.
+    comparisonContexts[profileVersionId] = variants.size === 1 ? variants.values().next().value
+      : { state: "mixed-recorded-contexts", profileVersionId, contexts: [...variants.values()] };
+  }
+  const sourceOptions = {
     taxonomy: normalized, members,
-    readResource: async (url, signal) => {
+    readResource: async (url: string, signal?: AbortSignal) => {
       await assertOwned();
       return readTaxonomyBytes(reader.storage, url, REPORT_LIMITS.resourceBytes, signal);
     },
-  });
+  };
+  const { json, markdown } = await generateTaxonomyReport(sourceOptions);
   async function* content() { yield Buffer.from(json); }
   const jsonRef = await writeTaxonomyParts(reader.storage, prefix, generation, execution.requests.entryCount, content(), assertOwned);
   await assertOwned();
@@ -137,7 +179,34 @@ async function stageReadout(
   const bytes = Buffer.from(markdown);
   if (bytes.length > L.markdownBytes) throw new Error("Typed readout Markdown exceeds the output byte limit");
   const markdownUrl = await reader.storage.uploadText(`${prefix}/readout.md`, markdown, "text/markdown; charset=utf-8");
-  return { ...jsonRef, markdownUrl, markdownIntegrity: { sizeBytes: bytes.length, sha256: taxonomySha256(bytes) } };
+  let interactive: TaxonomyInteractiveArtifact;
+  if (members.length > INTERACTIVE_REPORT_LIMITS.members) {
+    interactive = { status: "unavailable", reason: "population-limit", memberCount: members.length, limit: INTERACTIVE_REPORT_LIMITS.members };
+  } else {
+    try {
+      if (!taxonomy.baseline) throw new Error("A designated exact baseline is required for a taxonomy interactive report");
+      const complete = await generateScopeInteractiveReport({
+        ...sourceOptions, title: "Scope taxonomy comparison", baselineProfileId: taxonomy.baseline.profileVersionId,
+        importedRuns, comparisonContexts,
+        provenance: { projectId, experimentId, experimentExecutionId: job.experimentExecutionId,
+          taxonomyRevisionId: taxonomy.taxonomyRevisionId, vectorFingerprint: job.vectorFingerprint,
+          baseline: taxonomy.baseline, source_snapshot: { requests: recordedSources },
+          source_contract: "Scope exact request/run vector; no inferred telemetry" },
+      });
+      const completeBytes = Buffer.from(complete.json);
+      async function* completeContent() { yield completeBytes; }
+      const artifactGeneration = randomUUID();
+      const publication = await writeTaxonomyParts(reader.storage, `${prefix}/interactive`, artifactGeneration,
+        members.length, completeContent(), assertOwned);
+      interactive = { status: "done", schemaVersion: "taxonome/interactive-report/v1", generation: artifactGeneration,
+        memberCount: members.length, contentIntegrity: { sizeBytes: completeBytes.length, sha256: taxonomySha256(completeBytes) },
+        ...publication };
+    } catch (error) {
+      if (error instanceof Superseded) throw error;
+      interactive = { status: "failed", error: (error instanceof Error ? error.message : String(error)).slice(0, 2048) };
+    }
+  }
+  return { ...jsonRef, markdownUrl, markdownIntegrity: { sizeBytes: bytes.length, sha256: taxonomySha256(bytes) }, interactive };
 }
 
 /** At-least-once queue notices can only publish from an unexpired lease on the original generation. */

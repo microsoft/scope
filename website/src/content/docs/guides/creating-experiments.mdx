@@ -159,8 +159,16 @@ scope experiment create \
 
 With Taxonome enabled, pass `--taxonomy-revision "$REVISION_ID"` to
 `scope experiment create` to pin an exact taxonomy revision by database ID.
-Use `scope taxonomy list --project "$SCOPE_PROJECT"` to find one. The
-Taxonome readout is separate from the generic Experiment report:
+Use `scope taxonomy list --project "$SCOPE_PROJECT"` to find one.
+
+The existing `--profile` selection also designates the report baseline. Scope
+resolves and pins that exact profile version before expanding variations; it
+does not choose the first expanded member or the best result. Multiple taxonomy
+composition entries must agree on one resolved base. A taxonomy composition
+without an explicit base, or an arbitrary from-existing membership, is rejected
+rather than given a guessed comparison reference.
+
+The Taxonome readout is separate from the generic Experiment report:
 
 ```bash
 scope run taxonomy "$REQUEST_ID" "$RUN_ID" -o result.json.gz
@@ -181,6 +189,20 @@ Use `scope experiment taxonomy-readout "$EXPERIMENT_ID" --project "$SCOPE_PROJEC
 to save the complete file: the CLI downloads one bounded part at a time,
 verifies the generation, byte count and SHA-256, then replaces the destination.
 Markdown remains a bounded preview with population-wide counts.
+
+The Reports tab also embeds the trusted interactive Taxonome report for
+populations of at most 10,000 members. Download its separate complete JSON,
+including the assessments and evidence used by the interactive view:
+
+```bash
+scope experiment taxonomy-readout "$EXPERIMENT_ID" --project "$SCOPE_PROJECT" \
+  --format interactive-json -o interactive-report.json
+```
+
+This download is pinned to one execution, taxonomy revision and generation.
+The CLI verifies its complete byte count and hash before replacing the output.
+The complete artifact has a 128 MiB limit; an unavailable or failed interactive
+preview does not remove the existing summary JSON/Markdown downloads.
 
 Create an explicit empty Experiment:
 

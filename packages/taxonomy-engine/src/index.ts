@@ -8,6 +8,7 @@ export * from "./canonical-json.js";
 export * from "./evidence.js";
 export * from "./errors.js";
 export * from "./input-identity.js";
+export * from "./scope-interactive-report.js";
 export * from "./preconditions/index.js";
 export * from "./input.js";
 export * from "./readout-v2.js";

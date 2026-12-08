@@ -145,6 +145,13 @@ export function atifInputOriginKey(origin: AtifInputOrigin): string {
   ]);
 }
 
+/** Names a source-scoped wrapper without changing its physical evaluation run identity. */
+export function sourceScopedRunId(runId: string, origin?: AtifInputOrigin): string {
+  if (!origin) return runId;
+  const suffix = createHash("sha256").update(JSON.stringify(origin)).digest("hex").slice(0, 12);
+  return `${runId}--source-${suffix}`;
+}
+
 export interface ScopeArchiveScan {
   roots: ScopeArchiveRoot[];
   compressedBytes?: number;

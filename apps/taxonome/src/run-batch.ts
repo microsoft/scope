@@ -25,7 +25,7 @@ import {
   type ScopeAtif,
 } from "taxonomy-engine";
 import { validateAssessment } from "taxonomy-engine";
-import { createInputIdentity } from "taxonomy-engine";
+import { createInputIdentity, sourceScopedRunId } from "taxonomy-engine";
 import { dashboardVisibleWidth } from "./evaluation-dashboard.js";
 import { elementProgressLabel } from "./evaluation-progress.js";
 import { terminalText, type TaxonomeStyle } from "./style.js";
@@ -937,12 +937,7 @@ export function scopedBatchRunId(
   runId: string,
   origin?: AtifInputOrigin,
 ): string {
-  if (!origin) return runId;
-  const suffix = createHash("sha256")
-    .update(JSON.stringify(origin))
-    .digest("hex")
-    .slice(0, 12);
-  return `${runId}--source-${suffix}`;
+  return sourceScopedRunId(runId, origin);
 }
 
 /** Plans deterministic root jobs and pre-classifies compatible resumed outputs. */

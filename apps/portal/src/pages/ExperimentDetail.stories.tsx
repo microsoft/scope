@@ -3,12 +3,14 @@
 
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useEffect, useState } from "react";
-import { expect, screen, userEvent } from "storybook/test";
+import { expect, screen, userEvent, waitFor } from "storybook/test";
 import { HttpResponse, http } from "msw";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { getSelectedProjectId, setSelectedProjectIdHolder } from "@/lib/project-scope";
 import { ExperimentDetail } from "./ExperimentDetail";
 import { ReportPreviewPanel } from "./ReportPreviewPanel";
+import { resetApiClient, setApiTokenProvider } from "@/lib/api-client";
+import completeFixture from "@/lib/__fixtures__/taxonomy-interactive.json?raw";
 
 const currentExecution = {
   experimentExecutionId: "execution-current",
@@ -358,13 +360,67 @@ export const AutomaticTaxonomyReadout: Story = {
   parameters: { msw: { handlers: [
     http.get("/api/v1/experiments/experiment-demo/taxonomy-readout", () =>
       HttpResponse.json({ error: "Taxonome readout not available" }, { status: 404 })),
-    ...MultipartTaxonomyReadout.parameters.msw.handlers,
+    ...MultipartTaxonomyReadout.parameters!.msw.handlers,
   ] } },
   play: async ({ canvas }) => {
     await expect(await canvas.findByText(/generated automatically/)).toBeVisible();
     await expect(canvas.getByRole("button", { name: "Retry" })).toBeVisible();
   },
 };
+
+export const InteractiveTaxonomyPopulationLimit: Story = {
+  ...MultipartTaxonomyReadout,
+  parameters: { msw: { handlers: [
+    http.get("/api/v1/experiments/experiment-demo/taxonomy-readout", () => HttpResponse.json({
+      experimentExecutionId: multipartExecution.experimentExecutionId, taxonomyRevisionId: taxonomy.taxonomyRevisionId,
+      status: "done", interactive: { status: "unavailable", reason: "population-limit", memberCount: 10_001, limit: 10_000 },
+    })),
+    ...MultipartTaxonomyReadout.parameters!.msw.handlers,
+  ] } },
+  play: async ({ canvas }) => {
+    await expect(await canvas.findByText(/Interactive view unavailable/)).toBeVisible();
+    await expect(canvas.getByRole("link", { name: "JSON" })).toBeVisible();
+    await expect(canvas.getByRole("link", { name: "Markdown" })).toBeVisible();
+  },
+};
+
+export const CompleteInteractiveTaxonomyReport: Story = {
+  ...MultipartTaxonomyReadout,
+  beforeEach: () => { setApiTokenProvider(() => "storybook-test-token"); return () => resetApiClient(); },
+  parameters: { msw: { handlers: [
+    http.get("/api/v1/experiments/experiment-demo", () =>
+      HttpResponse.json({ ...experiment, execution: { ...currentExecution, taxonomy, requests: [] } })),
+    http.get("/api/v1/experiments/experiment-demo/executions/execution-current", () =>
+      HttpResponse.json({ ...currentExecution, taxonomy })),
+    http.get("/api/v1/experiments/experiment-demo/taxonomy-readout", async () => {
+      const bytes = new TextEncoder().encode(scopedCompleteFixture());
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      return HttpResponse.json({
+        experimentExecutionId: "execution-current", taxonomyRevisionId: taxonomy.taxonomyRevisionId, status: "done",
+        interactive: { status: "done", schemaVersion: "taxonome/interactive-report/v1", generation: "fixture-generation",
+          memberCount: 1, contentIntegrity: { sizeBytes: bytes.length,
+            sha256: [...digest].map(byte => byte.toString(16).padStart(2, "0")).join("") } },
+      });
+    }),
+    http.get("/api/v1/experiments/experiment-demo/taxonomy-readout/interactive/json", ({ request }) =>
+      request.headers.get("authorization") === "Bearer storybook-test-token"
+        ? new HttpResponse(scopedCompleteFixture(), { headers: { "Content-Type": "application/json" } })
+        : HttpResponse.json({ error: "Missing fixture bearer" }, { status: 403 })),
+    ...MultipartTaxonomyReadout.parameters!.msw.handlers,
+  ] } },
+  play: async ({ canvasElement }) => {
+    await waitFor(() => expect(canvasElement.querySelector('section[aria-label="Interactive Taxonome report"] > div')?.shadowRoot?.textContent)
+      .toContain("Complete interactive fixture"), { timeout: 15_000 });
+  },
+};
+
+/** Re-scope synthetic conformance data to this story's synthetic execution, never a native trace. */
+function scopedCompleteFixture(): string {
+  const parsed: Record<string, unknown> = JSON.parse(completeFixture);
+  return JSON.stringify({ ...parsed, provenance: { projectId: experiment.projectId, experimentId: "experiment-demo",
+    experimentExecutionId: "execution-current", taxonomyRevisionId: taxonomy.taxonomyRevisionId,
+    fixture: "Synthetic offline conformance data, not a production assessment." } });
+}
 
 export const HistoricalReportNavigation = {
   tags: ["ai-generated", "needs-work"],

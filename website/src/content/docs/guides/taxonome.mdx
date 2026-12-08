@@ -144,6 +144,21 @@ downloads shared JSON and Markdown; Retry remains recovery. This aggregate JSON
 includes member outcomes and coverage, not the complete interactive dataset
 described below. Generic narrative readouts are independent.
 
+For up to 10,000 selected members, Scope also publishes the complete interactive
+dataset and renders this same trusted Observable report inside the Reports tab.
+The existing selected Base Profile supplies the pinned comparison reference;
+there is no second baseline picker. All taxonomy composition entries must name
+the same resolved base profile version. Empty or from-existing compositions
+cannot silently guess that reference.
+
+The separate complete download is available through
+`scope experiment taxonomy-readout "$EXPERIMENT_ID" --project "$SCOPE_PROJECT" --format interactive-json -o interactive-report.json`.
+It retains assessments, explanations and local evidence as well as aggregates;
+the original JSON and Markdown downloads remain summary formats. Above 10,000
+members the interactive preview is explicitly unavailable, without truncating
+the population or removing summary downloads. A complete-generation or loading
+failure is surfaced separately.
+
 Aggregate generation remains in memory, with explicit 128 MiB retained-input,
 64 MiB JSON, 256 KiB full-Markdown and 32 MiB resource limits. Reports fail at
 those limits instead of dropping findings. Streaming and authenticated inputs

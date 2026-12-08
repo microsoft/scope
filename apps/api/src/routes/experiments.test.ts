@@ -88,7 +88,7 @@ describe("Experiment API contract", () => {
     { rollout: "invalid-atif-version", handler: "scope/timeout-v1", threshold: 1, status: 409 },
     { rollout: "ready", handler: "unknown/handler", threshold: 1, status: 400 },
     { rollout: "ready", handler: "scope/timeout-v1", threshold: -1, status: 400 },
-    { rollout: "ready", handler: "scope/timeout-v1", threshold: 1, status: 201 },
+    { rollout: "ready", handler: "scope/timeout-v1", threshold: 1, status: 400 },
   ])("validates the actual producer and executable pin before publication: $rollout $handler $threshold", async ({
     rollout, handler, threshold, status,
   }) => {
@@ -125,7 +125,7 @@ describe("Experiment API contract", () => {
     else {
       expect(journal.insertOne).not.toHaveBeenCalled();
       expect(response.body.error).toContain(rollout !== "ready" ? "registered pp-taxonomy" :
-        handler === "unknown/handler" ? "Unknown deterministic handler" : "threshold_ms");
+        handler === "unknown/handler" ? "Unknown deterministic handler" : threshold < 0 ? "threshold_ms" : "nonempty composition");
     }
   });
   it("returns a normal resource for completed and already-active restore, including progress races", async () => {

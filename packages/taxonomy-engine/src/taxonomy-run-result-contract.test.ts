@@ -30,7 +30,7 @@ const result = {
         normalization: "scope/taxonome-normalized-atif/v1",
         sha256: "b".repeat(64),
       },
-      result: { state: "completed", observed: false },
+      result: { state: "completed", observed: false, reason: "No behavior observed in the retained trajectory." },
     },
   ],
 };

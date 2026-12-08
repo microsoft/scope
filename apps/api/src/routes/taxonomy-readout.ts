@@ -23,12 +23,27 @@ const TaxonomyReadoutReferenceSchema = z.object({
   partCount: z.number().int().min(2).optional(),
   updatedAt: z.coerce.date(),
   error: z.string().max(2048).optional(),
+  interactive: z.discriminatedUnion("status", [
+    z.object({
+      status: z.literal("done"), schemaVersion: z.literal("taxonome/interactive-report/v1"),
+      generation: z.string(), memberCount: z.number().int().positive(),
+      contentIntegrity: z.object({ sizeBytes: z.number().int().nonnegative(), sha256: z.string().regex(/^[a-f0-9]{64}$/) }),
+      partCount: z.number().int().min(2).optional(),
+    }),
+    z.object({ status: z.literal("unavailable"), reason: z.literal("population-limit"),
+      memberCount: z.number().int().nonnegative(), limit: z.number().int().positive() }),
+    z.object({ status: z.literal("failed"), error: z.string().max(2048) }),
+  ]).optional(),
 }).openapi("TaxonomyReadoutReference");
 
 // Rehydrate the engine-owned contract into this package's Zod instance for OpenAPI.
 // The engine and API can pin different Zod runtimes; only JSON Schema crosses that boundary.
 const reportJsonSchema: Parameters<typeof z.fromJSONSchema>[0] = JSON.parse(JSON.stringify(taxonomyReportJsonSchema));
 const TaxonomyExperimentReadoutSchema = z.fromJSONSchema(reportJsonSchema).openapi("TaxonomyExperimentReadout");
+// The engine owns the complete document; transport exposes its version without duplicating domain schemas.
+const TaxonomeInteractiveDocumentSchema = z.object({
+  schema_version: z.literal("taxonome/interactive-report/v1"),
+}).passthrough().openapi("TaxonomeInteractiveDocument");
 function experimentStore(ctx: RouteContext) {
   return new ExperimentStore({
     experiments: ctx.experimentCollection, executions: ctx.experimentExecutionsCollection, chunks: ctx.experimentChunksCollection,
@@ -39,6 +54,65 @@ function experimentStore(ctx: RouteContext) {
 export function registerTaxonomyReadoutRoutes(ctx: RouteContext): void {
   const enabled = () => ctx.featureFlagCollection.findOne({ key: "taxonome", enabled: true });
   ctx.registry.register("TaxonomyExperimentReadout", TaxonomyExperimentReadoutSchema);
+
+  apiRoute(ctx.app, ctx.registry, {
+    method: "get",
+    path: "/api/v1/experiments/:id/taxonomy-readout/interactive/json",
+    tags: ["Experiments"],
+    summary: "Download generation-pinned complete Taxonome JSON without executing artifact code",
+    query: ProjectIdQuerySchema.extend({
+      generation: z.string().min(1), executionId: z.string().min(1), taxonomyRevisionId: z.string().min(1),
+      part: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().nonnegative()).optional(),
+    }),
+    response: z.unknown(),
+    rawResponse: {
+      description: "Complete engine-owned taxonome/interactive-report/v1 JSON, or a generation-pinned parts index. " +
+        "Concatenate byte fragments in order before UTF-8 decoding and verify the whole-document size and SHA-256.",
+      headers: { "X-Taxonome-Parts": { description: "Present only on a multipart index; equals partCount.",
+        schema: { type: "integer", minimum: 2, maximum: 4 } } },
+      content: {
+        "application/json": { schema: z.union([TaxonomeInteractiveDocumentSchema, TaxonomyPartsSummarySchema]) },
+        "application/octet-stream": { schema: { type: "string", format: "binary" } },
+      },
+    },
+    errorResponses: { 409: { description: "Selected execution, taxonomy revision or report generation changed" },
+      416: { description: "Part number outside the published range or report is not multipart" } },
+    handler: async (req, res, next) => {
+      try {
+        if (!(await enabled())) { res.status(404).json({ error: "Taxonome is not enabled" }); return; }
+        const experiment = await experimentStore(ctx).get(getQueryProjectId(req), req.params.id);
+        const ref = experiment?.execution.taxonomyReadout;
+        const artifact = ref?.interactive;
+        if (!experiment || ref?.status !== "done" || artifact?.status !== "done" ||
+            ref.experimentExecutionId !== experiment.execution.experimentExecutionId ||
+            ref.taxonomyRevisionId !== experiment.execution.taxonomy?.taxonomyRevisionId ||
+            ref.vectorFingerprint !== experiment.execution.vectorFingerprint) {
+          res.status(404).json({ error: "Complete Taxonome report is not available" }); return;
+        }
+        if (req.query.generation !== artifact.generation || req.query.executionId !== ref.experimentExecutionId ||
+            req.query.taxonomyRevisionId !== ref.taxonomyRevisionId) {
+          res.status(409).json({ error: "Complete Taxonome report generation changed" }); return;
+        }
+        const part = req.query.part === undefined ? undefined : {
+          index: Number(req.query.part), generation: artifact.jsonGeneration ?? artifact.generation,
+        };
+        if (part && !artifact.jsonGeneration) throw new TaxonomyArtifactError(416, "Complete report is not multipart");
+        const download = await loadTaxonomyDownload(ctx.blobStorage, { ...ref,
+          jsonUrl: artifact.jsonUrl, jsonIntegrity: artifact.jsonIntegrity,
+          jsonGeneration: artifact.jsonGeneration, partCount: artifact.partCount },
+          artifact.memberCount, "json", part);
+        res.setHeader("Content-Type", download.type);
+        res.setHeader("Cache-Control", "private, no-store");
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Content-Disposition", `attachment; filename="${download.filename}"`);
+        if (download.partCount) res.setHeader("X-Taxonome-Parts", String(download.partCount));
+        res.send(download.bytes);
+      } catch (error) {
+        if (error instanceof TaxonomyArtifactError) { res.status(error.status).json({ error: error.message }); return; }
+        next(error);
+      }
+    },
+  });
 
   apiRoute(ctx.app, ctx.registry, {
     method: "get",

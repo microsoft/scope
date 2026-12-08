@@ -88,8 +88,8 @@ function ingestReportTurns(documents: readonly unknown[], locations: readonly st
   return ingestAtif(merged, { file: locations[0] }, mappings);
 }
 
-/** Loads, revalidates and aggregates existing results, with deterministic JSON/Markdown. */
-export async function generateTaxonomyReport(options: TaxonomyReportOptions) {
+/** Shared exact-source loading; complete reports also retain available unassessed evidence. */
+export async function prepareTaxonomyReportSources(options: TaxonomyReportOptions, retainUnassessedInputs = false) {
   options.signal?.throwIfAborted();
   const taxonomy = "source" in options.taxonomy
     ? await loadTaxonomy(options.taxonomy.source, { ...options.taxonomy.options, signal: options.signal })
@@ -118,20 +118,20 @@ export async function generateTaxonomyReport(options: TaxonomyReportOptions) {
         values.push({ schema_version: "scope/taxonome-member-outcome/v1", request_id: member.requestId,
           run: member.run, state: member.state, ...(member.error ? { error: member.error } : {}),
           ...(member.reason ? { reason: member.reason } : {}) });
-        continue;
+        if (!retainUnassessedInputs || !member.trajectories?.length) continue;
       }
       if (member.resultSource && member.result !== undefined) throw new Error("Select report result data or a resource, not both");
-      const loadedResults = member.resultSource
+      const loadedResults = member.state !== "completed" ? [] : member.resultSource
         ? await loadReadoutCollection([member.resultSource], process.cwd(), options.signal) : [member.result];
-      if (loadedResults.length !== 1) throw new Error("Exact report member must have one evaluation result");
-      const result = taxonomyRunResultSchema.parse(loadedResults[0]);
-      if (!isDeepStrictEqual(result.run, member.run)) throw new Error("Report result member identity mismatch");
-      const metadata = result.metadata as { requestId?: unknown; runId?: unknown } | undefined;
+      if (member.state === "completed" && loadedResults.length !== 1) throw new Error("Exact report member must have one evaluation result");
+      const result = loadedResults.length ? taxonomyRunResultSchema.parse(loadedResults[0]) : undefined;
+      if (result && !isDeepStrictEqual(result.run, member.run)) throw new Error("Report result member identity mismatch");
+      const metadata = result?.metadata as { requestId?: unknown; runId?: unknown } | undefined;
       if ((metadata?.requestId !== undefined && metadata.requestId !== member.requestId) ||
           (metadata?.runId !== undefined && metadata.runId !== member.run.id)) {
         throw new Error("Report result exact member metadata mismatch");
       }
-      retain(Buffer.byteLength(JSON.stringify(result)));
+      if (result) retain(Buffer.byteLength(JSON.stringify(result)));
       if (!member.trajectories?.length) throw new Error("Completed report member has no exact trajectory references");
       let evidence: ReadoutInput;
       if (!options.readResource && member.trajectories.length === 1) {
@@ -173,7 +173,7 @@ export async function generateTaxonomyReport(options: TaxonomyReportOptions) {
       evidence.origin = member.origin;
       evidence.identity = createInputIdentity(evidence.atif, evidence.context);
       inputs.push(evidence);
-      values.push(result);
+      if (result) values.push(result);
     }
   } else {
     values = await loadReadoutCollection(options.results ?? [], process.cwd(), options.signal);
@@ -183,6 +183,12 @@ export async function generateTaxonomyReport(options: TaxonomyReportOptions) {
     for (const input of inputs) if (input.kind !== "invalid") retain(Buffer.byteLength(JSON.stringify(input.atif)));
   }
   options.signal?.throwIfAborted();
+  return { taxonomy, values, inputs };
+}
+
+/** Loads, revalidates and aggregates existing results, with deterministic JSON/Markdown. */
+export async function generateTaxonomyReport(options: TaxonomyReportOptions) {
+  const { taxonomy, values, inputs } = await prepareTaxonomyReportSources(options);
   const report = buildReadoutV2(values, taxonomy, inputs);
   taxonomyReportSchema.parse(report);
   const json = JSON.stringify(report);

@@ -226,13 +226,7 @@ const ExperimentResponseSchema = z
       revisionNumber: z.number().int(),
       memberCount: z.number().int(),
       reportTemplateIds: z.array(z.string()),
-      taxonomy: z
-        .object({
-          taxonomyRevisionId: z.string(),
-          ref: z.string(),
-          contentSha256: z.string(),
-        })
-        .optional(),
+      taxonomy: ExperimentRevisionSchema.shape.taxonomy,
       createdAt: z.coerce.date(),
     }),
     currentExecution: z.object({
@@ -858,6 +852,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
             taxonomyRevisionId: string;
             ref: string;
             contentSha256: string;
+            baseline?: { profileId: string; profileVersionId: string };
           }
         | undefined;
       if (req.body.taxonomyRevisionId) {
@@ -921,6 +916,10 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
       const experimentRevisionId = uuidv4();
       const now = new Date();
       if (req.body.mode === "existing") {
+        if (taxonomy) {
+          res.status(400).json({ error: "Taxonomy comparisons require an explicit base profile from a new composition; existing members do not designate one." });
+          return;
+        }
         try {
           const result = await membership(ctx).createFromExisting({
             intents: creationIntents(ctx.db),
@@ -948,7 +947,9 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
       }
       let requestDocs: RequestDocument[];
       try {
-        requestDocs = await prepareExperimentRequests(ctx, projectId, experimentId, req.body.requests, now);
+        const prepared = await prepareExperimentRequests(ctx, projectId, experimentId, req.body.requests, now, Boolean(taxonomy));
+        requestDocs = prepared.requests;
+        if (taxonomy) taxonomy = { ...taxonomy, baseline: prepared.baseline! };
       } catch (error) {
         if (!(error instanceof SubmissionError)) throw error;
         res.status(error.status).json(error.payload);

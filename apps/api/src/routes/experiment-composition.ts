@@ -3,6 +3,7 @@
 
 import { z } from "zod";
 import type { RequestDocument, RouteContext } from "../route-context.js";
+import { SubmissionError } from "./requests/submission-profile.js";
 import { newPendingRequest, resolveSubmissionConfig, SubmissionInputSchema } from "./requests/submission-config.js";
 import { prepareSubmissionHarness } from "./requests/submission-harness.js";
 
@@ -38,8 +39,10 @@ type CompositionEntry = z.infer<typeof ExperimentRequestInputSchema>;
 /** Resolve all configurations before the caller writes any member or publication journal. */
 export async function prepareExperimentRequests(
   ctx: RouteContext, projectId: string, experimentId: string, entries: readonly CompositionEntry[], now: Date,
-): Promise<RequestDocument[]> {
+  requireBaseline = false,
+): Promise<{ requests: RequestDocument[]; baseline?: { profileId: string; profileVersionId: string } }> {
   const plans = [];
+  let baseline: { profileId: string; profileVersionId: string } | undefined;
   for (const entry of entries) {
     const materialize = await prepareSubmissionHarness(ctx, projectId, entry);
     // Keep the base and alternatives independent. Do not copy resolved fields from one to the next.
@@ -50,7 +53,20 @@ export async function prepareExperimentRequests(
       );
       configs.push(fields);
     }
+    if (requireBaseline) {
+      const base = configs[0];
+      if (!base?.profileId || !base.profileVersionId) {
+        throw new SubmissionError(400, { error: "Taxonomy comparisons require an explicitly selected base profileId for every configuration." });
+      }
+      if (baseline && (baseline.profileId !== base.profileId || baseline.profileVersionId !== base.profileVersionId)) {
+        throw new SubmissionError(400, { error: "Taxonomy comparison configurations designate distinct resolved base profiles; select one exact base profile." });
+      }
+      baseline = { profileId: base.profileId, profileVersionId: base.profileVersionId };
+    }
     plans.push({ count: entry.count, configs, materialize, reportTemplateIds: entry.reportTemplateIds });
+  }
+  if (requireBaseline && !baseline) {
+    throw new SubmissionError(400, { error: "Taxonomy comparisons require a nonempty composition with an explicitly selected base profileId." });
   }
 
   // Only fully validated configurations get task/AGENTS.md records and exact request/run identities.
@@ -72,7 +88,7 @@ export async function prepareExperimentRequests(
       }
     }
   }
-  return docs;
+  return { requests: docs, baseline };
 }
 
 /** Sum before expanding so a collection of individually valid entries cannot exceed the vector limit. */

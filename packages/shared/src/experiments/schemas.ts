@@ -69,6 +69,7 @@ export const ExperimentRevisionSchema = z
         taxonomyRevisionId: IdSchema,
         ref: IdSchema,
         contentSha256: z.string().regex(/^[a-f0-9]{64}$/),
+        baseline: z.object({ profileId: IdSchema, profileVersionId: IdSchema }).strict().optional(),
       })
       .strict()
       .optional(),
@@ -223,6 +224,18 @@ const ExperimentExecutionBaseSchema = z
         jsonGeneration: IdSchema.optional(),
         partCount: z.number().int().min(2).optional(),
         markdownIntegrity: ArtifactIntegritySchema.optional(),
+        interactive: z.discriminatedUnion("status", [
+          z.object({
+            status: z.literal("done"), schemaVersion: z.literal("taxonome/interactive-report/v1"),
+            generation: IdSchema, memberCount: z.number().int().min(1).max(10_000),
+            contentIntegrity: ArtifactIntegritySchema, jsonUrl: z.string().min(1).max(2_048),
+            jsonIntegrity: ArtifactIntegritySchema, jsonGeneration: IdSchema.optional(),
+            partCount: z.number().int().min(2).optional(),
+          }).strict(),
+          z.object({ status: z.literal("unavailable"), reason: z.literal("population-limit"),
+            memberCount: z.number().int().nonnegative(), limit: z.number().int().positive() }).strict(),
+          z.object({ status: z.literal("failed"), error: ErrorSchema }).strict(),
+        ]).optional(),
         updatedAt: z.coerce.date(),
         error: ErrorSchema.optional(),
       })

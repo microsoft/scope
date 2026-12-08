@@ -1083,12 +1083,13 @@ output:
       ].map(value => JSON.stringify(value)).join("\n"));
       await writeFile(groundTruthPath, JSON.stringify({
         "input-fail": {
-          "beh-timeout": { state: "completed", observed: false },
+          "beh-timeout": { state: "completed", observed: false, reason: "Reviewed negative intentionally disagrees with the recorded timeout." },
         },
         "input-pass": {
           "beh-timeout": {
             state: "completed",
             observed: true,
+            reason: "The call records a timeout outcome.",
             occurrences: [{
               evidence: [{
                 role: "call",
