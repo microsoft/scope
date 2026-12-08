@@ -394,7 +394,7 @@ function sourceEvidence(value) {
 }
 
 /** A semantic count table is also the heatmap: color never substitutes for count or provenance. */
-function contextBalanceView(balance, source) {
+function contextBalanceView(balance, source, profileLabel) {
   const container = node("div", undefined, "context-balance");
   container.id = "context-balance";
   container.dataset.scenarioId = balance.scenario.id;
@@ -425,7 +425,8 @@ function contextBalanceView(balance, source) {
     const header = node("details");
     header.dataset.productId = column.id;
     header.dataset.profileIds = JSON.stringify(column.profile_ids);
-    header.append(node("summary", `${column.id} · ${column.contains_baseline ? "Contains baseline pin · " : ""}${column.label}`),
+    const label = [...new Set(column.profile_ids.map(profileLabel))].join(" / ");
+    header.append(node("summary", `${column.contains_baseline ? "Baseline · " : ""}${label}`),
       readableEvidence({ product_configuration: column.configuration ?? "Not recorded",
         original_profiles: column.profile_ids.map(id => ({ id, label: source.profiles.find(profile => profile.id === id)?.label })),
         ...(column.contains_baseline ? { original_baseline_pin: source.baseline_profile_id } : {}) }));
@@ -905,7 +906,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       tasks.append(node("p", description, "task-description"));
     }
   }
-  heading.append(tasks);
+  comparisonScope.append(tasks);
   surface.append(heading);
   const navigation = node("nav", undefined, "section-nav");
   navigation.setAttribute("aria-label", "Report sections");
@@ -1008,7 +1009,10 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     alternativesBox.hidden = !alternatives.childElementCount;
     const presentationProfiles = reportProfilePresentation(report);
     surface.dataset.profileGrouping = aggregation.enabled ? "aggregate-versions" : "exact";
-    const profileLabel = id => presentationProfiles.identity(id).label;
+    const profileLabel = id => {
+      const identity = presentationProfiles.identity(id);
+      return aggregation.enabled ? productSurfaceLabel(report.profiles.find(profile => profile.id === id)) : identity.label;
+    };
     const profileId = item => item.profile_id;
     // Selectors change their optgroups, never the selected original profile/member ID.
     const populateOptions = (input, rows, identify, choice, placeholder, groupMembers = false) => {
@@ -1020,7 +1024,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         input.append(option);
       }
       const facets = groupMembers && aggregation.enabled
-        ? report.profiles.map(item => ({ group: { key: item.id, title: item.label },
+        ? report.profiles.map(item => ({ group: { key: item.id, title: profileLabel(item.id) },
           rows: rows.filter(row => identify(row) === item.id) })).filter(facet => facet.rows.length)
         : presentationProfiles.facets(rows, identify);
       for (const facet of facets) {
@@ -1050,7 +1054,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     }
     groupingWasEnabled = aggregation.enabled;
     populateOptions(profile, report.profiles, item => item.id,
-      item => [item.id, presentationProfiles.identity(item.id).exactLabel], "All profiles");
+      item => [item.id, aggregation.enabled ? profileLabel(item.id) : presentationProfiles.identity(item.id).exactLabel], "All profiles");
     profile.value = [...profile.options].some(option => option.value === selectedProfile) ? selectedProfile : "";
     const members = report.members.filter(member => member.run.scenario.id === scenario.value && (!profile.value || member.run.profile.id === profile.value));
     const profileTable = (headers, rows, cells, caption, identify = profileId) => {
@@ -1212,11 +1216,12 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       const name = node("td");
       const identity = presentationProfiles.identity(group.variants[0].profile.id);
       if (presentationProfiles.active) body.dataset.profileGroup = identity.group.key;
-      name.append(node("strong", presentationProfiles.active ? identity.group.title
-        : `${group.baseline ? "Baseline · " : ""}${group.label}`, "surface-label"));
+      const groupLabel = aggregation.enabled ? profileLabel(group.variants[0].profile.id)
+        : presentationProfiles.active ? identity.group.title : group.label;
+      name.append(node("strong", `${group.baseline ? "Baseline · " : ""}${groupLabel}`, "surface-label"));
       const expand = node("button", `+ ${group.variants.length}`);
       expand.type = "button";
-      expand.setAttribute("aria-label", `Show variants for ${group.label}`);
+      expand.setAttribute("aria-label", `Show variants for ${groupLabel}`);
       expand.setAttribute("aria-controls", `surface-variants-${index}`);
       expand.setAttribute("aria-expanded", String(expandedGroups.has(group.key)));
       name.append(expand);
@@ -1386,7 +1391,8 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     if (current !== generation) return;
     coverage.append(table(["Imported run status", "Run count"], outcomes.map(item => [item.status, item.count]), "Imported outcome coverage"));
     coverage.append(contextBalanceView(deriveContextBalance(sourceReport, scenario.value,
-      aggregateVersions.checked, members.map(member => member.id)), sourceReport));
+      aggregateVersions.checked, members.map(member => member.id)), sourceReport,
+    id => profileLabel(aggregation.enabled ? aggregation.projection.identity(id).group.id : id)));
 
     if (report.run_metrics) {
       const selectedAttempts = scenarioCurve.attempts.filter(attempt => !profile.value || attempt.profile_id === profile.value);
@@ -1394,10 +1400,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         population: selectedAttempts.length, known: selectedAttempts.filter(attempt => attempt.known).length,
         unknown: selectedAttempts.filter(attempt => !attempt.known).length,
         series: scenarioCurve.series.filter(series => !profile.value || series.profile_id === profile.value) };
-      // These short keys and colors stay fixed across metrics and profile filtering.
-      const shortLabels = new Map(report.profiles.map((profile, index) => [profile.id, `P${index + 1}`]));
-      const overviewProfileLabel = id => `${shortLabels.get(id)} · ${profileLabel(id)}`;
-      overviewVisuals.append(completionCurveView(curve, overviewProfileLabel, report.baseline_profile_id,
+      overviewVisuals.append(completionCurveView(curve, profileLabel, report.baseline_profile_id,
         presentation.primary_outcome ?? sourceReport.headline_metric, styles));
       overviewVisuals.append(overviewDistributions);
       const metrics = displayMetrics;
@@ -1548,8 +1551,8 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         (compact ? overviewDistributions : metricGrid).append(block);
         const summaries = presentationProfiles.arrange(metrics.summaries.filter(item => item.metric_id === definition.id &&
           item.scenario_id === scenario.value && (!profile.value || item.profile_id === profile.value))
-          .map(item => ({ ...item, ...(compact ? { short_label: shortLabels.get(item.profile_id) } : {}),
-            profile_label: `${item.profile_id === report.baseline_profile_id ? "Baseline · " : ""}${overviewProfileLabel(item.profile_id)}` }))
+          .map(item => ({ ...item, ...(compact ? { short_label: profileLabel(item.profile_id) } : {}),
+            profile_label: `${item.profile_id === report.baseline_profile_id ? "Baseline · " : ""}${profileLabel(item.profile_id)}` }))
           .sort((a, b) => a.profile_id === report.baseline_profile_id ? -1 : b.profile_id === report.baseline_profile_id ? 1 :
             report.profiles.findIndex(item => item.id === a.profile_id) - report.profiles.findIndex(item => item.id === b.profile_id)), profileId);
         const samples = metrics.samples.filter(item => item.metric_id === definition.id &&

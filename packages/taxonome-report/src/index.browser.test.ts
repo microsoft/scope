@@ -91,7 +91,7 @@ async function completionFixture(versioned = false) {
     profiles: [runs[0]!.profile, runs[1]!.profile, runs[3]!.profile].map(profile => ({
       ...profile,
       ...(versioned ? {
-        metadata: { name: profile.id.startsWith("baseline") ? "Baseline surface" : profile.label,
+        metadata: { name: profile.id.startsWith("baseline") ? "Baseline surface" : "Alternative surface",
           ...(profile.id.startsWith("baseline") ? {
             resources: [{ ref: `product@r${profile.id === "baseline" ? 34 : 35}`, params: { mode: "baseline" } }],
           } : {}),
@@ -352,7 +352,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
         .map(point => getComputedStyle(point).fill));
       expect(colors.length).toBeGreaterThan(0);
       expect(colors.every(color => color === curveColor)).toBe(true);
-      expect(await plot.locator(".role-axis-label text").allTextContents()).toContain("P1n=1");
+      expect(await plot.locator(".role-axis-label text").allTextContents()).toContain("Baselinen=1");
     }
     // Existing verdict filtering separates observed/negative, non-binary and failed findings.
     const verdictFilter = one.getByLabel("Finding verdict", { exact: true });
@@ -521,9 +521,24 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     const alternatives = one.locator(".alternative-surfaces");
     expect(await alternatives.innerText()).toContain("Compared with");
     expect(await alternatives.locator("li").count()).toBe(1);
-    expect(await alternatives.innerText()).toContain("Variant");
+    expect(await alternatives.innerText()).toContain("Alternative surface");
     expect(await alternatives.innerText()).not.toContain("baseline@35");
-    expect(await one.locator(".comparison-scope").evaluate(element => element.getBoundingClientRect().height)).toBeLessThan(140);
+    expect(await one.locator(".comparison-scope > .experiment-task").count()).toBe(1);
+    expect(await one.locator(".report-header > .experiment-task").count()).toBe(0);
+    expect(await one.locator(".comparison-scope").evaluate(element => element.getBoundingClientRect().height)).toBeLessThan(200);
+    // Display names are shared across diagrams; raw configuration and membership stay in details.
+    const legend = await one.locator("#completion-by-turn .completion-legend").innerText();
+    expect(legend).toContain("Baseline/reference · Baseline surface · n=2/2");
+    expect(legend).toContain("Alternative surface · n=2/2");
+    expect(legend).not.toMatch(/resources:|Product configuration unavailable|\b[PG]\d+\b/);
+    expect(await one.locator(".group-overview .surface-label").allTextContents())
+      .toEqual(["Baseline · Baseline surface", "Alternative surface"]);
+    for (const plot of await one.locator(".overview-distributions > .distribution").all()) {
+      const labels = await plot.locator(".role-axis-label text").allTextContents();
+      expect(labels.map(label => label.replaceAll(/\s/g, ""))).toContain("Baselinesurfacen=2");
+    }
+    expect(await one.locator("#context-balance thead > tr > th details > summary").allTextContents())
+      .toEqual(["Baseline · Baseline surface", "Alternative surface"]);
     const referenceBefore = await baselineHeader.innerText();
     const alternativeId = await alternatives.locator("li").getAttribute("data-profile-id");
     await one.getByLabel("Profile", { exact: true }).selectOption(alternativeId!);
@@ -539,6 +554,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     expect(await baselineHeader.innerText()).toContain("Baseline · Baseline surface");
     expect(await baselineHeader.innerText()).toContain("1 attempt");
     expect(await baselineHeader.locator("code").count()).toBe(0);
+    expect(await one.locator("#completion-by-turn .completion-legend").innerText()).toContain("Baseline @34");
     expect(await one.locator(".experiment-task").innerText()).toContain("Resolve a recorded issue and open a pull request.");
     expect(await one.locator(".experiment-task").innerText()).not.toContain("scenario");
     await page.evaluate(() => window.reportViews.one!.dispose());

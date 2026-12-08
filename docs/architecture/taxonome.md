@@ -1330,8 +1330,15 @@ including otherwise identical historical component revisions. Its note retains
 the original pin and exact membership; the high-level header names the reference,
 counts distinct attempts, and lists the alternative product surfaces using the
 same categorical colors as the charts, independently of chart filters.
+Pooled views share the same recorded friendly profile names across the header,
+comparison rows, selectors, completion legends, distribution axes, paired-output
+plots and context-balance columns. Names come from the original profile
+`metadata.name` (falling back to the existing label), never from AI or a new
+grouping rule. Anonymous P/G display prefixes and raw capability inventories are
+not prepended to chart names; exact versions and configuration remain inspectable
+in detail views. Turning aggregation off restores exact-version chart labels.
 Profile-version counts and opaque identities stay out of this summary.
-The header also shows each experiment task's recorded scenario description
+The same comparison-scope card also shows each experiment task's recorded scenario description
 (`task`, falling back to its label), not an opaque scenario ID. Long descriptions
 expand from a short preview; this context describes the full packaged experiment,
 not just the currently selected chart rows.
