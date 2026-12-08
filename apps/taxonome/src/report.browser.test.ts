@@ -69,7 +69,6 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
         background: getComputedStyle(document.body).backgroundColor, foreground: getComputedStyle(document.body).color,
         font: getComputedStyle(document.body).fontFamily, mono: getComputedStyle(document.querySelector("code")!).fontFamily,
         action: getComputedStyle(document.querySelector("a")!).color, secondary: getComputedStyle(document.querySelector("span")!).color,
-        lift: getComputedStyle(document.querySelector("b")!).color, drag: getComputedStyle(document.querySelector("i")!).color,
       }));
       await page.goto(`${origin}/spfx/?clawpilotTheme=${theme}`);
       await page.waitForSelector("#methodology");
@@ -78,8 +77,6 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
         font: getComputedStyle(document.body).fontFamily, mono: getComputedStyle(document.querySelector("code")!).fontFamily,
         action: getComputedStyle(document.querySelector("#metrics .distribution .mark-symbol path")!).fill,
         secondary: getComputedStyle(document.querySelector("#metrics .role-axis-label text")!).fill,
-        lift: getComputedStyle(document.querySelector(".group-overview .compact-effect.lift .effect-indicator")!).color,
-        drag: getComputedStyle(document.querySelector(".group-overview .compact-effect.drag .effect-indicator")!).color,
       }));
       expect(actual).toEqual(expected);
       expect(await page.locator("#metrics .distribution .mark-symbol path").count()).toBe(70);
@@ -112,7 +109,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.locator(".measurement-availability summary").textContent()).toBe("Unavailable measurements (39)");
     expect(await page.locator(".group-overview").first().innerText()).toContain("255 s");
     expect(await page.locator(".group-overview").first().innerText()).toContain("941K");
-    expect(await page.locator(".group-overview .inline-metric-label").first().innerText()).not.toContain("n=");
+    expect(await page.locator('.group-overview [data-inline-metric="total_tokens"] .inline-metric-label').first().innerText()).not.toContain("n=");
     expect(await page.locator('.group-overview .inline-distribution[data-inline-metric="total_tokens"]').first()
       .getAttribute("title")).toContain("median 940665");
 
@@ -165,21 +162,12 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.locator(".group-overview").count()).toBe(10);
     expect(await page.locator(".surface-grouping").count()).toBe(0);
 
-    // Deltas stay a single compact lowercase-pp line, with an explicit keyboard scroll hint.
-    const badges = await page.locator(".group-overview .compact-effect").evaluateAll(nodes => nodes.map(node => {
-      const spans = [...node.querySelectorAll(".effect-delta, .effect-verdict")].map(child => child.getBoundingClientRect());
-      return { text: (node as HTMLElement).innerText, size: parseFloat(getComputedStyle(node).fontSize),
-        sameLine: Math.abs(spans[0].y - spans[1].y) < 3 };
-    }));
-    expect(badges.every(badge => badge.text.includes(" pp") && badge.size <= 13 && badge.sameLine)).toBe(true);
-    // Arrows describe the existing verdict, not the numerical direction of the delta.
-    for (const [verdict, arrow] of [["lift", "↑"], ["drag", "↓"]]) {
-      const indicators = page.locator(`.surface-comparison .compact-effect.${verdict} .effect-indicator`);
-      expect(await indicators.count()).toBeGreaterThan(0);
-      expect((await indicators.allTextContents()).every(text => text === arrow)).toBe(true);
-      expect(await indicators.first().getAttribute("aria-hidden")).toBe("true");
-    }
-    expect(await page.locator(".compact-effect.no-change .effect-indicator").count()).toBe(0);
+    // Final-outcome lift is not substituted for unavailable multi-turn histories.
+    const badges = page.locator(".group-overview .integrated-completion-lift .effect-delta");
+    expect(await badges.count()).toBe(10);
+    expect((await badges.allTextContents()).every(text => text === "Not comparable")).toBe(true);
+    expect(await page.locator(".surface-comparison .effect-indicator").count()).toBe(0);
+    expect(await page.getByRole("columnheader", { name: "Lift / drag", exact: true }).count()).toBe(0);
     await page.setViewportSize({ width: 390, height: 844 });
     const compact = page.locator(".surface-comparison");
     await compact.focus();
@@ -473,10 +461,10 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.locator('[data-metric="total_tokens"] .mark-symbol path').count()).toBe(3);
     const baselineTokens = report.run_metrics.samples.find(sample => sample.metric_id === "total_tokens" && sample.run_id === "base")!.value!;
     expect(await page.locator(".group-overview").first().innerText()).toContain(compactMetric(baselineTokens));
-    expect(await page.locator(".group-overview .inline-metric-label").first().innerText()).not.toContain("n=");
+    expect(await page.locator('.group-overview [data-inline-metric="total_tokens"] .inline-metric-label').first().innerText()).not.toContain("n=");
     expect(await page.locator("#metrics .mark-area path").count()).toBe(0);
     expect(await page.locator("#metrics").innerText()).toContain("constant; small n");
-    expect(await page.locator("#comparison th").allTextContents()).toContain("Elapsed distribution (s)");
+    expect(await page.locator("#comparison").getByRole("columnheader", { name: "Elapsed distribution (s)", exact: true }).count()).toBeGreaterThan(0);
     expect(await page.locator('#metrics [data-metric="elapsed_seconds"]').innerText()).toContain("attempt.durationMs");
     expect(await page.locator("#evidence").innerText()).toContain("Imported attempt criteria and gates");
     expect(await page.locator(".group-overview").count()).toBe(2);
@@ -484,12 +472,13 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await automatic.locator(".group-overview").innerText()).toContain("2 separate variants");
     expect(await automatic.locator(".group-overview").innerText()).toContain("Not pooled");
     await automatic.getByRole("button", { name: /Show variants/ }).click();
-    expect(await automatic.innerText()).toContain("-100.0 pp");
+    expect(await automatic.innerText()).toContain("Not comparable");
     expect(await automatic.locator(".group-variants table tbody tr").count()).toBe(2);
     expect(await automatic.locator('.group-variants .inline-distribution[data-inline-metric="elapsed_seconds"] .inline-dot')
       .evaluateAll(nodes => nodes.map(node => Number(node.getAttribute("cx"))))).toEqual([72, 138]);
     expect(await automatic.locator(".group-variants .inline-box").count()).toBe(0);
-    expect((await automatic.locator(".compact-effect.lift .effect-indicator").allTextContents())).toEqual(["↑", "↑"]);
+    expect(await automatic.locator(".effect-indicator").count()).toBe(0);
+    expect(await page.locator(".comparison-details").textContent()).toContain("-100.0 pp");
     for (const row of await automatic.locator(".group-variants table tbody tr").all()) {
       expect(await row.innerText()).toContain("1/1 (100%) → 0/1 (0%)");
     }
@@ -683,7 +672,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       expect(await page.locator(".evidence-profile").innerText()).toContain("github-simulator@r2");
       expect(await page.locator(".evidence-profile").getAttribute("data-profile-id")).toBe("variant-alt");
       expect((await page.locator(".group-overview").allTextContents()).join(" ")).not.toContain("Not pooled · expand");
-      const overviewPlots = page.locator(".group-overview .inline-distribution");
+      const overviewPlots = page.locator('.group-overview .inline-distribution:not([data-inline-metric="turns_to_first_pass"])');
       expect(await overviewPlots.count()).toBe(4);
       for (const plot of await overviewPlots.all()) {
         const id = await plot.getAttribute("data-profile-id");
@@ -733,7 +722,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       expect(await picker.locator("option").count()).toBe(7);
       expect(await page.locator("#metrics .distribution .mark-symbol path").count()).toBe(12);
       expect((await samplePoints()).every(item => item.profile === pooledId)).toBe(true);
-      expect(await page.locator(".group-overview .inline-distribution").count()).toBe(2);
+      expect(await page.locator('.group-overview .inline-distribution:not([data-inline-metric="turns_to_first_pass"])').count()).toBe(2);
       await page.getByLabel("Behavior", { exact: true }).selectOption("malformed");
       await page.waitForSelector("#methodology");
       expect([...new Set((await comparisonRows()).map(item => item.profile))]).toEqual([pooledId]);

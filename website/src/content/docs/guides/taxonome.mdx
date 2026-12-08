@@ -219,12 +219,19 @@ generated data and required assets are packaged locally. An ordinary
 Markdown viewer cannot execute the Observable cells.
 
 The report starts with the primary outcome and a compact surface-combination
-table: baseline → profile result, lift/drag, sample counts, median coding
-duration and reported tokens. Expand a combination to inspect its individual
-variants. Multi-variant groups describe consistent/mixed effects but
-**never pool rates or medians**. Charts and comparable alternative
+table: baseline → profile result, Multi-Turn lift, sample counts, turn
+distribution, coding duration and reported tokens. Expand a combination to inspect its individual
+variants. Multi-variant groups show per-variant values rather than a pooled
+effect and **never pool rates or medians**. Charts and comparable alternative
 measurements live in secondary details; unavailable measurements have a
 coverage explanation instead of a blank picker option.
+
+Every data-column header has rich help on hover, keyboard focus or tap;
+the first profile/configuration header remains plain. These tooltips
+explain baseline/profile rates, the Integrated Completion Lift formula,
+assessed/population denominators, turns, duration units and token accounting.
+Distribution help explains the mini-plots and excluded samples. Escape
+dismisses a tooltip, and the popup stays above scrollable table boundaries.
 
 Groups come automatically from recorded **tools, resources, skills, MCP
 servers and extensions**. Model settings, harness settings and instructions
@@ -241,6 +248,17 @@ full-range linear scale across the currently selected profiles, including
 expanded variants; filter changes update the common scale. Accessible text
 exposes full statistics and units without hover. The larger charts below
 remain available for detail.
+
+The **Turn distribution** column uses the same mini-plot geometry and a
+shared full-range scale across visible profiles. Its median is labeled in
+turns and describes **observed completions only**: coding/evaluation
+iterations to first overall primary-gate pass. Noncompleters are not
+assigned zero, a stopping turn or the maximum budget. Incomplete `n=x/y`
+coverage separately explains not-reached, missing and invalid histories.
+With no observed completions the cell has no fabricated plot. Version
+aggregation pools original attempt samples, not profile medians. Unlike
+this completers-only distribution, Multi-Turn lift includes known
+noncompleters in its denominator.
 
 Metric labels use roughly three significant digits (`685 s`, `927K`, `1.07M`);
 tooltips, accessible descriptions and the downloadable JSON retain exact values.
@@ -450,6 +468,106 @@ version aggregation retains the family hue. Colors identify configurations,
 not Lift/Drag. Text labels, dash patterns and accessible exact counts keep
 the plot readable without relying on color. Scenario/profile filters apply;
 unsupported SPFx histories show an explicit unavailable/coverage state.
+
+### Integrated Completion Lift
+
+The comparison table labels this metric **Multi-Turn lift**. Its formal
+name is **Integrated Completion Lift**: it summarizes multi-turn agent
+experience in one signed number per profile, combining whether attempts
+complete with how soon they first pass the configured primary overall
+gate. It complements, rather than replaces, final success rate and the
+completion-by-turn curves.
+The opening table has only this lift column, with green up arrows for
+positive Lift and red down arrows for Drag; reference, ties and unavailable
+values have no movement arrow. Text and signed percentage points remain
+authoritative without color. Ordinary final-outcome differences remain in
+the secondary comparison details, not a second opening-table lift column.
+
+For a common supported horizon of `B` turns:
+
+```text
+F_profile(k) = attempts in the profile first passing the gate by turn k
+               / all attempts in the profile
+
+L_B = (100 / B) × Σ[k=1..B] (F_profile(k) − F_baseline(k))
+```
+
+`L_B` is in **percentage points**, between -100 and +100. Positive means
+**Lift**, negative means **Drag**, and zero means **No change** in the
+integrated score; different curves can still have equal scores. This is
+an absolute difference, not a relative percentage improvement or a
+statistical-significance claim.
+
+Each integer **budget checkpoint** receives equal weight. An attempt that
+first completes at turn `t` earns credit at every checkpoint from `t`
+through `B`. Its contribution to its profile's mean score is:
+
+```text
+score(t, B) = (B − t + 1) / B   if completion occurs by B
+              0                if no completion occurs by B
+
+L_B = 100 × (mean profile score − mean baseline score)
+```
+
+The `+1` matters: completion at the final allowed turn earns `1/B`, rather
+than being indistinguishable from failure. With `B=10`, these examples
+give:
+
+| Attempt outcome | Budget checkpoints completed | Score |
+| --- | --- | --- |
+| First pass at turn 3 | 3 through 10 | 80% |
+| First pass at turn 5 | 5 through 10 | 60% |
+| No pass by turn 10 | None | 0% |
+
+If every profile attempt finishes at turn 3 and every baseline attempt at
+turn 5, Integrated Completion Lift is **+20 pp**, even though both final
+success rates are 100%. With **`B=1`**, the formula reduces exactly to the
+ordinary single-turn absolute success-rate difference. For example, 80%
+versus 60% success gives +20 pp, not +33.3% relative lift.
+
+**Interpretation and safeguards**
+
+- **Speed and completion are traded off.** Some fast successes plus
+  failures can outscore universal late success. The metric does not give
+  final success absolute priority. It is a defined Scope experience
+  measure, not an industry-standard benchmark or a causal treatment effect.
+- **One horizon per scenario.** The column names its horizon, using the
+  completion curve's common configured/observed support across that
+  scenario, including the pinned baseline. Profile filters hide rows but
+  do not change this reference or horizon. Changing the scenario or
+  version aggregation can change the horizon; compare numbers only at
+  the same `B` and gate.
+- **Turns have a precise meaning.** They are coding/evaluation iterations,
+  not ATIF steps, messages or tool calls. The gate is always the
+  explicitly configured primary/headline imported overall gate; selecting
+  an alternative comparison measurement does not redefine completion.
+- **All attempts count.** Known noncompleters remain in their profile's
+  fixed denominator and earn no completion credit. Unequal profile sizes
+  are normalized separately. Version aggregation pools original attempts,
+  not previously calculated profile scores or lift values.
+- **Unknown is not failure.** Missing/invalid histories, absent baseline
+  attempts, or incompatible recorded model/harness/instruction contexts
+  produce **Not comparable**, never a zero or favorable lift. The table
+  shows known/total history coverage for profile and baseline. Partial
+  completion curves can remain visible, but do not produce a scored
+  incomplete-cohort comparison.
+- **No invented continuation.** Open or unconfirmed nonpassing histories
+  shorten the common horizon to observed support. Verified terminal
+  failures remain noncompletions of the recorded submission; they are not
+  assigned extra executed turns or a successful completion time.
+
+Open **What is Multi-Turn lift?** below the report's comparison
+table for the formula, units, example, current gate and horizon. This
+native disclosure works with mouse, touch and keyboard. Hover, focus or
+tap the score for a rich tooltip: Integrated Completion Lift appears with
+a typeset fraction, summation limits and subscripts, plus profile and
+baseline scores. Escape dismisses it. Native MathML keeps the equation
+accessible and self-contained without remote fonts or math scripts.
+Like the completion
+curves, the metric is deterministically derived from retained source
+histories; it neither reevaluates trajectories nor changes downloaded JSON.
+
+### Output tokens and completion effort
 
 **Output tokens vs turns** pairs each original attempt's first overall pass
 with cumulative recorded output (`completion_tokens`) through that same

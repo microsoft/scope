@@ -14,6 +14,7 @@ declare global {
   interface Window {
     reportViews: Record<string, TaxonomeReportView>;
     mountReport: (id: string, theme: "light" | "dark", initialFinding?: string) => Promise<void>;
+    mountCompletionReport: () => Promise<void>;
   }
 }
 
@@ -40,8 +41,43 @@ async function fixture() {
   });
 }
 
+/** Authored gate histories exercise the real comparison table, not a precomputed UI score. */
+async function completionFixture() {
+  const root = new URL("../../taxonomy-engine/conformance/trajectory-taxonomy-format/valid/", import.meta.url);
+  const taxonomy = await loadTaxonomy(fileURLToPath(new URL("taxonomy.yaml", root)), { handlers: createHandlerRegistry() });
+  const atif = ingestAtifJson(await readFile(new URL("atif-v17.json", root), "utf8")).atif;
+  const runs = ["base", "fast", "failed", "instant"].map((id, index) => ({
+    id, profile: { id: index === 3 ? "instant" : index ? "variant" : "baseline",
+      label: index === 3 ? "Instant" : index ? "Variant" : "Baseline" },
+    scenario: { id: "scenario", label: "Scenario" },
+  }));
+  const histories = [
+    [{ iteration: 1, passed: false }, { iteration: 2, passed: true }],
+    [{ iteration: 1, passed: false }, { iteration: 2, passed: true }],
+    [{ iteration: 1, passed: false }],
+    [{ iteration: 1, passed: true }],
+  ];
+  const report = buildInteractiveReport({
+    title: "Synthetic completion fixture", taxonomy, baselineProfileId: "baseline",
+    results: [],
+    profiles: [runs[0]!.profile, runs[1]!.profile, runs[3]!.profile],
+    members: runs.map(run => ({ id: run.id, run, input: { atif, source: "fixture" } })),
+    headlineMetric: { kind: "imported-gate", metric_key: "select" }, importedResultKind: "scope-attempts",
+    importedRuns: runs.map((run, index) => ({
+      id: run.id, profileId: run.profile.id, scenarioId: "scenario", status: index === 2 ? "failed" : "succeeded",
+      gates: { select: { status: index === 2 ? "fail" : "pass", source_verdicts: histories[index] } }, criteria: {},
+    })),
+  });
+  return { ...report, provenance: { source_snapshot: { requests: runs.map((run, index) => ({
+    request: { _id: `request-${run.id}`, maxIterations: 3 },
+    attempts: [{ _id: run.id, status: "done", outcome: index === 2 ? "failed" : "succeeded",
+      finishedAt: "2026-01-01T00:00:00Z", turns: histories[index]!.map(turn => ({ ...turn, gate: "select" })) }],
+  })) } } };
+}
+
 it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observable report in isolated, cancellable browser mounts", async () => {
   const report = await fixture();
+  const completionReport = await completionFixture();
   const bundle = await build({ entryPoints: [fileURLToPath(new URL("../dist/index.js", import.meta.url))],
     bundle: true, platform: "browser", format: "esm", write: false });
   const html = `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=2">
@@ -53,6 +89,10 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     window.mountReport=async(id,theme,initialFinding)=>{
       window.reportViews[id]=await mountTaxonomeReport(document.getElementById(id),{report,theme,initialFinding});
     };
+    window.mountCompletionReport=async()=>{
+      const completion=await (await fetch("/completion.json")).json();
+      window.reportViews.one=await mountTaxonomeReport(document.getElementById("one"),{report:completion});
+    };
     window.abortReport=async()=>{
       const controller=new AbortController();
       const promise=mountTaxonomeReport(document.getElementById("one"),{report,signal:controller.signal});
@@ -63,6 +103,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
   const server = createServer((request, response) => {
     if (request.url === "/host.js") response.setHeader("Content-Type", "text/javascript").end(bundle.outputFiles[0]!.text);
     else if (request.url === "/report.json") response.setHeader("Content-Type", "application/json").end(JSON.stringify(report));
+    else if (request.url === "/completion.json") response.setHeader("Content-Type", "application/json").end(JSON.stringify(completionReport));
     else if (request.url === "/") response.setHeader("Content-Type", "text/html").end(html);
     else response.writeHead(404).end();
   });
@@ -127,6 +168,109 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     await page.evaluate(() => window.mountReport("one", "light"));
     expect(await one.locator("#methodology").count()).toBe(1);
     await page.evaluate(() => Object.values(window.reportViews).forEach(view => view.dispose()));
+
+    // The compiled host shows a signed, attempt-weighted score and keyboard-accessible formula.
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.evaluate(() => window.mountCompletionReport());
+    // Every metric header explains its own denominator/units; profile identity stays plain.
+    const columnHeaders = one.locator(".surface-comparison > table > thead th");
+    expect(await columnHeaders.count()).toBe(7);
+    expect(await columnHeaders.first().getByRole("button").count()).toBe(0);
+    for (let index = 1; index < 7; index++) {
+      const helpTrigger = columnHeaders.nth(index).getByRole("button");
+      await helpTrigger.focus();
+      const id = await helpTrigger.getAttribute("aria-describedby");
+      const help = one.locator(`#${id}`);
+      expect(await help.getAttribute("role")).toBe("tooltip");
+      expect(await help.evaluate(element => element.matches(":popover-open"))).toBe(true);
+      expect(await help.locator("p").count()).toBeGreaterThanOrEqual(2);
+      expect(await one.locator(".report-tooltip:popover-open").count()).toBe(1);
+      const bounds = await help.boundingBox();
+      expect(bounds!.x).toBeGreaterThanOrEqual(12);
+      expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(1440 - 12);
+      if (index === 2) expect(await help.locator("math mfrac").count()).toBe(1);
+      if (index === 3) expect(await help.innerText()).toContain("being assessed does not mean it passed");
+      if (index === 4) expect(await help.innerText()).toContain("observed completions only");
+      await page.keyboard.press("Escape");
+      expect(await help.evaluate(element => element.matches(":popover-open"))).toBe(false);
+    }
+    // Expanded headers need fresh help nodes; constructing them must not move the overview's.
+    await one.locator(".group-overview").first().getByRole("button", { name: /^Show variants/ }).click();
+    const expandedHeader = one.locator(".surface-comparison > table > tbody > .group-variants").first()
+      .locator(":scope > td > .table-scroll > table > thead");
+    expect(await expandedHeader.locator(".column-help-trigger").count()).toBe(6);
+    const expandedTrigger = expandedHeader.locator(".column-help-trigger").first();
+    await expandedTrigger.focus();
+    const expandedId = await expandedTrigger.getAttribute("aria-describedby");
+    expect(await one.locator(`#${expandedId}`).evaluate(element => element.matches(":popover-open"))).toBe(true);
+    expect(await columnHeaders.locator(".column-help-trigger").count()).toBe(6);
+    expect(expandedId).not.toBe(await columnHeaders.nth(1).getByRole("button").getAttribute("aria-describedby"));
+    await page.keyboard.press("Escape");
+    const lift = one.locator('.group-overview .integrated-completion-lift[data-profile-id="variant"]');
+    expect(await lift.getAttribute("data-horizon")).toBe("3");
+    expect(Number(await lift.getAttribute("data-delta-pp"))).toBeCloseTo(-100 / 3);
+    expect(await lift.innerText()).toMatch(/-33\.3 pp\s*· Drag/);
+    expect(await lift.innerText()).toContain("2/2 histories · base 1/1");
+    const trigger = lift.locator(".completion-lift-value");
+    const tooltip = lift.locator(".completion-lift-tooltip");
+    await trigger.focus();
+    expect(await tooltip.evaluate(element => element.matches(":popover-open"))).toBe(true);
+    expect(await tooltip.locator("math").getAttribute("aria-label")).toContain("Integrated Completion Lift in percentage points");
+    expect(await tooltip.locator("mfrac").count()).toBe(1);
+    expect(await tooltip.locator("munderover").count()).toBe(1);
+    expect(await tooltip.getAttribute("id")).toBe(await trigger.getAttribute("aria-describedby"));
+    await page.keyboard.press("Escape");
+    expect(await tooltip.evaluate(element => element.matches(":popover-open"))).toBe(false);
+    await trigger.blur();
+    await trigger.hover();
+    expect(await tooltip.evaluate(element => element.matches(":popover-open"))).toBe(true);
+    await tooltip.hover();
+    expect(await tooltip.evaluate(element => element.matches(":popover-open"))).toBe(true);
+    await page.mouse.move(0, 0);
+    await expect.poll(() => tooltip.evaluate(element => element.matches(":popover-open"))).toBe(false);
+    const explanation = one.locator(".completion-lift-help");
+    await explanation.locator("summary").focus();
+    await page.keyboard.press("Enter");
+    expect(await explanation.getAttribute("open")).not.toBeNull();
+    expect(await explanation.locator("mfrac").count()).toBe(1);
+    expect(await explanation.innerText()).toContain("At B=1");
+    expect(await explanation.innerText()).toContain("Integrated Completion Lift");
+    expect(await explanation.locator("summary").innerText()).toBe("What is Multi-Turn lift?");
+    expect(await one.getByRole("columnheader", { name: "Multi-Turn lift · 3 turns", exact: true }).count()).toBeGreaterThan(0);
+    expect(await one.getByRole("columnheader", { name: "Lift / drag", exact: true }).count()).toBe(0);
+    expect(await one.getByRole("columnheader", { name: "Turn distribution", exact: true }).count()).toBeGreaterThan(0);
+    const turnCell = one.locator('.group-overview .inline-distribution[data-inline-metric="turns_to_first_pass"][data-profile-id="variant"]');
+    expect(await turnCell.locator(".inline-metric-label").innerText()).toContain("2 turns");
+    expect(await turnCell.locator(".inline-dot").count()).toBe(1);
+    expect(await turnCell.locator("svg").getAttribute("aria-label")).toContain("Observed completions only");
+    expect(await turnCell.locator(".measurement-coverage summary").getAttribute("aria-label")).toContain("1 not reached");
+    expect(await turnCell.getAttribute("data-domain-min")).toBe("1");
+    expect(await turnCell.getAttribute("data-domain-max")).toBe("2");
+    const dragArrow = lift.locator(".compact-effect.drag .effect-indicator");
+    expect(await dragArrow.innerText()).toBe("↓");
+    expect(await dragArrow.getAttribute("aria-hidden")).toBe("true");
+    const arrowColor = await dragArrow.evaluate(element => getComputedStyle(element).color);
+    expect(arrowColor).not.toBe(await lift.evaluate(element => getComputedStyle(element).color));
+    const positive = one.locator('.group-overview .integrated-completion-lift[data-profile-id="instant"]');
+    expect(Number(await positive.getAttribute("data-delta-pp"))).toBeCloseTo(100 / 3);
+    const liftArrow = positive.locator(".compact-effect.lift .effect-indicator");
+    expect(await liftArrow.innerText()).toBe("↑");
+    expect(await liftArrow.evaluate(element => getComputedStyle(element).color)).not.toBe(arrowColor);
+    expect(await one.locator('.group-overview .integrated-completion-lift[data-profile-id="baseline"] .effect-indicator').count()).toBe(0);
+
+    // Hiding the baseline must not change its reference, score or the scenario horizon.
+    await one.getByLabel("Profile", { exact: true }).selectOption("variant");
+    await expect.poll(() => one.locator("#methodology").count()).toBe(1);
+    expect(Number(await lift.getAttribute("data-delta-pp"))).toBeCloseTo(-100 / 3);
+    expect(await lift.getAttribute("data-horizon")).toBe("3");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await columnHeaders.nth(6).getByRole("button").focus();
+    const mobileHelp = one.locator(".column-help-tooltip:popover-open");
+    const mobileBounds = await mobileHelp.boundingBox();
+    expect(mobileBounds!.x).toBeGreaterThanOrEqual(12);
+    expect(mobileBounds!.x + mobileBounds!.width).toBeLessThanOrEqual(390 - 12);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.evaluate(() => window.reportViews.one!.dispose());
     expect(errors).toEqual([]);
   } finally {
     await browser.close();

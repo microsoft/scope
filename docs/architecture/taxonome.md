@@ -1220,12 +1220,19 @@ Expand a group for the original version identities, measurements and an
 The first section is a compact table, not a grid of profile cards. It leads
 with the configured primary outcome and retains its exact kind/key next to
 any friendly display label. Each variant keeps its baseline-to-profile
-result, assessed/population counts, signed percentage-point delta, median
-coding seconds and median reported tokens with their own recorded n.
+result, assessed/population counts, signed Multi-Turn lift in percentage points,
+turn-to-first-pass distribution, coding seconds and reported tokens with their own recorded n.
 Missing measurements stay explicit. Baseline identity never depends on a
 group name or sort order.
 
-Duration/token cells also render compact horizontal distributions in overview
+Every data-column header except the first identity/configuration column has
+rich top-layer help for its definition, denominator, units and exclusions.
+Main and expanded per-variant tables use the same descriptions. Header help
+and per-score math help share hover/focus/tap, Escape dismissal, viewport
+placement and single-open-tooltip behavior; retained report text is never
+parsed as executable HTML.
+
+Turn/duration/token cells also render compact horizontal distributions in overview
 and expanded variant rows (pooled group plots when aggregation is ON). Native SVG projects the
 existing R-7 quartiles, median and observed 1.5-IQR whiskers without recomputing
 statistics. Every retained tail gets a dot; equal-valued tails stack vertically
@@ -1298,6 +1305,45 @@ failure on unexecuted turns. No extra turns or completion time are fabricated.
 Unconfirmed/open histories do not receive that treatment. Explicit conflicting
 request IDs never match; unique nested membership supports snapshots omitting
 the redundant request ID.
+
+**Integrated Completion Lift**, labeled **Multi-Turn lift** in the report
+table, is a deterministic presentation projection of
+these same original-attempt curves. For the configured primary imported overall
+gate, it computes `L_B = (100 / B) * sum(k=1..B, F_profile(k) - F_baseline(k))`,
+where `F(k)` is the fixed-denominator first-pass share by integer budget `k`.
+The result is a signed percentage-point difference of normalized discrete
+completion AUCs, not relative percentage lift, RMST, significance or a causal
+effect. Equal checkpoint weights reward early completion at more budgets.
+Equivalently each attempt completed at `t <= B` scores `(B - t + 1) / B`;
+attempts not completed by `B` score zero. The final-turn `+1` distinguishes
+completion at `B` from failure. At `B=1`, the metric is exactly ordinary
+single-turn absolute success-rate lift. Faster partial success can outrank
+slower universal success: final success has no lexicographic priority.
+
+`integratedCompletionLift()` consumes `completionByTurn()` output and the
+existing primary-gate comparisons' context-compatibility decision. It requires
+complete profile and baseline histories and nonempty cohorts; missing/invalid
+histories, absent reference, unavailable gate or incompatible context yield
+`Not comparable`, with a visible reason and known/total counts. A known
+terminal failure earns zero, not a fabricated final-turn completion. Open
+no-pass histories restrict `B` using the existing curve support rules.
+The common horizon is determined over the entire selected scenario, including
+the baseline, before a profile filter hides rows/curves. Thus filtering a
+profile cannot improve its score by dropping the reference or choosing a new
+horizon. Version aggregation recomputes from raw attempts, never averages of
+profile AUCs; changing scenario/aggregation may change `B`. Alternative
+comparison measurements do not silently select a different completion gate.
+
+The opening per-profile comparison table includes the horizon-labeled scalar,
+and a rich tooltip and native accessible disclosure explain the formula, weighting, units,
+gate, horizon and limitations. Native MathML typesets the fraction, summation
+limits and subscripts without remote dependencies; the tooltip uses a top-layer
+popover so table overflow cannot clip it, supports hover/focus/tap and Escape,
+and preserves a textual accessible equation. The trusted Observable browser host and
+standalone report share this implementation. No persisted artifact/schema,
+AI prompt or inference changes are introduced. The website's
+[integrated completion lift guide](../../website/src/content/docs/guides/taxonome.mdx#integrated-completion-lift)
+documents the derivation and examples.
 
 **Output tokens vs turns** pairs each original attempt's first overall gate-pass
 iteration with cumulative audited `completion_tokens` from iterations one
@@ -1412,15 +1458,16 @@ charts retain their zero baselines.
 Median/n text remains visible; each SVG exposes units, all summary values and
 whisker/scale semantics as accessible text. Full-size charts and evidence
 remain available. This is a presentation-only projection of frozen JSON.
-Compact up/down arrows encode the existing Lift/Drag verdict, not the sign
-of the delta: a lower-is-better behavior can have a negative delta and an
-upward Lift arrow. Verdict text and signed pp remain; neutral/reference
-states have no movement arrow.
+The opening table has only one lift column: Multi-Turn lift. Green up/red down
+arrows encode its positive Lift/negative Drag; verdict text and signed pp remain.
+Neutral/reference/unavailable states have no movement arrow. Ordinary
+final-outcome differences remain in secondary comparison details, not a second
+opening-table column.
 
 With aggregation OFF, surface combinations expand into individual profile variants.
 Those automatic visual shells never pool rates, populations or medians.
-Their descriptions count existing verdicts (for example, consistent Lift
-or mixed Lift/Drag), not a newly scored group. Charts, exact comparisons,
+Their overview directs readers to per-variant values, not a newly scored
+or averaged group effect. Charts, exact comparisons,
 measurement availability and the alternative-measurement picker live in
 secondary details. Alternatives require a numeric non-baseline comparison
 in the current scenario/profile cohort. An unavailable primary remains

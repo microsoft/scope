@@ -93,6 +93,19 @@ section { scroll-margin-top: 24px; border-top: 1px solid hsl(var(--input)); padd
 .variant-context { max-width: 440px; font-size: 12px; }
 .variant-context pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
 .secondary-measurement { display: block; max-width: 620px; font-size: 13px; margin: 20px 0; }
+.integrated-completion-lift { min-width: 170px; }
+.integrated-completion-lift small { display: block; margin-top: 4px; font-size: 11px; }
+.integrated-completion-lift .completion-lift-value { border: 0; margin: 0; padding: 0; background: transparent; color: inherit; font-size: 12px; white-space: nowrap; }
+.completion-lift-value:hover { background: transparent; text-decoration: underline dotted; text-underline-offset: 4px; }
+.report-tooltip { position: fixed; inset: auto; margin: 0; width: min(460px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto; padding: 20px; border: 1px solid hsl(var(--border)); border-radius: var(--radius); background: hsl(var(--card)); color: hsl(var(--foreground)); box-shadow: 0 8px 32px rgb(0 0 0 / 18%); font: 13px/1.5 var(--font-sans); white-space: normal; }
+.report-tooltip > strong { display: block; font-size: 15px; }
+.report-tooltip p { margin: 12px 0 0; }
+.report-tooltip::backdrop { background: transparent; pointer-events: none; }
+.column-help-trigger { border: 0; border-radius: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: left; text-decoration: underline dotted; text-underline-offset: 4px; cursor: help; }
+.column-help-trigger:hover { background: transparent; }
+.completion-lift-help { margin-bottom: 20px; font-size: 13px; }
+.completion-lift-help p { max-width: 1000px; }
+.completion-lift-formula { font-family: math, "Cambria Math", serif; font-size: 20px; margin: 16px 0; overflow-x: auto; }
 .effect-delta { font-size: 12px; font-weight: 650; color: hsl(var(--foreground)); }
 .table-scroll { overflow: auto; width: 100%; margin: 20px 0; border: 1px solid hsl(var(--input)); border-radius: var(--radius); background: hsl(var(--card)); max-height: 520px; }
 .balance-matrix { max-height: none; }
