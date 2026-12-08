@@ -1681,6 +1681,10 @@ controller rather than remounting and clearing filters. Disposal invalidates
 pending cells and releases charts/listeners; cancelling an unfinished mount
 rejects instead of committing late output. Embedded views do not modify the
 document viewport, global report IDs, styles or hash listeners.
+Report layout uses its own inline-size container, so filters and the finding
+index/reader stack at the available host width rather than the browser viewport.
+Portal navigation and panels therefore cannot squeeze a desktop two-column
+reader into an unusable narrow embedded surface.
 
 Build and exercise the real-browser isolation/lifecycle contract with:
 

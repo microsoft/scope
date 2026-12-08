@@ -113,13 +113,10 @@ summary { cursor: pointer; font-weight: 600; }
 .vega-chart { width: 100%; overflow-x: auto; margin: 24px 0; }
 @media (max-width: 700px) {
   #observablehq-center { padding: 20px 16px; }
-  .filters { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .section-nav { gap: 12px; }
 }
-@media (max-width: 420px) { .filters { grid-template-columns: 1fr; } }
 
 /* One editorial rhythm for the overview, measurements and source reader. */
-.taxonome-report { min-width: 0; font-variant-numeric: tabular-nums; }
+.taxonome-report { min-width: 0; font-variant-numeric: tabular-nums; container: taxonome / inline-size; }
 .report-header { display: grid; grid-template-columns: minmax(0,1fr) 320px; column-gap: 48px; padding: 16px 0 8px; }
 .report-header > :not(.baseline-box) { grid-column: 1; }
 .report-header h1 { font-size: clamp(36px,4vw,52px); line-height: 1.06; max-width: 25ch; margin: 12px 0; }
@@ -181,17 +178,18 @@ th, td { padding: 12px 16px; line-height: 1.6; }
 .finding-reader details code { display: block; overflow-wrap: anywhere; margin: 8px 0; }
 .finding-reader .evaluation > a { display: inline-block; font-size: 12px; margin-top: 16px; }
 .finding-reader .table-scroll { margin-bottom: 0; }
-@media (max-width: 1050px) {
+@container taxonome (max-width: 1050px) {
   .report-header { display: block; }
   .report-header .baseline-box { margin-top: 24px; }
   .findings-workspace { grid-template-columns: 260px minmax(0,1fr); gap: 20px; }
   .evidence-pair { grid-template-columns: 1fr; }
 }
-@media (max-width: 700px) {
+@container taxonome (max-width: 700px) {
   .report-header { padding-top: 12px; }
   .report-header h1 { font-size: 38px; }
   .report-inventory { gap: 12px 20px; }
-  .filters { padding: 16px; }
+  .filters { padding: 16px; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .section-nav { gap: 12px; }
   section { padding: 32px 0; }
   section h2 { font-size: 24px; }
   .findings-workspace { grid-template-columns: 1fr; }
@@ -201,3 +199,4 @@ th, td { padding: 12px 16px; line-height: 1.6; }
   .finding-heading h3 { font-size: 26px; }
   .finding-explanation { padding: 16px; font-size: 15px; }
 }
+@container taxonome (max-width: 420px) { .filters { grid-template-columns: 1fr; } }

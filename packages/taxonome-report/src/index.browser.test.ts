@@ -104,6 +104,17 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     await page.evaluate(() => window.reportViews.one!.navigateToFinding("evaluation-1"));
     await expect.poll(() => one.locator("#evaluation-1").count()).toBe(1);
     expect(await two.getByLabel("Behavior", { exact: true }).inputValue()).toBe("");
+
+    // Portal chrome can constrain a report even while the document viewport stays wide.
+    await one.evaluate(element => { element.style.width = "550px"; });
+    await expect.poll(async () => {
+      const index = await one.locator(".findings-index").boundingBox();
+      const reader = await one.locator(".finding-reader").boundingBox();
+      return !!index && !!reader && reader.y >= index.y + index.height && reader.width > 400;
+    }).toBe(true);
+    expect(await two.locator(".findings-workspace").evaluate(element =>
+      getComputedStyle(element).gridTemplateColumns.split(" ").length)).toBe(2);
+    await one.evaluate(element => { element.style.width = ""; });
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
