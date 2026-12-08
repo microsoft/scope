@@ -334,13 +334,14 @@ export async function openCopilotTransport(
           ? DEFAULT_REASONING_EFFORT
           : options.reasoningEffort;
       const analysisFailure = analysisTools ? new AbortController() : undefined;
+      const analysisToolNames = new Set(analysisTools?.map(tool => tool.name));
       const createSession = () => client.createSession({
         // Empty mode plus explicit denials prevents ambient tools, instructions, skills, and storage.
         model,
         ...(configuredReasoningEffort === false
           ? {}
           : { reasoningEffort: configuredReasoningEffort }),
-        availableTools: analysisTools ? analysisTools.map(tool => tool.name) : [],
+        availableTools: [...analysisToolNames],
         tools: analysisTools ?? [],
         mcpServers: {},
         skillDirectories: [],
@@ -359,7 +360,11 @@ export async function openCopilotTransport(
         embeddingCacheStorage: "in-memory",
         infiniteSessions: { enabled: false },
         systemMessage: { mode: "replace", content: system },
-        onPermissionRequest: () => ({ kind: "denied-by-rules", rules: [] }),
+        // Custom SDK tools need an explicit per-invocation permission too.
+        // Tool names alone must never authorize host, MCP or hook permissions.
+        onPermissionRequest: request => request.kind === "custom-tool" && analysisToolNames.has(request.toolName)
+          ? { kind: "approve-once" }
+          : { kind: "denied-by-rules", rules: [] },
         hooks: { onErrorOccurred: input => {
           // A hook abort can end in idle without session.error or an assistant message.
           // Expose only typed context/recoverability, never the raw provider payload.

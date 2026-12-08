@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import type { CopilotSession, SessionEvent } from "@github/copilot-sdk";
+import type { CopilotSession, PermissionHandler, PermissionRequest, SessionEvent } from "@github/copilot-sdk";
 import { access, readFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -67,6 +67,9 @@ import { createHandlerRegistry } from "./handlers.js";
 import { parseScopeAtif } from "./scope-atif.js";
 import { loadTaxonomy } from "./taxonomy.js";
 import { executeSdkCall } from "./sdk-call.js";
+import { analysisFixture } from "./report-analysis.test-fixtures.js";
+import { ReportAnalysisTools, type AnalysisToolName } from "./report-analysis-tools.js";
+import { reportAnalysisPrompt } from "./report-analysis-prompt.js";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -101,11 +104,38 @@ function fixture() {
 }
 
 describe("analysis-only SDK continuation capability", () => {
+  it.each(["read_report", "read_trajectory"] as const)("executes permitted %s through the registered frozen evidence handler", async toolName => {
+    const evidence = new ReportAnalysisTools(await analysisFixture());
+    const prompt = reportAnalysisPrompt(evidence.report, evidence.inputHash);
+    const tools = prompt.tools.map(tool => ({
+      ...tool, handler: async (args: unknown) => JSON.stringify(await evidence.invoke(tool.name as AnalysisToolName, args)),
+    }));
+    const transport = await openCopilotTransport("mock-model", async () => ({ token: "fixture", source: "environment" }));
+    sdkMocks.sendAndWait.mockImplementationOnce(async () => {
+      // Exercise the same permission gate the SDK applies before dispatching its custom handler.
+      const permission = sdkMocks.sessionOptions.at(-1)!.onPermissionRequest as PermissionHandler;
+      const decision = await permission({ kind: "custom-tool", toolName, toolDescription: "fixture" }, { sessionId: "auth-test-session" });
+      expect(decision).toEqual({ kind: "approve-once" });
+      if (decision.kind !== "approve-once") throw new Error("Frozen evidence was denied");
+      const tool = tools.find(tool => tool.name === toolName)!;
+      await tool.handler(toolName === "read_report"
+        ? { pointer: "/profiles", max_items: 1 } : { member_id: "member-0", max_steps: 1 });
+      return { data: { content: "structured output" } };
+    });
+    try {
+      await transport.analyze(prompt.system, prompt.user, tools);
+      expect(evidence.ledger).toHaveLength(1);
+      expect(evidence.ledger[0]).toMatchObject({ tool: toolName, status: "ok" });
+      expect(sdkMocks.sendAndWait).toHaveBeenCalledOnce();
+    } finally { await transport.close(); }
+  });
+
   it("keeps assessments tool-free while analysis uses only the explicit allowlist", async () => {
     const transport = await openCopilotTransport("mock-model", async () => ({ token: "fixture", source: "environment" }));
     try {
       await transport.complete("system", "assessment");
       expect(sdkMocks.sessionOptions.at(-1)).toMatchObject({ availableTools: [], tools: [] });
+      const assessmentPermission = sdkMocks.sessionOptions.at(-1)!.onPermissionRequest as PermissionHandler;
       const tools = ["read_report", "search_report", "query_report", "read_trajectory", "search_trajectories", "query_trajectories"]
         .map(name => ({ name, description: "fixture", parameters: { type: "object" as const, properties: {} }, handler: async () => "fixture" }));
       await transport.analyze("system", "analysis", tools);
@@ -113,6 +143,33 @@ describe("analysis-only SDK continuation capability", () => {
         availableTools: tools.map(tool => tool.name), mcpServers: {}, enableConfigDiscovery: false,
         enableHostGitOperations: false, enableSkills: false,
       });
+      const analysisPermission = sdkMocks.sessionOptions.at(-1)!.onPermissionRequest as PermissionHandler;
+      const invocation = { sessionId: "auth-test-session" };
+      for (const { name } of tools) {
+        const request: PermissionRequest = { kind: "custom-tool", toolName: name, toolDescription: "untrusted description" };
+        expect(analysisPermission(request, invocation)).toEqual({ kind: "approve-once" });
+        expect(assessmentPermission(request, invocation)).toEqual({ kind: "denied-by-rules", rules: [] });
+      }
+
+      // Reusing an approved name in a different permission kind never grants capability.
+      const denied: PermissionRequest[] = [
+        { kind: "custom-tool", toolName: "shell", toolDescription: "read_report" },
+        { kind: "custom-tool", toolName: "read_report_extra", toolDescription: "read_report" },
+        { kind: "read", path: "read_report", intention: "fixture" },
+        { kind: "write", fileName: "read_report", diff: "", intention: "fixture", canOfferSessionApproval: false },
+        { kind: "url", url: "https://example.invalid/read_report", intention: "fixture" },
+        { kind: "mcp", serverName: "fixture", toolName: "read_report", toolTitle: "fixture", readOnly: true },
+        { kind: "hook", toolName: "read_report" },
+        { kind: "memory", fact: "read_report" },
+        { kind: "extension-management", operation: "read_report" },
+        { kind: "shell", fullCommandText: "read_report", commands: [], possiblePaths: [], possibleUrls: [],
+          intention: "fixture", hasWriteFileRedirection: false, canOfferSessionApproval: false },
+      ];
+      for (const request of denied) {
+        expect(analysisPermission(request, invocation)).toEqual({ kind: "denied-by-rules", rules: [] });
+      }
+      expect(analysisPermission({ kind: "unknown", toolName: "read_report" } as never, invocation))
+        .toEqual({ kind: "denied-by-rules", rules: [] });
       expect(() => transport.analyze("system", "analysis", [...tools, { ...tools[0]!, name: "shell" }])).toThrow("exact six");
     } finally { await transport.close(); }
   });
@@ -261,6 +318,26 @@ describe("analysis-only SDK continuation capability", () => {
     await rejection;
     expect(session.sendAndWait).toHaveBeenCalledOnce();
     expect(session.abort).toHaveBeenCalledOnce();
+    expect(deleted).toHaveBeenCalledOnce();
+  });
+
+  it("stops a failed SDK evidence execution before later synthesis can hide the failure", async () => {
+    const { session, deleted } = fixture();
+    session.on = vi.fn(callback => {
+      session.sendAndWait = vi.fn(async () => {
+        // SDK execution failure is different from a successful tool returning status=invalid/unavailable.
+        callback({ type: "tool.execution_complete", data: {
+          toolCallId: "tool-1", success: false, error: { code: "permission_denied", message: "private SDK payload" },
+        } } as SessionEvent);
+        return { data: { content: "unsupported synthesis" } } as never;
+      });
+      return () => {};
+    }) as typeof session.on;
+    await expect(executeSdkCall(session, "prompt", deleted, undefined, 120_000,
+      { maxModelAttempts: 2, maxTokens: 100 })).rejects.toThrow("evidence tool execution failed");
+    expect(session.sendAndWait).toHaveBeenCalledOnce();
+    expect(session.abort).toHaveBeenCalledOnce();
+    expect(session.disconnect).toHaveBeenCalledOnce();
     expect(deleted).toHaveBeenCalledOnce();
   });
 });
@@ -451,7 +528,7 @@ describe("Copilot SDK authentication boundary (offline)", () => {
 
       const permission = sdkMocks.sessionOptions[0]?.onPermissionRequest;
       expect(typeof permission).toBe("function");
-      expect((permission as () => unknown)()).toEqual({
+      expect((permission as PermissionHandler)({ kind: "read", path: "/outside", intention: "fixture" }, { sessionId: "auth-test-session" })).toEqual({
         kind: "denied-by-rules",
         rules: [],
       });

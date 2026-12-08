@@ -1026,8 +1026,12 @@ assessments, never a coding attempt's model or a stored assessment's choice.
 An isolated fresh SDK session reuses credential resolution, catalog validation,
 empty configuration, denial hooks, cancellation and cleanup. Assessments remain
 tool-free with their original single-call accounting. Analysis alone permits
-the exact six-tool allowlist and at most sixteen continuation model attempts,
-two hundred thousand reported tokens and a two-minute inference deadline
+the exact six-tool allowlist: the SDK `custom-tool` permission kind is approved
+once per invocation only when `toolName` exactly matches a registered analysis
+tool. Host read/write, shell, URL, MCP, memory, hook, extension and unknown
+permission kinds remain denied, even with an allowlisted tool name. Assessment
+sessions deny custom tools too. Analysis permits at most sixteen continuation
+model attempts, two hundred thousand reported tokens and a two-minute inference deadline
 within a three-minute overall generation deadline. There is no chargeable retry
 or schema-correction loop.
 
@@ -1040,6 +1044,9 @@ counts, not message text, arguments or evidence. Unfinished tool requests are
 not final synthesis. Each submission is aborted at most once, and independent
 cleanup failures remain attached to its primary failure; no failure triggers
 another model submission.
+An SDK-level evidence-tool execution failure stops generation immediately;
+it is not a successful evidence response containing an explicit
+`invalid`, `unavailable` or zero-match result.
 
 The canonical input is the complete deterministic report, with
 `analysis_facts` added **before** hashing. These retained surface totals,

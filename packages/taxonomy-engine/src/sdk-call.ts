@@ -58,6 +58,9 @@ export async function executeSdkCall(
   const unsubscribe = session.on((event: SessionEvent) => {
     // Counts describe the lifecycle without retaining messages, arguments or tool results.
     if (analysisBudget) eventCounts[event.type] = (eventCounts[event.type] ?? 0) + 1;
+    if (analysisBudget && event.type === "tool.execution_complete" && event.data.success === false) {
+      interrupt(new Error("Analysis SDK evidence tool execution failed; generation stopped without retry"));
+    }
     if (analysisBudget && event.type === "assistant.turn_start") {
       if (++turns > analysisBudget.maxModelAttempts) {
         interrupt(new Error("Analysis model continuation budget exhausted"));
