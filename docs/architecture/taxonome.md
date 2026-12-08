@@ -1918,6 +1918,10 @@ generated output exists on a clean checkout. Actual browser mounting still
 requires the explicit template build; the source condition does not compile
 templates at runtime.
 
+The template compiler resolves shared projection imports through its own
+workspace dependencies. Portal's isolated container build therefore needs the
+trusted CLI source wrappers, but not an installed Taxonome CLI workspace.
+
 Browser-safe metric summaries use the
 `taxonomy-engine/interactive-report-metrics` subpath. Its `source` condition
 resolves TypeScript for clean-checkout tests and source CLI commands; production

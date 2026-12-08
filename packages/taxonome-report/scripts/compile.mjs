@@ -40,6 +40,8 @@ await writeFile(new URL("template.js", output), `export function define(define) 
 await build({
   entryPoints: [fileURLToPath(new URL("report-ui.js", report))],
   conditions: ["source"],
+  // The trusted CLI source wrappers need this package's dependencies even when the CLI is not installed.
+  nodePaths: [fileURLToPath(new URL("../node_modules/", import.meta.url))],
   outfile: fileURLToPath(new URL("renderer.js", output)), bundle: true, platform: "browser", format: "esm",
   plugins: [{
     name: "shared-report-projection",
