@@ -39,6 +39,7 @@ await writeFile(new URL("template.js", output), `export function define(define) 
 // Keep the same renderer and aggregation helpers as standalone builds, without CLI/Node imports.
 await build({
   entryPoints: [fileURLToPath(new URL("report-ui.js", report))],
+  conditions: ["source"],
   outfile: fileURLToPath(new URL("renderer.js", output)), bundle: true, platform: "browser", format: "esm",
   plugins: [{
     name: "shared-report-projection",

@@ -12,7 +12,7 @@ import { aggregateAttemptTokenUsage, buildInteractiveReport, createHandlerRegist
 import { aggregateReportProfiles } from "./report-aggregation.js";
 import { compactMetric } from "./report-format.js";
 import { distributionDomain } from "./report-comparison.js";
-import { summarizeRunMetric } from "../../../packages/taxonomy-engine/dist/interactive-report-metrics.js";
+import { summarizeRunMetric } from "taxonomy-engine/interactive-report-metrics";
 
 /** Explicit real-data acceptance check; ordinary unit tests do not need a browser build. */
 it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a non-root base with charts, filters and readable evidence, without external assets", async () => {

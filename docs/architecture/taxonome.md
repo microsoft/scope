@@ -1880,6 +1880,13 @@ generated output exists on a clean checkout. Actual browser mounting still
 requires the explicit template build; the source condition does not compile
 templates at runtime.
 
+Browser-safe metric summaries use the
+`taxonomy-engine/interactive-report-metrics` subpath. Its `source` condition
+resolves TypeScript for clean-checkout tests and source CLI commands; production
+builds resolve the compiled module without importing the Node-only engine entry.
+Source browser bundles and Vitest's DOM resolver also select `source`, so neither
+report preparation nor mocked Portal tests depend on an earlier package build.
+
 `mountTaxonomeReport(element, options)` accepts an already validated complete
 report, optional presentation data, theme and initial finding, plus cancellation
 and finding-navigation callbacks. A mount owns its Observable Runtime, observed

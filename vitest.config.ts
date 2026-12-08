@@ -11,6 +11,8 @@ export default defineConfig({
     },
   },
   resolve: {
+    // DOM import analysis must find workspace entries before generated output exists.
+    conditions: ["source", "module", "browser", "development|production"],
     alias: {
       // Portal uses `@/...` as a shortcut for apps/portal/src/...
       "@/": fileURLToPath(new URL("./apps/portal/src/", import.meta.url)),
