@@ -238,6 +238,31 @@ apiRoute(ctx.app, ctx.registry, {
 
 apiRoute(ctx.app, ctx.registry, {
   method: "get",
+  path: "/api/v1/reports/:id/markdown",
+  tags: ["Reports"],
+  summary: "Download the report's stored Markdown without regeneration",
+  params: z.object({ id: z.string().min(1) }),
+  response: z.unknown(),
+  rawResponse: true,
+  errorResponses: { 404: { description: "Report or Markdown content not found" } },
+  handler: async (req, res, next) => {
+    try {
+      const report = await ctx.reportCollection.findOne({
+        _id: req.params.id, deletedAt: { $exists: false },
+      }, { projection: { content: 1 } });
+      if (typeof report?.content !== "string") {
+        res.status(404).json({ error: "Report Markdown not found" });
+        return;
+      }
+      res.attachment(`${req.params.id}.md`).type("text/markdown").send(report.content);
+    } catch (error) {
+      next(error);
+    }
+  },
+});
+
+apiRoute(ctx.app, ctx.registry, {
+  method: "get",
   path: "/api/v1/reports/:id/structured",
   tags: ["Reports"],
   summary: "Download a report's structured JSON artifact",

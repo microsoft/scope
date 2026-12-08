@@ -10,7 +10,7 @@ import type { RouteContext } from "../route-context.js";
 import { registerReportsRoutes } from "./reports.js";
 
 /** Only the report lookup supplies the internal blob location; the client never receives it. */
-function downloadApp(openBlobReadStream: RouteContext["blobStorage"]["openBlobReadStream"]) {
+function downloadApp(openBlobReadStream: RouteContext["blobStorage"]["openBlobReadStream"], content?: string) {
   const app = express();
   const ctx = {
     app,
@@ -22,6 +22,7 @@ function downloadApp(openBlobReadStream: RouteContext["blobStorage"]["openBlobRe
         experimentId: "experiment-1",
         experimentExecutionId: "execution-1",
         status: "completed",
+        ...(content !== undefined ? { content } : {}),
         structuredArtifact: {
           schemaId: "scope.experiment-readout",
           schemaVersion: "1.0",
@@ -38,6 +39,26 @@ function downloadApp(openBlobReadStream: RouteContext["blobStorage"]["openBlobRe
 }
 
 const downloadPath = "/api/v1/reports/report-1/structured";
+
+describe("stored report Markdown download", () => {
+  it("downloads exact UTF-8 content without opening storage or generating a report", async () => {
+    const markdown = "# Retained report\n\nOriginal evidence: caf\u00e9.\n";
+    const open = vi.fn();
+    const response = await request(downloadApp(open, markdown)).get("/api/v1/reports/report-1/markdown");
+    expect(response.status).toBe(200);
+    expect(response.headers["content-disposition"]).toContain("report-1.md");
+    expect(response.headers["content-type"]).toContain("text/markdown");
+    expect(response.text).toBe(markdown);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("does not fabricate Markdown for a report without stored content", async () => {
+    const response = await request(downloadApp(vi.fn())).get("/api/v1/reports/report-1/markdown");
+    expect(response.status).toBe(404);
+    expect(response.body.error).toBe("Report Markdown not found");
+    expect(response.headers).not.toHaveProperty("content-disposition");
+  });
+});
 
 describe("structured report download", () => {
   it("proxies ordinary stored JSON as a parseable attachment", async () => {

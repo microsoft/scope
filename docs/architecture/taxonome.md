@@ -113,6 +113,16 @@ stale claims, and historical attempts therefore cannot overwrite one another.
 
 ### Shared report generation
 
+An existing retained report can also be associated with an exact project,
+Experiment and execution through an ordinary completed `ReportDocument`. Its
+stored Markdown renders in the normal Experiment Reports panel; its
+`structuredArtifact` references the unchanged complete JSON. This association
+does not create a taxonomy pin, assert merged-run evaluation compatibility, or
+run a model. Retained provenance and original assessment coverage must remain
+explicit in the report. `GET /api/v1/reports/:id/markdown` downloads the stored
+Markdown verbatim without regeneration; the existing structured download
+proxies the original JSON bytes.
+
 The CLI and Scope use `taxonomy-engine.generateTaxonomyReport()` for one
 loading/validation/aggregation/JSON/Markdown pipeline. Scope only selects exact
 members, resolves their pinned stored references, schedules, stores and
