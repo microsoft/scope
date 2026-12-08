@@ -17,7 +17,7 @@ added to CI without a separate design decision.
 ### Static prompt quality inventory
 
 The committed evaluation manifest covers eleven Scope-owned runtime prompt
-families in the Azure-backed quality runner, plus five isolated SDK-only
+families in the Azure-backed quality runner, plus six isolated SDK-only
 Taxonome targets in `standaloneFamilies`:
 
 | Family | Variants and important coverage |
@@ -34,6 +34,21 @@ Taxonome targets in `standaloneFamilies`:
 | Run reports and Experiment readouts | Default and appended run-report system prompts; override control; tool-free Experiment readouts grounded in exact totals and bounded samples, with mixed outcomes, quoted directives as data, ATIF tool-result citations, oversized-trajectory omissions, and semantic correction |
 | Experiment template reports | Default and appended `EXPERIMENT_REPORT_SYSTEM_PROMPT`; override as a control; configurable template request immediately before the explicit exact-execution evidence envelope |
 | Taxonome prompt elements (standalone) | Discovered, Skipped Invocation, Wrong Discovery, Content Misused, and Malformed Invocation shared assessments with typed evidence-role JSONPaths, native CLI/MCP evidence, discovered-but-unused, unavailable probes, configuration/mention negatives, recorded-schema and parser validation, non-input errors, ambiguous/partial traces, untrusted evidence, and bounded Ax initial/correction compositions; actual Copilot SDK only |
+| Taxonome report analysis (standalone) | Production frozen-report schema/index composition, six bounded read/search/RFC JSONPath tools, mixed models/harnesses and missing slots, counterexamples, actual citations/numeric fact references, ATIF/tool-result injection, misleading agent labels, bounded investigation, JSONPath errors/budget exhaustion and timeout/stale-input contracts |
+
+`adapter/report-analysis.ts` registers `taxonome-report-analysis/default` in the
+standalone JSONL registry and calls the production `generateInteractiveReport`
+boundary with an explicitly supplied isolated Copilot analysis transport and the
+same assessment model configuration. Its nine curated cases are in
+`datasets/standalone/taxonome-report-analysis.jsonl`; the manifest carries the semantic
+rubric. `adapter/report-analysis.test.ts` exercises production composition and
+actual evidence-tool receipts offline. Engine/SDK/compiled-browser tests cover
+failure, schema, staleness and rendering contracts. Run
+`pnpm --filter static-prompt-evals test:ts` for offline composition checks.
+These checks use authored synthetic responses and **are not live synthesis
+quality evidence**. Live grading must separately judge evidence entailment,
+counterexample usefulness and actionable surface recommendations; it requires
+usable Copilot credentials and does not fabricate success when unavailable.
 
 The five Taxonome targets are registered in `adapter/standalone.ts`, which
 calls production `scope/taxonomy/v1` YAML through the same typed loader, Ax

@@ -31,6 +31,7 @@ import {
   type NormalizedTaxonomy,
   type PromptExecutor,
   type ScopeAtif,
+  DEFAULT_MODEL,
 } from "taxonomy-engine";
 import {
   createAgentBehaviorHandlerRegistry,
@@ -207,7 +208,7 @@ function addExecutionOptions(command: Command): Command {
   return command
     .requiredOption("--taxonomy <path>", "Taxonomy YAML manifest")
     .addOption(new Option("--plugin <specifier>", "Trusted compiled JS plugin path or installed package").argParser(collect).default([]))
-    .option("--model <id>", "Copilot model (pinned for comparisons)", "gpt-5.6-sol-fast")
+    .option("--model <id>", "Copilot model (pinned for comparisons)", DEFAULT_MODEL)
     .option("--json", "Emit complete machine-readable JSON")
     .addOption(
       new Option(
@@ -1708,7 +1709,7 @@ export function createCli(style: TaxonomeStyle = createTaxonomeStyle()): Command
       .option("--max-metric-calls <n>", "Maximum Ax metric calls for bounded search", "48")
       .requiredOption("--taxonomy <path>", "Taxonomy YAML manifest")
       .addOption(new Option("--plugin <specifier>", "Trusted compiled JS plugin path or installed package").argParser(collect).default([]))
-      .option("--model <id>", "Copilot model (pinned for comparisons)", "gpt-5.6-sol-fast")
+      .option("--model <id>", "Copilot model (pinned for comparisons)", DEFAULT_MODEL)
       .option("--json", "Emit complete machine-readable JSON");
   configureTaxonomeHelp(optimizeCommand, style);
   optimizeCommand.action(async (options: OptimizeOptions) => {

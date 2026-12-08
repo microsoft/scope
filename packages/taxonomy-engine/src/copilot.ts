@@ -6,7 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CopilotClient } from "@github/copilot-sdk";
-import type { ModelInfo } from "@github/copilot-sdk";
+import type { ModelInfo, Tool } from "@github/copilot-sdk";
 import type {
   AxAIService,
   AxAIServiceOptions,
@@ -35,12 +35,13 @@ import {
 import { executeSdkCall } from "./sdk-call.js";
 import { sdkPhase, SdkPhaseInterrupted } from "./sdk-phase.js";
 import type { TaxonomyInput as LoadedTaxonomyInput } from "./scope-atif.js";
+import { DEFAULT_MODEL, DEFAULT_REASONING_EFFORT } from "./taxonome-model.js";
 
 export {
   createTaxonomyPromptProgram,
   taxonomyPromptEvidence,
 } from "./prompt.js";
-export const DEFAULT_MODEL = "gpt-5.6-sol-fast";
+export { DEFAULT_MODEL } from "./taxonome-model.js";
 
 /** Flattens only Ax text content parts; media and other rich parts stay rejected. */
 export function axTextMessageContent(
@@ -81,6 +82,14 @@ export interface CopilotCompletion {
   content: string;
   /** Provider usage when exposed; absence means unknown, not zero. */
   usage?: CopilotUsage;
+  /** All observed analysis continuation usage events; absent for tool-free assessments. */
+  usages?: CopilotUsage[];
+  modelAttempts?: number;
+}
+
+/** Separate explicit analysis capability; complete() always remains tool-free. */
+export interface CopilotAnalysisTransport extends CopilotTransport {
+  analyze(system: string, user: string, tools: Tool[], signal?: AbortSignal): Promise<CopilotCompletion>;
 }
 
 /** One text-only completion transport backed by an isolated Copilot SDK client. */
@@ -239,7 +248,7 @@ export async function openCopilotTransport(
   model: string,
   resolveCredential = resolveCopilotCredential,
   options: OpenCopilotTransportOptions = {},
-): Promise<CopilotTransport> {
+): Promise<CopilotAnalysisTransport> {
   const { signal } = options;
   const credential = await sdkPhase("credential lookup", resolveCredential, signal);
   const sessionDirectory = await mkdtemp(join(tmpdir(), "taxonome-sdk-"));
@@ -304,7 +313,9 @@ export async function openCopilotTransport(
 
   let failed = false;
   let closing: Promise<void> | undefined;
-  return {
+  async function complete(
+    system: string, user: string, signal?: AbortSignal, analysisTools?: Tool[],
+  ): Promise<CopilotCompletion> {
     /**
      * Creates one isolated tool-free session and delegates guarded submission.
      *
@@ -312,7 +323,6 @@ export async function openCopilotTransport(
      * @param user - Model-visible Ax text envelope.
      * @param signal - Optional caller cancellation signal.
      */
-    async complete(system, user, signal) {
       if (failed || closing) {
         throw new Error(
           "Previous SDK call failed; start a new transport before another live invocation",
@@ -321,7 +331,7 @@ export async function openCopilotTransport(
 
       const configuredReasoningEffort =
         options.reasoningEffort === undefined
-          ? "low"
+          ? DEFAULT_REASONING_EFFORT
           : options.reasoningEffort;
       const createSession = () => client.createSession({
         // Empty mode plus explicit denials prevents ambient tools, instructions, skills, and storage.
@@ -329,8 +339,8 @@ export async function openCopilotTransport(
         ...(configuredReasoningEffort === false
           ? {}
           : { reasoningEffort: configuredReasoningEffort }),
-        availableTools: [],
-        tools: [],
+        availableTools: analysisTools ? analysisTools.map(tool => tool.name) : [],
+        tools: analysisTools ?? [],
         mcpServers: {},
         skillDirectories: [],
         pluginDirectories: [],
@@ -367,6 +377,8 @@ export async function openCopilotTransport(
           user,
           () => client.deleteSession(session.sessionId),
           signal,
+          120_000,
+          analysisTools ? { maxModelAttempts: 16, maxTokens: 200_000 } : undefined,
         );
       } catch (error) {
         failed = true;
@@ -380,6 +392,14 @@ export async function openCopilotTransport(
         }
         throw error;
       }
+  }
+  return {
+    complete: (system, user, signal) => complete(system, user, signal),
+    analyze: (system, user, tools, signal) => {
+      const allowed = ["read_report", "search_report", "query_report", "read_trajectory", "search_trajectories", "query_trajectories"];
+      if (tools.length !== allowed.length || new Set(tools.map(tool => tool.name)).size !== allowed.length ||
+        tools.some(tool => !allowed.includes(tool.name))) throw new Error("Analysis requires the exact six report-scoped tools");
+      return complete(system, user, signal, tools);
     },
     isHealthy: () => !failed && !closing,
     close: () => closing ??= cleanup(),

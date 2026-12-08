@@ -11,7 +11,7 @@ import { unzipSync } from "fflate";
 import { build } from "esbuild";
 import { z } from "zod";
 import {
-  AtifIngestionError, buildInteractiveReport, canonicalJsonSha256, evaluationSchema, importedRunSchema, ingestAtifJson, inputIdentitySchema, loadReadoutCollection,
+  AtifIngestionError, buildInteractiveReport, canonicalJsonSha256, interactiveReportSchema, DEFAULT_MODEL, ingestAtifJson, loadReadoutCollection,
   loadReadoutInputs, taxonomyRunResultSchema,
   type InteractiveReport, type NormalizedTaxonomy, type ReportMember, type ReportProfile,
 } from "taxonomy-engine";
@@ -23,91 +23,11 @@ const templates = fileURLToPath(new URL("../report/", import.meta.url));
 const require = createRequire(import.meta.url);
 const framework = join(dirname(require.resolve("@observablehq/framework/package.json")), "dist/bin/observable.js");
 const id = z.string().min(1);
-const directionSchema = z.enum(["higher", "lower", "undirected"]);
 const metricKindSchema = z.enum(["taxonomy", "imported-criterion", "imported-gate"]);
-const verdictSchema = z.enum(["Lift", "Drag", "No change", "Mixed", "Not comparable", "Difference"]);
-const countSchema = z.number().int().nonnegative();
 const presentationSchema: z.ZodType<ReportPresentation> = z.object({
   schema_version: z.literal("taxonome/report-presentation/v1").optional(),
   primary_outcome: z.object({ kind: metricKindSchema, metric_key: id, label: id }).strict().optional(),
 }).strict();
-const measureSchema = z.object({
-  id, kind: metricKindSchema, scenario_id: id, profile_id: id,
-  label: z.string(), metric_key: id, direction: directionSchema,
-  numerator: countSchema, denominator: countSchema, population: countSchema,
-  positive_refs: z.array(id), denominator_refs: z.array(id), population_refs: z.array(id),
-  measurement_limitation: id.optional(),
-});
-
-// Validate the full presentation boundary, reusing canonical payload schemas.
-// Unknown metadata/evidence nodes remain intact instead of being stripped.
-const preparedSchema = z.object({
-  title: z.string(), baseline_profile_id: id,
-  headline_metric: z.object({ kind: metricKindSchema, metric_key: id, label: z.string() }).optional(),
-  taxonomy: z.object({
-    id, version: id, digest: id,
-    elements: z.array(z.object({ id, label: z.string(), direction: directionSchema, category_id: z.string().optional() })),
-  }),
-  profiles: z.array(z.object({ id, label: z.string() })),
-  scenarios: z.array(taxonomyRunResultSchema.shape.run.shape.scenario),
-  members: z.array(z.object({
-    id, run: taxonomyRunResultSchema.shape.run, source: z.string(),
-    identity: inputIdentitySchema.optional(), input_state: z.enum(["available", "not-evaluable"]),
-    failure_ids: z.array(id),
-    coverage: z.array(z.object({
-      element_id: id, evaluation_id: id.optional(),
-      state: z.enum(["observed", "negative", "indeterminate", "inapplicable", "failed", "missing", "not-evaluable"]),
-    })),
-    evidence: z.object({ steps: z.array(z.unknown()) }).optional(),
-  })).max(10_000),
-  evaluations: z.array(z.object({
-    id, envelope_id: id, member_id: id, evaluation: evaluationSchema,
-    resolved_evidence: z.array(z.object({ path: id, role: id, occurrence: countSchema, node: z.unknown() })),
-  })),
-  envelopes: z.array(z.object({ id, run: taxonomyRunResultSchema.shape.run, evaluation_ids: z.array(id) })).max(10_000),
-  failures: z.array(z.unknown()),
-  failure_records: z.array(z.object({ id, member_id: id, failure: z.unknown() })),
-  imported_results: z.object({ kind: z.enum(["legacy-criteria-gates", "scope-attempts"]), runs: z.array(importedRunSchema) }),
-  run_metrics: z.object({
-    definitions: z.array(z.object({ id, label: z.string(), unit: z.enum(["seconds", "tokens"]), source_path: id, description: z.string() })),
-    samples: z.array(z.object({
-      id, metric_id: id, run_id: id, scenario_id: id, profile_id: id, member_ids: z.array(id),
-      state: z.enum(["available", "partial", "missing", "invalid"]), value: z.number().finite().nonnegative().optional(), source_path: id,
-    })),
-    summaries: z.array(z.object({
-      id, metric_id: id, scenario_id: id, profile_id: id,
-      n: countSchema, population: countSchema, missing: countSchema, invalid: countSchema,
-      partial: countSchema.optional(),
-      min: z.number().finite().optional(), max: z.number().finite().optional(),
-      q1: z.number().finite().optional(), median: z.number().finite().optional(), q3: z.number().finite().optional(),
-      whisker_low: z.number().finite().optional(), whisker_high: z.number().finite().optional(),
-      sample_ids: z.array(id), valid_sample_ids: z.array(id), outlier_sample_ids: z.array(id),
-      density_state: z.enum(["estimated", "unavailable", "constant", "too-few-samples"]),
-      density: z.array(z.object({ value: z.number().finite(), density: z.number().finite().nonnegative() })).max(64),
-    })),
-    methodology: z.string(),
-  }),
-  aggregates: z.object({ groups: z.array(z.object({
-    scenario: z.object({ id }), profile: z.object({ id, label: z.string() }),
-    behaviors: z.array(z.object({
-      element_id: id, label: z.string(),
-      sources: z.array(z.object({
-        source: z.object({ id, label: z.string().optional() }),
-        occurrences: countSchema, distinct_runs: countSchema, evidence: z.array(z.unknown()),
-      })),
-    })),
-  })) }),
-  comparisons: z.array(measureSchema.extend({
-    baseline: measureSchema.optional(), delta_pp: z.number().finite().nullable(), verdict: verdictSchema,
-    not_comparable_reason: id.optional(),
-  })),
-  comparison_contexts: z.record(id, z.unknown()).optional(),
-  summaries: z.array(z.object({
-    scenario_id: id, profile_id: id, kind: metricKindSchema, verdict: verdictSchema,
-    comparison_ids: z.array(id), comparable_dimensions: countSchema, incomparable_dimensions: countSchema,
-  })),
-  methodology: z.record(z.string(), z.string()),
-});
 
 const legacySchema = z.object({
   metadata: z.object({
@@ -271,8 +191,13 @@ export async function readPrepared(path: string): Promise<InteractiveReport> {
     value.schema_version !== "taxonome/interactive-report/v1") {
     throw new Error("Expected taxonome/interactive-report/v1 prepared JSON; run report prepare");
   }
-  preparedSchema.parse(value);
-  return value as InteractiveReport;
+  interactiveReportSchema.parse(value);
+  const report = value as InteractiveReport;
+  if (report.analysis) {
+    const { validateExistingReportAnalysis } = await import("taxonomy-engine/report-analysis");
+    validateExistingReportAnalysis(report);
+  }
+  return report;
 }
 
 /** Copies trusted executable templates; report text enters only the JSON attachment. */
@@ -345,9 +270,9 @@ async function configuration(path: string, root: string, output: string, base: s
   })};\n`);
 }
 
-/** Registers isolated deterministic report preparation, build and watch-preview commands. */
+/** Generation defaults to analysis; build and watch-preview remain presentation-only. */
 export function registerReportCommands(cli: Command, loadTaxonomy: (options: { taxonomy: string; plugin: string[]; elementOverride: string[] }) => Promise<NormalizedTaxonomy>) {
-  const report = cli.command("report").description("Deterministic JSON, Observable Markdown and interactive Vega site (no AI)");
+  const report = cli.command("report").description("Evidence-grounded JSON reports, optional AI analysis and presentation-only builds");
   const collect = (value: string, values: string[]) => [...values, value];
   report.command("prepare")
     .requiredOption("--taxonomy <path>", "Pinned taxonomy manifest")
@@ -360,6 +285,8 @@ export function registerReportCommands(cli: Command, loadTaxonomy: (options: { t
     .option("--plugin <specifier>", "Trusted taxonomy handler plugin", collect, [])
     .option("--directions <path>", "JSON element-ID map: higher, lower or undirected (default undirected)")
     .option("--headline-criterion <name>", "Exact imported criterion to show on first view")
+    .option("--no-analysis", "Disable both AI sections and all inference/tools; no credentials required")
+    .option("--model <id>", "Copilot model (same selection as behavioral assessments)", DEFAULT_MODEL)
     .action(async options => {
       const taxonomy = await loadTaxonomy({ ...options, elementOverride: [] });
       if (options.legacyZip && (!options.scenarioId || options.inputs.length)) throw new Error("Use --legacy-zip with --scenario-id and without --inputs");
@@ -423,13 +350,26 @@ export function registerReportCommands(cli: Command, loadTaxonomy: (options: { t
         baselineProfileId: options.baselineProfile,
         headlineMetric: options.headlineCriterion ? { kind: "imported-criterion", metric_key: options.headlineCriterion } : undefined,
       });
-      const json = JSON.stringify(data);
-      if (Buffer.byteLength(json) > MAX_BYTES) throw new Error("Complete report exceeds 128 MiB; split selection explicitly (no truncation)");
-      await stagedDirectory(options.output, async stage => {
-        await writeFile(join(stage, ".taxonome-report"), "prepared/v1\n");
-        await writeFile(join(stage, "report.json"), json);
-        await presentationSource(join(stage, "source"), join(stage, "report.json"), false);
-      });
+      const { generateInteractiveReport } = await import("taxonomy-engine/report-analysis");
+      const controller = new AbortController();
+      const cancel = () => controller.abort(new Error("Report generation cancelled"));
+      process.once("SIGINT", cancel);
+      process.once("SIGTERM", cancel);
+      try {
+        const generated = await generateInteractiveReport(data, { analysis: options.analysis, model: options.model, signal: controller.signal });
+        await stagedDirectory(options.output, async stage => {
+          controller.signal.throwIfAborted();
+          await writeFile(join(stage, ".taxonome-report"), "prepared/v1\n");
+          await mkdir(join(stage, "input"));
+          await writeFile(join(stage, "input/report.json"), generated.inputJson);
+          await writeFile(join(stage, "report.json"), generated.json);
+          await presentationSource(join(stage, "source"), join(stage, "report.json"), false);
+          controller.signal.throwIfAborted();
+        });
+      } finally {
+        process.off("SIGINT", cancel);
+        process.off("SIGTERM", cancel);
+      }
       process.stdout.write(`${JSON.stringify({
         json: resolve(options.output, "report.json"), markdown: resolve(options.output, "source/index.md"),
         members: data.members.length, evaluations: data.evaluations.length,

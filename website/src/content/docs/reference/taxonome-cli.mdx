@@ -25,7 +25,7 @@ Run commands with stdout and stderr attached to a real terminal. The examples re
 | `eval` | Compare assessments with reviewed ground truth over declared evaluation inputs. |
 | `optimize` | Optimize prompt instructions with Ax GEPA; write standard element YAML and its provenance manifest. |
 | `readout <results...>` | Revalidate saved results and exact input evidence, then compute deterministic counts. |
-| `report prepare` | Prepare a complete deterministic JSON dataset and trusted Observable Markdown source. |
+| `report prepare` | Prepare complete JSON with default-on AI analysis; `--no-analysis` is credential-free. |
 | `report build` | Build a portable interactive Vega/Observable static site from prepared data. |
 | `report preview` | Watch trusted templates using saved data on a loopback development server. |
 
@@ -146,8 +146,9 @@ HTTP 401/403, URL userinfo and unsafe redirects fail explicitly.
 
 ## `report`
 
-All three report commands are deterministic and make no evaluator or
-report-generation AI calls. Missing evaluations are a valid explicit state,
+Preparation defaults to report-analysis inference; `--no-analysis` disables
+both AI sections and all inference/tools. Build and preview remain
+presentation-only and never infer. Missing evaluations are a valid explicit state,
 not a reason to synthesize assessments. The existing aggregate-only
 `readout` output is not the complete interactive dataset.
 
@@ -165,11 +166,36 @@ not a reason to synthesize assessments. The existing aggregate-only
 | `--headline-criterion <name>` | Exact imported criterion to lead the first comparison table; renderer remains data-driven. |
 | `--directions <path>` | JSON map of taxonomy element IDs to `higher`, `lower` or `undirected`; unknown element IDs fail. Default: undirected. |
 | `--plugin <specifier>` | Repeatable trusted taxonomy verification plugin; no handler evaluation is run. |
+| `--no-analysis` | Opt out of both AI sections and all credential/SDK/evidence-tool access. Analysis is otherwise enabled by default. |
+| `--model <id>` | Same Copilot model selection and default as behavioral assessments; no separate analysis model. |
 
 Preparation writes the complete JSON data and a `source/` directory containing
 Observable Markdown, the trusted UI module, CSS, copied data and bundled
 Vega. It emits JSON paths/counts/summaries on stdout. All evaluations are
 retained in full, not fetched later from Scope.
+
+The complete deterministic input, including software-computed pooled surface
+facts, is saved as `input/report.json` before enrichment. `report.json` retains
+the same measured records and optionally adds validated synthesis and
+generation/retrieval provenance, not a public sidecar. Analysis uses the
+assessment SDK's credential/catalog/isolation/cleanup machinery with a fresh
+session. Missing credentials, invalid output/citations, budget exhaustion,
+timeout or cancellation fail explicitly and preserve previous valid output.
+
+Analysis can read/search/query the exact frozen JSON and normalized ATIF
+through six bounded report-scoped tools. JSONPath follows RFC 9535 selection,
+not sorting, grouping or sum/average analytics. Unknown/missing evidence is
+not a negative result, and reading a trace never produces an assessment.
+The SDK returns only insights, recommendations and actual source references.
+Taxonome validates those references and composes restricted non-executable
+Markdown; the browser renders plain data, never generated code.
+
+**Analysis & insights** and **Product-surface improvements** follow Overview.
+They cover the full frozen snapshot: chart filters do not recompute the
+narrative. Product surfaces pool recorded models/harnesses including baseline.
+Priorities and benefits are proposals, not measured impact or causal effects.
+Saved input/configuration hashes bind the analysis; stale content must be
+regenerated explicitly, never repaired by build/preview inference.
 
 ### `report build` and `report preview`
 
@@ -208,8 +234,9 @@ structurally complete Scope version snapshots. Generic preparation retains
 declared ATIF inventory and rejects conflicting inventories under one
 profile identity rather than overwriting them.
 
-Visual groups never pool rates, populations or medians. Every variant
-preserves its original denominator and metric n.
+Aggregate versions intentionally pools raw eligible records across component
+revisions and model/harness contexts, including baseline. Turning it off
+restores exact-version measurements. Every view preserves denominator and n.
 Charts and the secondary measurement picker are under expandable details.
 Only actual comparable non-baseline alternatives appear; unavailable
 measurements remain documented, and a missing primary stays Not comparable.

@@ -6,6 +6,12 @@ import type { CopilotSession, SessionEvent } from "@github/copilot-sdk";
 /** Minimal SDK session surface required for one guarded completion. */
 type Session = Pick<CopilotSession, "on" | "sendAndWait" | "abort" | "disconnect" | "sessionId">;
 
+/** Analysis permits tool continuations, not chargeable retries; assessments keep one call. */
+export interface SdkAnalysisBudget {
+  maxModelAttempts: number;
+  maxTokens: number;
+}
+
 /**
  * Submits once and always attempts session cleanup.
  * Cancellation and cleanup failures are reported alongside inference errors.
@@ -23,11 +29,14 @@ export async function executeSdkCall(
   deleteSession: () => Promise<void>,
   signal?: AbortSignal,
   timeoutMs = 120_000,
-): Promise<{ content: string; usage?: Record<string, unknown> }> {
+  analysisBudget?: SdkAnalysisBudget,
+): Promise<{ content: string; usage?: Record<string, unknown>; usages?: Record<string, unknown>[]; modelAttempts?: number }> {
   const usages: Record<string, unknown>[] = [];
   let attempts = 0;
+  let turns = 0;
+  let budgetFailure: Error | undefined;
   let primaryError: unknown;
-  let output: { content: string; usage?: Record<string, unknown> } | undefined;
+  let output: { content: string; usage?: Record<string, unknown>; usages?: Record<string, unknown>[]; modelAttempts?: number } | undefined;
   const cleanupErrors: unknown[] = [];
   const pendingAborts: Promise<void>[] = [];
 
@@ -39,6 +48,12 @@ export async function executeSdkCall(
   };
 
   const unsubscribe = session.on((event: SessionEvent) => {
+    if (analysisBudget && event.type === "assistant.turn_start") {
+      if (++turns > analysisBudget.maxModelAttempts) {
+        budgetFailure = new Error("Analysis model continuation budget exhausted");
+        abortSession();
+      }
+    }
     // Usage and failure events enforce the one-model-attempt contract.
     if (event.type === "assistant.usage") {
       attempts++;
@@ -53,10 +68,17 @@ export async function executeSdkCall(
         cost: usage.cost,
         duration: usage.duration,
       });
+      if (analysisBudget && (attempts > analysisBudget.maxModelAttempts ||
+        usages.reduce((total, item) => total + (typeof item.inputTokens === "number" ? item.inputTokens : 0) +
+          (typeof item.outputTokens === "number" ? item.outputTokens : 0), 0) > analysisBudget.maxTokens)) {
+        budgetFailure = new Error("Analysis model attempt/token budget exhausted");
+        abortSession();
+      }
     }
 
     if (event.type === "model.call_failure") {
       attempts++;
+      if (analysisBudget) budgetFailure = new Error("Analysis model call failed; ambiguous chargeable calls are not retried");
       abortSession();
     }
   });
@@ -99,11 +121,14 @@ export async function executeSdkCall(
     if (!response?.data.content) {
       throw new Error("Copilot SDK returned no assistant content");
     }
-    if (attempts > 1) {
+    if (budgetFailure) throw budgetFailure;
+    if (!analysisBudget && attempts > 1) {
       throw new Error("SDK emitted more than one model attempt; single-call contract violated");
     }
 
-    output = { content: response.data.content, usage: usages[0] };
+    output = analysisBudget
+      ? { content: response.data.content, usages, modelAttempts: Math.max(1, turns, attempts) }
+      : { content: response.data.content, usage: usages[0] };
   } catch (error) {
     primaryError = error;
     abortSession();
