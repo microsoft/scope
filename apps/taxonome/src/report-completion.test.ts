@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import { expect, it } from "vitest";
-import { completionByTurn, completionSeriesStyles } from "./report-completion.js";
+import { completionByTurn, completionSeriesStyles, integratedCompletionLift } from "./report-completion.js";
 import { reportProfilePresentation } from "./report-comparison.js";
 import { deriveTurnsMetric } from "./report-turns.js";
 
@@ -146,4 +146,68 @@ it("keeps product hues stable through version aggregation, source ordering and b
   }
   const changed = completionSeriesStyles({ profiles: [...source.profiles].reverse(), baseline_profile_id: "b" }, false);
   expect(changed).toEqual(exact);
+});
+
+/** Reuse the report's existing context-comparison decision, independent of curve scores. */
+const compatible = [
+  { profile_id: "profile-0", delta_pp: 0 },
+  { profile_id: "profile-1", delta_pp: 0 },
+];
+
+it("integrates unequal attempt populations with terminal failures and first passes, without mutating histories", () => {
+  // Baseline completes at turn 3; treatment has one turn-5 success and one failure.
+  const source = fixture([history(3), history(5), history(3), history(2, false)]);
+  const before = JSON.stringify(source);
+  const curve = completionByTurn(source, deriveTurnsMetric(source, gate).samples, gate);
+  const effects = integratedCompletionLift(curve, "profile-0", compatible);
+  expect(effects[0]).toMatchObject({ horizon: 10, score: 0.8, baseline_score: 0.8, delta_pp: 0 });
+  expect(effects[1]).toMatchObject({ population: 2, known: 2, score: 0.3, baseline_score: 0.8, delta_pp: -50, verdict: "Drag" });
+  // A small fast cohort earns its own rate, not a pooled or mean-of-profiles score.
+  const unequal = fixture([history(5), history(3), history(5)]);
+  const lift = integratedCompletionLift(completionByTurn(unequal, deriveTurnsMetric(unequal, gate).samples, gate), "profile-0", compatible);
+  expect(lift[1]).toMatchObject({ population: 1, known: 1, score: 0.8, baseline_score: 0.6, verdict: "Lift" });
+  expect(lift[1]!.delta_pp).toBeCloseTo(20);
+  expect(JSON.stringify(source)).toBe(before);
+});
+
+it("reduces exactly to the absolute success-rate difference for a one-turn horizon", () => {
+  const source = fixture([history(1), history(1, false), history(1), history(1)], [1, 1, 1, 1]);
+  const effects = integratedCompletionLift(completionByTurn(source, deriveTurnsMetric(source, gate).samples, gate), "profile-0", compatible);
+  expect(effects[1]).toMatchObject({ horizon: 1, score: 0.5, baseline_score: 1, delta_pp: -50, verdict: "Drag" });
+  // No completion anywhere is a measured tie, not missing coverage.
+  const failures = fixture([history(1, false), history(1, false)], [1, 1]);
+  expect(integratedCompletionLift(completionByTurn(failures, deriveTurnsMetric(failures, gate).samples, gate),
+    "profile-0", compatible)[1]).toMatchObject({ score: 0, delta_pp: 0, verdict: "No change" });
+});
+
+it("does not score unknown histories or incompatible/missing baselines as lift", () => {
+  const partial = fixture([history(2), history(1), undefined]);
+  const unknown = integratedCompletionLift(completionByTurn(partial, deriveTurnsMetric(partial, gate).samples, gate),
+    "profile-0", compatible);
+  expect(unknown.every(item => item.delta_pp === null && item.verdict === "Not comparable")).toBe(true);
+  expect(unknown[1]!.not_comparable_reason).toContain("unknown, not failures");
+  const source = fixture([history(3), history(1)]);
+  const curve = completionByTurn(source, deriveTurnsMetric(source, gate).samples, gate);
+  expect(integratedCompletionLift(curve, "absent", compatible).every(item => item.delta_pp === null)).toBe(true);
+  expect(integratedCompletionLift(curve, "profile-0", [
+    compatible[0]!, { profile_id: "profile-1", delta_pp: null, not_comparable_reason: "Different recorded model." },
+  ])[1]).toMatchObject({ delta_pp: null, verdict: "Not comparable", not_comparable_reason: "Different recorded model." });
+  const unsupported = completionByTurn(source, deriveTurnsMetric(source, undefined).samples, undefined);
+  expect(integratedCompletionLift(unsupported, "profile-0", compatible).every(item =>
+    item.delta_pp === null && item.score === undefined)).toBe(true);
+});
+
+it("uses the same restricted observed horizon and gives final-turn completion nonzero credit", () => {
+  const source = fixture([history(3), history(2, false)]);
+  // An open no-pass history restricts all comparisons to B=2; no future success is invented.
+  source.provenance.source_snapshot.requests[1]!.attempts[0]!.status = "processing";
+  const curve = completionByTurn(source, deriveTurnsMetric(source, gate).samples, gate);
+  expect(integratedCompletionLift(curve, "profile-0", compatible)[1]).toMatchObject({
+    horizon: 2, score: 0, baseline_score: 0, delta_pp: 0,
+  });
+  const finalTurn = fixture([history(10), history(1, false)]);
+  const effects = integratedCompletionLift(completionByTurn(finalTurn, deriveTurnsMetric(finalTurn, gate).samples, gate),
+    "profile-0", compatible);
+  expect(effects[0]!.score).toBe(0.1);
+  expect(effects[1]!.delta_pp).toBe(-10);
 });

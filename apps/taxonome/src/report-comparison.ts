@@ -13,6 +13,13 @@ type Comparison = InteractiveReport["comparisons"][number];
 type Metric = Pick<Comparison, "kind" | "metric_key" | "label">;
 type RunMetrics = InteractiveReport["run_metrics"];
 type MetricSummary = RunMetrics["summaries"][number];
+type InlineMetrics = {
+  summaries: readonly MetricSummary[];
+  samples: ReadonlyArray<Pick<RunMetrics["samples"][number],
+    "id" | "metric_id" | "scenario_id" | "profile_id" | "value"> & {
+      state: RunMetrics["samples"][number]["state"] | "not-reached";
+    }>;
+};
 
 /** Tight nonnegative linear extent: 2% padding, with a usable constant-value window. */
 export function distributionDomain(minimum: number, maximum: number): [number, number] {
@@ -36,7 +43,7 @@ export interface InlineDistribution {
  * visible profiles. Statistics and sample membership are never recomputed.
  */
 export function inlineDistributions(
-  metrics: RunMetrics | undefined, scenarioId: string, metricId: string, profileIds: readonly string[],
+  metrics: InlineMetrics | undefined, scenarioId: string, metricId: string, profileIds: readonly string[],
 ) {
   const selected = new Set(profileIds);
   const summaries = metrics?.summaries.filter(item => item.scenario_id === scenarioId &&

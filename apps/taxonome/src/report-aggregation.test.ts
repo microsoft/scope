@@ -7,7 +7,7 @@ import { expect, it } from "vitest";
 import { buildInteractiveReport, createHandlerRegistry, createInputIdentity, ingestAtifJson, loadTaxonomy,
   type ReportMember } from "taxonomy-engine";
 import { summarizeRunMetric } from "../../../packages/taxonomy-engine/dist/interactive-report-metrics.js";
-import { aggregateReportProfiles } from "./report-aggregation.js";
+import { aggregateReportProfiles, completionByTurn, deriveTurnsMetric, integratedCompletionLift } from "./report-aggregation.js";
 
 /** Unequal cohorts, two iterations of one attempt, and incomplete token records. */
 async function fixture() {
@@ -135,4 +135,33 @@ it("keeps context mismatch, missing pin and incomplete assessments explicitly No
   const incomplete = aggregateReportProfiles(source, true).report.comparisons.find(item =>
     item.profile_id === pooledId && item.metric_key === "malformed")!;
   expect(incomplete).toMatchObject({ denominator: 7, population: 8, delta_pp: null, verdict: "Not comparable" });
+});
+
+it("integrates pooled original gate histories rather than averaging exact-profile scores, preserving context guards", async () => {
+  const source = await fixture();
+  const gate = { kind: "imported-gate", metric_key: "success", label: "Success" };
+  // The singleton treatment revision passes immediately; its larger sibling is slower and partly fails.
+  for (const run of source.imported_results.runs) {
+    const success = run.gates.success!.status === "pass";
+    const first = run.profileId === "a" ? 1 : run.profileId === "b" ? 3 : 2;
+    run.gates.success!.source_verdicts = Array.from({ length: 3 }, (_, index) =>
+      ({ iteration: index + 1, passed: success && index + 1 >= first }));
+  }
+  const integrate = () => {
+    const aggregation = aggregateReportProfiles(source, true);
+    const samples = deriveTurnsMetric(source, gate, id => aggregation.projection.identity(id).group.id).samples;
+    const effects = integratedCompletionLift(completionByTurn(source, samples, gate), aggregation.report.baseline_profile_id,
+      aggregation.report.comparisons.filter(item => item.kind === gate.kind && item.metric_key === gate.metric_key));
+    return effects.find(item => item.profile_id === aggregation.projection.identity("a").group.id)!;
+  };
+  expect(integrate()).toMatchObject({ horizon: 3, population: 7, known: 7, baseline_population: 3, verdict: "Drag" });
+  expect(integrate().score).toBeCloseTo(2 / 7);
+  expect(integrate().baseline_score).toBeCloseTo(4 / 9);
+  expect(integrate().delta_pp).toBeCloseTo(100 * (2 / 7 - 4 / 9));
+
+  // Complete histories do not override the shared comparison's mixed-context prohibition.
+  source.comparison_contexts = { pin: { model: "same" }, old: { model: "same" },
+    a: { model: "one" }, b: { model: "two" } };
+  expect(integrate()).toMatchObject({ delta_pp: null, verdict: "Not comparable" });
+  expect(integrate().not_comparable_reason).toContain("different recorded");
 });

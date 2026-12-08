@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import type { deriveTurnsMetric } from "./report-turns.js";
+import type { InteractiveReport } from "taxonomy-engine";
 import { reportProfilePresentation } from "./report-comparison.js";
 
 type Sample = ReturnType<typeof deriveTurnsMetric>["samples"][number];
@@ -146,4 +147,42 @@ export function completionByTurn(source: Source, samples: readonly Sample[], gat
       attempt.configured_budget === undefined ? [] : [attempt.configured_budget]))].sort((a, b) => a - b),
     restricted_by_open_history: restricted,
     population: attempts.length, known: known.length, unknown: attempts.length - known.length, attempts, series };
+}
+
+/**
+ * Integrates first-completion shares at equally weighted integer budgets 1..B.
+ * The caller supplies one scenario's full curve (including the pinned baseline)
+ * and its existing primary-gate comparisons, which own context compatibility.
+ * Missing histories never earn a zero score or an apparently favorable delta.
+ */
+export function integratedCompletionLift(
+  curve: ReturnType<typeof completionByTurn>,
+  baselineProfileId: string,
+  comparisons: ReadonlyArray<Pick<InteractiveReport["comparisons"][number],
+    "profile_id" | "delta_pp" | "not_comparable_reason">>,
+) {
+  const baseline = curve.series.find(series => series.profile_id === baselineProfileId);
+  const score = (series: typeof baseline) => series?.denominator && curve.horizon > 0
+    ? series.points.reduce((sum, point) => sum + point.completed, 0) / (curve.horizon * series.denominator)
+    : undefined;
+  return curve.series.map(series => {
+    const comparison = comparisons.find(item => item.profile_id === series.profile_id);
+    const reason = !baseline ? "The pinned baseline has no attempts in this scenario."
+      : curve.horizon < 1 ? "No common supported turn budget or overall gate history is available."
+      : series.unknown || baseline.unknown ? "Complete profile and baseline gate histories are required; missing or invalid histories are unknown, not failures."
+      : !series.denominator || !baseline.denominator ? "Profile and baseline must both contain attempts."
+      : !comparison || comparison.delta_pp === null
+        ? comparison?.not_comparable_reason ?? "The primary gate has no complete, compatible baseline comparison."
+        : undefined;
+    const profileScore = !series.unknown ? score(series) : undefined;
+    const baselineScore = baseline && !baseline.unknown ? score(baseline) : undefined;
+    const delta = !reason && profileScore !== undefined && baselineScore !== undefined
+      ? 100 * (profileScore - baselineScore) : null;
+    return { profile_id: series.profile_id, horizon: curve.horizon,
+      population: series.population, known: series.denominator, unknown: series.unknown,
+      baseline_population: baseline?.population ?? 0, baseline_known: baseline?.denominator ?? 0,
+      score: profileScore, baseline_score: baselineScore, delta_pp: delta,
+      verdict: delta === null ? "Not comparable" : delta === 0 ? "No change" : delta > 0 ? "Lift" : "Drag",
+      ...(reason ? { not_comparable_reason: reason } : {}) };
+  });
 }

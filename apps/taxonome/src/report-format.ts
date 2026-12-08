@@ -20,14 +20,16 @@ export function exactMetric(value: number): string {
 
 /** Incomplete measurement coverage is not an outcome/pass fraction; empty is not complete. */
 export function measurementCoverage(
-  summary: Pick<InteractiveReport["run_metrics"]["summaries"][number], "n" | "population" | "missing" | "partial" | "invalid">,
+  summary: Pick<InteractiveReport["run_metrics"]["summaries"][number], "n" | "population" | "missing" | "partial" | "invalid"> &
+    { not_reached?: number },
   unit: string,
 ) {
   if (summary.population > 0 && summary.n === summary.population) return undefined;
   return {
     label: ` (n=${summary.n}/${summary.population})`,
-    explanation: `${summary.n} usable ${unit === "tokens" ? "complete token totals" : "duration measurements"} from ${summary.population} distinct coding attempts/runs. ` +
+    explanation: `${summary.n} usable ${unit === "tokens" ? "complete token totals" : unit === "iterations" ? "observed completion turn counts" : "duration measurements"} from ${summary.population} distinct coding attempts/runs. ` +
       `${summary.missing} missing; ${summary.partial ?? 0} partial; ${summary.invalid} invalid values excluded. ` +
+      (unit === "iterations" ? `${summary.not_reached ?? 0} not reached; no completion turn is assigned to these attempts. ` : "") +
       (summary.population ? "This is measurement coverage, not a success rate." : "No attempts/runs in this cohort; no valid measurement is implied."),
   };
 }

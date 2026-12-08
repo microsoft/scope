@@ -30,4 +30,9 @@ it("shows only incomplete/empty coverage, distinguishing partial and absent meas
     .toContain("1 missing; 0 partial; 1 invalid");
   expect(measurementCoverage({ ...complete, n: 0, population: 0 }, "tokens")!.explanation)
     .toContain("no valid measurement is implied");
+  const turns = measurementCoverage({ n: 8, population: 10, missing: 1, invalid: 0, not_reached: 1 }, "iterations")!;
+  expect(turns.label).toBe(" (n=8/10)");
+  expect(turns.explanation).toContain("8 usable observed completion turn counts");
+  expect(turns.explanation).toContain("1 not reached; no completion turn is assigned");
+  expect(turns.explanation).not.toContain("duration measurements");
 });
