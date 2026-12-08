@@ -54,6 +54,9 @@ section { scroll-margin-top: 24px; border-top: 1px solid hsl(var(--input)); padd
 .inline-dot { fill: currentColor; stroke: hsl(var(--card)); stroke-width: 0.4; }
 .inline-metric-label { font-size: 11px; line-height: 16px; white-space: nowrap; }
 .inline-distribution small, .inline-plot-legend { font-size: 11px; line-height: 16px; }
+.measurement-coverage { display: inline; border: 0; padding: 0; }
+.measurement-coverage > summary { display: inline; font-weight: inherit; text-decoration: underline dotted; }
+.coverage-explanation { display: block; max-width: 260px; white-space: normal; font-size: 11px; line-height: 16px; }
 .inline-plot-legend { margin: -12px 0 20px; }
 .surface-label { font-size: 12px; font-weight: 600; }
 .group-overview button { padding: 2px 4px; margin-left: 6px; border: 0; font-size: 11px; text-align: left; white-space: nowrap; }

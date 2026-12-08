@@ -1129,6 +1129,15 @@ and a range rather than an IQR box; constant cohorts use one position with
 their real n. Unavailable cohorts have no plot. Partial attempts stay excluded
 from complete-token distributions and are labeled explicitly.
 
+Metric measurements use one browser-safe, three-significant-digit formatter
+across medians, axes, annotations and statistics (`685 s`, `927K`, `1.07M`).
+Exact finite values and units remain in accessible descriptions/tooltips and
+the complete JSON; geometry and calculations never use rounded labels.
+Complete inline cohorts omit the visible `n=x/y` suffix. Incomplete/empty cohorts
+retain it as a keyboard-openable explanation of usable measurements versus
+attempts/runs, including missing/partial/invalid exclusions—not a pass rate.
+Explicit statistics tables and full plot descriptions always retain exact n/population.
+
 Each metric uses one full-range linear scale across the profiles selected by
 the current scenario/profile filters, including every tail. Expanded variants
 use that same scale, not row autoscaling. No duration types or units are mixed.

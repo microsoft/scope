@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { aggregateReportProfiles, comparisonGroups, comparisonSelection, inlineDistributions, metricIdentity, reportProfilePresentation, simulatorVersions, variantEffects } from "./comparison.js";
+import { aggregateReportProfiles, compactMetric, exactMetric, measurementCoverage, comparisonGroups, comparisonSelection, inlineDistributions, metricIdentity, reportProfilePresentation, simulatorVersions, variantEffects } from "./comparison.js";
 
 /** Text-only DOM construction: report strings never become HTML or executable cells. */
 function node(tag, text, className) {
@@ -67,6 +67,16 @@ function svgNode(tag, attributes) {
   return element;
 }
 
+/** Compact visible measurements retain exact values and units for hover/assistive text. */
+function metricValue(value, unit = "") {
+  const label = node("span", value === undefined ? "—" : compactMetric(value));
+  if (value !== undefined) {
+    label.title = `${exactMetric(value)}${unit ? ` ${unit}` : ""}`;
+    label.setAttribute("aria-label", label.title);
+  }
+  return label;
+}
+
 /** Compact geometry reuses the JSON's summaries and retains a readable median/count. */
 function inlineMetricCell(model, profileId, definition) {
   const projected = model.profiles.get(profileId);
@@ -77,9 +87,9 @@ function inlineMetricCell(model, profileId, definition) {
   cell.dataset.profileId = profileId;
   cell.dataset.mode = mode;
   if (model.domain) [cell.dataset.domainMin, cell.dataset.domainMax] = model.domain.map(String);
-  const format = value => Number.isInteger(value) ? value.toLocaleString("en-US") : String(value);
   if (mode !== "unavailable") {
     const description = `${definition.label}, ${definition.unit}; n=${summary.n}/${summary.population}. Minimum ${summary.min}; Q1 ${summary.q1}; median ${summary.median}; Q3 ${summary.q3}; maximum ${summary.max}. Observed 1.5-IQR whiskers ${summary.whisker_low} to ${summary.whisker_high}; ${summary.outlier_sample_ids.length} tail samples. Shared full-range linear scale ${model.domain[0]} to ${model.domain[1]}. ${mode === "constant" ? "All recorded values are equal." : summary.n < 3 ? "Actual observations, not an IQR box." : "Box is Q1 to Q3; vertical stroke is the median."}${summary.partial ? ` ${summary.partial} partial attempts excluded from this complete-token distribution.` : ""}`;
+    cell.title = description;
     const svg = svgNode("svg", { viewBox: "0 0 144 24", width: 144, height: 24, role: "img", "aria-label": description });
     const title = svgNode("title", {});
     title.textContent = description;
@@ -104,16 +114,25 @@ function inlineMetricCell(model, profileId, definition) {
     }
     cell.append(svg);
   }
-  cell.append(node("span", summary.n
-    ? `${format(summary.median)}${definition.unit === "seconds" ? " s" : ""} (n=${summary.n}/${summary.population})`
-    : `— (n=0/${summary.population})`, "inline-metric-label"));
+  const label = node("span", summary.n
+    ? `${compactMetric(summary.median)}${definition.unit === "seconds" ? " s" : ""}` : "—", "inline-metric-label");
+  const incomplete = measurementCoverage(summary, definition.unit);
+  if (incomplete) {
+    const coverage = node("details", undefined, "measurement-coverage");
+    const summaryLabel = node("summary", incomplete.label);
+    summaryLabel.title = incomplete.explanation;
+    summaryLabel.setAttribute("aria-label", incomplete.explanation);
+    coverage.append(summaryLabel, node("span", incomplete.explanation, "coverage-explanation"));
+    label.append(coverage);
+  }
+  cell.append(label);
   if (summary.partial) cell.append(node("small", `${summary.partial} partial; excluded`, "muted"));
   return cell;
 }
 
 function rate(measure) {
   return measure && measure.denominator
-    ? `${measure.numerator}/${measure.denominator} (${(100 * measure.numerator / measure.denominator).toFixed(0)}%)`
+    ? `${measure.numerator}/${measure.denominator} (${compactMetric(100 * measure.numerator / measure.denominator)}%)`
     : `Not assessed (0/${measure?.population ?? 0})`;
 }
 
@@ -187,8 +206,7 @@ function violinSpec(summaries, samples, definition, width, domainSummaries = sum
   const measure = document.createElement("canvas").getContext("2d");
   if (!measure) throw new Error("Run metric charts require browser text measurement support");
   measure.font = `12px ${font}`;
-  const largestTick = new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 })
-    .format(Math.max(...domainSummaries.map(row => row.max)) * 1.2);
+  const largestTick = compactMetric(Math.max(...domainSummaries.map(row => row.max)) * 1.2);
   const leftPadding = definition.unit === "tokens" ? 64 : Math.max(64, Math.ceil(measure.measureText(largestTick).width) + 36);
   const plotWidth = width - leftPadding - 28;
   const labelWidth = Math.min(180, plotWidth / summaries.length - 20);
@@ -215,9 +233,7 @@ function violinSpec(summaries, samples, definition, width, domainSummaries = sum
   const rows = summaries.map((summary, index) => ({
     ...summary, profile_index: index,
     axis_label: [...wrapLabel(summary.profile_label), `n=${summary.n}`],
-    annotation: summary.median === undefined ? "" : `${new Intl.NumberFormat("en-US", {
-      notation: definition.unit === "tokens" ? "compact" : "standard", maximumFractionDigits: 2,
-    }).format(summary.median)}${definition.unit === "seconds" ? " s" : ""}`,
+    annotation: summary.median === undefined ? "" : `${compactMetric(summary.median)}${definition.unit === "seconds" ? " s" : ""}`,
   }));
   const stats = rows.filter(row => row.n > 0);
   const points = samples.filter(sample => sample.state === "available").map(sample => {
@@ -250,6 +266,8 @@ function violinSpec(summaries, samples, definition, width, domainSummaries = sum
     signals: [
       { name: "selected_run", value: null, on: [{ events: "@run_points:click", update: "datum" }] },
       { name: "central_range", value: false },
+      { name: "value_ticks", value: [] },
+      { name: "value_labels", value: {} },
       { name: "full_domain", value: [Math.max(0, min - span * 0.08), max + span * 0.12] },
       { name: "central_domain", value: [Math.max(0, centralMin - centralSpan * 0.08), centralMax + centralSpan * 0.12] },
     ],
@@ -258,7 +276,10 @@ function violinSpec(summaries, samples, definition, width, domainSummaries = sum
       { name: "value", type: "linear", domain: { signal: "central_range ? central_domain : full_domain" }, range: "height", zero: false, nice: true },
     ],
     axes: [
-      { orient: "left", scale: "value", title: definition.unit, grid: true, tickCount: 6, format: definition.unit === "tokens" ? "~s" : ",.6~f" },
+      { orient: "left", scale: "value", title: definition.unit, grid: true, values: { signal: "value_ticks" }, encode: { labels: { update: {
+        text: { signal: "value_labels[datum.value]" },
+        tooltip: { signal: `datum.value + ${JSON.stringify(` ${definition.unit}`)}` },
+      } } } },
       { orient: "bottom", scale: "profile", labelAlign: "center", labelBaseline: "top", labelLimit: 0, labelFontSize: 12, labelPadding: 12,
         encode: { labels: { update: {
           text: { signal: "data('summaries')[datum.value].axis_label" },
@@ -578,8 +599,10 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
           const retainedMetric = (profileId, metricId) => {
             const item = sourceReport.run_metrics.summaries.find(item => item.profile_id === profileId &&
               item.scenario_id === scenario.value && item.metric_id === metricId);
-            return item?.n ? `${item.median.toLocaleString("en-US")} (n=${item.n}/${item.population})${item.partial ? `; ${item.partial} partial excluded` : ""}`
-              : `No complete samples (n=0/${item?.population ?? 0})`;
+            if (!item?.n) return `No complete samples (n=0/${item?.population ?? 0})`;
+            const label = metricValue(item.median, metricId === "total_tokens" ? "tokens" : "seconds");
+            label.append(` (n=${item.n}/${item.population})${item.partial ? `; ${item.partial} partial excluded` : ""}`);
+            return label;
           };
           versions.append(table(["Original profile", "Exact source identity", "Original outcome / assessed",
             "Duration median / n", "Token median / n", "Inspect"], originals.map(original => {
@@ -734,6 +757,9 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
             await view.signal("central_range", range.value === "central").runAsync();
             if (current !== generation) return;
             const [low, high] = view.scale("value").domain();
+            const ticks = view.scale("value").ticks(6);
+            await view.signal("value_ticks", ticks).signal("value_labels",
+              Object.fromEntries(ticks.map(value => [value, compactMetric(value)]))).runAsync();
             target.dataset.valueDomain = JSON.stringify([low, high]);
             const valid = samples.filter(sample => sample.state === "available");
             const outside = valid.filter(sample => sample.value < low || sample.value > high).length;
@@ -752,8 +778,9 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         } else block.append(node("p", `No recorded ${definition.unit === "seconds" ? "duration" : "token"} measurements for this selection. Missing values are not zero.`, "notice"));
         block.append(profileTable(["Profile", "n / population", "Missing", ...(partialRuns ? ["Partial"] : []), "Invalid", "Min", "Q1", "Median", "Q3", "Max", "Whiskers", "Tail samples", "Density"],
           summaries, item => [item.profile_label, `${item.n} / ${item.population}`, item.missing, ...(partialRuns ? [item.partial ?? 0] : []), item.invalid,
-            item.min, item.q1, item.median, item.q3, item.max,
-            item.n ? `${item.whisker_low}–${item.whisker_high}` : "—",
+            ...[item.min, item.q1, item.median, item.q3, item.max].map(value => metricValue(value, definition.unit)),
+            item.n ? (() => { const span = node("span"); span.append(metricValue(item.whisker_low, definition.unit),
+              "–", metricValue(item.whisker_high, definition.unit)); return span; })() : "—",
             item.outlier_sample_ids.length, item.n > 0 && item.n < 10 ? `${item.density_state}; small n` : item.density_state],
           `${definition.label}: complete descriptive statistics; no samples excluded`));
         const details = node("details");
@@ -765,7 +792,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
             button.addEventListener("click", () => inspect(sample));
             const original = aggregation.originalSamples.get(sample.id);
             return [aggregation.enabled ? `${profileLabel(sample.profile_id)} / ${original.profile_id}` : profileLabel(sample.profile_id), sample.run_id,
-              sample.value, sample.reason ?? sample.state, sample.source_path, button];
+              metricValue(sample.value, definition.unit), sample.reason ?? sample.state, sample.source_path, button];
           }, `${definition.label}: every retained run metric and evidence association`));
         block.append(details);
       }
