@@ -76,13 +76,13 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       const actual = await page.evaluate(() => ({
         background: getComputedStyle(document.body).backgroundColor, foreground: getComputedStyle(document.body).color,
         font: getComputedStyle(document.body).fontFamily, mono: getComputedStyle(document.querySelector("code")!).fontFamily,
-        action: getComputedStyle(document.querySelector("#metrics .mark-symbol path")!).fill,
+        action: getComputedStyle(document.querySelector("#metrics .distribution .mark-symbol path")!).fill,
         secondary: getComputedStyle(document.querySelector("#metrics .role-axis-label text")!).fill,
         lift: getComputedStyle(document.querySelector(".group-overview .compact-effect.lift .effect-indicator")!).color,
         drag: getComputedStyle(document.querySelector(".group-overview .compact-effect.drag .effect-indicator")!).color,
       }));
       expect(actual).toEqual(expected);
-      expect(await page.locator("#metrics .mark-symbol path").count()).toBe(70);
+      expect(await page.locator("#metrics .distribution .mark-symbol path").count()).toBe(70);
       expect(await page.locator("#completion-by-turn").innerText()).toContain("0/50 attempts have known histories; 50 unknown");
       expect(await page.locator("#completion-by-turn").innerText()).toContain("curve unavailable");
       expect(await page.locator("#completion-by-turn svg").count()).toBe(0);
@@ -149,7 +149,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await firstVariant.getByText("Model, harness & instructions", { exact: true }).click();
     expect(await firstVariant.locator("pre").first().innerText()).toContain('"harness"');
     expect(await firstVariant.locator("pre").first().innerText()).toContain('"model"');
-    expect(await page.locator("#metrics .mark-symbol path").count()).toBe(70);
+    expect(await page.locator("#metrics .distribution .mark-symbol path").count()).toBe(70);
     expect(await page.locator("html").getAttribute("data-storage-writes")).toBe(storageBefore);
     const downloadedHash = await page.evaluate(async () => {
       const link = document.querySelector<HTMLAnchorElement>("#methodology a[download]")!;
@@ -230,7 +230,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.locator("#coverage svg").count()).toBe(1);
     expect(await page.locator("#behavior").innerText()).toContain("No comparable measurements");
     expect(await page.locator("#sources").innerText()).toContain("No comparable measurements");
-    expect(await page.locator("#metrics svg").count()).toBe(2);
+    expect(await page.locator("#metrics .distribution svg").count()).toBe(2);
     const seconds = page.locator('[data-metric="coding_seconds"]');
     const tokens = page.locator('[data-metric="total_tokens"]');
     expect(await seconds.locator(".mark-symbol path").count()).toBe(20);
@@ -238,7 +238,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await seconds.innerText()).toContain("(n=0)");
     expect(await seconds.innerText()).toContain("255 s");
     expect(await tokens.innerText()).toContain("941K");
-    const values = await page.locator("#metrics .mark-symbol path").evaluateAll(paths => paths.map(path =>
+    const values = await page.locator("#metrics .distribution .mark-symbol path").evaluateAll(paths => paths.map(path =>
       (path as SVGPathElement & { __data__: { datum: { value: number } } }).__data__.datum.value));
     expect(values).toEqual(expect.arrayContaining([668, 752, 4175020]));
     for (const [metric, block] of [["coding_seconds", seconds], ["total_tokens", tokens]] as const) {
@@ -279,7 +279,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await seconds.locator("table").first().locator("tbody tr").count()).toBe(10);
     expect((await seconds.locator(".role-axis-label text").allTextContents()).some(label => /e\+\d/.test(label))).toBe(false);
     // Actual SVG bounds prove labels neither collide with samples nor clip at edges.
-    const labelGeometry = () => page.locator("#metrics svg").evaluateAll(charts => charts.map(svg => {
+    const labelGeometry = () => page.locator("#metrics .distribution svg").evaluateAll(charts => charts.map(svg => {
       const bounds = svg.getBoundingClientRect();
       const medians = [...svg.querySelectorAll(".median_labels text")].map(label => label.getBoundingClientRect());
       const points = [...svg.querySelectorAll(".mark-symbol path")].map(point => point.getBoundingClientRect());
@@ -336,7 +336,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await firstDot.click();
     await page.waitForSelector("#methodology");
     expect(await page.locator("#evidence h3").innerText()).toContain(selectedRun);
-    expect(await page.locator("#metrics .mark-symbol path").count()).toBe(10);
+    expect(await page.locator("#metrics .distribution .mark-symbol path").count()).toBe(10);
     await page.getByLabel("Profile", { exact: true }).selectOption("");
     await page.waitForSelector("#methodology");
     await page.getByLabel("Profile", { exact: true }).selectOption("6a16eaf2e315e6ee91a2051b");
@@ -464,7 +464,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.evaluate(() => "injected" in window)).toBe(false);
     expect(await page.locator("#behavior svg").count()).toBe(1);
     expect(await page.locator("#sources svg").count()).toBe(1);
-    expect(await page.locator("#metrics .mark-symbol path").count()).toBe(6);
+    expect(await page.locator("#metrics .distribution .mark-symbol path").count()).toBe(6);
     expect(await page.locator('[data-metric="total_tokens"] .mark-symbol path').count()).toBe(3);
     const baselineTokens = report.run_metrics.samples.find(sample => sample.metric_id === "total_tokens" && sample.run_id === "base")!.value!;
     expect(await page.locator(".group-overview").first().innerText()).toContain(compactMetric(baselineTokens));
@@ -595,7 +595,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
         metric: row.closest<HTMLElement>("[data-metric]")!.dataset.metric,
         values: [...row.querySelectorAll("td")].slice(1).map(cell => cell.textContent),
       })).sort((a, b) => `${a.metric}/${a.profile}`.localeCompare(`${b.metric}/${b.profile}`)));
-    const samplePoints = () => page.locator("#metrics .mark-symbol path").evaluateAll(points => points.map(point => {
+    const samplePoints = () => page.locator("#metrics .distribution .mark-symbol path").evaluateAll(points => points.map(point => {
       const item = (point as SVGPathElement & { __data__: { datum: { id: string; profile_id: string; value: number } } }).__data__.datum;
       return { id: item.id, profile: item.profile_id, value: item.value };
     }).sort((a, b) => a.id.localeCompare(b.id)));
@@ -630,7 +630,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       await page.waitForSelector("#methodology");
       expect(await page.locator(".group-overview").count()).toBe(2);
       expect(await reportHash()).toBe(beforeHash);
-      expect(await page.locator("#metrics .mark-symbol path").count()).toBe(18);
+      expect(await page.locator("#metrics .distribution .mark-symbol path").count()).toBe(18);
       expect(await samplePoints()).toEqual(pooledSamples);
       const pooledStatistics = await statisticRows();
       expect(pooledStatistics).toHaveLength(pooled.report.run_metrics.summaries.filter(item => item.scenario_id === "s").length);
@@ -648,7 +648,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
         pooled.report.baseline_profile_id, pooledId,
       ]);
       expect(await page.locator("#comparison").innerText()).toContain("different recorded model, harness or instruction contexts");
-      expect(await page.locator("#metrics svg").count()).toBe(2);
+      expect(await page.locator("#metrics .distribution svg").count()).toBe(2);
       expect(await page.locator("#metrics .mark-area path").count()).toBe(4);
       expect(await page.locator("#metrics .vega-chart").evaluateAll(charts => charts.every(chart => {
         const ids: string[] = JSON.parse((chart as HTMLElement).dataset.profileIds!);
@@ -713,7 +713,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       await page.waitForSelector("#methodology");
       expect(await picker.inputValue()).toBe(selectedMember);
       expect(await picker.locator("option").count()).toBe(6);
-      expect(await page.locator("#metrics .mark-symbol path").count()).toBe(12);
+      expect(await page.locator("#metrics .distribution .mark-symbol path").count()).toBe(12);
       expect((await samplePoints()).every(item => item.profile === pooledId)).toBe(true);
       expect(await page.locator(".group-overview .inline-distribution").count()).toBe(2);
       await page.getByLabel("Behavior", { exact: true }).selectOption("malformed");
@@ -742,7 +742,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       expect(await comparisonRows()).toEqual(beforeComparisons);
       expect(await sourceReferences()).toEqual(beforeSources);
       expect(await page.locator("#metrics .profile-facet").count()).toBe(0);
-      expect(await page.locator("#metrics svg").count()).toBe(2);
+      expect(await page.locator("#metrics .distribution svg").count()).toBe(2);
       expect(await page.getByLabel("Profile", { exact: true }).locator("optgroup").count()).toBe(0);
       expect(await picker.inputValue()).toBe(selectedMember);
     }
@@ -871,6 +871,65 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await turnPoints()).toEqual(beforeTurns);
     expect(await completionPoints()).toEqual(initialCompletion);
     expect(await curveStyles()).toEqual(originalStyles);
+
+    // Explicit iteration members pair output prefixes at attempt grain, not by metric-slot cross joins.
+    const pairedMembers = turnsMembers.flatMap(member => [1, 2, 3].map(iteration => ({
+      id: `${member.run.id}/iteration/${iteration}`, run: member.run,
+      input: { source: `${member.run.id}-${iteration}`, atif: { ...member.input.atif,
+        session_id: `${member.run.id}-session-${iteration}`,
+        steps: member.input.atif.steps.map((step, index) => ({ ...step,
+          timestamp: new Date(Date.UTC(2026, 0, 1, iteration, 0, index)).toISOString() })) } },
+    })));
+    const pairedReport = buildInteractiveReport({
+      title: "Output-prefix pairing fixture", taxonomy, members: pairedMembers, profiles: simulatorProfiles,
+      baselineProfileId: "base", headlineMetric: { kind: "imported-gate", metric_key: "select" },
+      importedResultKind: "scope-attempts", importedRuns: turnsReport.imported_results.runs.map(run => ({
+        ...run, source_metrics: { token_usage: aggregateAttemptTokenUsage(
+          pairedMembers.filter(member => member.run.id === run.id), "session-local/prompt-includes-cached") },
+      })), results: [],
+    });
+    await page.evaluate(report => {
+      document.querySelector("#simulator-fixture-data")!.textContent = JSON.stringify(report);
+    }, pairedReport);
+    await page.addScriptTag({ type: "module", content: `
+      import { renderReport } from ${JSON.stringify(`/spfx/_import/${ui}`)};
+      import * as runtime from ${JSON.stringify(`/spfx/_import/${vega}`)};
+      document.querySelector("#simulator-fixture").replaceChildren();
+      await renderReport(document.querySelector("#simulator-fixture"),
+        JSON.parse(document.querySelector("#simulator-fixture-data").textContent), runtime);
+    ` });
+    await page.waitForSelector("#methodology");
+    const outputPlot = page.locator("#output-tokens-vs-turns");
+    const outputPoints = () => outputPlot.locator(".output_points path").evaluateAll(points => points.map(point =>
+      (point as SVGPathElement & { __data__: { datum: {
+        run_id: string; turn: number; output_tokens: number; outcome: string;
+      } } }).__data__.datum).map(({ run_id, turn, output_tokens, outcome }) => ({ run_id, turn, output_tokens, outcome }))
+      .sort((a, b) => a.run_id.localeCompare(b.run_id)));
+    const allPairs = await outputPoints();
+    expect(allPairs).toHaveLength(9);
+    expect(await outputPlot.innerText()).toContain("9/9 selected attempts have complete paired data");
+    expect(await outputPlot.locator(".exploratory_contours path").count()).toBeGreaterThan(0);
+    expect(allPairs.find(point => point.run_id === "variant-alt-2")).toMatchObject({ turn: 2, outcome: "no-pass-observed" });
+    expect(await outputPlot.locator(".output-turns-plot").getAttribute("aria-label")).toContain("points above");
+    await page.getByRole("checkbox", { name: "Aggregate versions", exact: true }).uncheck();
+    await page.waitForSelector("#methodology");
+    expect(await outputPoints()).toEqual(allPairs);
+    await page.getByLabel("Profile", { exact: true }).selectOption("variant-alt");
+    await page.waitForSelector("#methodology");
+    expect(await outputPoints()).toEqual(allPairs.filter(point => point.run_id.startsWith("variant-alt-")));
+    await page.getByLabel("Profile", { exact: true }).selectOption("");
+    await page.getByLabel("Scenario", { exact: true }).selectOption("other-scenario");
+    await page.waitForSelector("#methodology");
+    expect(await outputPoints()).toMatchObject([{ run_id: "other-attempt", turn: 2 }]);
+    await page.getByLabel("Scenario", { exact: true }).selectOption("s");
+    await page.getByRole("checkbox", { name: "Aggregate versions", exact: true }).check();
+    await page.waitForSelector("#methodology");
+    expect(await outputPoints()).toEqual(allPairs);
+    // Constant fixture points overlap exactly; click the actual topmost drawn observation.
+    await outputPlot.locator(".output_points path").last().click();
+    await page.waitForSelector("#methodology");
+    expect(await page.getByLabel("Profile", { exact: true }).inputValue()).not.toBe("");
+    expect(await page.locator("#evidence").innerText()).toContain("/iteration/1");
 
     // One product contains several configured/native contexts; failed and absent evidence still count.
     const balanceReport = structuredClone(turnsReport);

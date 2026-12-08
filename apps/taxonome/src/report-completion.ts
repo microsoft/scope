@@ -18,13 +18,14 @@ export function completionSeriesStyles(
   // Reuse existing theme-aware report hues; their use here is categorical, never a verdict.
   const colors = ["hsl(var(--primary))", "var(--status-success)", "var(--status-danger)",
     "hsl(var(--foreground))", "hsl(var(--muted-foreground))"];
+  const tokens = ["--primary", "--status-success", "--status-danger", "--foreground", "--muted-foreground"];
   return new Map(source.profiles.map(profile => {
     const family = families.identity(profile.id).group;
     const index = keys.indexOf(family.key);
     const exactIndex = [...family.profileIds].sort().indexOf(profile.id);
     const rank = display.active ? index : index + exactIndex * keys.length;
     return [display.active ? display.identity(profile.id).group.id : profile.id, {
-      family_key: family.key, color: colors[index % colors.length]!,
+      family_key: family.key, color: colors[index % colors.length]!, color_token: tokens[index % tokens.length]!,
       dash: rank === 0 ? "" : `${2 + rank * 2} ${3 + rank % 3}`,
     }];
   }));

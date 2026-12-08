@@ -43,6 +43,10 @@ button:hover { background: hsl(var(--accent)); }
 .distribution h3 { font-size: 20px; }
 .completion-curve { min-width: 0; margin-bottom: 32px; }
 .completion-curve h3 { font-size: 20px; }
+.output-turns { min-width: 0; margin-bottom: 32px; }
+.output-turns h3 { font-size: 20px; }
+.output-turns code { display: block; overflow-wrap: anywhere; }
+.output-turns-plot { margin: 20px 0; }
 .completion-plot { max-width: 100%; overflow-x: auto; margin: 20px 0; }
 .completion-plot > svg { display: block; min-width: 640px; width: 100%; height: auto; }
 .completion-plot text { fill: hsl(var(--foreground)); font: 12px var(--font-sans); }

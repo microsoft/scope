@@ -1234,6 +1234,38 @@ Unconfirmed/open histories do not receive that treatment. Explicit conflicting
 request IDs never match; unique nested membership supports snapshots omitting
 the redundant request ID.
 
+**Output tokens vs turns** pairs each original attempt's first overall gate-pass
+iteration with cumulative audited `completion_tokens` from iterations one
+through that same endpoint. Later recorded iterations, prompt tokens and cached
+input are not included. Nonpassing attempts use their actual observed endpoint
+and matching output prefix, with distinct terminal-failure or no-pass-observed
+markers; they are never assigned a successful completion time.
+
+Pairing requires explicit `<attempt-id>/iteration/<positive-integer>` manifest
+identities, original profile/scenario ownership, uniquely retained components,
+matching input hashes/session IDs, valid nonnegative output counters and
+disjoint chronological captured sessions under the existing audited token
+policy. Other trajectory naming/order is not interpreted. A complete prefix
+may be usable despite missing later sessions; an incomplete prefix remains
+partial, never a zero or complete subtotal. Missing/invalid gate histories,
+unsupported token accounting and undifferentiated legacy totals remain
+explicitly unavailable. Per-group pairing/selected counts, all exclusions,
+exact points, component paths, hashes and source evidence remain inspectable.
+No source JSON, evaluation, API or persisted metric/schema is modified.
+
+Scatter points appear **above** exploratory density contours and share
+configuration colors with the completion curves. Contours use only completed
+pairs, not failed stopping times. Vega `kde2d` uses `counts: false`, shared linear
+scales, fixed 28-pixel bandwidths in both dimensions, and shared `isocontour`
+thresholds with four levels. Per-group normalization means larger sample counts
+alone do not increase density; changing the selected axis extent can change
+this screen-space smoothing. These are exploratory shapes, **not confidence
+regions, probability-content boundaries or significance claims**. Discrete
+turns and small/constant/singleton groups are explicitly disclosed; finite
+bandwidth smoothing is allowed even for one completed point. This differs
+from the minimum-sample rule of the existing one-dimensional violin renderer.
+Every observed pair is retained without jitter, sampling or imputation.
+
 Curves use discrete step lines, integer budget ticks and a zero-to-100% Y axis.
 Colors and matching legend swatches reuse existing theme tokens categorically,
 not as Lift/Drag verdicts. Full-report product identities keep hues stable under

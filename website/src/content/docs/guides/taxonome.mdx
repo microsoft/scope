@@ -412,6 +412,34 @@ not Lift/Drag. Text labels, dash patterns and accessible exact counts keep
 the plot readable without relying on color. Scenario/profile filters apply;
 unsupported SPFx histories show an explicit unavailable/coverage state.
 
+**Output tokens vs turns** pairs each original attempt's first overall pass
+with cumulative recorded output (`completion_tokens`) through that same
+iteration. Prompt/input tokens are not output tokens, and later iterations
+are excluded. Circles show observed completions. Downward triangles show
+confirmed terminal failures at their actual stopping iteration; crosses
+show other no-pass-observed endpoints, not necessarily finished attempts.
+Neither is assigned a successful completion time.
+
+Colored contours are **exploratory density of completed pairs only**, not
+confidence regions, significance or probability boundaries. Every paired
+point is drawn above the shading. Each configuration is normalized by its
+own sample count, with shared linear axes, fixed 28-pixel bandwidths and
+shared density thresholds: more samples alone do not mean higher density.
+Turns are discrete and groups may be small, including singletons; smoothing
+depends on the selected view and does not establish unobserved completions.
+Colors match the completion curves, with labeled line patterns and outcome
+markers rather than color-only identification.
+
+Coverage counts are original distinct attempts, not iteration slots.
+Incomplete output prefixes, unknown gate histories and unsupported sources
+remain excluded with explicit reasons. Pairing needs explicit numbered
+attempt/iteration manifest identities and audited, distinct, non-overlapping
+session counters with matching input hashes; arbitrary trajectory order is
+not guessed. Open the exact-point table for values, original identities,
+source paths and evidence navigation. SPFx's undifferentiated token totals
+and absent gate histories cannot establish these pairs, so its plot is
+explicitly unavailable rather than an invented output/turn relationship.
+
 All samples, including the baseline's 668-second/4,175,020-token tail, stay
 visible. Width is normalized separately per profile, not proportional to n.
 Small n is disclosed; fewer than three or constant samples do not get an
