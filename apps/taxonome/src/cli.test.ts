@@ -1154,11 +1154,12 @@ output:
       const selections = [
         {
           inputs: "wrong-discovery-inputs.jsonl",
-          inputId: "wd-input-03",
+          // Native discovery no longer shortcuts complete traces with no Scope annotations.
+          inputId: "wd-input-06",
           element: "beh-wrong-discovery",
           expected: [
-            "Wrong Discovery (beh-wrong-discovery): prompt; state=completed",
-            "Observed: no",
+            "Wrong Discovery (beh-wrong-discovery): prompt; state=indeterminate",
+            "Reason:",
           ],
         },
         {
