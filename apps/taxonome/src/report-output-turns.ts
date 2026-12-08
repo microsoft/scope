@@ -118,7 +118,7 @@ export function outputTurnsSpec(
 /** One canonical ATIF-step total per attempt, with the original endpoint turn retained. */
 export function outputStepsSpec(
   points: Array<{ run_id: string; profile_id: string; turn: number; steps: number; output_tokens: number; outcome: string; label: string }>,
-  configurations: Array<{ id: string; color: string }>,
+  configurations: Array<{ id: string; color: string; dash?: number[] }>,
 ): Spec {
   return outputScatterSpec(points, configurations, "steps");
 }
@@ -126,7 +126,7 @@ export function outputStepsSpec(
 /** Shared presentation only: both coordinates keep their exact, separately derived measurements. */
 function outputScatterSpec(
   points: Array<{ run_id: string; profile_id: string; turn: number; steps?: number; output_tokens: number; outcome: string; label: string }>,
-  configurations: Array<{ id: string; color: string }>,
+  configurations: Array<{ id: string; color: string; dash?: number[] }>,
   coordinate: "turn" | "steps",
 ): Spec {
   if (!points.length) throw new Error("Output/turn plot requires at least one complete observed pair");
@@ -148,13 +148,34 @@ function outputScatterSpec(
     description: `Output tokens vs ${steps ? "steps" : "turns"}; exact observed scatter points. Exact paired values and provenance follow. Scroll horizontally on narrow screens.`,
     padding: { left: 90, right: 28, top: 24, bottom: 60 }, autosize: "pad",
     signals: [{ name: "output_ticks", value: [] }, { name: "output_labels", value: {} },
+      ...(steps ? [{ name: "show_step_contours", value: false }] : []),
       { name: "selected_pair", value: null, on: [{ events: "@output_points:click", update: "datum" }] }],
-    data: [{ name: "pairs", values: points }],
+    data: [{ name: "pairs", values: points }, ...(steps ? [
+      { name: "step_completed", source: "pairs", transform: [
+        { type: "filter" as const, expr: "show_step_contours && datum.outcome === 'completed'" },
+      ] },
+      { name: "step_density", source: "step_completed", transform: [
+        { type: "kde2d" as const, groupby: ["profile_id"], size: [{ signal: "width" }, { signal: "height" }],
+          x: { expr: "scale('steps', datum.steps)" }, y: { expr: "scale('output', datum.output_tokens)" },
+          bandwidth: [28, 28], counts: false },
+      ] },
+      // Two common positive probability-density levels, reachable even by the most diffuse group.
+      { name: "step_density_peak", source: "step_density", transform: [
+        { type: "formula" as const, expr: "extent(datum.grid.values)[1]", as: "peak" },
+        { type: "aggregate" as const, fields: ["peak"], ops: ["min" as const], as: ["peak"] },
+      ] },
+      { name: "step_contours", source: "step_density", transform: [
+        { type: "isocontour" as const, field: "grid", resolve: "shared" as const,
+          thresholds: { signal: "length(data('step_density_peak')) && data('step_density_peak')[0].peak > 0 ? [data('step_density_peak')[0].peak * 0.25, data('step_density_peak')[0].peak * 0.5] : []" } },
+      ] },
+    ] : [])],
     scales: [
       { name: coordinate, type: "linear", domain: x, range: "width", zero: false, nice: false },
       { name: "output", type: "linear", domain: y, range: "height", zero: false, nice: false },
       { name: "configuration", type: "ordinal", domain: configurations.map(item => item.id),
         range: configurations.map(item => item.color) },
+      ...(steps ? [{ name: "step_pattern", type: "ordinal" as const, domain: configurations.map(item => item.id),
+        range: configurations.map(item => item.dash ?? []) }] : []),
       { name: "outcome", type: "ordinal", domain: ["completed", "terminal-failure", "no-pass-observed"],
         range: ["circle", "triangle-down", "cross"] },
     ],
@@ -166,6 +187,12 @@ function outputScatterSpec(
         encode: { labels: { update: { text: { signal: "output_labels[datum.value]" } } } } },
     ],
     marks: [
+      ...(steps ? [{ name: "step_contour_lines", type: "path" as const, clip: true, interactive: false,
+        from: { data: "step_contours" },
+        encode: { update: { fill: { value: null }, stroke: { scale: "configuration", field: "profile_id" },
+          strokeWidth: { value: 1 }, strokeDash: { scale: "step_pattern", field: "profile_id" },
+          description: { signal: "'Exploratory completed-pair density; configuration ' + datum.profile_id + '; common density level ' + datum.contour.value + '; not a confidence region'" } } },
+        transform: [{ type: "geopath" as const, field: "datum.contour" }] }] : []),
       { name: "output_points", type: "symbol", from: { data: "pairs" },
         encode: { update: { x: { scale: coordinate, field: coordinate }, y: { scale: "output", field: "output_tokens" },
           size: { value: 85 }, shape: { scale: "outcome", field: "outcome" },

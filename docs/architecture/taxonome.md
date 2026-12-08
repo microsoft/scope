@@ -1261,7 +1261,7 @@ including small/constant/singleton groups and all tails. The exact-point table
 also distinguishes attempts with identical coordinates. Completion curves and
 the existing one-dimensional violin distributions are unchanged.
 
-**Output tokens vs steps** is a separate scatter-only view with **one point per
+**Output tokens vs steps** is a separate default-scatter view with **one point per
 original attempt**, not one sample per ATIF step. It reuses the same audited
 output-token prefix and endpoint as the turns diagram: first overall gate pass
 for completers, actual observed endpoint for nonpassers. X sums the number of
@@ -1285,6 +1285,28 @@ session IDs and `$.members[...].evidence.steps` references remain inspectable.
 Grouping pools original paired attempts, never step records or pre-averaged
 counts. Integer step coordinates, all tails, configuration colors and outcome
 markers are retained without smoothing, jitter, binning or imputation.
+
+Its optional **Show exploratory completion-density contours** toggle starts
+**off** on a fresh page and resets off after report filters or version aggregation
+change. Only this steps plot supports the overlay; the turns plot stays
+scatter-only. When enabled, exactly two thin, unfilled contour levels per
+configuration with completed pairs are drawn **below every original point**.
+No density background, filled region, step-level observations or fabricated
+samples are added. Failed/nonpassing markers remain visible but are excluded
+from completion density. The legend reports each group's exact completed-pair
+density n alongside paired/selected coverage and nonpassing exclusions.
+
+Vega `kde2d` uses `counts: false` to normalize each configuration independently
+of sample size, with a fixed shared 28-pixel bandwidth on the unchanged shared
+linear axes. Both absolute density thresholds are common across configurations:
+25% and 50% of the lowest selected positive grid peak. This keeps both levels
+reachable in diffuse groups; thresholds are **not** enclosed probability
+percentages. Density/thresholds depend on the selected cohort; a fixed selection
+restores identical contours on OFF/ON/OFF/ON. Thus contours are exploratory smoothing,
+not confidence regions or evidence of a well-established population distribution,
+especially for small, constant or discrete samples. Colors and redundant dash
+patterns match configuration identities. OFF/ON/OFF changes neither pairing,
+original counts, endpoints, axes, exact tables nor source/evaluation JSON.
 
 Curves use discrete step lines, integer budget ticks and a zero-to-100% Y axis.
 Colors and matching legend swatches reuse existing theme tokens categorically,

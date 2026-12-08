@@ -966,7 +966,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         plot.id = `output-tokens-vs-${dimension}`;
         plot.append(node("h3", `Output tokens vs ${dimension}`),
           node("p", isSteps
-            ? "One point per original coding attempt. X counts ALL canonical coding ATIF step records (user/system/agent), summed over the same captured sessions as Y's cumulative OUTPUT tokens: iterations 1 through first overall gate pass, or through the actual observed stop without a pass. Nested tool calls/results are not additional steps; turns and judge/taxonomy evaluations are not step samples. Record granularity can vary by harness; this is not a standardized action count. Circles are completions; downward triangles are confirmed terminal failures; crosses mean other no-pass-observed endpoints. Shared linear scales; no smoothing, jitter or imputation."
+            ? "One point per original coding attempt. X counts ALL canonical coding ATIF step records (user/system/agent), summed over the same captured sessions as Y's cumulative OUTPUT tokens: iterations 1 through first overall gate pass, or through the actual observed stop without a pass. Nested tool calls/results are not additional steps; turns and judge/taxonomy evaluations are not step samples. Record granularity can vary by harness; this is not a standardized action count. Circles are completions; downward triangles are confirmed terminal failures; crosses mean other no-pass-observed endpoints. Shared linear scales; no jitter or imputation. Optional exploratory contour lines are off by default."
             : "One point per original coding attempt: first overall gate-pass iteration paired with cumulative recorded OUTPUT tokens through that SAME iteration. Circles are observed completions; downward triangles are confirmed terminal failures at their actual stopping iteration; crosses mean no pass observed through that recorded iteration (not necessarily terminal). Prompt/input/cached tokens are not output tokens. Linear scales; no zero imputation or run-total relabeling.", "muted"),
           node("p", `${paired.pairs.filter(pair => pair.state === "available").length}/${paired.pairs.length} selected attempts have complete paired data. Missing, partial and invalid prefixes remain excluded with exact reasons below. Pairing requires explicit attempt/iteration manifest identities and audited, distinct, non-overlapping captured sessions; arbitrary trajectory order is not guessed.`, "muted"));
         if (isSteps) plot.append(node("p", "Step coverage additionally requires full canonical ATIF evidence with matching input hashes/session IDs, unique step IDs and exactly one original-attempt owner per session. Shared/repeated snapshots and continued, nested or copied-context sessions are excluded rather than counted twice. Known output tokens alone do not establish a step/output pair.", "muted"));
@@ -982,8 +982,21 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
           const configurations = paired.summaries.map(summary => {
             const style = styles.get(summary.profile_id);
             if (!style) throw new Error(`Missing output/turn configuration style ${summary.profile_id}`);
-            return { id: summary.profile_id, color: themeColor(style.color_token) };
+            return { id: summary.profile_id, color: themeColor(style.color_token),
+              dash: style.dash ? style.dash.split(" ").map(Number) : [] };
           });
+          let contourToggle;
+          if (isSteps) {
+            const control = node("label", undefined, "step-contour-control");
+            contourToggle = node("input");
+            contourToggle.type = "checkbox";
+            contourToggle.checked = false;
+            control.append(contourToggle, document.createTextNode(" Show exploratory completion-density contours"));
+            contourToggle.disabled = !paired.summaries.some(summary => summary.completed > 0);
+            plot.append(control, node("p",
+              "Optional overlay: two thin unfilled lines per completed configuration, never shaded regions. Completed pairs only; failed/nonpassing points remain visible but do not enter density. Equal per-configuration probability normalization (not counts), fixed shared 28-pixel bandwidth on the shared axes. Common levels are 25% and 50% of the lowest selected positive density peak, not enclosed probability percentages. These are exploratory smoothing, not confidence regions; small or discrete samples do not establish a population distribution. Filters/version aggregation recompute the selected density and reset the toggle off.",
+              "muted"));
+          }
           const target = node("div", undefined, "vega-chart output-turns-plot");
           target.tabIndex = 0;
           target.setAttribute("role", "region");
@@ -996,6 +1009,9 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
               gridColor: themeColor("--border"), domainColor: themeColor("--border"), tickColor: themeColor("--border") } };
           const view = new vega.View(vega.parse(spec), { renderer: "svg" }).initialize(target).hover();
           views.push(view);
+          if (contourToggle) contourToggle.addEventListener("change", async () => {
+            await view.signal("show_step_contours", contourToggle.checked).runAsync();
+          });
           view.addSignalListener("selected_pair", (_name, pair) => {
             if (pair) inspect(points.find(point => point.run_id === pair.run_id));
           });
@@ -1009,10 +1025,12 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
           for (const summary of paired.summaries) {
             const style = styles.get(summary.profile_id);
             const swatch = svgNode("svg", { width: 48, height: 16, "aria-hidden": "true" });
+            if (isSteps) swatch.append(svgNode("line", { class: "completion-series", x1: 0, x2: 48, y1: 8, y2: 8,
+              "stroke-dasharray": style.dash, style: `--completion-color: ${style.color}; stroke-width: 1` }));
             swatch.append(svgNode("circle", { class: "completion-point", cx: 24, cy: 8, r: 4,
               style: `--completion-color: ${style.color}` }));
             const item = node("li");
-            item.append(swatch, node("span", `${summary.profile_id === report.baseline_profile_id ? "Baseline/reference · " : ""}${profileLabel(summary.profile_id)} · paired n=${summary.paired}/${summary.population}`));
+            item.append(swatch, node("span", `${summary.profile_id === report.baseline_profile_id ? "Baseline/reference · " : ""}${profileLabel(summary.profile_id)} · paired n=${summary.paired}/${summary.population}${isSteps ? ` · completion-density n=${summary.completed} (excludes ${summary.stopped} nonpassing pair${summary.stopped === 1 ? "" : "s"})` : ""}`));
             legend.append(item);
           }
           plot.append(legend);

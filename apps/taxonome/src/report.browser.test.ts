@@ -921,6 +921,23 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await stepsPlot.innerText()).toContain("9/9 selected attempts have complete paired data");
     expect(await stepsPlot.innerText()).toContain("ALL canonical coding ATIF step records (user/system/agent)");
     expect(await stepsPlot.locator(".exploratory_contours path").count()).toBe(0);
+    const verifyStepOverlay = async (completedConfigurations: number) => {
+      const toggle = stepsPlot.getByRole("checkbox", { name: "Show exploratory completion-density contours", exact: true });
+      const before = await stepPoints();
+      expect(await toggle.isChecked()).toBe(false);
+      expect(await stepsPlot.locator(".step_contour_lines path").count()).toBe(0);
+      await toggle.check();
+      await expect.poll(() => stepsPlot.locator(".step_contour_lines path").count()).toBe(completedConfigurations * 2);
+      expect(await stepPoints()).toEqual(before);
+      const fills = await stepsPlot.locator(".step_contour_lines path").evaluateAll(paths =>
+        paths.map(path => getComputedStyle(path).fill));
+      expect(fills.every(fill => fill === "none")).toBe(true);
+      expect(await outputPlot.locator(".step_contour_lines path").count()).toBe(0);
+      await toggle.uncheck();
+      await expect.poll(() => stepsPlot.locator(".step_contour_lines path").count()).toBe(0);
+      expect(await stepPoints()).toEqual(before);
+    };
+    await verifyStepOverlay(2);
     expect(allPairs).toHaveLength(9);
     expect(await outputPlot.innerText()).toContain("9/9 selected attempts have complete paired data");
     expect(await outputPlot.locator(".exploratory_contours path").count()).toBe(0);
@@ -931,21 +948,26 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await page.waitForSelector("#methodology");
     expect(await outputPoints()).toEqual(allPairs);
     expect(await stepPoints()).toEqual(expectedStepPoints);
+    await verifyStepOverlay(3);
+    await stepsPlot.getByRole("checkbox", { name: "Show exploratory completion-density contours", exact: true }).check();
     await page.getByLabel("Profile", { exact: true }).selectOption("variant-alt");
     await page.waitForSelector("#methodology");
     expect(await outputPoints()).toEqual(allPairs.filter(point => point.run_id.startsWith("variant-alt-")));
     expect(await stepPoints()).toEqual(expectedStepPoints.filter(point => point.run_id.startsWith("variant-alt-")));
+    await verifyStepOverlay(1);
     await page.getByLabel("Profile", { exact: true }).selectOption("");
     await page.getByLabel("Scenario", { exact: true }).selectOption("other-scenario");
     await page.waitForSelector("#methodology");
     expect(await outputPoints()).toMatchObject([{ run_id: "other-attempt", turn: 2 }]);
     expect(await stepPoints()).toMatchObject([{ run_id: "other-attempt", turn: 2,
       steps: pairedMembers.find(member => member.run.id === "other-attempt")!.input.atif.steps.length * 2 }]);
+    await verifyStepOverlay(1);
     await page.getByLabel("Scenario", { exact: true }).selectOption("s");
     await page.getByRole("checkbox", { name: "Aggregate versions", exact: true }).check();
     await page.waitForSelector("#methodology");
     expect(await outputPoints()).toEqual(allPairs);
     expect(await stepPoints()).toEqual(expectedStepPoints);
+    await verifyStepOverlay(2);
     // Constant fixture points overlap exactly; click the actual topmost drawn observation.
     await outputPlot.locator(".output_points path").last().click();
     await page.waitForSelector("#methodology");

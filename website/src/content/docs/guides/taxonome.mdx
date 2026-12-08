@@ -456,6 +456,23 @@ user/system/agent subtotals, hashes and source references. Filters and
 outcome markers, configuration colors and every tail are preserved without
 smoothing, jitter or binning. The turns scatter remains available separately.
 
+The steps plot alone has **Show exploratory completion-density contours**,
+**off by default**. It adds two thin, unfilled lines per completed
+configuration, below every original point: no shaded background. Failed and
+other nonpassing markers stay visible but do not enter completion density.
+The legend shows the exact completed-pair density n and excluded nonpassing
+pairs, alongside paired/selected coverage. Colors and dash patterns identify
+configurations.
+
+These are exploratory smoothed contours, **not confidence regions**;
+small/discrete groups do not establish population distributions. Each group
+is normalized independently of its sample count, using the same fixed
+28-pixel bandwidth and shared linear axes. Common density levels are 25%
+and 50% of the lowest selected positive peak, not enclosed probability
+percentages. Filters and **Aggregate versions** recompute the selected
+density and reset the toggle off. OFF/ON/OFF leaves exact points, tails,
+tables, axes and pairing unchanged. The turns view stays scatter-only.
+
 All samples, including the baseline's 668-second/4,175,020-token tail, stay
 visible. Width is normalized separately per profile, not proportional to n.
 Small n is disclosed; fewer than three or constant samples do not get an
