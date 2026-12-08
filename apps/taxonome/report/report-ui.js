@@ -43,20 +43,39 @@ function completionLiftFormula() {
 
 /** Define the cumulative share identically wherever the lift equation is explained. */
 function completionShareDefinition() {
-  const population = () => math("msub", math("mi", "N"), math("mi", "g"));
+  const symbol = (name, ...indices) => indices.length
+    ? math("msub", math("mi", name), math("mrow", ...indices.flatMap((value, index) =>
+      index ? [math("mo", ","), math("mi", value)] : [math("mi", value)])))
+    : math("mi", name);
+  const population = () => symbol("N", "g");
+  const turn = () => symbol("T", "g", "i");
+  const share = () => math("mrow", symbol("F", "g"), math("mo", "("), symbol("k"), math("mo", ")"));
+  const indicator = () => math("mrow", math("mi", "𝟙"), math("mo", "["),
+    turn(), math("mo", "≤"), symbol("k"), math("mo", "]"));
+  const paragraph = (...parts) => {
+    const element = node("p");
+    element.append(...parts);
+    return element;
+  };
   const formula = math("math", math("mrow",
-    math("mrow", math("msub", math("mi", "F"), math("mi", "g")), math("mo", "("), math("mi", "k"), math("mo", ")")), math("mo", "="),
+    share(), math("mo", "="),
     math("mfrac", math("mn", "1"), population()), math("mo", "⁢"),
     math("munderover", math("mo", "∑"), math("mrow", math("mi", "i"), math("mo", "="), math("mn", "1")), population()),
-    math("mrow", math("mi", "𝟙"), math("mo", "["),
-      math("msub", math("mi", "T"), math("mrow", math("mi", "g"), math("mo", ","), math("mi", "i"))),
-      math("mo", "≤"), math("mi", "k"), math("mo", "]"))));
+    indicator()));
   formula.setAttribute("display", "block");
   formula.setAttribute("aria-label", "Cumulative completion share F for group g at budget k equals one divided by N g, times the sum over its N g attempts of the indicator that first task-completion turn T g i is at most k.");
   formula.classList.add("completion-lift-formula", "completion-share-formula");
   return [node("strong", "Cumulative completion share"), formula,
-    node("p", "For group g (profile or baseline), N_g is its number of original attempts. T_g,i is the turn when attempt i first completes the task. If no completion is recorded, we use ∞. Completion means passing the report's main success check."),
-    node("p", "The indicator 𝟙[...] is 1 if that first pass is by budget k and 0 otherwise. F_g(k) is therefore the completed share by k. Known noncompleters remain in N_g and contribute 0; missing/invalid histories are unknown and prevent a numeric lift.")];
+    paragraph("For group ", math("math", symbol("g")), " (profile or baseline), ",
+      math("math", population()), " is its number of original attempts."),
+    paragraph(math("math", turn()), " is the turn when attempt ", math("math", symbol("i")),
+      " first completes the task. If no completion is recorded, we use ", math("math", math("mo", "∞")),
+      ". Completion means passing the report's main success check."),
+    paragraph("The indicator ", math("math", indicator()), " is 1 if that first pass is by budget ",
+      math("math", symbol("k")), " and 0 otherwise. ", math("math", share()),
+      " is therefore the completed share by ", math("math", symbol("k")),
+      ". Known noncompleters remain in ", math("math", population()),
+      " and contribute 0; missing/invalid histories are unknown and prevent a numeric lift.")];
 }
 
 let tooltipSequence = 0;

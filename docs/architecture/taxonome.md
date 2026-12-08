@@ -1319,7 +1319,8 @@ check (the configured primary overall gate).
 The indicator is one if the attempt passed by `k` and zero otherwise;
 known noncompleters remain in the denominator, whereas unknown histories
 prevent a scored comparison. Header, score and disclosure help share this
-typeset definition and its symbol/indicator explanation.
+typeset definition and its symbol/indicator explanation, with inline MathML
+for symbols in prose rather than raw underscore notation.
 The result is a signed percentage-point difference of normalized discrete
 completion AUCs, not relative percentage lift, RMST, significance or a causal
 effect. Equal checkpoint weights reward early completion at more budgets.

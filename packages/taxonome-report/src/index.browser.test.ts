@@ -191,7 +191,9 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
       if (index === 2) {
         expect(await help.locator("math mfrac").count()).toBe(2);
         expect(await help.locator(".completion-share-formula").getAttribute("aria-label")).toContain("one divided by N g");
-        expect(await help.innerText()).toContain("N_g is its number of original attempts");
+        expect(await help.locator("p math msub").count()).toBeGreaterThanOrEqual(4);
+        expect(await help.textContent()).not.toMatch(/N_g|T_g,i|F_g\(k\)/);
+        expect(await help.textContent()).toContain("is its number of original attempts");
       }
       if (index === 3) expect(await help.innerText()).toContain("being assessed does not mean it passed");
       if (index === 4) expect(await help.innerText()).toContain("observed completions only");
@@ -223,8 +225,10 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     expect(await tooltip.locator("mfrac").count()).toBe(2);
     expect(await tooltip.locator("munderover").count()).toBe(2);
     expect(await tooltip.locator(".completion-share-formula").textContent()).toContain("𝟙[Tg,i≤k]");
-    expect(await tooltip.innerText()).toContain("1 if that first pass is by budget k and 0 otherwise");
-    expect(await tooltip.innerText()).toContain("Known noncompleters remain in N_g");
+    expect(await tooltip.textContent()).toContain("1 if that first pass is by budget k and 0 otherwise");
+    expect(await tooltip.textContent()).toContain("Known noncompleters remain in");
+    expect(await tooltip.locator("p math msub").count()).toBeGreaterThanOrEqual(4);
+    expect(await tooltip.textContent()).not.toMatch(/N_g|T_g,i|F_g\(k\)/);
     expect(await tooltip.getAttribute("id")).toBe(await trigger.getAttribute("aria-describedby"));
     await page.keyboard.press("Escape");
     expect(await tooltip.evaluate(element => element.matches(":popover-open"))).toBe(false);
