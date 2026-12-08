@@ -19,6 +19,81 @@ function node(tag, text, className) {
   return element;
 }
 
+/** Analysis is already validated data. Render plain text, never compile its Markdown. */
+function renderAnalysis(section, report, navigate) {
+  const analysis = report.analysis;
+  if (!analysis) return;
+  const insights = section("analysis", "Analysis & insights",
+    "AI synthesis of the full frozen report. Chart filters do not recompute this narrative. Facts are software-computed; examples and hypotheses are labeled. Citation validity does not prove semantic truth.");
+  insights.append(node("p", `Snapshot ${analysis.provenance.input_sha256} · ${analysis.provenance.scope.member_ids.length} trajectory slots · product surfaces pooled across models/harnesses, including baseline. Generated ${analysis.provenance.finished_at}.`, "muted"));
+  const surfaceLabel = id => report.analysis_facts?.surfaces.find(surface => surface.id === id)?.label ?? id;
+  const sources = (container, references) => {
+    for (const reference of references) {
+      const detail = node("details", undefined, "analysis-citation");
+      detail.append(node("summary", `${reference.receipt_id} · ${reference.dataset}${reference.member_id ? ` / ${reference.member_id}` : ""} · ${reference.pointer || "/"}`));
+      detail.addEventListener("toggle", () => {
+        if (!detail.open || detail.childElementCount > 1) return;
+        const member = reference.dataset === "trajectory" ? report.members.find(member => member.id === reference.member_id) : undefined;
+        let value = member ? member.evidence : reference.dataset === "report" ? report : undefined;
+        for (const part of reference.pointer.slice(1).split("/").filter(() => reference.pointer !== "")) {
+          const key = part.replaceAll("~1", "/").replaceAll("~0", "~");
+          value = value && typeof value === "object" && Object.hasOwn(value, key) ? value[key] : undefined;
+        }
+        detail.append(node("pre", value === undefined ? "Source unavailable; citation must be revalidated." : JSON.stringify(value, null, 2)));
+        const target = member ?? (() => {
+          const index = /^\/members\/(\d+)(?:\/|$)/.exec(reference.pointer)?.[1];
+          return index === undefined ? undefined : report.members[Number(index)];
+        })();
+        if (target) {
+          const button = node("button", "Inspect trajectory in evidence");
+          button.type = "button";
+          button.addEventListener("click", () => navigate(target));
+          detail.append(button);
+        }
+      });
+      container.append(detail);
+    }
+  };
+  for (const insight of analysis.synthesis.insights) {
+    const article = node("article", undefined, "analysis-insight");
+    article.id = insight.id;
+    article.append(node("h3", insight.title), node("p", `${insight.kind} · ${insight.surface_ids.map(surfaceLabel).join(" / ")}`, "muted"),
+      node("p", insight.explanation));
+    for (const id of insight.fact_ids) {
+      const fact = report.analysis_facts?.facts.find(fact => fact.id === id);
+      if (fact) article.append(node("p",
+        `${fact.id} · ${surfaceLabel(fact.surface_id)} · ${fact.scenario_id} · ${fact.key}: ${fact.value === null ? "Unavailable" : exactMetric(fact.value)} ${fact.unit}. Eligible n=${fact.denominator}/${fact.population} ${fact.grain}s. ${fact.limitation}`, "analysis-fact"));
+    }
+    sources(article, insight.sources);
+    for (const example of insight.counterexamples) {
+      const counterexample = node("div");
+      counterexample.append(node("strong", "Counterexample"), node("p", example.explanation));
+      sources(counterexample, example.sources);
+      article.append(counterexample);
+    }
+    for (const limitation of insight.limitations) article.append(node("p", `Limitation: ${limitation}`, "notice"));
+    insights.append(article);
+  }
+  const improvements = section("improvements", "Product-surface improvements",
+    "Proposed changes grounded in recorded friction. Priorities and expected benefits are hypotheses, not measured impact, causal effects or commitments.");
+  for (const recommendation of analysis.synthesis.recommendations) {
+    const article = node("article", undefined, "analysis-recommendation");
+    article.append(node("h3", recommendation.title), node("p", `${surfaceLabel(recommendation.surface_id)} · ${recommendation.priority}`, "muted"),
+      node("p", `Recorded friction: ${recommendation.recorded_friction}`),
+      node("p", `Proposed change: ${recommendation.proposed_change}`),
+      node("p", `Benefit hypothesis: ${recommendation.expected_benefit_hypothesis}`),
+      node("p", `Validation exercise: ${recommendation.validation_exercise}`));
+    for (const id of recommendation.insight_ids) {
+      const button = node("button", `Supporting insight: ${id}`);
+      button.type = "button";
+      button.addEventListener("click", () => insights.querySelector(`[id="${id}"]`)?.scrollIntoView({ block: "start" }));
+      article.append(button);
+    }
+    sources(article, recommendation.sources);
+    improvements.append(article);
+  }
+}
+
 /** Native MathML keeps equations typeset without remote fonts, scripts or HTML parsing. */
 function math(tag, ...children) {
   const element = document.createElementNS("http://www.w3.org/1998/Math/MathML", tag);
@@ -815,7 +890,9 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
   surface.append(heading);
   const navigation = node("nav", undefined, "section-nav");
   navigation.setAttribute("aria-label", "Report sections");
-  for (const [id, label] of [["comparison", "01 Overview"], ["metrics", "02 Detailed metrics"], ["coverage", "03 Coverage"], ["behavior", "04 Behaviors"], ["sources", "05 Sources"], ["evidence", "06 Evidence"], ["methodology", "07 Methodology"]]) {
+  for (const [id, label] of [["comparison", "01 Overview"],
+    ...(report.analysis ? [["analysis", "Analysis & insights"], ["improvements", "Product-surface improvements"]] : []),
+    ["metrics", "02 Detailed metrics"], ["coverage", "03 Coverage"], ["behavior", "04 Behaviors"], ["sources", "05 Sources"], ["evidence", "06 Evidence"], ["methodology", "07 Methodology"]]) {
     const link = node("a", label);
     link.href = `#${id}`;
     navigation.append(link);
@@ -1225,6 +1302,16 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     details.append(profileTable(["Profile", "Metric", `Profile ${outcomeLabel} / assessed`, `Baseline ${outcomeLabel} / assessed`, "Population (profile / baseline)", "Delta", "Verdict"],
       comparisons, item => [profileLabel(item.profile_id), item.label, rate(item), rate(item.baseline), `${item.population} / ${item.baseline?.population ?? 0}`, delta(item), item.verdict], `Headline comparison · ${metricKind(selectedDefinition?.kind)}`));
 
+    renderAnalysis(section, sourceReport, member => {
+      scenario.value = member.run.scenario.id;
+      profile.value = "";
+      behavior.value = "";
+      selectedMemberId = member.id;
+      evidenceMemberFilter = member.id;
+      selectedEvaluationId = undefined;
+      focusEvidence = true;
+      refresh();
+    });
     const metricSection = section("metrics", "02 / Detailed metrics",
       "Inspect output-token relationships, exact measurements and source records. Coding-stage and attempt elapsed seconds are distinct; reported tokens are not dollar cost.");
     const coverage = section("coverage", "03 / Population & outcome coverage", "All selected members and evaluation states are retained. Pass/fail denominators exclude skipped, absent and non-applicable verdicts; incomplete cohorts are not comparable.");
@@ -1812,7 +1899,9 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         ? `${profileLabel(member.run.profile.id)} / ${aggregation.originalMembers.get(member.id).run.profile.id}` : profileLabel(member.run.profile.id), member.input_state,
       report.evaluations.filter(record => record.member_id === member.id).map(record => record.id).join(", ") || "Missing",
     ], "Complete filtered manifest (no sampling)", member => member.run.profile.id));
-    const methodology = section("methodology", "07 / Methodology, definitions & provenance", "Phase 1 is a complete deterministic product. No report-generation AI, credentials, reevaluation or narrative dependency.");
+    const methodology = section("methodology", "07 / Methodology, definitions & provenance", report.analysis
+      ? "Measurements are deterministic. AI commentary describes the full frozen snapshot; chart filters and rebuilding never perform inference. Inspect recorded generation and retrieval provenance in report.json."
+      : "Deterministic report without AI commentary. Chart filters and rebuilding never perform inference.");
     methodology.append(table(["Definition", "Contract"], Object.entries(report.methodology), "Measurement definitions"));
     const provenance = node("pre", JSON.stringify({
       schema_version: report.schema_version, taxonomy: report.taxonomy, provenance: report.provenance,

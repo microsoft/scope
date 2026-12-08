@@ -13,6 +13,7 @@ import {
   taxonomyPromptExecutor,
   type CopilotTransport,
 } from "taxonomy-engine/copilot";
+import { standaloneReportAnalysisTarget } from "./report-analysis.js";
 
 const productionTaxonomy = loadAgentBehaviorTaxonomy();
 
@@ -97,10 +98,16 @@ export const standaloneTargets = {
  * @returns One descriptor per standalone family/variant pair.
  */
 export function listStandaloneTargets() {
-  return Object.entries(standaloneTargets).map(([adapterId, target]) => ({
+  return [...Object.entries(standaloneTargets).map(([adapterId, target]) => ({
     adapterId,
     family: target.family,
     variant: target.variant,
     transport: target.transport,
-  }));
+  })), {
+    adapterId: "taxonome-report-analysis/default", family: standaloneReportAnalysisTarget.family,
+    variant: standaloneReportAnalysisTarget.variant, transport: standaloneReportAnalysisTarget.transport,
+  }];
 }
+
+/** JSONL adapter registry includes synthesis without changing tool-free assessment target contracts. */
+export const standaloneReportTargets = { "taxonome-report-analysis/default": standaloneReportAnalysisTarget } as const;

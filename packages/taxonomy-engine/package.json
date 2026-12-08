@@ -4,6 +4,16 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./reporting/*": {
+      "source": "./src/reporting/*.ts",
+      "types": "./dist/reporting/*.d.ts",
+      "import": "./dist/reporting/*.js"
+    },
+    "./report-analysis": {
+      "source": "./src/report-analysis.ts",
+      "types": "./dist/report-analysis.d.ts",
+      "import": "./dist/report-analysis.js"
+    },
     ".": {
       "source": "./src/index.ts",
       "types": "./dist/index.d.ts",
@@ -43,6 +53,7 @@
   "dependencies": {
     "@ax-llm/ax": "25.3.2",
     "@github/copilot-sdk": "1.0.1",
+    "@jsonpath-tools/jsonpath": "1.0.0",
     "shared": "workspace:*",
     "tar-stream": "3.1.7",
     "yaml": "2.8.3",

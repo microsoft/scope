@@ -168,8 +168,11 @@ remain deferred; standalone interactive reports have their own bounds.
 
 Use `report prepare` once to normalize inputs and retain complete evaluations
 and evidence. Then build HTML or iterate the presentation without
-reevaluating trajectories. No report-generation AI call or credentials are
-required, even when the pinned taxonomy contains prompt elements.
+reevaluating trajectories. Preparation defaults to AI report analysis using
+the same Copilot model configuration as behavioral assessments. Add
+`--no-analysis` for fully deterministic preparation without credentials,
+even when the pinned taxonomy contains prompt elements. Build and preview
+never infer.
 
 This example runs from the repository root and uses the committed SPFx ZIP.
 The exact baseline ID is intentional, not the first or best-performing
@@ -189,9 +192,12 @@ optional display configuration as `/tmp/taxonome-spfx-presentation.json`:
 ```
 
 Then prepare once and use that display file when building or previewing:
+The example deliberately opts out of analysis; omit `--no-analysis` to
+generate both evidence-grounded narrative sections with Copilot credentials.
 
 ```bash
 pnpm --silent taxonome report prepare \
+  --no-analysis \
   --taxonomy packages/ax-taxonomy/taxonomy/taxonomy.yaml \
   --legacy-zip docs/ax-playbook/assets/SPFx_upgrade_to_v1220_April-2026.zip \
   --scenario-id spfx-upgrade-v1.22.0 \
@@ -221,8 +227,10 @@ Markdown viewer cannot execute the Observable cells.
 The report starts with an **Overview** containing the primary outcome and a compact surface-combination
 table: each profile's outcome rate, Multi-Turn lift, behavioral-assessment coverage, turn
 distribution, coding duration and reported tokens. Expand a combination to inspect its individual
-variants. Multi-variant groups show per-variant values rather than a pooled
-effect and **never pool rates or medians**. Charts and comparable alternative
+variants. With **Aggregate versions** on, raw eligible records pool across
+component revisions and model/harness contexts, including baseline; the
+context-balance view discloses the observed mix. Turning it off restores
+exact variants. Charts and comparable alternative
 measurements live in secondary details; unavailable measurements have a
 coverage explanation instead of a blank picker option.
 
@@ -233,7 +241,21 @@ The three plots sit side by side in wide reports and stack in narrow panels.
 Definitions, exact statistics, coverage assumptions and source records remain
 expandable underneath; missing-measurement warnings stay visible.
 
-**Detailed metrics** follows Overview with output-token scatter plots, optional
+When analysis is enabled, **Analysis & insights** and **Product-surface
+improvements** immediately follow Overview. Both describe the complete
+frozen snapshot, not the current chart filters. Expand citations to inspect
+exact source values and supporting insights. Facts, illustrative examples
+and hypotheses are labeled; proposed priorities and benefits are not measured
+impact, causal effects or commitments. Missing assessments stay missing.
+
+Taxonome retains the deterministic snapshot in `input/report.json` and writes
+the enriched `report.json` with input/source/schema/prompt/model hashes,
+available usage and actual evidence-access receipts. No separate public
+analysis attachment is required. Analysis failures are explicit and preserve
+the previous valid output; opt out deliberately rather than relying on a
+silent deterministic fallback.
+
+**Detailed metrics** follows those sections with output-token scatter plots, optional
 bagplots and additional measurements. **Coverage** then sits immediately before
 **Behaviors**, so assessment completeness and behavior prevalence are adjacent.
 The key charts appear only once rather than being repeated in both sections.

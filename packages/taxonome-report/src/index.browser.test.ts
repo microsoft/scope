@@ -4,18 +4,23 @@
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { build } from "esbuild";
 import { chromium } from "playwright";
 import { expect, it } from "vitest";
 import { buildInteractiveReport, createHandlerRegistry, createInputIdentity, ingestAtifJson, loadTaxonomy,
   type Assessment, type Evaluation } from "../../taxonomy-engine/src/index.js";
 import type { TaxonomeReportView } from "./index.js";
+import { generateInteractiveReport } from "../../taxonomy-engine/src/report-analysis.js";
+import { synthesisFixture } from "../../taxonomy-engine/src/report-analysis.test-fixtures.js";
+import type { ToolResult } from "../../taxonomy-engine/src/report-analysis-tools.js";
 
 declare global {
   interface Window {
     reportViews: Record<string, TaxonomeReportView>;
     mountReport: (id: string, theme: "light" | "dark", initialFinding?: string) => Promise<void>;
     mountCompletionReport: () => Promise<void>;
+    mountAnalysisReport: () => Promise<void>;
   }
 }
 
@@ -99,6 +104,25 @@ async function completionFixture() {
 it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observable report in isolated, cancellable browser mounts", async () => {
   const report = await fixture();
   const completionReport = await completionFixture();
+  const analysisReport = (await generateInteractiveReport(report, {
+    openTransport: async () => ({
+      close: async () => {}, complete: async () => { throw new Error("No assessment calls"); },
+      analyze: async (_system, _user, tools) => {
+        const result = await tools[2]!.handler({ jsonpath: "$.analysis_facts.facts[0]" }, {} as never);
+        const response = JSON.parse(String(result)) as ToolResult;
+        const fact = response.items[0]!.value as { id: string; surface_id: string };
+        const synthesis = synthesisFixture(response, fact.surface_id, fact.id);
+        const trajectory = JSON.parse(String(await tools[5]!.handler({
+          member_ids: ["member"], jsonpath: "$.steps[1].tool_calls[0]",
+        }, {} as never))) as ToolResult;
+        const call = { ...trajectory.items[0]!.reference, receipt_id: trajectory.receipt_id };
+        synthesis.insights[0]!.sources.push(call);
+        synthesis.recommendations[0]!.sources = [call];
+        synthesis.insights[0]!.explanation = 'Literal **Markdown** and ${fetch("untrusted")} stay inert data.';
+        return { content: JSON.stringify(synthesis) };
+      },
+    }),
+  })).report;
   const bundle = await build({ entryPoints: [fileURLToPath(new URL("../dist/index.js", import.meta.url))],
     bundle: true, platform: "browser", format: "esm", write: false });
   const html = `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=2">
@@ -114,6 +138,10 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
       const completion=await (await fetch("/completion.json")).json();
       window.reportViews.one=await mountTaxonomeReport(document.getElementById("one"),{report:completion});
     };
+    window.mountAnalysisReport=async()=>{
+      const analysis=await (await fetch("/analysis.json")).json();
+      window.reportViews.one=await mountTaxonomeReport(document.getElementById("one"),{report:analysis});
+    };
     window.abortReport=async()=>{
       const controller=new AbortController();
       const promise=mountTaxonomeReport(document.getElementById("one"),{report,signal:controller.signal});
@@ -125,6 +153,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     if (request.url === "/host.js") response.setHeader("Content-Type", "text/javascript").end(bundle.outputFiles[0]!.text);
     else if (request.url === "/report.json") response.setHeader("Content-Type", "application/json").end(JSON.stringify(report));
     else if (request.url === "/completion.json") response.setHeader("Content-Type", "application/json").end(JSON.stringify(completionReport));
+    else if (request.url === "/analysis.json") response.setHeader("Content-Type", "application/json").end(JSON.stringify(analysisReport));
     else if (request.url === "/") response.setHeader("Content-Type", "text/html").end(html);
     else response.writeHead(404).end();
   });
@@ -134,7 +163,9 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
   const origin = `http://127.0.0.1:${address.port}`;
   const browser = await chromium.launch({ channel: "chrome", headless: true });
   try {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+    const media = process.env.TAXONOME_REPORT_MEDIA;
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 },
+      ...(media ? { recordVideo: { dir: media, size: { width: 1440, height: 1000 } } } : {}) });
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
@@ -148,6 +179,10 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     expect(await one.locator(".finding-explanation").textContent()).toContain("cited call and validation issue");
     expect(await one.locator("h1").textContent()).toBe(report.title);
     expect(await one.locator("script").count()).toBe(0);
+    if (media) {
+      await page.screenshot({ path: join(media, "before.png") });
+      await page.waitForTimeout(1200);
+    }
     expect(await page.locator("meta[name=viewport]").getAttribute("content")).toContain("initial-scale=2");
     expect(await page.locator("#outside").evaluate(element => getComputedStyle(element).color)).toBe("rgb(1, 2, 3)");
     expect(await one.evaluate(element => getComputedStyle(element).color)).not.toBe(
@@ -191,6 +226,32 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     await page.evaluate(() => window.mountReport("one", "light"));
     expect(await one.locator("#methodology").count()).toBe(1);
     await page.evaluate(() => Object.values(window.reportViews).forEach(view => view.dispose()));
+
+    // Both narrative sections reach the compiled host through report data, not a local Markdown patch.
+    await page.evaluate(() => window.mountAnalysisReport());
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    expect(await one.locator(".taxonome-report > div > section").evaluateAll(sections => sections.map(section => section.id)))
+      .toEqual(["comparison", "analysis", "improvements", "metrics", "coverage", "behavior", "sources", "evidence", "methodology"]);
+    expect(await one.locator("#analysis").innerText()).toContain("Chart filters do not recompute");
+    expect(await one.locator(".analysis-insight").innerText()).toContain('Literal **Markdown** and ${fetch');
+    expect(await one.locator(".analysis-insight script, .analysis-insight strong").count()).toBe(0);
+    await one.locator("#analysis .analysis-citation summary").first().click();
+    expect(await one.locator("#analysis .analysis-citation pre").first().innerText()).toContain('"surface_id"');
+    if (media) {
+      await one.locator("#analysis").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(media, "after.png") });
+      await page.waitForTimeout(1800);
+      await one.locator("#improvements").scrollIntoViewIfNeeded();
+      await page.waitForTimeout(1800);
+    }
+    await one.getByLabel("Behavior", { exact: true }).selectOption("malformed");
+    expect(await one.locator(".analysis-insight").innerText()).toContain("Literal **Markdown**");
+    await one.getByRole("button", { name: "Supporting insight: insight-friction" }).click();
+    expect(await one.locator("#insight-friction").isVisible()).toBe(true);
+    await one.locator("#analysis .analysis-citation").filter({ hasText: "trajectory / member" }).locator("summary").click();
+    await one.locator("#analysis").getByRole("button", { name: "Inspect trajectory in evidence" }).click();
+    await expect.poll(() => one.getByLabel("Evidence trajectory", { exact: true }).inputValue()).toBe("member");
+    expect(await one.locator("#evidence .finding-attempt").innerText()).toContain("Attempt attempt");
 
     // The compiled host shows a signed, attempt-weighted score and keyboard-accessible formula.
     await page.setViewportSize({ width: 1440, height: 1000 });
@@ -397,6 +458,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.evaluate(() => window.reportViews.one!.dispose());
     expect(errors).toEqual([]);
+    await page.context().close();
   } finally {
     await browser.close();
     await new Promise<void>(resolve => server.close(() => resolve()));

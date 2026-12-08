@@ -100,6 +100,47 @@ function fixture() {
   return { session, deleted };
 }
 
+describe("analysis-only SDK continuation capability", () => {
+  it("keeps assessments tool-free while analysis uses only the explicit allowlist", async () => {
+    const transport = await openCopilotTransport("mock-model", async () => ({ token: "fixture", source: "environment" }));
+    try {
+      await transport.complete("system", "assessment");
+      expect(sdkMocks.sessionOptions.at(-1)).toMatchObject({ availableTools: [], tools: [] });
+      const tools = ["read_report", "search_report", "query_report", "read_trajectory", "search_trajectories", "query_trajectories"]
+        .map(name => ({ name, description: "fixture", parameters: { type: "object" as const, properties: {} }, handler: async () => "fixture" }));
+      await transport.analyze("system", "analysis", tools);
+      expect(sdkMocks.sessionOptions.at(-1)).toMatchObject({
+        availableTools: tools.map(tool => tool.name), mcpServers: {}, enableConfigDiscovery: false,
+        enableHostGitOperations: false, enableSkills: false,
+      });
+      expect(() => transport.analyze("system", "analysis", [...tools, { ...tools[0]!, name: "shell" }])).toThrow("exact six");
+    } finally { await transport.close(); }
+  });
+
+  it("accounts for tool continuations without relaxing the single-call assessment contract", async () => {
+    const { session, deleted } = fixture();
+    let listener: (event: SessionEvent) => void = () => {};
+    session.on = vi.fn(callback => { listener = callback; return () => {}; }) as typeof session.on;
+    session.sendAndWait = vi.fn(async () => {
+      for (let index = 0; index < 2; index++) {
+        listener({ type: "assistant.turn_start", data: {} } as SessionEvent);
+        listener({ type: "assistant.usage", data: { model: "mock", inputTokens: 10, outputTokens: 5 } } as SessionEvent);
+      }
+      return { data: { content: "structured output" } } as never;
+    });
+    const analysis = await executeSdkCall(session, "prompt", deleted, undefined, 120_000,
+      { maxModelAttempts: 2, maxTokens: 100 });
+    expect(analysis.modelAttempts).toBe(2);
+    expect(analysis.usages).toHaveLength(2);
+    await expect(executeSdkCall(session, "prompt", deleted)).rejects.toThrow("single-call contract");
+    await expect(executeSdkCall(session, "prompt", deleted, undefined, 120_000,
+      { maxModelAttempts: 1, maxTokens: 100 })).rejects.toThrow("budget exhausted");
+    expect(session.abort).toHaveBeenCalled();
+    expect(session.disconnect).toHaveBeenCalledTimes(3);
+    expect(deleted).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe("Copilot SDK authentication boundary (offline)", () => {
   it.each(["cancel", "timeout"])("retires interrupted startup and disposes a late client: %s", async mode => {
     vi.useFakeTimers();
