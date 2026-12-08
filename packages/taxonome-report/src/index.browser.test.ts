@@ -332,7 +332,8 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     expect(await one.locator("#comparison > h3").innerText()).toBe("Comparison at a glance");
     expect(await one.locator(".comparison-details .metric-identity").textContent()).toContain("select");
     // Hints distinguish outcome preference, conditional efficiency and purely descriptive counts.
-    expect(await one.locator("#completion-by-turn > .chart-direction").innerText()).toContain("Higher is better");
+    expect(await one.locator("#completion-by-turn > .chart-direction").innerText()).toContain("Higher and further left is better");
+    expect(await one.locator("#completion-by-turn > .chart-direction").innerText()).toContain("same completed share in fewer turns");
     expect(await one.locator(".comparison-details > .chart-direction").textContent()).toContain("Higher is better");
     expect(await one.locator("#coverage > .chart-direction").innerText()).toContain("No preferred direction");
     expect(await one.locator("#context-balance > .chart-direction").innerText()).toContain("No preferred direction");

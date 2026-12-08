@@ -30,6 +30,7 @@ function productSurfaceLabel(profile) {
 function chartDirection(direction, explanation) {
   const labels = {
     higher: "↑ Higher is better",
+    "upper-left": "↖ Higher and further left is better",
     lower: "↓ Lower is better",
     undirected: "No preferred direction",
     mixed: "Direction varies by behavior",
@@ -591,7 +592,7 @@ function completionCurveView(curve, profileLabel, baselineId, gate, styles) {
     legend.append(item);
   }
   target.append(svg);
-  block.append(chartDirection("higher", "At the same turn budget, a higher completed share is better; earlier completion is better."),
+  block.append(chartDirection("upper-left", "More completed attempts at the same turn budget, or the same completed share in fewer turns."),
     target, legend, assumptions);
   assumptions.append(node("p",
     "Colors identify product configurations, not Lift/Drag verdicts. Lines stay solid while distinct palette colors are available; dash patterns distinguish reused colors only after the palette is exhausted. Labels and exact counts remain authoritative.", "muted"));

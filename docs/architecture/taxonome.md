@@ -1371,7 +1371,8 @@ group name or sort order.
 
 Charts include visible text hints immediately above their diagrams, after any
 descriptions, coverage tables and controls, not color-only signals.
-Completion share is higher-is-better at the same budget; completion turns are
+Completion curves explicitly prefer higher and further left: more completions at
+the same budget, or the same completed share in fewer turns. Completion turns are
 lower-is-better conditional on observed completion. Duration and token hints
 qualify lower resource use by comparable task outcomes, not failed-attempt
 efficiency or quality claims. Paired plots explain the lower-left direction;
