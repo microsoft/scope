@@ -682,11 +682,11 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
   heading.append(node("div", "TAXONOME / DETERMINISTIC READOUT", "eyebrow"), node("h1", report.title),
     node("p", "Baseline-relative outcomes, complete coverage and a direct path to recorded evidence.", "report-deck"));
   const inventory = node("div", undefined, "report-inventory");
-  for (const [value, label] of [[new Set(report.members.map(member => member.run.id)).size, "attempts"],
-    [report.members.length, "trajectory slots"], [report.evaluations.length, "assessments"],
-    [report.profiles.length, "exact profiles"]]) {
+  for (const [value, label] of [[new Set(report.members.map(member => member.run.id)).size, "attempt"],
+    [report.members.length, "trajectory slot"], [report.evaluations.length, "assessment"],
+    [report.profiles.length, "exact profile"]]) {
     const item = node("span");
-    item.append(node("strong", exactMetric(value)), document.createTextNode(` ${label}`));
+    item.append(node("strong", exactMetric(value)), document.createTextNode(` ${label}${value === 1 ? "" : "s"}`));
     inventory.append(item);
   }
   heading.append(inventory);
@@ -856,7 +856,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     const comparisons = presentationProfiles.arrange(selection.comparisons, profileId);
     summary.append(node("h3", selectedDefinition?.label ?? "No configured primary outcome", "selected-metric"));
     const reference = report.profiles.find(item => item.id === report.baseline_profile_id);
-    summary.append(node("p", `${members.length}/${report.members.length} trajectory slots · ${new Set(members.map(member => member.run.id)).size}/${new Set(report.members.map(member => member.run.id)).size} distinct ${report.imported_results.kind === "scope-attempts" ? "attempts" : "runs"} · ${aggregation.enabled ? "Component versions pooled" : "Exact versions"}. Taxonomy uses trajectories; imported outcomes use attempts/runs.`, "comparison-population muted"));
+    summary.append(node("p", `${members.length}/${report.members.length} trajectory slots · ${new Set(members.map(member => member.run.id)).size}/${new Set(report.members.map(member => member.run.id)).size} distinct ${report.imported_results.kind === "scope-attempts" ? "attempts" : "runs"} · ${aggregation.enabled ? "Component versions pooled, including baseline" : "Exact versions"}. Taxonomy uses trajectories; imported outcomes use attempts/runs.`, "comparison-population muted"));
     for (const reason of new Set(comparisons.map(item => item.not_comparable_reason).filter(Boolean))) {
       summary.append(node("p", reason, "notice"));
     }
