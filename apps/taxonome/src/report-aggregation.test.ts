@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { buildInteractiveReport, createHandlerRegistry, createInputIdentity, ingestAtifJson, loadTaxonomy,
   type ReportMember } from "taxonomy-engine";
-import { summarizeRunMetric } from "../../../packages/taxonomy-engine/dist/interactive-report-metrics.js";
+import { summarizeRunMetric } from "taxonomy-engine/interactive-report-metrics";
 import { aggregateReportProfiles, completionByTurn, deriveTurnsMetric, integratedCompletionLift } from "./report-aggregation.js";
 
 /** Unequal cohorts, two iterations of one attempt, and incomplete token records. */

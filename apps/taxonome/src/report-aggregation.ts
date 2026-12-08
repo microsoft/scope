@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import type { InteractiveReport } from "taxonomy-engine";
-import { summarizeRunMetric } from "../../../packages/taxonomy-engine/dist/interactive-report-metrics.js";
+import { summarizeRunMetric } from "taxonomy-engine/interactive-report-metrics";
 import { reportProfilePresentation } from "./report-comparison.js";
 export * from "./report-comparison.js";
 export * from "./report-format.js";

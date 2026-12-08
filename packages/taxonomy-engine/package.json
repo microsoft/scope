@@ -9,6 +9,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./interactive-report-metrics": {
+      "source": "./src/interactive-report-metrics.ts",
+      "types": "./dist/interactive-report-metrics.d.ts",
+      "import": "./dist/interactive-report-metrics.js"
+    },
     "./copilot": {
       "source": "./src/copilot.ts",
       "types": "./dist/copilot.d.ts",

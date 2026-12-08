@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import type { InteractiveReport } from "taxonomy-engine";
-import { summarizeRunMetric } from "../../../packages/taxonomy-engine/dist/interactive-report-metrics.js";
+import { summarizeRunMetric } from "taxonomy-engine/interactive-report-metrics";
 
 type Source = {
   members: ReadonlyArray<Pick<InteractiveReport["members"][number], "id" | "run">>;
