@@ -3,7 +3,7 @@
 
 import type { InteractiveReport } from "taxonomy-engine";
 import { summarizeRunMetric } from "../../../packages/taxonomy-engine/dist/interactive-report-metrics.js";
-import { profileExecutionContext, reportProfilePresentation } from "./report-comparison.js";
+import { reportProfilePresentation } from "./report-comparison.js";
 export * from "./report-comparison.js";
 export * from "./report-format.js";
 export * from "./report-turns.js";
@@ -136,18 +136,12 @@ export function aggregateReportProfiles(source: InteractiveReport, enabled: bool
         ...(limitations.length ? { measurement_limitation: limitations.join(" ") } : {}) });
     }
   }
-  const contexts = new Map(projection.groups.map(group => [group.id, [...new Set(group.profileIds.map(id =>
-    canonical(profileExecutionContext(source, id).value)))]]));
   const comparisons: Comparison[] = measures.map(measure => {
     const baseline = measures.find(item => item.profile_id === baselineId && item.scenario_id === measure.scenario_id &&
       item.kind === measure.kind && item.metric_key === measure.metric_key);
-    const context = contexts.get(measure.profile_id)!, reference = contexts.get(baselineId);
     const reason = measure.measurement_limitation ?? baseline?.measurement_limitation ??
-      (!baseline || !reference ? "No recorded baseline cohort for this measurement; the original pin is not reselected."
-        : context.length !== 1 || reference.length !== 1
-        ? "Pooled members have different recorded model, harness or instruction contexts; effects are Not comparable."
-        : context[0] !== reference[0] ? "Recorded model, harness or instruction context differs from the pooled reference." : undefined);
-    // Same complete-cohort/direction boundary as compareMeasure; no average of prior deltas.
+      (!baseline ? "No recorded baseline cohort for this measurement; the original pin is not reselected." : undefined);
+    // Surface comparisons pool execution contexts, retaining complete-cohort/direction guards.
     const comparable = !reason && baseline && measure.direction === baseline.direction &&
       measure.denominator > 0 && baseline.denominator > 0 &&
       measure.denominator === measure.population && baseline.denominator === baseline.population;
@@ -208,6 +202,8 @@ export function aggregateReportProfiles(source: InteractiveReport, enabled: bool
     run_metrics: { ...source.run_metrics, samples, summaries,
       methodology: `${source.run_metrics.methodology} Grouping ON pools eligible original attempt samples across component revisions; original profile/sample IDs remain available in evidence. Partial token totals remain excluded.` },
     aggregates: { ...source.aggregates, groups },
+    methodology: { ...source.methodology,
+      comparability: "Same scenario and metric, nonempty fully assessed cohorts. Product-surface aggregation deliberately pools models, harnesses and instructions, weighting original eligible records rather than context/profile averages. Differences describe the observed context mix, not matched-context or causal effects. Inspect execution-context balance and original profile snapshots." },
     summaries: source.scenarios.flatMap(scenario => profiles.flatMap(profile =>
       (["taxonomy", "imported-criterion", "imported-gate"] as const).map(kind => {
         const selected = comparisons.filter(item => item.scenario_id === scenario.id && item.profile_id === profile.id && item.kind === kind);

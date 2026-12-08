@@ -986,12 +986,12 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       .map(item => [item.profile_id, item]));
     summary.append(node("h3", selectedDefinition?.label ?? "No configured primary outcome", "selected-metric"));
     const reference = report.profiles.find(item => item.id === report.baseline_profile_id);
-    summary.append(node("p", `${members.length}/${report.members.length} trajectory slots · ${new Set(members.map(member => member.run.id)).size}/${new Set(report.members.map(member => member.run.id)).size} distinct ${report.imported_results.kind === "scope-attempts" ? "attempts" : "runs"} · ${aggregation.enabled ? "Component versions pooled, including baseline" : "Exact versions"}. Taxonomy uses trajectories; imported outcomes use attempts/runs.`, "comparison-population muted"));
+    summary.append(node("p", `${members.length}/${report.members.length} trajectory slots · ${new Set(members.map(member => member.run.id)).size}/${new Set(report.members.map(member => member.run.id)).size} distinct ${report.imported_results.kind === "scope-attempts" ? "attempts" : "runs"} · ${aggregation.enabled ? "Product surfaces pooled across models/harnesses, including baseline" : "Exact versions"}. Taxonomy uses trajectories; imported outcomes use attempts/runs.`, "comparison-population muted"));
     for (const reason of new Set(comparisons.map(item => item.not_comparable_reason).filter(Boolean))) {
       summary.append(node("p", reason, "notice"));
     }
     const groupingPolicy = aggregation.enabled
-      ? "Aggregation ON: component-version groups pool original eligible records, not percentages or medians. Taxonomy uses trajectories; imported outcomes and run metrics use distinct attempts. Mixed model/harness/instruction contexts remain Not comparable. Original versions and evidence remain inspectable."
+      ? "Aggregation ON: product-surface groups deliberately pool models, harnesses and instructions across component versions. Taxonomy uses trajectories; outcomes and run metrics use distinct attempts, not profile percentages or medians. Differences describe the observed context mix, not matched or causal effects. Inspect execution-context balance for the configuration breakdown."
       : "Grouped automatically by recorded tools, resources, skills, MCP servers and extensions. Model, harness settings and instructions are variant context, not product surface. Rates and medians stay per variant; nothing is pooled. Opaque extension labels are preserved, not interpreted. — means no valid recorded measurement.";
     const durationMetric = ["coding_seconds", "elapsed_seconds"].find(id => report.run_metrics?.summaries.some(item =>
       item.metric_id === id && item.scenario_id === scenario.value && item.n > 0)) ?? "coding_seconds";
@@ -1009,7 +1009,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         node("p", "These are the selected outcome's recorded verdicts, not completion speed. Choosing an alternative measurement changes these rates; Multi-Turn lift still uses the primary overall gate.", "muted")],
       () => [node("strong", "Integrated Completion Lift"), completionLiftFormula(), ...completionShareDefinition(),
         node("p", `B is the common supported scenario horizon${scenarioCurve.horizon ? ` (${scenarioCurve.horizon} turns here)` : " (unavailable here)"}. The result is an absolute difference in percentage points.`),
-        node("p", "Earlier completion earns credit at more budgets. Positive is Lift; negative is Drag. Incompatible comparison contexts make the lift unavailable. At B = 1, this reduces to ordinary absolute success-rate lift.")],
+        node("p", "Earlier completion earns credit at more budgets. Positive is Lift; negative is Drag. Incomplete or unavailable comparisons make the lift unavailable. Surface aggregation pools execution contexts descriptively. At B = 1, this reduces to ordinary absolute success-rate lift.")],
       () => [node("strong", "Behavior assessments"),
         node("p", "Recorded behavioral assessment results / expected assessments for this row's profile. Each trajectory × behavior pair counts once, across all behaviors or the selected Behavior filter."),
         node("p", "Observed, negative, indeterminate and inapplicable results count as assessed. Failed evaluations, missing assessments and trajectories that could not be evaluated remain in the total but not the assessed count."),

@@ -654,7 +654,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       expect([...new Set((await sourceReferences()).map(row => row.profile))]).toEqual([
         pooled.report.baseline_profile_id, pooledId,
       ]);
-      expect(await page.locator("#comparison").innerText()).toContain("different recorded model, harness or instruction contexts");
+      expect(await page.locator(".comparison-population").innerText()).toContain("Product surfaces pooled across models/harnesses");
       expect(await page.locator(".distribution svg").count()).toBe(2);
       expect(await page.locator(".distribution .mark-area path").count()).toBe(4);
       expect(await page.locator(".distribution .vega-chart").evaluateAll(charts => charts.every(chart => {

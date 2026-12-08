@@ -1211,9 +1211,15 @@ The group containing the explicit baseline pin becomes the pooled reference,
 including otherwise identical historical component revisions. Its note retains
 the original pin and exact membership; the header identifies that source pin
 rather than claiming the grouped reference is a new experimental pin. Effects
-are recomputed against the pooled reference only for complete compatible
-scenario/context cohorts. Mixed or different recorded model/harness/instruction
-contexts remain explicitly Not comparable, even if descriptive rates are shown.
+are recomputed against the pooled reference for complete same-scenario
+measurement cohorts. Product-surface aggregation deliberately pools different
+models, harnesses and instructions: execution context is an inspectable
+configuration mix, not a grouping key or a prohibition on descriptive deltas.
+Each original eligible record contributes once; contexts are not reweighted
+to an equal mix. Missing assessments, instrumentation limitations and absent
+references still prevent deltas. Execution-context balance and original
+snapshots retain the breakdown; differences are neither matched-context nor
+causal effects. Exact-profile views retain the source comparison contract.
 Expand a group for the original version identities, measurements and an
 **Inspect original profile** action. Run/evidence tables retain original IDs.
 

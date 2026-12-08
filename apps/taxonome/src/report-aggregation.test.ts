@@ -117,14 +117,18 @@ it("deduplicates metric attempts without averaging, and rejects conflicting or c
   expect(() => aggregateReportProfiles(source, true)).toThrow("incompatible component-version groups");
 });
 
-it("keeps context mismatch, missing pin and incomplete assessments explicitly Not comparable", async () => {
+it("pools execution contexts descriptively while retaining missing-pin and incomplete-assessment guards", async () => {
   const source = await fixture();
-  source.comparison_contexts = { pin: { model: "same" }, old: { model: "same" },
-    a: { model: "one" }, b: { model: "two" } };
+  source.comparison_contexts = { pin: { model: "same", harness: "copilot" }, old: { model: "same", harness: "copilot" },
+    a: { model: "one", harness: "claude-code" }, b: { model: "two", harness: "copilot" } };
   const result = aggregateReportProfiles(source, true);
   const pooledId = result.projection.identity("a").group.id;
-  expect(result.report.comparisons.filter(item => item.profile_id === pooledId)
-    .every(item => item.delta_pp === null && item.not_comparable_reason?.includes("different recorded"))).toBe(true);
+  const gate = result.report.comparisons.find(item => item.profile_id === pooledId && item.kind === "imported-gate")!;
+  expect(gate.delta_pp).toBeCloseTo(100 * (4 / 7 - 2 / 3));
+  expect(result.report.methodology.comparability).toContain("not matched-context or causal");
+  expect(source.comparison_contexts.a).toEqual({ model: "one", harness: "claude-code" });
+  expect(source.comparison_contexts.b).toEqual({ model: "two", harness: "copilot" });
+  expect(aggregateReportProfiles(source, false).report).toBe(source);
   expect(result.report.run_metrics.summaries.find(item => item.profile_id === pooledId && item.metric_id === "total_tokens")!.n).toBe(4);
   source.baseline_profile_id = "absent";
   expect(aggregateReportProfiles(source, true).report.comparisons
@@ -137,7 +141,7 @@ it("keeps context mismatch, missing pin and incomplete assessments explicitly No
   expect(incomplete).toMatchObject({ denominator: 7, population: 8, delta_pp: null, verdict: "Not comparable" });
 });
 
-it("integrates pooled original gate histories rather than averaging exact-profile scores, preserving context guards", async () => {
+it("integrates pooled original gate histories across contexts instead of averaging profile scores", async () => {
   const source = await fixture();
   const gate = { kind: "imported-gate", metric_key: "success", label: "Success" };
   // The singleton treatment revision passes immediately; its larger sibling is slower and partly fails.
@@ -159,9 +163,9 @@ it("integrates pooled original gate histories rather than averaging exact-profil
   expect(integrate().baseline_score).toBeCloseTo(4 / 9);
   expect(integrate().delta_pp).toBeCloseTo(100 * (2 / 7 - 4 / 9));
 
-  // Complete histories do not override the shared comparison's mixed-context prohibition.
+  // Execution contexts are an inspectable mix, not a prohibition on descriptive surface comparisons.
   source.comparison_contexts = { pin: { model: "same" }, old: { model: "same" },
     a: { model: "one" }, b: { model: "two" } };
-  expect(integrate()).toMatchObject({ delta_pp: null, verdict: "Not comparable" });
-  expect(integrate().not_comparable_reason).toContain("different recorded");
+  expect(integrate().delta_pp).toBeCloseTo(100 * (2 / 7 - 4 / 9));
+  expect(integrate().verdict).toBe("Drag");
 });
