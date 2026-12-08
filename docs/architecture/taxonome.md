@@ -127,6 +127,11 @@ identity: normalized hashes, supplied identities and any intrinsic identifiers
 must agree. Merged turns retain the existing evaluation hash and canonical
 evidence indices; diagnostics map those indices back to the original turn.
 
+CLI batch run wrappers include a deterministic selected-source suffix so equal
+trajectories from distinct files remain separate. Readout validation verifies
+that suffix against the exact persisted source origin while retaining the
+physical run ID in assessment evidence; unrelated run IDs remain invalid.
+
 The shared report contains `schema_version: scope/taxonomy-readout/v1`,
 `taxonomy_digest`, exact `members`, total outcome `coverage`, `failed_runs`,
 and scenario/profile `groups`. Completed, runtime-failure, missing and

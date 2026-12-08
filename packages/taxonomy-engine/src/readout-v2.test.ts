@@ -15,6 +15,7 @@ import {
 } from "./readout-v2.js";
 import { createHandlerRegistry } from "./handlers.js";
 import { createInputIdentity } from "./input-identity.js";
+import { sourceScopedRunId } from "./archive.js";
 import { parseScopeAtif } from "./scope-atif.js";
 import { loadTaxonomy } from "./taxonomy.js";
 import {
@@ -330,6 +331,31 @@ describe("v2 readout", () => {
             observed: false,
           })],
         }], taxonomy, inputs)).toThrow("ambiguous across source origins");
+  });
+
+  it("verifies source-scoped wrappers against their physical run and exact selected origin", async () => {
+    const { taxonomy, atif } = await fixtures();
+    const origin = { selected_input: "/inputs/archive.tar.gz", archive_root: "input" };
+    const context = { runId: "physical-run", archiveRoot: "input" };
+    const result = {
+      ...evaluation(taxonomy, atif, { state: "completed", observed: false }),
+      input: createInputIdentity(atif, context),
+    };
+    const envelope = {
+      run: { id: sourceScopedRunId(context.runId, origin), ...runContext },
+      results: [result],
+      metadata: { source: { input_origin: origin } },
+    };
+    const inputs = [{ atif, source: origin.selected_input, origin, context }];
+
+    // The wrapper scopes duplicate sources without rewriting the physical assessment.
+    expect(buildReadoutV2([envelope], taxonomy, inputs).coverage.completed).toBe(1);
+    expect(() => buildReadoutV2([{
+      ...envelope, run: { ...envelope.run, id: sourceScopedRunId("different-run", origin) },
+    }], taxonomy, inputs)).toThrow("does not belong to its exact run");
+    expect(() => buildReadoutV2([{
+      ...envelope, metadata: { source: { input_origin: { ...origin, archive_root: "other" } } },
+    }], taxonomy, inputs)).toThrow("does not belong to its exact run");
   });
 
   it.each([

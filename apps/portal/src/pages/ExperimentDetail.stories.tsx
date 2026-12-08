@@ -358,7 +358,7 @@ export const AutomaticTaxonomyReadout: Story = {
   parameters: { msw: { handlers: [
     http.get("/api/v1/experiments/experiment-demo/taxonomy-readout", () =>
       HttpResponse.json({ error: "Taxonome readout not available" }, { status: 404 })),
-    ...MultipartTaxonomyReadout.parameters.msw.handlers,
+    ...MultipartTaxonomyReadout.parameters!.msw.handlers,
   ] } },
   play: async ({ canvas }) => {
     await expect(await canvas.findByText(/generated automatically/)).toBeVisible();
