@@ -1,7 +1,9 @@
 /*
  * Copyright (c) Microsoft Corporation.
  * Licensed under the MIT License.
- *
+ */
+
+/*
  * Shared Scope design tokens. Portal and standalone Taxonome reports consume
  * this stylesheet without importing each other's runtime.
  */
