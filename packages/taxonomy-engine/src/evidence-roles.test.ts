@@ -215,7 +215,7 @@ function positive(
 ): Assessment {
   return {
     state: "completed",
-    observed: true,
+    observed: true, reason: "The cited evidence establishes this fixture behavior.",
     occurrences: [{
       evidence: references.map(([role, path]) => ({ role, path })),
     }],
@@ -397,7 +397,7 @@ describe("evidence role usage and occurrence-local cardinality", () => {
   it("cardinality is isolated per occurrence", () => {
     const result = validateAssessment({
       state: "completed",
-      observed: true,
+      observed: true, reason: "The cited evidence establishes this fixture behavior.",
       occurrences: [
         { evidence: [{ role: "step", path: "$.steps[0]" }] },
         {

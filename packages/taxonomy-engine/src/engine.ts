@@ -3,6 +3,7 @@
 
 import type {
   Assessment,
+  PersistedAssessment,
   AttemptProvenance,
   EvaluationError,
   InputIdentity,
@@ -10,6 +11,7 @@ import type {
 } from "./assessment.js";
 import {
   assessmentSchema,
+  persistedAssessmentSchema,
   attemptProvenanceSchema,
   evaluationErrorSchema,
   inputIdentitySchema,
@@ -71,10 +73,10 @@ interface EvaluationBase {
   input: InputIdentity;
 }
 
-/** Successful execution containing one fully validated shared assessment. */
+/** Persisted successful envelope; historical completed reasons may be absent. */
 export interface SucceededEvaluation extends EvaluationBase {
   status: "succeeded";
-  result: Assessment;
+  result: PersistedAssessment;
 }
 
 /** Failed execution containing only engine-owned error information. */
@@ -84,6 +86,11 @@ export interface FailedEvaluation extends EvaluationBase {
 }
 
 export type Evaluation = SucceededEvaluation | FailedEvaluation;
+
+/** Fresh executions always carry the strict producer assessment contract. */
+export type GeneratedEvaluation =
+  | (SucceededEvaluation & { result: Assessment })
+  | FailedEvaluation;
 
 const evaluationTaxonomySchema = z.object({
   id: z.string().min(1),
@@ -118,8 +125,8 @@ const evaluationBaseSchema = z.object({
   input: inputIdentitySchema,
 });
 
-/** Canonical persisted evaluation schema shared by resume and readout. */
-export const evaluationSchema: z.ZodType<Evaluation> =
+/** Strict envelope schema for newly generated results, never legacy reads. */
+export const generatedEvaluationSchema: z.ZodType<GeneratedEvaluation> =
   z.discriminatedUnion("status", [
     evaluationBaseSchema.extend({
       status: z.literal("succeeded"),
@@ -130,6 +137,22 @@ export const evaluationSchema: z.ZodType<Evaluation> =
       error: evaluationErrorSchema,
     }).strict(),
   ]);
+
+/** Named historical-read boundary; preserves the complete original envelope. */
+export const persistedEvaluationSchema: z.ZodType<Evaluation> =
+  z.discriminatedUnion("status", [
+    evaluationBaseSchema.extend({
+      status: z.literal("succeeded"),
+      result: persistedAssessmentSchema,
+    }).strict(),
+    evaluationBaseSchema.extend({
+      status: z.literal("failed"),
+      error: evaluationErrorSchema,
+    }).strict(),
+  ]);
+
+/** @deprecated Historical-read alias; use persistedEvaluationSchema explicitly. */
+export const evaluationSchema = persistedEvaluationSchema;
 
 export type PromptExecutionResult =
   | {
@@ -212,7 +235,7 @@ function succeeded(
   input: InputIdentity,
   attempts: AttemptProvenance[],
   result: Assessment,
-): SucceededEvaluation {
+): SucceededEvaluation & { result: Assessment } {
   return {
     ...evaluationBase(taxonomy, element, input, attempts),
     status: "succeeded",
@@ -279,7 +302,7 @@ function preflightEvaluation(
   element: NormalizedElement,
   identity: InputIdentity,
   result: Assessment,
-): Evaluation {
+): GeneratedEvaluation {
   const validation = validateCandidate(result, element, input);
   if (!validation.assessment) {
     return failed(input.taxonomy, element, identity, [{
@@ -307,7 +330,7 @@ export async function evaluateElement(
   executor?: PromptExecutor,
   signal?: AbortSignal,
   identityContext: InputIdentityContext = {},
-): Promise<Evaluation> {
+): Promise<GeneratedEvaluation> {
   const runtimeInput: TaxonomyInput = {
     atif: freezeTaxonomyInput(structuredClone(input.atif)),
     taxonomy: input.taxonomy,
@@ -470,12 +493,12 @@ export async function evaluate(
   executor?: PromptExecutor,
   signal?: AbortSignal,
   identityContext: InputIdentityContext = {},
-): Promise<Evaluation[]> {
+): Promise<GeneratedEvaluation[]> {
   if (!elementIds.length || new Set(elementIds).size !== elementIds.length) {
     throw new Error("Choose a nonempty, unique element selection");
   }
 
-  const evaluations: Evaluation[] = [];
+  const evaluations: GeneratedEvaluation[] = [];
   for (const elementId of elementIds) {
     evaluations.push(
       await evaluateElement(

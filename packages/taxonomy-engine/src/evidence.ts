@@ -4,8 +4,10 @@
 import { z } from "zod";
 import {
   assessmentSchema,
+  persistedAssessmentSchema,
   MAX_ASSESSMENT_REFERENCES,
   type Assessment,
+  type PersistedAssessment,
   type EvidenceContract,
   type EvidenceType,
   type ValidationDiagnostic,
@@ -43,8 +45,8 @@ export interface ResolvedEvidence {
   callPath?: string;
 }
 
-export interface ValidatedAssessment {
-  assessment?: Assessment;
+export interface ValidatedAssessment<T = Assessment> {
+  assessment?: T;
   diagnostics: ValidationDiagnostic[];
   resolutions: ReadonlyMap<string, ResolvedEvidence>;
 }
@@ -398,6 +400,27 @@ export function validateAssessment(
   contract: EvidenceContract,
   atif: ScopeAtif,
 ): ValidatedAssessment {
+  return validateAssessmentWithSchema(value, contract, atif, assessmentSchema);
+}
+
+/** Historical-read boundary; revalidates evidence without inventing a reason. */
+export function validatePersistedAssessment(
+  value: unknown,
+  contract: EvidenceContract,
+  atif: ScopeAtif,
+): ValidatedAssessment<PersistedAssessment> {
+  return validateAssessmentWithSchema(
+    value, contract, atif, persistedAssessmentSchema,
+  );
+}
+
+/** Applies identical grounding rules after selecting the explicit wire contract. */
+function validateAssessmentWithSchema<T extends PersistedAssessment>(
+  value: unknown,
+  contract: EvidenceContract,
+  atif: ScopeAtif,
+  schema: z.ZodType<T>,
+): ValidatedAssessment<T> {
   let candidate = value;
   if (typeof candidate === "string") {
     try {
@@ -414,7 +437,7 @@ export function validateAssessment(
     }
 
   }
-  const parsed = assessmentSchema.safeParse(candidate);
+  const parsed = schema.safeParse(candidate);
   if (!parsed.success) {
     return {
       diagnostics: assessmentIssues(candidate, parsed.error)

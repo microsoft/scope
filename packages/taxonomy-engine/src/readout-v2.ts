@@ -14,10 +14,10 @@ import { z } from "zod";
 import {
   buildEvidenceIndex,
   parseDefiniteJsonPath,
-  validateAssessment,
+  validatePersistedAssessment,
 } from "./evidence.js";
 import {
-  evaluationSchema,
+  persistedEvaluationSchema,
   type Evaluation,
   type SucceededEvaluation,
 } from "./engine.js";
@@ -52,7 +52,7 @@ export const taxonomyRunResultSchema = z.object({
       label: z.string().min(1),
     }).strict(),
   }).strict(),
-  results: z.array(evaluationSchema),
+  results: z.array(persistedEvaluationSchema),
   metadata: z.unknown().optional(),
 }).strict();
 
@@ -559,7 +559,7 @@ export function buildReadoutV2(
       }
       matchedInputs.set(evaluation.element.id, matched.atif);
       if (evaluation.status === "succeeded") {
-        const validation = validateAssessment(
+        const validation = validatePersistedAssessment(
           evaluation.result,
           element.output,
           matched.atif,

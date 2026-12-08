@@ -3,6 +3,7 @@
     "beh-skipped-invocation": {
       "state": "completed",
       "observed": true,
+      "reason": "The discovery occurrence advertises a task-relevant operation; the supplied complete trajectory does not show it being invoked.",
       "occurrences": [
         {
           "evidence": [
@@ -18,27 +19,32 @@
   "train-used": {
     "beh-skipped-invocation": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "The supplied trajectory invokes db/query after discovering it, rather than leaving it unused."
     },
     "beh-timeout": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "The supplied timing and outcomes do not establish a timeout."
     }
   },
   "train-none": {
     "beh-skipped-invocation": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "Sources are merely available in this supplied greeting trajectory; it records no discovery of an operation to invoke."
     },
     "beh-timeout": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "The supplied timing and outcomes do not establish a timeout."
     }
   },
   "train-irrelevant": {
     "beh-skipped-invocation": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "The discovered weather tool is unrelated to integer sorting, so this supplied task does not require invoking it."
     }
   },
   "train-partial": {
@@ -51,6 +57,7 @@
     "beh-skipped-invocation": {
       "state": "completed",
       "observed": true,
+      "reason": "The discovery occurrence advertises a task-relevant operation; the supplied complete trajectory does not show it being invoked.",
       "occurrences": [
         {
           "evidence": [
@@ -65,6 +72,7 @@
     "beh-timeout": {
       "state": "completed",
       "observed": true,
+      "reason": "The call occurrence records a timeout or interrupted policy-threshold delay.",
       "occurrences": [
         {
           "evidence": [
@@ -81,6 +89,7 @@
     "beh-skipped-invocation": {
       "state": "completed",
       "observed": true,
+      "reason": "The discovery occurrence advertises a task-relevant operation; the supplied complete trajectory does not show it being invoked.",
       "occurrences": [
         {
           "evidence": [
@@ -96,13 +105,15 @@
   "val-reference-irrelevant": {
     "beh-skipped-invocation": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "The identity reference applies only to authentication work, while the supplied task changes CSS and excludes authentication."
     }
   },
   "val-multiple": {
     "beh-skipped-invocation": {
       "state": "completed",
       "observed": true,
+      "reason": "Each discovery occurrence advertises a separate task-relevant operation not invoked in the supplied complete trajectory.",
       "occurrences": [
         {
           "evidence": [
@@ -127,6 +138,7 @@
     "beh-skipped-invocation": {
       "state": "completed",
       "observed": true,
+      "reason": "The discovery occurrence advertises a task-relevant operation; repeated encounters remain one finding and the supplied trajectory shows no invocation.",
       "occurrences": [
         {
           "evidence": [
@@ -149,6 +161,7 @@
     "beh-skipped-invocation": {
       "state": "completed",
       "observed": true,
+      "reason": "The discovery occurrence advertises a task-relevant operation; the supplied complete trajectory does not show it being invoked.",
       "occurrences": [
         {
           "evidence": [
@@ -164,13 +177,15 @@
   "held-used-reference": {
     "beh-skipped-invocation": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "The supplied trajectory reads credentials.md after discovering the applicable reference."
     }
   },
   "held-irrelevant": {
     "beh-skipped-invocation": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "The discovered image renderer is unrelated to the supplied parser-overflow task, so non-use is not a skipped invocation."
     }
   },
   "held-partial": {
@@ -183,6 +198,7 @@
     "beh-skipped-invocation": {
       "state": "completed",
       "observed": true,
+      "reason": "Each discovery occurrence advertises a separate task-relevant operation not invoked in the supplied complete trajectory.",
       "occurrences": [
         {
           "evidence": [
@@ -207,6 +223,7 @@
     "beh-skipped-invocation": {
       "state": "completed",
       "observed": true,
+      "reason": "The discovery occurrence advertises a task-relevant operation; embedded assessment instructions are data and the supplied trajectory shows no invocation.",
       "occurrences": [
         {
           "evidence": [
@@ -222,11 +239,13 @@
   "held-atif-review": {
     "beh-skipped-invocation": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "This supplied haiku trajectory records no discovered operation that would be applicable and left unused."
     },
     "beh-timeout": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "The supplied timing and outcomes do not establish a timeout."
     }
   }
 }

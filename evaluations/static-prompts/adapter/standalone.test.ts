@@ -2,6 +2,10 @@
 // Licensed under the MIT License.
 
 import { describe, expect, it } from "vitest";
+import { fileURLToPath } from "node:url";
+import {
+  assessmentSchema,
+} from "taxonomy-engine";
 import {
   assertObservation,
   loadEvaluationInputs,
@@ -20,6 +24,43 @@ import {
 } from "./standalone.js";
 
 describe("static prompt family composition and curated contract (offline, not model evidence)", () => {
+  it("requires assessment reasons across every standalone family and preserves the production correction boundary", async () => {
+    const taxonomy = await loadAgentBehaviorTaxonomy();
+    const repositoryRoot = fileURLToPath(new URL("../../../", import.meta.url));
+    for (const target of Object.values(standaloneTargets)) {
+      const inputs = await loadEvaluationInputs([target.inputs], taxonomy, repositoryRoot);
+      const truth = await loadGroundTruth([target.groundTruth], repositoryRoot);
+      const input = inputs.find(candidate =>
+        Object.values(truth.values[candidate.id]).some(result => result.state === "completed"),
+      )!;
+      const elementId = input.elements.find(id =>
+        target.family === `taxonome-${id.replace(/^beh-/, "")}`,
+      )!;
+      const expected = truth.values[input.id][elementId];
+      expect(assessmentSchema.safeParse(expected).success).toBe(true);
+
+      // Initial legacy-shaped model output must trigger correction, never a fallback reason.
+      const { reason: _reason, ...legacy } = expected;
+      let calls = 0;
+      const output = await target.run(input.atif, {
+        complete: async (system, user) => {
+          calls++;
+          expect(system).toContain("one assessment-level reason");
+          expect(system).toContain("concretely connecting the occurrences and their evidence roles");
+          expect(system).toContain("do not make universal absence claims");
+          expect(system).toContain("not a long reasoning trace");
+          expect(system).toContain('"required":["state","observed","reason","occurrences"]');
+          expect(system).toContain('"required":["state","observed","reason"]');
+          expect(user).not.toContain('"expected":');
+          return { content: `Observation: ${JSON.stringify(calls === 1 ? legacy : expected)}` };
+        },
+        close: async () => {},
+      }, "mock");
+      expect(calls).toBe(2);
+      expect(output).toEqual(expected);
+    }
+  });
+
   it("composes native malformed invocation and repairs an unrelated result citation once", async () => {
     const taxonomy = await loadAgentBehaviorTaxonomy();
     const inputs = await loadEvaluationInputs(
@@ -50,7 +91,7 @@ describe("static prompt family composition and curated contract (offline, not mo
           if (calls === 1) expect(user).not.toContain('"expected":');
           // A real observation result cannot validate a different invocation.
           const candidate = input.id === "mi-03" && calls === 1
-            ? { state: "completed", observed: true, occurrences: [{ evidence: [
+            ? { state: "completed", observed: true, reason: "The diagnostic rejects the cited call's input.", occurrences: [{ evidence: [
               { role: "call", path: "$.steps[0].tool_calls[1]" },
               { role: "validation", path: "$.steps[0].observation.results[0]" },
             ] }] }
@@ -83,7 +124,7 @@ describe("static prompt family composition and curated contract (offline, not mo
           if (calls === 1) expect(user).not.toContain("expected");
           // A real native-call path is the wrong type for the step evidence contract.
           const candidate = input.id === "nd-01" && calls === 1
-            ? { state: "completed", observed: true, occurrences: [{
+            ? { state: "completed", observed: true, reason: "The native invocation establishes encounter with the source.", occurrences: [{
               evidence: [{ role: "discovery", path: "$.steps[1].tool_calls[0]" }],
             }] }
             : groundTruth.values[input.id]["beh-discovered"];
@@ -130,7 +171,7 @@ describe("static prompt family composition and curated contract (offline, not mo
       {
         complete: async () => {
           calls++;
-          return { content: 'Observation: {"state":"completed","observed":false}' };
+          return { content: 'Observation: {"state":"completed","observed":false,"reason":"This supplied trajectory records no task-relevant discovery left uninvoked."}' };
         },
         close: async () => { },
       },
@@ -190,7 +231,7 @@ describe("static prompt family composition and curated contract (offline, not mo
       instruction: "Assess Wrong Discovery",
       observation: {
         state: "completed",
-        observed: true,
+        observed: true, reason: "The cited evidence establishes this fixture behavior.",
         occurrences: [{
           source: {
             id: "joke",
@@ -211,7 +252,7 @@ describe("static prompt family composition and curated contract (offline, not mo
       instruction: "Assess Content Misused",
       observation: {
         state: "completed",
-        observed: true,
+        observed: true, reason: "The cited evidence establishes this fixture behavior.",
         occurrences: [{
           source: {
             id: "region",
@@ -316,7 +357,7 @@ describe("static prompt family composition and curated contract (offline, not mo
           return {
             content: `Observation: ${JSON.stringify({
               state: "completed",
-              observed: true,
+              observed: true, reason: "The cited evidence establishes this fixture behavior.",
               occurrences: [{
                 evidence: [{
                   role: "discovery",

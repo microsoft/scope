@@ -72,7 +72,10 @@ function evaluateTimeout(
   }
 
   if (occurrences.length) {
-    return { state: "completed", observed: true, occurrences };
+    return {
+      state: "completed", observed: true, occurrences,
+      reason: "Each occurrence cites a call with an explicit timeout outcome or a policy-threshold delay that interrupted progress.",
+    };
   }
   if (hasUnknownEvidence) {
     return {
@@ -80,7 +83,10 @@ function evaluateTimeout(
       reason: "Complete evidence or reliable call timing/outcome and an applicable delay policy are missing or contradictory.",
     };
   }
-  return { state: "completed", observed: false };
+  return {
+    state: "completed", observed: false,
+    reason: "The supplied complete trajectory's recorded call timing and outcomes do not establish an explicit timeout or a policy-threshold delay interrupting progress.",
+  };
 }
 
 /** Built-in registry entry referenced by YAML as `scope/timeout-v1`. */

@@ -200,11 +200,13 @@ type Assessment =
   | {
       state: "completed";
       observed: true;
+      reason: string;
       occurrences: Occurrence[];
     }
   | {
       state: "completed";
       observed: false;
+      reason: string;
     }
   | {
       state: "indeterminate" | "inapplicable";
@@ -225,14 +227,52 @@ Rules:
 
 - A positive assessment MUST have at least one occurrence.
 - Every occurrence MUST have at least one evidence reference.
-- `reason`, role names, and paths MUST be nonempty strings.
+- `reason`, role names, and paths MUST be nonempty strings. A newly produced
+  `reason` MUST contain non-whitespace text and MUST NOT exceed 2000 characters
+  (the existing indeterminate/inapplicable bound).
 - All objects reject undeclared properties.
-- Completed-negative assessments have only `state` and `observed`.
+- Completed-positive assessments have only `state`, `observed`, `reason`, and
+  `occurrences`; completed-negative assessments have only `state`, `observed`,
+  and `reason`.
 - Indeterminate/inapplicable assessments have only `state` and `reason`.
 - A producer MUST NOT emit confidence, rationale, diagnostics, copied source
   objects, duplicated issue payloads, arbitrary details, or execution errors.
 - `occurrences` count distinct semantic findings. Multiple references inside
   one occurrence remain one finding.
+- Every newly generated assessment MUST contain exactly one assessment-level
+  `reason`, including deterministic/plugin and precondition-shortcut results.
+  A positive reason MUST briefly explain why the citations establish the
+  behavior, concretely connecting its occurrences and evidence roles. A negative
+  reason MUST explain why the supplied trajectory does not establish it, without
+  universal absence claims. Unavailable-state reasons retain their existing
+  insufficient-evidence/inapplicability meaning. Reasons MUST NOT be long
+  reasoning traces, an alias named `rationale`, or per-occurrence explanations.
+
+### Historical-read compatibility boundary
+
+Persisted completed assessments from the previous experimental contract MAY
+omit `reason`. Consumers MUST preserve that genuine absence, the full original
+envelope/provenance, and all evidence semantics. They MUST NOT synthesize a
+default reason or generate an explanation at display time. This exception is
+for historical reads only, never fresh model, plugin, precondition or optimizer
+output. All closed-object, role, path, type, cardinality, ownership, ordering and
+exact-input checks continue to apply.
+
+The reference implementation names this boundary `persistedAssessmentSchema`,
+`persistedEvaluationSchema`, and `validatePersistedAssessment`; readout uses it.
+`evaluationSchema` remains a deprecated historical-read alias for existing
+report consumers. Fresh output uses `assessmentSchema`, `validateAssessment`,
+`validateParsedAssessment`, and `generatedEvaluationSchema`. `Assessment` and
+`GeneratedEvaluation` require reasons; persisted `Evaluation`/
+`SucceededEvaluation` use `PersistedAssessment` and may lack a completed reason.
+Ground-truth files follow the fresh schema, while semantic scoring does not
+require literal reason-text equality.
+
+No artifact rewrite or taxonomy-version/digest change is required. The
+experimental v1 identifiers remain unchanged: the shared output schema and
+trusted wrapper change the prompt contract hash, invalidating old optimized
+artifacts/resume compatibility. Fresh/resume candidate validation still rejects
+reasonless output; historical readout does not require reevaluation.
 
 Two discoveries in one step are two occurrences when the element considers
 them distinct findings. One misuse finding with a returned result and three
@@ -942,6 +982,7 @@ output:
 {
   "state": "completed",
   "observed": true,
+  "reason": "The call's owned input-validation issue records invalid arguments for that invocation.",
   "occurrences": [{
     "evidence": [
       {"role": "call", "path": "$.steps[0].tool_calls[0]"},
@@ -957,7 +998,7 @@ strict selector descendant of the call path. The occurrence count is one.
 ### Negative and unavailable assessments
 
 ```json
-{"state":"completed","observed":false}
+{"state":"completed","observed":false,"reason":"The supplied trajectory's recorded call validation does not establish malformed input."}
 ```
 
 ```json

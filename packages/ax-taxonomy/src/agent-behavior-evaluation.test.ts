@@ -67,7 +67,7 @@ describe("Ax taxonomy catalog definitions and handlers", () => {
     const annotated = await caseAtif("final-login");
     const [invalid] = await evaluate({ atif: annotated, taxonomy: loaded }, ["beh-discovered"], {
       evaluate: vi.fn(async () => ({
-        status: "succeeded" as const, candidate: { state: "completed", observed: true, occurrences: [{
+        status: "succeeded" as const, candidate: { state: "completed", observed: true, reason: "The cited evidence establishes this fixture behavior.", occurrences: [{
           evidence: [{ role: "discovery", path: "$.steps[1].extra.scope.discoveries[0]" }],
         }] }, attempts: [],
       })),
@@ -113,7 +113,7 @@ describe("Ax taxonomy catalog definitions and handlers", () => {
       status: "succeeded",
       result: {
         state: "completed",
-        observed: true,
+        observed: true, reason: expect.any(String),
         occurrences: [{
           evidence: [{
             role: "call",
@@ -141,7 +141,7 @@ describe("Ax taxonomy catalog definitions and handlers", () => {
           status: "succeeded" as const,
           candidate: {
             state: "completed",
-            observed: true,
+            observed: true, reason: "The cited evidence establishes this fixture behavior.",
             occurrences: [{
               evidence: [{
                 role: "discovery",
@@ -192,7 +192,7 @@ describe("Ax taxonomy catalog definitions and handlers", () => {
     const atif = await caseAtif("final-available-only");
     const executor = { evaluate: vi.fn(async () => ({
       status: "succeeded" as const,
-      candidate: { state: "completed", observed: false },
+      candidate: { state: "completed", observed: false, reason: "The supplied fixture trajectory does not establish this behavior." },
       attempts: [],
     })) };
 
@@ -204,7 +204,7 @@ describe("Ax taxonomy catalog definitions and handlers", () => {
 
     expect(succeeded(evaluation).result).toEqual({
       state: "completed",
-      observed: false,
+      observed: false, reason: "The supplied fixture trajectory does not establish this behavior.",
     });
     expect(atif.extra?.scope?.available_sources).toHaveLength(1);
     expect(atif.steps.every(step =>
@@ -256,7 +256,7 @@ describe("Ax taxonomy catalog definitions and handlers", () => {
       const [result] = await evaluate({ atif, taxonomy: loaded }, ["beh-malformed-invocation"], {
         evaluate: vi.fn(async () => ({
           status: "succeeded" as const, candidate: {
-            state: "completed", observed: true, occurrences: [{ evidence }],
+            state: "completed", observed: true, reason: "The cited evidence establishes this fixture behavior.", occurrences: [{ evidence }],
           }, attempts: [],
         })),
       });
@@ -316,7 +316,7 @@ describe("Ax taxonomy catalog definitions and handlers", () => {
     );
     const executor = { evaluate: vi.fn(async () => ({
       status: "succeeded" as const,
-      candidate: { state: "completed", observed: false },
+      candidate: { state: "completed", observed: false, reason: "The supplied fixture trajectory does not establish this behavior." },
       attempts: [],
     })) };
 
@@ -347,7 +347,7 @@ describe("Ax taxonomy catalog definitions and handlers", () => {
 
     expect(succeeded(noDiscovery).result).toEqual({
       state: "completed",
-      observed: false,
+      observed: false, reason: expect.any(String),
     });
     expect(succeeded(partial).result).toMatchObject({ state: "indeterminate" });
     expect(succeeded(missingTask).result).toMatchObject({ state: "indeterminate" });

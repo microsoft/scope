@@ -224,7 +224,7 @@ describe("trajectory taxonomy format conformance", () => {
     });
     const validation = validateAssessment({
       state: "completed",
-      observed: true,
+      observed: true, reason: "The cited evidence establishes this fixture behavior.",
       occurrences: [{
         evidence: [
           { role: "call", path: "$.steps[0].tool_calls[0]" },
@@ -256,7 +256,7 @@ describe("trajectory taxonomy format conformance", () => {
 
     const missingOwner = validateAssessment({
       state: "completed",
-      observed: true,
+      observed: true, reason: "The cited evidence establishes this fixture behavior.",
       occurrences: [{
         evidence: [
           { role: "result", path: "$.steps[1].observation.results[0]" },
@@ -329,7 +329,7 @@ describe("trajectory taxonomy format conformance", () => {
       later: string,
     ) => ({
       state: "completed" as const,
-      observed: true as const,
+      observed: true as const, reason: "The cited evidence establishes this fixture behavior.",
       occurrences: [{
         evidence: [
           { role: "first", path: first },
@@ -344,7 +344,7 @@ describe("trajectory taxonomy format conformance", () => {
     ).diagnostics).toEqual([]);
     expect(validateAssessment({
       state: "completed",
-      observed: true,
+      observed: true, reason: "The cited evidence establishes this fixture behavior.",
       occurrences: [{
         evidence: [
           { role: "first", path: "$.steps[0].message[0]" },
@@ -364,7 +364,7 @@ describe("trajectory taxonomy format conformance", () => {
     }, atif).diagnostics).toEqual([]);
     expect(validateAssessment({
       state: "completed",
-      observed: true,
+      observed: true, reason: "The cited evidence establishes this fixture behavior.",
       occurrences: [{
         evidence: [
           { role: "later", path: "$.steps[0].message[2]" },
@@ -422,7 +422,7 @@ describe("trajectory taxonomy format conformance", () => {
     };
     expect(validateAssessment({
       state: "completed",
-      observed: true,
+      observed: true, reason: "The cited evidence establishes this fixture behavior.",
       occurrences: [{
         evidence: [
           { role: "ancestor", path: "$.steps[1]" },
@@ -433,7 +433,7 @@ describe("trajectory taxonomy format conformance", () => {
     }, descendantContract, atif).diagnostics).toEqual([]);
     expect(validateAssessment({
       state: "completed",
-      observed: true,
+      observed: true, reason: "The cited evidence establishes this fixture behavior.",
       occurrences: [{
         evidence: [
           { role: "ancestor", path: "$.steps[1]" },
@@ -444,7 +444,7 @@ describe("trajectory taxonomy format conformance", () => {
       .toContain("reference_constraint_mismatch");
     expect(validateAssessment({
       state: "completed",
-      observed: true,
+      observed: true, reason: "The cited evidence establishes this fixture behavior.",
       occurrences: [{
         evidence: [
           { role: "ancestor", path: "$.steps[10]" },
@@ -465,7 +465,7 @@ describe("trajectory taxonomy format conformance", () => {
       .toContain("reference_constraint_mismatch");
     expect(validateAssessment({
       state: "completed",
-      observed: true,
+      observed: true, reason: "The cited evidence establishes this fixture behavior.",
       occurrences: [{
         evidence: [
           { role: "child", path: "$.steps[10].message[0]" },
@@ -510,7 +510,7 @@ describe("trajectory taxonomy format conformance", () => {
     }]);
     const validation = validateAssessment({
       state: "completed",
-      observed: true,
+      observed: true, reason: "The cited evidence establishes this fixture behavior.",
       occurrences: [{
         evidence: [
           {
@@ -590,11 +590,11 @@ describe("trajectory taxonomy format conformance", () => {
         .toContain(fixture.expected_code);
     }
     for (const assessment of [
-      { state: "completed", observed: false, extra: true },
-      { state: "completed", observed: true, occurrences: [] },
+      { state: "completed", observed: false, reason: "The supplied fixture trajectory does not establish this behavior.", extra: true },
+      { state: "completed", observed: true, reason: "The cited evidence establishes this fixture behavior.", occurrences: [] },
       {
         state: "completed",
-        observed: true,
+        observed: true, reason: "The cited evidence establishes this fixture behavior.",
         occurrences: [{ evidence: [] }],
       },
       { state: "indeterminate", reason: "" },

@@ -1,4 +1,4 @@
 {
   "element_id": "malformed",
-  "assessment": { "state": "completed", "observed": false }
+  "assessment": { "state": "completed", "observed": false, "reason": "The supplied trajectory does not establish this behavior." }
 }

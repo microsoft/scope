@@ -6,6 +6,15 @@ Timeout handlers. The generic loader, evaluation engine, Copilot transport,
 optimization support, and CLI remain in `taxonomy-engine` and `taxonome`.
 Elements implement the normative
 [Trajectory Taxonomy Format](../../docs/architecture/trajectory-taxonomy-format.md).
+Every newly generated assessment includes one assessment-level `reason`
+(1–2000 characters): positives connect citations/roles to the finding;
+negatives explain non-establishment within the supplied trajectory. Deterministic
+handlers use the same strict contract. Historical reasonless completed results
+remain readable without synthesized explanations, but are not valid fresh or
+resumable output. The shared prompt contract hash changes; taxonomy YAML/digests
+do not. Prompt-element `eval` commands below call models and may incur cost;
+offline prompt composition is checked with
+`pnpm --filter static-prompt-evals test:ts` from the repository root.
 
 ## Evaluate the catalog
 

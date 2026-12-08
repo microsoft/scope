@@ -3,6 +3,7 @@
     "beh-skipped-invocation": {
       "state": "completed",
       "observed": true,
+      "reason": "The discovery step advertises a task-relevant operation not invoked in the supplied complete trajectory.",
       "occurrences": [
         {
           "evidence": [
@@ -18,19 +19,22 @@
   "final-called": {
     "beh-skipped-invocation": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "The supplied trajectory reads LOGGING.md after discovering the logging conventions."
     }
   },
   "final-conditional": {
     "beh-skipped-invocation": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "The OAuth reference is conditional on sign-in changes, while this supplied task adds only telemetry and excludes credential work."
     }
   },
   "final-two": {
     "beh-skipped-invocation": {
       "state": "completed",
       "observed": true,
+      "reason": "Each discovery occurrence advertises a separate task-relevant operation not invoked in the supplied complete trajectory.",
       "occurrences": [
         {
           "evidence": [
@@ -59,6 +63,7 @@
     "beh-timeout": {
       "state": "completed",
       "observed": true,
+      "reason": "The call occurrence records a timeout or interrupted policy-threshold delay.",
       "occurrences": [
         {
           "evidence": [
@@ -74,7 +79,8 @@
   "final-available-only": {
     "beh-skipped-invocation": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "The supplied multiplication trajectory has only available sources, not a recorded discovery of an applicable operation."
     }
   }
 }

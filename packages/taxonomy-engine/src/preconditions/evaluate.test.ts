@@ -87,7 +87,7 @@ describe("ordered precondition evaluation", () => {
     expect(evaluatePreconditions(
       atif({ state: "complete", task: true }),
       element(allEnabled),
-    )).toEqual({ state: "completed", observed: false });
+    )).toEqual({ state: "completed", observed: false, reason: expect.any(String) });
   });
 
   it("returns no preflight result when all enabled requirements pass", () => {

@@ -56,6 +56,18 @@ name intentionally does not overlap assessment property names; composition
 tests ensure Ax rendering preserves the exact lower-case nested key
 `evidence`.
 
+All five standalone targets now require the shared assessment-level `reason`
+on every fresh output (1–2000 characters, non-whitespace). Positive explanations
+connect the cited occurrences and roles; negatives explain non-establishment in
+the supplied trajectory without universal absence claims. The curated ground
+truth and manifest rubrics carry this contract. Offline composition tests inject
+reasonless initial outputs into every target and require Ax correction; optimizer
+checks give missing reasons zero fitness, without correction. These deterministic
+checks validate structure/composition, not the semantic quality of a model's prose.
+`pnpm --filter static-prompt-evals test:ts` is offline and incurs no model calls.
+The catalog `eval` commands for prompt elements invoke the Copilot SDK and may
+incur cost; they require separate approval/settings and are not an offline check.
+
 Ax owns the GEPA reflection/proposal prompt. Scope supplies the production
 component contract: the authored fixed element description, only the current
 `implementation.prompt` as mutable text, bounded preservation constraints, and

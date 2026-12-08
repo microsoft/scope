@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import {
+  assessmentSchema,
   evaluate,
   parseScopeAtif,
   validateScopeAtif,
@@ -50,7 +51,8 @@ function createStandaloneTarget(
           `${evaluation.error.validation_errors?.map(item => item.code).join(", ") ?? ""}`,
         );
       }
-      return evaluation.result;
+      // Standalone targets expose only fresh producer output, never legacy reads.
+      return assessmentSchema.parse(evaluation.result);
     },
   } as const;
 }

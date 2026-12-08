@@ -58,10 +58,16 @@ export const retryHandler: DeterministicHandler<RetryConfig, Assessment> = {
       }
     }
 
-    // Completed absence is valid because this handler examines every normalized call.
+    // Limit the negative to supplied calls, not retries outside this trajectory.
     const output: Assessment = occurrences.length
-      ? { state: "completed", observed: true, occurrences }
-      : { state: "completed", observed: false };
+      ? {
+        state: "completed", observed: true, occurrences,
+        reason: "Each call occurrence records recovery after at least the configured minimum number of attempts.",
+      }
+      : {
+        state: "completed", observed: false,
+        reason: "The supplied calls do not record recovery after the configured minimum number of attempts.",
+      };
     return output;
   },
 };

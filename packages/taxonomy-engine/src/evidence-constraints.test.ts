@@ -71,7 +71,7 @@ function assessment(
 ): Assessment {
   return {
     state: "completed",
-    observed: true,
+    observed: true, reason: "The cited evidence establishes this fixture behavior.",
     occurrences: [{
       evidence: references.map(([evidenceRole, path]) => ({
         role: evidenceRole,
@@ -238,7 +238,7 @@ describe("after constraint acceptance matrix", () => {
   it("after references cannot leak across occurrences", () => {
     const result = validateAssessment({
       state: "completed",
-      observed: true,
+      observed: true, reason: "The cited evidence establishes this fixture behavior.",
       occurrences: [
         {
           evidence: [
@@ -263,7 +263,7 @@ describe("after constraint acceptance matrix", () => {
   it("after failures identify only the invalid occurrence", () => {
     const result = validateAssessment({
       state: "completed",
-      observed: true,
+      observed: true, reason: "The cited evidence establishes this fixture behavior.",
       occurrences: [
         {
           evidence: [
@@ -384,7 +384,7 @@ describe("descendant_of constraint acceptance matrix", () => {
   it("descendant constraints are isolated per occurrence", () => {
     const result = validateAssessment({
       state: "completed",
-      observed: true,
+      observed: true, reason: "The cited evidence establishes this fixture behavior.",
       occurrences: [
         {
           evidence: [
@@ -546,7 +546,7 @@ describe("owned_by constraint acceptance matrix", () => {
     const input = multipleResultInput();
     const result = validateAssessment({
       state: "completed",
-      observed: true,
+      observed: true, reason: "The cited evidence establishes this fixture behavior.",
       occurrences: [
         {
           evidence: [

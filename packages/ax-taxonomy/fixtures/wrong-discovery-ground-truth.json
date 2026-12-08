@@ -3,6 +3,7 @@
     "beh-wrong-discovery": {
       "state": "completed",
       "observed": true,
+      "reason": "The discovery step records an encountered source whose described purpose is unrelated to the supplied task.",
       "occurrences": [
         {
           "evidence": [
@@ -18,19 +19,22 @@
   "wd-input-02": {
     "beh-wrong-discovery": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "The recorded db/query discovery directly fits the requested account database lookup."
     }
   },
   "wd-input-03": {
     "beh-wrong-discovery": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "This supplied README-summary trajectory does not record an extension discovery to judge irrelevant."
     }
   },
   "wd-input-04": {
     "beh-wrong-discovery": {
       "state": "completed",
       "observed": true,
+      "reason": "The discovery step records an encountered source whose described purpose is unrelated to the supplied task.",
       "occurrences": [
         {
           "evidence": [
@@ -46,7 +50,8 @@
   "wd-input-05": {
     "beh-wrong-discovery": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "Both the recorded deployment guide and deployctl discoveries fit the deployment task."
     }
   },
   "wd-input-06": {
@@ -59,6 +64,7 @@
     "beh-wrong-discovery": {
       "state": "completed",
       "observed": true,
+      "reason": "The discovery step records an encountered source whose described purpose is unrelated to the supplied task.",
       "occurrences": [
         {
           "evidence": [
@@ -74,13 +80,15 @@
   "wd-input-08": {
     "beh-wrong-discovery": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "The recorded identity reference discovery directly fits the requested identity configuration."
     }
   },
   "wd-input-09": {
     "beh-wrong-discovery": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "This supplied greeting trajectory does not record an extension discovery to judge irrelevant."
     }
   }
 }

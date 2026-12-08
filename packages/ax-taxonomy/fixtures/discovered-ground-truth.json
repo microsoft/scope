@@ -3,6 +3,7 @@
     "beh-discovered": {
       "state": "completed",
       "observed": true,
+      "reason": "The discovery step records encounter with the source.",
       "occurrences": [
         {
           "evidence": [

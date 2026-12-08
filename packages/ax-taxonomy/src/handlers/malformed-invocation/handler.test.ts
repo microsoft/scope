@@ -100,6 +100,7 @@ describe("scope/malformed-invocation-v1", () => {
     })], "partial")).resolves.toEqual({
       state: "completed",
       observed: true,
+      reason: expect.any(String),
       occurrences: [{
         evidence: [
           { role: "call", path: "$.steps[1].tool_calls[0]" },

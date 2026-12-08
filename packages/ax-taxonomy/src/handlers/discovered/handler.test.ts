@@ -73,6 +73,7 @@ describe("scope/discovered-v1", () => {
     expect(evaluation.result).toEqual({
       state: "completed",
       observed: true,
+      reason: expect.any(String),
       occurrences: [{
         evidence: [{
           role: "discovery",
@@ -123,6 +124,7 @@ describe("scope/discovered-v1", () => {
     expect(evaluation.result).toEqual({
       state: "completed",
       observed: true,
+      reason: expect.any(String),
       occurrences: [
         { evidence: [{ role: "discovery", path: "$.steps[0].extra.scope.discoveries[0]" }] },
         { evidence: [{ role: "discovery", path: "$.steps[1].extra.scope.discoveries[0]" }] },

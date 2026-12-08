@@ -243,10 +243,10 @@ describe("instruction-only optimization contract", () => {
       input.id,
       {
         [source.id]: input.id.endsWith("confirmation")
-          ? { state: "completed", observed: false }
+          ? { state: "completed", observed: false, reason: "The supplied fixture trajectory does not establish this behavior." }
           : {
               state: "completed",
-              observed: true,
+              observed: true, reason: "The cited evidence establishes this fixture behavior.",
               occurrences: [{
                 evidence: [{ role: "step", path: "$.steps[1]" }],
               }],
@@ -273,12 +273,12 @@ describe("instruction-only optimization contract", () => {
         content: `Observation: ${JSON.stringify(observed
           ? {
               state: "completed",
-              observed: true,
+              observed: true, reason: "The cited evidence establishes this fixture behavior.",
               occurrences: [{
                 evidence: [{ role: "step", path: "$.steps[1]" }],
               }],
             }
-          : { state: "completed", observed: false })}`,
+          : { state: "completed", observed: false, reason: "The supplied fixture trajectory does not establish this behavior." })}`,
       };
     });
     const ai = copilotAI({ complete, close: async () => { } }, "mock");
@@ -417,7 +417,7 @@ describe("instruction-only optimization contract", () => {
     };
     const expected = {
       state: "completed" as const,
-      observed: true as const,
+      observed: true as const, reason: "The cited evidence establishes this fixture behavior.",
       occurrences: [{
         evidence: [
           { role: "call", path: "$.steps[1].tool_calls[0]" },
@@ -432,7 +432,7 @@ describe("instruction-only optimization contract", () => {
     const scored = scoreOptimizationCandidate(
       {
         state: "completed",
-        observed: true,
+        observed: true, reason: "The cited evidence establishes this fixture behavior.",
         occurrences: [{
           evidence: [
             { role: "call", path: "$.steps[0]" },
@@ -458,6 +458,19 @@ describe("instruction-only optimization contract", () => {
       expected,
     );
     expect(doubleEncoded).toMatchObject({
+      score: 0,
+      dimensions: { schema_valid: false },
+      diagnostics: [{ code: "schema_mismatch" }],
+    });
+
+    // Historical read compatibility must never become optimizer fitness credit.
+    const { reason: _reason, ...legacyCandidate } = expected;
+    expect(scoreOptimizationCandidate(
+      legacyCandidate,
+      input,
+      taxonomy.elementById.get("malformed")!,
+      expected,
+    )).toMatchObject({
       score: 0,
       dimensions: { schema_valid: false },
       diagnostics: [{ code: "schema_mismatch" }],
@@ -510,7 +523,7 @@ describe("instruction-only optimization contract", () => {
       prediction.observation,
       input,
       element,
-      { state: "completed", observed: false },
+      { state: "completed", observed: false, reason: "The supplied fixture trajectory does not establish this behavior." },
     )).toMatchObject({
       score: 0,
       dimensions: { schema_valid: false },
