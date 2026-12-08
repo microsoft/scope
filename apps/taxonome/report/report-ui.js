@@ -26,6 +26,22 @@ function productSurfaceLabel(profile) {
   return named?.metadata.name ?? profile?.label ?? "Missing baseline profile";
 }
 
+/** Direction is explicit text; resource use and undirected counts are not quality scores. */
+function chartDirection(direction, explanation) {
+  const labels = {
+    higher: "↑ Higher is better",
+    lower: "↓ Lower is better",
+    undirected: "No preferred direction",
+    mixed: "Direction varies by behavior",
+    contextual: "Direction depends on context",
+  };
+  const hint = node("p", undefined, "chart-direction muted");
+  hint.dataset.direction = direction;
+  hint.append(node("strong", labels[direction]));
+  if (explanation) hint.append(document.createTextNode(` · ${explanation}`));
+  return hint;
+}
+
 /** Analysis is already validated data. Render plain text, never compile its Markdown. */
 function renderAnalysis(section, report, navigate) {
   const analysis = report.analysis;
@@ -484,7 +500,7 @@ function contextBalanceView(balance, source, profileLabel) {
   matrix.querySelectorAll("thead th").forEach((header, index) => {
     header.replaceChildren(headers[index] instanceof Node ? headers[index] : document.createTextNode(headers[index]));
   });
-  container.append(matrix);
+  container.append(chartDirection("undirected", "Counts show the observed execution mix, not a preferred target."), matrix);
   container.append(node("p", "Scroll horizontally for all product columns. Enter opens context, product and attempt source details.", "table-scroll-hint muted"), limitations);
   if (!balance.total) container.append(node("p", "No recorded attempts in the selected scenario/profile cohort.", "muted"));
   return container;
@@ -575,7 +591,8 @@ function completionCurveView(curve, profileLabel, baselineId, gate, styles) {
     legend.append(item);
   }
   target.append(svg);
-  block.append(target, legend, assumptions);
+  block.append(chartDirection("higher", "At the same turn budget, a higher completed share is better; earlier completion is better."),
+    target, legend, assumptions);
   assumptions.append(node("p",
     "Colors identify product configurations, not Lift/Drag verdicts. Lines stay solid while distinct palette colors are available; dash patterns distinguish reused colors only after the palette is exhausted. Labels and exact counts remain authoritative.", "muted"));
   const data = node("details");
@@ -1076,6 +1093,8 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         block.append(node("p", "No comparable measurements in this view. Missing is not zero.", "empty-state"));
         return;
       }
+        const directions = [...new Set(rows.map(row => row.direction ?? "undirected"))];
+        block.append(chartDirection(directions.length === 1 ? directions[0] : "mixed", options.directionNote));
         const target = node("div", undefined, "vega-chart");
         target.tabIndex = 0;
         target.setAttribute("role", "region");
@@ -1113,7 +1132,8 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       report.comparisons.filter(item => item.scenario_id === scenario.value &&
         item.kind === completionGate?.kind && item.metric_key === completionGate?.metric_key))
       .map(item => [item.profile_id, item]));
-    summary.append(node("h3", selectedDefinition?.label ?? "No configured primary outcome", "selected-metric"));
+    summary.append(node("h3", "Comparison at a glance", "comparison-summary-title"));
+    if (!selectedDefinition) summary.append(node("p", "No configured primary outcome", "notice"));
     const reference = report.profiles.find(item => item.id === report.baseline_profile_id);
     summary.append(node("p", `${members.length}/${report.members.length} trajectory slots · ${new Set(members.map(member => member.run.id)).size}/${new Set(report.members.map(member => member.run.id)).size} distinct ${report.imported_results.kind === "scope-attempts" ? "attempts" : "runs"} · ${aggregation.enabled ? "Product surfaces pooled across models/harnesses, including baseline" : "Exact versions"}. Taxonomy uses trajectories; imported outcomes use attempts/runs.`, "comparison-population muted"));
     for (const reason of new Set(comparisons.map(item => item.not_comparable_reason).filter(Boolean))) {
@@ -1328,7 +1348,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       details.append(node("p", reference.metadata.report_reference, "notice"));
     }
     details.append(node("p", groupingPolicy, "muted"));
-    if (selectedDefinition) details.append(node("p", `${metricKind(selectedDefinition.kind)} · Exact metric identity: ${selectedDefinition.metric_key}`, "metric-identity"));
+    if (selectedDefinition) details.append(node("p", `${selectedDefinition.label} · ${metricKind(selectedDefinition.kind)} · Exact metric identity: ${selectedDefinition.metric_key}`, "metric-identity"));
     const alternativeLabel = node("label", "Comparison measurement", "secondary-measurement");
     const alternative = node("select");
     alternative.setAttribute("aria-label", "Comparison measurement");
@@ -1349,7 +1369,8 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     await chart(details, comparisons.filter(item => item.delta_pp !== null).map(item => ({
       ...item, profile: profileLabel(item.profile_id),
       annotation: `${delta(item)} · ${item.verdict}`,
-    })), { x: "delta_pp", label: "profile", title: selectedDefinition?.kind === "taxonomy" ? "Baseline-relative behavior prevalence delta" : "Baseline-relative pass-rate delta", zero: true, profiles: true });
+    })), { x: "delta_pp", label: "profile", title: selectedDefinition?.kind === "taxonomy" ? "Baseline-relative behavior prevalence delta" : "Baseline-relative pass-rate delta", zero: true, profiles: true,
+      directionNote: "For the selected outcome's rate difference from the baseline; no causal effect is implied." });
     if (current !== generation) return;
     const outcomeLabel = selectedDefinition?.kind === "taxonomy" ? "observed" : "pass";
     details.append(profileTable(["Profile", "Metric", `Profile ${outcomeLabel} / assessed`, `Baseline ${outcomeLabel} / assessed`, "Population (profile / baseline)", "Delta", "Verdict"],
@@ -1387,7 +1408,8 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     if (missing) coverage.append(node("p", `${missing} taxonomy evaluation slots are missing. No model was called. Imported legacy behavior prose is excluded; a one-time evaluation requires separate approval.`, "notice"));
     const runs = report.imported_results.runs.filter(run => members.some(member => member.run.id === run.id));
     const outcomes = [...new Set(runs.map(run => run.status))].map(status => ({ status, count: runs.filter(run => run.status === status).length }));
-    await chart(coverage, outcomes.map(item => ({ ...item, annotation: `${item.count} runs` })), { x: "count", label: "status", title: "Imported run outcome count" });
+    await chart(coverage, outcomes.map(item => ({ ...item, annotation: `${item.count} runs` })), { x: "count", label: "status", title: "Imported run outcome count",
+      directionNote: "Interpret each status separately; a larger status count is not inherently better." });
     if (current !== generation) return;
     coverage.append(table(["Imported run status", "Run count"], outcomes.map(item => [item.status, item.count]), "Imported outcome coverage"));
     coverage.append(contextBalanceView(deriveContextBalance(sourceReport, scenario.value,
@@ -1476,7 +1498,9 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
           target.tabIndex = 0;
           target.setAttribute("role", "region");
           target.setAttribute("aria-label", `Output tokens vs ${dimension}; exact observed scatter points. Exact paired values and provenance follow. Scroll horizontally on narrow screens.`);
-          plot.append(target);
+          plot.append(chartDirection(isSteps ? "contextual" : "lower", isSteps
+            ? "Lower-left uses fewer recorded steps and output tokens, but step granularity varies by harness; this is not a quality ranking."
+            : "Lower-left uses fewer turns and output tokens for comparable task outcomes; failed or incomplete attempts are not efficiency wins."), target);
           const spec = (isSteps ? outputStepsSpec : outputTurnsSpec)(
             points.map(pair => ({ ...pair, label: profileLabel(pair.profile_id) })), configurations, bagplots);
           spec.config = { font: getComputedStyle(surface).fontFamily,
@@ -1595,7 +1619,11 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
             target.dataset.profileIds = JSON.stringify(measured.map(item => item.profile_id));
             target.setAttribute("role", "region");
             target.setAttribute("aria-label", `${definition.label} violin plot; scroll horizontally on narrow screens`);
-            block.append(target);
+            block.append(chartDirection("lower", isTurns
+              ? "Among observed task completions only; compare completion rates too."
+              : definition.unit === "seconds"
+                ? "Less time for comparable task outcomes; a faster failed attempt is not a better result."
+                : "Less token use for comparable task outcomes, not a quality or dollar-cost measure."), target);
             const minWidth = compact ? Math.max(300, measured.length * 90 + 92) : Math.max(640, measured.length * 150 + 100);
             const spec = violinSpec(measured, samples, definition,
               Math.max(minWidth, target.clientWidth), measured, surface, styles, compact);
@@ -1684,7 +1712,8 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     await chart(behaviors, behaviorRows.filter(item => item.denominator > 0).map(item => ({
       ...item, cohort: `${profileLabel(item.profile_id)} / ${item.label}`,
       prevalence: 100 * item.numerator / item.denominator, annotation: rate(item),
-    })), { x: "prevalence", label: "cohort", title: "Taxonomy behavior prevalence (%)", profiles: true });
+    })), { x: "prevalence", label: "cohort", title: "Taxonomy behavior prevalence (%)", profiles: true,
+      directionNote: "Use each behavior's configured preference in the table; prevalence is not task success." });
     if (current !== generation) return;
     behaviors.append(profileTable(["Profile / behavior", "Observed / assessed", "Selected trajectories", "Direction", "Delta", "Interpretation"],
       behaviorRows, item => [`${profileLabel(item.profile_id)} / ${item.label}`, rate(item), item.population, item.direction, delta(item),
@@ -1718,7 +1747,8 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
           label: `${profileLabel(group.profile.id)} / ${item.label} / ${source.source.label ?? source.source.id}`,
           count: source.occurrences, runs: source.distinct_runs, evidence: source.evidence,
         }))));
-    await chart(sources, sourceRows.map(item => ({ ...item, annotation: `${item.count} occurrences` })), { x: "count", label: "label", title: "Attributed taxonomy occurrences", profiles: true });
+    await chart(sources, sourceRows.map(item => ({ ...item, annotation: `${item.count} occurrences` })), { x: "count", label: "label", title: "Attributed taxonomy occurrences", profiles: true,
+      directionNote: "More attributed occurrences do not inherently mean better or worse behavior." });
     if (current !== generation) return;
     sources.append(profileTable(["Profile / behavior / source", "Occurrences", "Distinct trajectories", "Evidence references"],
       sourceRows, item => [item.label, item.count, item.runs, JSON.stringify(item.evidence)], "Source attribution with exact contributing references"));

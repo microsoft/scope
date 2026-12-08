@@ -1358,13 +1358,27 @@ causal effects. Exact-profile views retain the source comparison contract.
 Expand a group for the original version identities, measurements and an
 **Inspect original profile** action. Run/evidence tables retain original IDs.
 
-The first section is **Overview**, not a grid of profile cards. It leads
-with the configured primary outcome and retains its exact kind/key next to
-any friendly display label. Each variant keeps its own outcome
+The first section is **Overview**, not a grid of profile cards. Its opening table
+is headed **Comparison at a glance**, covering several measurements rather than
+using the selected outcome's name as the whole table's heading. The configured
+primary outcome drives the outcome-rate column; its friendly label and exact
+kind/key remain in the comparison details and outcome-rate help. Changing that
+measurement does not rename the summary. Each variant keeps its own outcome
 rate, behavioral-assessment coverage, signed Multi-Turn lift in percentage points,
 turn-to-first-pass distribution, coding seconds and reported tokens with their own recorded n.
 Missing measurements stay explicit. Baseline identity never depends on a
 group name or sort order.
+
+Charts include visible text hints immediately above their diagrams, after any
+descriptions, coverage tables and controls, not color-only signals.
+Completion share is higher-is-better at the same budget; completion turns are
+lower-is-better conditional on observed completion. Duration and token hints
+qualify lower resource use by comparable task outcomes, not failed-attempt
+efficiency or quality claims. Paired plots explain the lower-left direction;
+step plots also warn that ATIF granularity differs by harness. Outcome deltas and
+behavior prevalence follow the recorded metric direction, with mixed or
+undirected preferences labeled explicitly. Status, attribution and context-mix
+counts have no inherent higher/lower-is-better ranking.
 
 Overview keeps that table, the completion curve and three compact violin plots
 together, without duplicating them in Detailed metrics. Violin order is completion

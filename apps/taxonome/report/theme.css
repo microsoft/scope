@@ -77,7 +77,8 @@ button:hover { background: hsl(var(--accent)); }
 section { scroll-margin-top: 24px; border-top: 1px solid hsl(var(--input)); padding: 32px 0; }
 .section-description, .muted { color: hsl(var(--muted-foreground)); }
 .section-description { max-width: 1000px; margin: 0 0 24px; }
-.selected-metric { font-size: 22px; margin: 8px 0; color: hsl(var(--foreground)); }
+.comparison-summary-title { font-size: 22px; margin: 8px 0; color: hsl(var(--foreground)); }
+.chart-direction { font-size: 12px; line-height: 1.5; margin: 4px 0; overflow-wrap: anywhere; }
 .metric-identity { font: 12px var(--font-mono); color: hsl(var(--muted-foreground)); overflow-wrap: anywhere; }
 .table-scroll.surface-comparison { max-height: none; }
 .surface-comparison > table { min-width: 1060px; }
@@ -168,6 +169,7 @@ section h2 { font-size: 28px; line-height: 1.2; margin-bottom: 12px; }
 .overview-distributions .vega-chart { margin: 12px 0; }
 .overview-distributions .distribution-controls, .overview-distributions .notice { font-size: 12px; }
 .overview-visuals .completion-plot > svg { max-height: 340px; }
+.chart-direction + :is(.completion-plot, .vega-chart, .table-scroll) { margin-top: 4px; }
 .distribution-details, .completion-curve-details { font-size: 13px; }
 .completion-legend { display: flex; flex-wrap: wrap; gap: 4px 28px; margin: 12px 0 24px; }
 .completion-legend li { max-width: 50ch; }

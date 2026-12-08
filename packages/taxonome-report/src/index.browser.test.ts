@@ -206,6 +206,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     expect(await page.locator("#outside").evaluate(element => getComputedStyle(element).color)).toBe("rgb(1, 2, 3)");
     expect(await one.evaluate(element => getComputedStyle(element).color)).not.toBe(
       await two.evaluate(element => getComputedStyle(element).color));
+    expect(await one.locator("#behavior > .chart-direction").innerText()).toContain("Lower is better");
     // Contrast against the page alone misses similar series: check perceptual separation too.
     const palettes: string[][] = [];
     for (const host of [one, two]) {
@@ -327,6 +328,34 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     // The compiled host shows a signed, attempt-weighted score and keyboard-accessible formula.
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.evaluate(() => window.mountCompletionReport());
+    // The opening table summarizes several dimensions, not just the selected outcome.
+    expect(await one.locator("#comparison > h3").innerText()).toBe("Comparison at a glance");
+    expect(await one.locator(".comparison-details .metric-identity").textContent()).toContain("select");
+    // Hints distinguish outcome preference, conditional efficiency and purely descriptive counts.
+    expect(await one.locator("#completion-by-turn > .chart-direction").innerText()).toContain("Higher is better");
+    expect(await one.locator(".comparison-details > .chart-direction").textContent()).toContain("Higher is better");
+    expect(await one.locator("#coverage > .chart-direction").innerText()).toContain("No preferred direction");
+    expect(await one.locator("#context-balance > .chart-direction").innerText()).toContain("No preferred direction");
+    expect(await one.locator('#behavior > .chart-direction').innerText()).toContain("No preferred direction");
+    for (const dimension of ["turns", "steps"]) {
+      const plot = one.locator(`#output-tokens-vs-${dimension}`);
+      expect(await plot.locator(":scope > .chart-direction").count()).toBe(await plot.locator(":scope > .vega-chart").count());
+    }
+    expect(await one.locator(".overview-distributions > .distribution > .chart-direction").count()).toBe(3);
+    expect(await one.locator('[data-metric="turns_to_first_pass"] > .chart-direction').innerText()).toContain("observed task completions only");
+    expect(await one.locator('[data-metric="total_tokens"] > .chart-direction').innerText()).toContain("not a quality");
+    // Descriptions, coverage tables and range controls must not separate hints from their diagrams.
+    for (const selector of ["#completion-by-turn > .completion-plot", "#output-tokens-vs-turns > .vega-chart",
+      "#output-tokens-vs-steps > .vega-chart", ".overview-distributions > .distribution > .vega-chart",
+      "#context-balance > .table-scroll", "#behavior > .vega-chart"]) {
+      for (const plot of await one.locator(selector).all()) {
+        expect(await plot.evaluate(element => element.previousElementSibling?.classList.contains("chart-direction"))).toBe(true);
+        const gap = await plot.evaluate(element => element.getBoundingClientRect().top -
+          element.previousElementSibling!.getBoundingClientRect().bottom);
+        expect(gap).toBeGreaterThanOrEqual(0);
+        expect(gap).toBeLessThanOrEqual(8);
+      }
+    }
     // The overview owns each key visualization once; coverage sits immediately before behaviors.
     expect(await one.locator(".taxonome-report > div > section").evaluateAll(sections => sections.map(section => section.id)))
       .toEqual(["comparison", "metrics", "coverage", "behavior", "sources", "evidence", "methodology"]);

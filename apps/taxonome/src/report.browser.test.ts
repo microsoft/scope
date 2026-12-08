@@ -102,8 +102,9 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.locator(".surface-comparison").evaluate(element => element.scrollHeight <= element.clientHeight + 1)).toBe(true);
     expect(await page.locator(".profile-card").count()).toBe(0);
     expect(await page.getByLabel("Headline metric", { exact: true }).count()).toBe(0);
-    expect(await page.locator(".selected-metric").innerText()).toBe("Upgrade success");
-    expect(await page.locator(".metric-identity").innerText()).toContain("Upgraded to SPFx v1.22.0");
+    expect(await page.locator(".comparison-summary-title").innerText()).toBe("Comparison at a glance");
+    expect(await page.locator(".metric-identity").textContent()).toContain("Upgrade success");
+    expect(await page.locator(".metric-identity").textContent()).toContain("Upgraded to SPFx v1.22.0");
     expect(await page.locator(".comparison-details").getAttribute("open")).toBeNull();
     expect(await page.getByLabel("Comparison measurement", { exact: true }).locator("option").count()).toBe(2);
     expect(await page.locator(".measurement-availability summary").textContent()).toBe("Unavailable measurements (39)");
@@ -185,7 +186,8 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await page.locator(".comparison-details > summary").click();
     await page.getByLabel("Comparison measurement", { exact: true }).selectOption(JSON.stringify(["imported-gate", "select"]));
     await page.waitForSelector("#methodology");
-    expect(await page.locator(".selected-metric").innerText()).toBe("select");
+    expect(await page.locator(".comparison-summary-title").innerText()).toBe("Comparison at a glance");
+    expect(await page.locator(".metric-identity").innerText()).toContain("Exact metric identity: select");
     await page.getByLabel("Comparison measurement", { exact: true }).selectOption(JSON.stringify(["imported-criterion", "Upgraded to SPFx v1.22.0"]));
     await page.waitForSelector("#methodology");
     expect(await page.locator("#comparison").innerText()).toContain("-20.0 pp");
