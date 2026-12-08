@@ -113,6 +113,7 @@ function canonical(value: unknown): string {
   if (!object) throw new Error("Recorded product configuration must contain only JSON values");
   return `{${Object.keys(object).sort().map(key => `${JSON.stringify(key)}:${canonical(object[key])}`).join(",")}}`;
 }
+export { canonical as canonicalReportValue };
 
 /** Only explicit component fields or documented pinned-reference grammars qualify. */
 function componentVersion(kind: string, value: unknown): { reference: string; identity: unknown } | undefined {
@@ -196,6 +197,21 @@ export function profileGrouping(profile: ReportProfile) {
     source: knownVersion ? "Recorded profile-version product configuration" : "Recorded capability inventory; opaque labels are not interpreted",
     configuration, context,
   };
+}
+
+/** Authoritative profile-scoped context and exact source path, shared by every report view. */
+export function profileExecutionContext(
+  source: Pick<InteractiveReport, "profiles" | "comparison_contexts">, profileId: string,
+) {
+  const index = source.profiles.findIndex(profile => profile.id === profileId);
+  const profile = source.profiles[index];
+  if (!profile) throw new Error(`Missing execution-context profile ${profileId}`);
+  const snapshot = record(record(profile.metadata)?.version);
+  return source.comparison_contexts
+    ? { value: source.comparison_contexts[profileId], source_path: `$.comparison_contexts[${JSON.stringify(profileId)}]`,
+      scope: "profile" as const }
+    : { value: profileGrouping(profile).context,
+      source_path: `$.profiles[${index}].metadata${snapshot ? ".version" : ""}`, scope: "profile" as const };
 }
 
 /** Reads explicit component revisions from existing metadata without interpreting prose labels. */

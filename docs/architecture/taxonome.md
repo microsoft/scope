@@ -1095,6 +1095,41 @@ across sections and filters. Evidence selections retain original member IDs;
 profile selections map to their containing aggregate.
 Global outcome and coverage totals are unchanged.
 
+Population/coverage also includes an **execution-context balance** heatmap.
+Columns use the same product-surface classifier and version boundaries; the
+baseline pin is provenance, not another product dimension. Rows preserve exact
+recorded non-product context, including model, harness/version, effort and
+instructions when supplied. Each matrix is scoped to one scenario and the
+current profile selection. Its cells count distinct original attempts, including
+failed attempts and attempts without ATIF or taxonomy assessments, never
+trajectory slots or successful completions only. Observed row/column combinations
+with no attempt show **0 recorded attempts; availability/feasibility not
+established**. The semantic, keyboard-accessible count table itself supplies the
+heatmap shading; counts and original membership do not depend on color.
+
+The shared context resolver preserves `comparison_contexts` precedence over
+profile snapshot context. These values are explicitly profile-scoped, not
+independently observed settings for each attempt. Native ATIF `agent`
+name/version/model/effort fields are retained separately; differing native agent
+identities within a product can create separate rows. Multiple native identities
+within one attempt form one explicit mixed context, not multiple counted
+attempts. Missing native slots do not erase available observations from sibling
+slots of the **same** attempt; no observation is borrowed from another attempt.
+An entirely unrecorded context stays unknown, not equivalent to a known context.
+Unknown rows group missing observations, not demonstrated execution equality.
+
+Context details and cell membership retain original profile/attempt/member IDs,
+imported outcomes and exact profile/native JSONPaths. Per-step native model and
+effort strings remain inspectable execution observations, with explicit counts
+of source-string differences; they are not guessed to be configured primary or
+subagent settings. Different strings are not normalized into semantic aliases.
+Absent separate model revisions or instruction/effort/version fields remain
+unrecorded. Version aggregation affects product columns only, not model/harness
+versions or exact context rows. Within-row count matching is the balance
+diagnostic. No target context mix is supplied, so the report makes no
+representativeness claim, target, score, feasibility claim or sampling
+recommendation. Everything is derived from the unchanged packaged JSON.
+
 Each group has one overview row/mini-plot, full-size distribution series,
 statistics row, behavior/source summary and profile-selector option.
 Distributions pool eligible original attempt samples, never profile medians:

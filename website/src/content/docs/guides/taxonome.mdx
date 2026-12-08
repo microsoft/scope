@@ -250,6 +250,32 @@ only presentation, not the downloadable JSON or source configuration;
 switching it off restores the
 original views and retains the selected original profile/trajectory.
 
+The population/coverage section includes an **execution-context balance**
+heatmap. Columns are chosen product configurations, not dimensions to balance.
+Rows are recorded model, harness/version, effort, instruction and other
+non-product context combinations within the selected scenario. Compare counts
+**across columns within each row**. Cells count distinct coding attempts,
+including failed attempts and attempts missing trajectories or assessments.
+They do not count trajectory slots or successful completions only.
+**Aggregate versions** changes product columns, never context versions.
+
+The accessible count table is the heatmap; color is not required to read it.
+Open a context or cell to inspect exact values, original profiles/attempts and
+source references. Configured context is labeled **profile-scoped**, not
+independently observed per attempt. Native agent identities remain separate;
+multiple identities within one attempt are retained without counting it twice.
+Native step model/effort strings and differing source strings are inspectable,
+not inferred primary/subagent settings or semantic aliases. Missing revisions,
+effort or instructions remain unknown, not matching known values. A row of
+unknown values does not establish that executions matched.
+
+Zero means **0 recorded attempts; availability/feasibility not established**,
+not a supported or missing-valid configuration. This diagnostic describes
+observed balance only. Without an explicit target context mix it does not
+assess representativeness, invent a target or recommend additional submissions.
+Scenario/profile filters scope the matrix; behavior selection does not exclude
+attempts according to their findings. The source JSON is unchanged.
+
 Scenario/profile/behavior controls and chart selections lead
 to the contributing manifest, full retained assessments, readable trajectory
 steps and resolved evidence. Accessible tables accompany charts. Filters

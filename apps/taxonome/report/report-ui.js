@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { aggregateReportProfiles, deriveTurnsMetric, compactMetric, exactMetric, measurementCoverage, comparisonGroups, comparisonSelection, distributionDomain, inlineDistributions, metricIdentity, reportProfilePresentation, componentVersions, variantEffects } from "./comparison.js";
+import { aggregateReportProfiles, deriveContextBalance, deriveTurnsMetric, compactMetric, exactMetric, measurementCoverage, comparisonGroups, comparisonSelection, distributionDomain, inlineDistributions, metricIdentity, reportProfilePresentation, componentVersions, variantEffects } from "./comparison.js";
 
 /** Text-only DOM construction: report strings never become HTML or executable cells. */
 function node(tag, text, className) {
@@ -13,7 +13,7 @@ function node(tag, text, className) {
 }
 
 /** Accessible equivalents remain usable without chart interactions or color perception. */
-function table(headers, rows, caption, profiles = []) {
+function table(headers, rows, caption, profiles = [], rowHeaders = false) {
   const wrapper = node("div", undefined, "table-scroll");
   wrapper.tabIndex = 0;
   wrapper.setAttribute("role", "region");
@@ -49,8 +49,9 @@ function table(headers, rows, caption, profiles = []) {
     }
     const tr = node("tr");
     if (profile) tr.dataset.profileId = profile.id;
-    for (const value of row) {
-      const td = node("td");
+    for (const [column, value] of row.entries()) {
+      const td = node(rowHeaders && column === 0 ? "th" : "td");
+      if (rowHeaders && column === 0) td.scope = "row";
       td.append(value instanceof Node ? value : document.createTextNode(String(value ?? "—")));
       tr.append(td);
     }
@@ -100,6 +101,102 @@ function readableEvidence(value) {
     }
     container.append(fields);
   }
+  return container;
+}
+
+/** A semantic count table is also the heatmap: color never substitutes for count or provenance. */
+function contextBalanceView(balance, source) {
+  const container = node("div", undefined, "context-balance");
+  container.id = "context-balance";
+  container.dataset.scenarioId = balance.scenario.id;
+  container.dataset.attemptCount = balance.total;
+  const limitations = node("details", undefined, "context-source-notes");
+  limitations.append(node("summary", "Context sources, missing fields and model-string differences"));
+  container.append(node("h3", "Execution-context balance"),
+    node("p", `${balance.scenario.label} · ${balance.total} distinct coding attempts, including failed attempts and missing trajectories/evaluations. Columns are chosen product configurations; rows are observed context combinations, not product capabilities.`),
+    node("p", `Compare counts across product columns within each row. Shading uses one count scale from 0 to ${balance.maximum}. No target context mix is supplied: representativeness is not assessed. Zero means 0 recorded attempts; availability/feasibility is not established.`, "muted"),
+    node("p", "Configured context is profile-scoped, with native agent observations kept separately. Unrecorded values stay unknown.", "muted"));
+  limitations.append(
+    node("p", "Configured context is profile-scoped, not independently observed per attempt. Native agent metadata is retained separately and can distinguish rows. Missing fields remain unknown; an unknown row does not establish matching executions. Native step model/effort observations are available in attempt details, not inferred primary/subagent configuration or aliases.", "notice"));
+  const nativeDifferences = balance.attempts.filter(attempt => {
+    const model = attempt.context.value?.model;
+    return typeof model === "string" && attempt.native_agents.some(agent =>
+      agent.values.model_name && agent.values.model_name !== model);
+  });
+  const stepDifferences = balance.attempts.filter(attempt => {
+    const models = new Set([attempt.context.value?.model,
+      ...attempt.native_agents.map(agent => agent.values.model_name)].filter(value => typeof value === "string"));
+    return models.size && attempt.step_observations.some(observation =>
+      observation.values.model_name && !models.has(observation.values.model_name));
+  });
+  if (nativeDifferences.length || stepDifferences.length) limitations.append(node("p",
+    `Recorded model-string differences: profile versus native agent in ${nativeDifferences.length}/${balance.total} attempts; additional/different native step strings in ${stepDifferences.length}/${balance.total}. These are source differences, not proof of distinct models: aliases and step roles are unresolved. Inspect original attempt sources in the count cells.`, "notice"));
+  const attempts = new Map(balance.attempts.map(attempt => [attempt.id, attempt]));
+  const headers = ["Observed execution context", ...balance.columns.map(column => {
+    const header = node("details");
+    header.dataset.productId = column.id;
+    header.dataset.profileIds = JSON.stringify(column.profile_ids);
+    header.append(node("summary", `${column.id} · ${column.contains_baseline ? "Contains baseline pin · " : ""}${column.label}`),
+      readableEvidence({ product_configuration: column.configuration ?? "Not recorded",
+        original_profiles: column.profile_ids.map(id => ({ id, label: source.profiles.find(profile => profile.id === id)?.label })),
+        ...(column.contains_baseline ? { original_baseline_pin: source.baseline_profile_id } : {}) }));
+    return header;
+  })];
+  const rows = balance.rows.map(row => {
+    const context = node("details");
+    const fields = row.profile_context && typeof row.profile_context === "object" ? row.profile_context : {};
+    const label = ["harness", "workerType", "agentVersion", "model", "reasoningEffort"].flatMap(key =>
+      typeof fields[key] === "string" ? [`${key}: ${fields[key]}`] : []).join(" · ");
+    const nativeModels = [...new Set(row.native_agents.map(agent => agent.model_name).filter(Boolean))];
+    context.append(node("summary", `${row.id} · ${label || "Recorded context unavailable"}${nativeModels.length ? ` · native model: ${nativeModels.join(" / ")}` : " · native agent context not recorded"}`),
+      node("p", "Profile and native values are shown side by side, without precedence overwrites. Different strings may be aliases or conflicts; equivalence is not inferred. Separate model revision, effort, instructions and harness version are unknown wherever not recorded.", "muted"),
+      readableEvidence({ profile_scoped_context: row.profile_context,
+        native_agent_observations: row.native_agents.length ? row.native_agents : "Not recorded" }));
+    return [context, ...row.cells.map(cell => {
+      const detail = node(cell.count ? "details" : "span", cell.count ? undefined : "0", "balance-cell-content");
+      detail.dataset.attemptCount = cell.count;
+      detail.dataset.productId = cell.column_id;
+      detail.dataset.contextId = row.id;
+      detail.style.setProperty("--balance-intensity", `${cell.count ? 6 + 22 * cell.count / balance.maximum : 0}%`);
+      if (!cell.count) {
+        detail.title = "0 recorded attempts; availability/feasibility not established";
+        detail.setAttribute("aria-label", detail.title);
+        return detail;
+      }
+      const summary = node("summary", String(cell.count));
+      summary.setAttribute("aria-label", `${cell.count} recorded attempts; inspect original membership and context sources`);
+      detail.append(summary);
+      for (const id of cell.attempt_ids) {
+        const attempt = attempts.get(id);
+        if (!attempt) throw new Error(`Missing context balance attempt ${id}`);
+        const inspection = node("details", undefined, "balance-attempt");
+        inspection.dataset.attemptId = id;
+        inspection.append(node("summary", `${id} · ${attempt.status} · ${attempt.profile_id}`));
+        let populated = false;
+        inspection.addEventListener("toggle", () => {
+          if (!inspection.open || populated) return;
+          populated = true;
+          inspection.append(readableEvidence({ original_attempt_id: id, original_profile_id: attempt.profile_id,
+            scenario_id: attempt.scenario_id, imported_status: attempt.status, original_member_ids: attempt.member_ids,
+            missing_trajectory_ids: attempt.missing_trajectory_ids, profile_context_source: attempt.context,
+            native_agent_observations: attempt.native_agents.length ? attempt.native_agents : "Not recorded",
+            native_step_observations: attempt.step_observations.length ? attempt.step_observations : "Not recorded",
+            source_note: "Step model/effort strings are native observations; primary/subagent role and string equivalence are not inferred." }));
+        });
+        detail.append(inspection);
+      }
+      return detail;
+    })];
+  });
+  const matrix = table(headers.map(() => ""), rows,
+    `Recorded attempt counts by execution context and product configuration · ${balance.scenario.label}`, [], true);
+  matrix.classList.add("balance-matrix");
+  matrix.querySelectorAll("thead th").forEach((header, index) => {
+    header.replaceChildren(headers[index] instanceof Node ? headers[index] : document.createTextNode(headers[index]));
+  });
+  container.append(matrix);
+  container.append(node("p", "Scroll horizontally for all product columns. Enter opens context, product and attempt source details.", "table-scroll-hint muted"), limitations);
+  if (!balance.total) container.append(node("p", "No recorded attempts in the selected scenario/profile cohort.", "muted"));
   return container;
 }
 
@@ -721,6 +818,8 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     await chart(coverage, outcomes.map(item => ({ ...item, annotation: `${item.count} runs` })), { x: "count", label: "status", title: "Imported run outcome count" });
     if (current !== generation) return;
     coverage.append(table(["Imported run status", "Run count"], outcomes.map(item => [item.status, item.count]), "Imported outcome coverage"));
+    coverage.append(contextBalanceView(deriveContextBalance(sourceReport, scenario.value,
+      aggregateVersions.checked, members.map(member => member.id)), sourceReport));
 
     const metricSection = section("metrics", "03 / Duration, token & turns distributions",
       "All valid recorded samples are retained; full-range view shows every tail. Coding-stage and attempt elapsed seconds are distinct measurements; reported tokens are not dollar cost. Small-sample densities are descriptive only.");

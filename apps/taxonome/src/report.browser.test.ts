@@ -186,7 +186,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       const region = cell.closest(".surface-comparison")!.getBoundingClientRect();
       return bounds.left >= region.left && bounds.right <= region.right + 1;
     })).toBe(true);
-    expect(await page.locator(".table-scroll-hint").innerText()).toContain("Left/Right arrow keys");
+    expect(await page.locator("#comparison .table-scroll-hint").innerText()).toContain("Left/Right arrow keys");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.locator(".comparison-details > summary").click();
@@ -838,6 +838,68 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await page.getByLabel("Scenario", { exact: true }).selectOption("s");
     await page.waitForSelector("#methodology");
     expect(await turnPoints()).toEqual(beforeTurns);
+
+    // One product contains several configured/native contexts; failed and absent evidence still count.
+    const balanceReport = structuredClone(turnsReport);
+    const changed = balanceReport.members.find(member => member.run.profile.id === "base" && member.run.scenario.id === "s")!;
+    changed.evidence = { ...changed.evidence!, agent: { ...changed.evidence!.agent,
+      version: "native-version-2", model_name: "native-model-2" } };
+    const absent = balanceReport.members.find(member => member.run.id === "variant-alt-2")!;
+    delete absent.evidence;
+    balanceReport.imported_results.runs.find(run => run.id === absent.run.id)!.status = "Failed";
+    await page.evaluate(report => {
+      document.querySelector("#simulator-fixture-data")!.textContent = JSON.stringify(report);
+    }, balanceReport);
+    await page.addScriptTag({ type: "module", content: `
+      import { renderReport } from ${JSON.stringify(`/spfx/_import/${ui}`)};
+      import * as runtime from ${JSON.stringify(`/spfx/_import/${vega}`)};
+      document.querySelector("#simulator-fixture").replaceChildren();
+      await renderReport(document.querySelector("#simulator-fixture"),
+        JSON.parse(document.querySelector("#simulator-fixture-data").textContent), runtime);
+    ` });
+    await page.waitForSelector("#methodology");
+    const balance = page.locator("#context-balance");
+    const balanceCells = () => balance.locator(".balance-cell-content").evaluateAll(cells => cells.map(cell => ({
+      context: (cell as HTMLElement).dataset.contextId, product: (cell as HTMLElement).dataset.productId,
+      count: Number((cell as HTMLElement).dataset.attemptCount),
+    })));
+    const pooledCells = await balanceCells();
+    expect(await balance.getAttribute("data-attempt-count")).toBe("9");
+    expect(await balance.locator('th[scope="row"]').count()).toBe(5);
+    expect(pooledCells).toHaveLength(10);
+    expect(pooledCells.reduce((sum, cell) => sum + cell.count, 0)).toBe(9);
+    expect(await balance.locator('span[data-attempt-count="0"]').first().getAttribute("aria-label"))
+      .toContain("availability/feasibility not established");
+    const contextSummary = balance.locator('th[scope="row"] details > summary').first();
+    await contextSummary.focus();
+    await page.keyboard.press("Enter");
+    expect(await balance.innerText()).toContain("native-version-2");
+    const cellSummary = balance.locator('details.balance-cell-content > summary').first();
+    await cellSummary.focus();
+    await page.keyboard.press("Enter");
+    const attemptSummary = balance.locator(".balance-attempt > summary").first();
+    await attemptSummary.focus();
+    await page.keyboard.press("Enter");
+    await balance.locator(".balance-attempt[open] .readable-fields").first().waitFor({ state: "visible" });
+    expect(await balance.innerText()).toContain("$.members[0].evidence.agent");
+    expect(await balance.innerText()).toContain("profile-scoped");
+    expect(await balance.innerText()).toContain("representativeness is not assessed");
+    await page.getByRole("checkbox", { name: "Aggregate versions", exact: true }).uncheck();
+    await page.waitForSelector("#methodology");
+    expect(await balance.locator('th[scope="row"]').count()).toBe(5);
+    expect((await balanceCells()).reduce((sum, cell) => sum + cell.count, 0)).toBe(9);
+    await page.getByLabel("Profile", { exact: true }).selectOption("variant-alt");
+    await page.waitForSelector("#methodology");
+    expect(await balance.getAttribute("data-attempt-count")).toBe("3");
+    expect((await balance.locator(".balance-attempt > summary").allTextContents()).join(" ")).toContain("Failed");
+    await page.getByLabel("Profile", { exact: true }).selectOption("");
+    await page.getByLabel("Scenario", { exact: true }).selectOption("other-scenario");
+    await page.waitForSelector("#methodology");
+    expect(await balance.getAttribute("data-attempt-count")).toBe("1");
+    await page.getByLabel("Scenario", { exact: true }).selectOption("s");
+    await page.getByRole("checkbox", { name: "Aggregate versions", exact: true }).check();
+    await page.waitForSelector("#methodology");
+    expect(await balanceCells()).toEqual(pooledCells);
     expect(external).toEqual([]);
     expect(errors).toEqual([]);
   } finally {

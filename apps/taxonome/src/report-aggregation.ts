@@ -3,10 +3,11 @@
 
 import type { InteractiveReport } from "taxonomy-engine";
 import { summarizeRunMetric } from "../../../packages/taxonomy-engine/dist/interactive-report-metrics.js";
-import { profileGrouping, reportProfilePresentation } from "./report-comparison.js";
+import { profileExecutionContext, reportProfilePresentation } from "./report-comparison.js";
 export * from "./report-comparison.js";
 export * from "./report-format.js";
 export * from "./report-turns.js";
+export * from "./report-balance.js";
 
 type Comparison = InteractiveReport["comparisons"][number];
 type Sample = InteractiveReport["run_metrics"]["samples"][number];
@@ -132,7 +133,7 @@ export function aggregateReportProfiles(source: InteractiveReport, enabled: bool
     }
   }
   const contexts = new Map(projection.groups.map(group => [group.id, [...new Set(group.profileIds.map(id =>
-    canonical(source.comparison_contexts ? source.comparison_contexts[id] : profileGrouping(source.profiles.find(profile => profile.id === id)!).context)))]]));
+    canonical(profileExecutionContext(source, id).value)))]]));
   const comparisons: Comparison[] = measures.map(measure => {
     const baseline = measures.find(item => item.profile_id === baselineId && item.scenario_id === measure.scenario_id &&
       item.kind === measure.kind && item.metric_key === measure.metric_key);

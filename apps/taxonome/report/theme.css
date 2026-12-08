@@ -80,6 +80,12 @@ section { scroll-margin-top: 24px; border-top: 1px solid hsl(var(--input)); padd
 .secondary-measurement { display: block; max-width: 620px; font-size: 13px; margin: 20px 0; }
 .effect-delta { font-size: 12px; font-weight: 650; color: hsl(var(--foreground)); }
 .table-scroll { overflow: auto; width: 100%; margin: 20px 0; border: 1px solid hsl(var(--input)); border-radius: var(--radius); background: hsl(var(--card)); max-height: 520px; }
+.balance-matrix { max-height: none; }
+.balance-matrix th { min-width: 180px; max-width: 340px; overflow-wrap: anywhere; }
+.balance-matrix th[scope="row"] { position: static; min-width: 220px; font-weight: normal; }
+.balance-cell-content { display: block; min-width: 90px; padding: 12px; border-radius: var(--radius); background: color-mix(in srgb, hsl(var(--primary)) var(--balance-intensity), hsl(var(--card))); font-variant-numeric: tabular-nums; }
+.balance-cell-content > summary { font-size: 20px; font-weight: 600; }
+.balance-attempt { margin-top: 12px; max-width: 300px; }
 table { border-collapse: collapse; width: 100%; font-size: 12px; text-align: left; }
 caption { text-align: left; font-weight: 600; padding: 12px; color: hsl(var(--muted-foreground)); }
 th, td { padding: 10px 12px; border-top: 1px solid hsl(var(--border)); vertical-align: top; min-width: 90px; }
