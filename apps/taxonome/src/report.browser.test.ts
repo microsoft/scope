@@ -568,7 +568,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
         JSON.parse(document.querySelector("#simulator-fixture-data").textContent), runtime);
     ` });
     await page.waitForSelector("#methodology");
-    const toggle = page.getByRole("checkbox", { name: "Group simulator versions", exact: true });
+    const toggle = page.getByRole("checkbox", { name: "Aggregate versions", exact: true });
     const variantMeasurements = () => page.locator(".group-variants > td > .table-scroll > table > tbody > tr").evaluateAll(rows =>
       rows.map(row => ({
         profile: row.querySelector<HTMLElement>("[data-profile-id]")!.dataset.profileId,
@@ -580,7 +580,10 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       return [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
         .map(value => value.toString(16).padStart(2, "0")).join("");
     });
-    expect(await toggle.isChecked()).toBe(false);
+    expect(await toggle.isChecked()).toBe(true);
+    expect(await page.locator(".group-overview").count()).toBe(2);
+    await toggle.uncheck();
+    await page.waitForSelector("#methodology");
     const beforeMeasurements = await variantMeasurements();
     const beforeHash = await reportHash();
     const statisticRows = () => page.locator("#metrics > .distribution-grid > article > .table-scroll tr[data-profile-id]")
@@ -763,6 +766,8 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       await renderReport(document.querySelector("#simulator-fixture"),
         JSON.parse(document.querySelector("#simulator-fixture-data").textContent), runtime);
     ` });
+    await page.waitForSelector("#methodology");
+    await page.getByRole("checkbox", { name: "Aggregate versions", exact: true }).uncheck();
     await page.waitForSelector("#methodology");
     const incomplete = page.locator('.group-overview .inline-distribution[data-profile-id="base"][data-inline-metric="total_tokens"]');
     expect(await incomplete.innerText()).toContain("(n=2/3)");

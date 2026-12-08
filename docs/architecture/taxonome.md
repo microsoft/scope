@@ -1072,14 +1072,19 @@ files or assuming undocumented validation.
 
 ### Primary comparison and surface groups
 
-The report's **Group simulator versions** checkbox is off by default and appears
-only when existing profile resource metadata contains canonical
-`github-simulator@rN` refs (the documented resource slug/revision boundary).
+The report's **Aggregate versions** checkbox is on by default and appears
+when existing capability metadata contains supported pinned component versions.
 ON creates a derived, report-wide aggregated view, not just visual shells.
-Only that exact resource's revision is
-ignored for the cohort key; all resource parameters, other identities/revisions,
-tools, skills, MCP servers and extensions remain exact. Opaque labels are never
-parsed. No report JSON, source metadata, inference, CLI or ingestion contract
+Only recognized component revision fields are ignored for the cohort key;
+identities, project scope, parameters and all other configuration remain exact.
+Supported boundaries are structured `ref: "slug@rN"` objects, canonical
+`owner/repo/skill@<40-hex-commit>` skill refs, canonical
+`publisher.extension@<semver>` extension pins, and component objects with an
+explicit stable ID/slug plus a pinned version/revision field. Resolved revision
+IDs are removed only alongside a known revision boundary. Unknown fields remain
+significant, and unpinned bindings do not become equivalent to pinned ones.
+Opaque prose, bare MCP slugs and moving labels such as `latest` are not parsed.
+No report JSON, source metadata, inference, CLI or ingestion contract
 changes when toggling; switching it off restores the original exact-version view.
 
 The checkbox applies to the **whole report**, through one shared profile
@@ -1103,7 +1108,7 @@ distinct attempts; attributed source occurrences use original member/occurrence
 identities. Percentages and prior deltas are never averaged.
 
 The group containing the explicit baseline pin becomes the pooled reference,
-including otherwise identical historical simulator revisions. Its note retains
+including otherwise identical historical component revisions. Its note retains
 the original pin and exact membership; the header identifies that source pin
 rather than claiming the grouped reference is a new experimental pin. Effects
 are recomputed against the pooled reference only for complete compatible
@@ -1217,7 +1222,7 @@ regex-merge them or infer typed products from names. Historical versions
 with changed resource bindings/parameters likewise remain different
 configurations, even when their human product names match. Expand a variant
 to inspect complete recorded configuration and excluded context. Only the
-explicit simulator-version toggle enables the aggregation described above.
+explicit version-aggregation toggle enables the aggregation described above.
 
 A source adapter may provide a plain-text `metadata.report_reference`
 explanation on the selected baseline. It appears beside the headline so a

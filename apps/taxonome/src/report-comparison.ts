@@ -114,13 +114,33 @@ function canonical(value: unknown): string {
   return `{${Object.keys(object).sort().map(key => `${JSON.stringify(key)}:${canonical(object[key])}`).join(",")}}`;
 }
 
-/** Only the documented resource ref boundary for this exact simulator is eligible. */
-function simulatorRef(value: unknown): string | undefined {
-  const ref = record(value)?.ref;
-  if (typeof ref !== "string") return undefined;
-  const [slug, revision, ...rest] = ref.split("@r");
-  return slug === "github-simulator" && !rest.length && /^[1-9]\d*$/.test(revision ?? "") &&
-    Number.isSafeInteger(Number(revision)) ? ref : undefined;
+/** Only explicit component fields or documented pinned-reference grammars qualify. */
+function componentVersion(kind: string, value: unknown): { reference: string; identity: unknown } | undefined {
+  const object = record(value);
+  const ref = typeof value === "string" ? value : object?.ref;
+  let identity: string | undefined;
+  if (typeof ref === "string") {
+    // Resource bindings and structured ref objects use slug@rN; never parse prose labels.
+    const revision = ref.match(/^([a-zA-Z0-9][a-zA-Z0-9-]*)@r([1-9]\d*)$/);
+    if (object && revision && Number.isSafeInteger(Number(revision[2]))) identity = revision[1];
+    if (kind === "skills") identity ??= ref.match(/^([a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+){2,})@[a-fA-F0-9]{40}$/)?.[1];
+    if (kind === "extensions") identity ??= ref.match(/^([a-zA-Z0-9-]+\.[a-zA-Z0-9-]+)@(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?$/)?.[1];
+    if (identity) {
+      if (!object) return { reference: ref, identity };
+      return { reference: ref, identity: Object.fromEntries(Object.entries({ ...object, ref: identity })
+        .filter(([key]) => key !== "revisionId")) };
+    }
+  }
+  if (!object) return undefined;
+  const stableId = ["id", "slug", "toolId", "resourceId", "skillId", "mcpId", "extensionId"]
+    .map(key => object[key]).find(value => typeof value === "string" && value.length > 0);
+  const revisionFields = ["version", "revision", "revisionNumber", "commitHash"].filter(key => Object.hasOwn(object, key));
+  const pinned = (value: unknown) => typeof value === "number" ? Number.isSafeInteger(value) && value > 0 :
+    typeof value === "string" && (/^[a-fA-F0-9]{40}$/.test(value) || /^[1-9]\d*$/.test(value) ||
+      /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?$/.test(value));
+  if (!stableId || !revisionFields.length || !revisionFields.every(key => pinned(object[key]))) return undefined;
+  return { reference: `${stableId}@${revisionFields.map(key => object[key]).join("/")}`,
+    identity: Object.fromEntries(Object.entries(object).filter(([key]) => !revisionFields.includes(key) && key !== "revisionId")) };
 }
 
 function configurationLabel(configuration: Record<string, unknown>) {
@@ -146,7 +166,7 @@ export function profileGrouping(profile: ReportProfile) {
   const metadata = record(profile.metadata);
   const snapshot = record(metadata?.version) ?? metadata;
   const capabilities = record(snapshot?.configured_capabilities) ?? snapshot;
-  const configuration: Record<string, unknown> = {};
+  const configuration: Record<string, unknown[]> = {};
   for (const [field, key] of Object.entries(surfaceFields)) {
     if (!capabilities || !Object.hasOwn(capabilities, field)) continue;
     const value = capabilities[field];
@@ -178,13 +198,13 @@ export function profileGrouping(profile: ReportProfile) {
   };
 }
 
-/** Reads exact simulator revisions from existing report metadata without interpreting labels. */
-export function simulatorVersions(profile: ReportProfile): string[] {
-  const resources = profileGrouping(profile).configuration?.resources;
-  return Array.isArray(resources) ? resources.flatMap(value => {
-    const ref = simulatorRef(value);
-    return ref ? [ref] : [];
-  }) : [];
+/** Reads explicit component revisions from existing metadata without interpreting prose labels. */
+export function componentVersions(profile: ReportProfile): string[] {
+  return Object.entries(profileGrouping(profile).configuration ?? {}).flatMap(([kind, values]) =>
+    values.flatMap(value => {
+      const version = componentVersion(kind, value);
+      return version ? [version.reference] : [];
+    }));
 }
 
 /** Retains the configured primary even when unavailable; alternatives need a real variant comparison. */
@@ -224,25 +244,29 @@ export function variantEffects(variants: readonly { verdict: string }[]) {
   return { label, description };
 }
 
-/** The exact baseline stays separate OFF; ON its simulator cohort contains the pin. */
-function surfaceIdentity(profile: ReportProfile, baselineId: string, groupSimulatorVersions: boolean) {
+/** The exact baseline stays separate OFF; ON its component-version cohort contains the pin. */
+function surfaceIdentity(profile: ReportProfile, baselineId: string, aggregateVersions: boolean) {
   const grouping = profileGrouping(profile);
   const baseline = profile.id === baselineId;
   let shell = { key: grouping.key, label: grouping.label };
   let configuration = grouping.configuration;
-  const resources = grouping.configuration?.resources;
-  if (groupSimulatorVersions && Array.isArray(resources) && resources.some(value => simulatorRef(value))) {
-    // Only the presentation identity loses this revision; parameters and other surfaces remain exact.
-    configuration = { ...grouping.configuration, resources: resources.map(value =>
-      simulatorRef(value) ? { ...record(value), ref: "github-simulator" } : value) };
+  if (aggregateVersions && configuration && componentVersions(profile).length) {
+    const versioned: Record<string, number[]> = {};
+    configuration = Object.fromEntries(Object.entries(configuration).map(([kind, values]) => [kind,
+      values.map((value, index) => {
+        const version = componentVersion(kind, value);
+        if (!version) return value;
+        (versioned[kind] ??= []).push(index);
+        return version.identity;
+      })]));
     const metadata = record(profile.metadata);
     const projectId = record(metadata?.version)?.projectId ?? metadata?.projectId;
-    shell = { key: `simulator-versions:${canonical({
-      ...(typeof projectId === "string" ? { projectId } : {}), configuration,
+    shell = { key: `component-versions:${canonical({
+      ...(typeof projectId === "string" ? { projectId } : {}), configuration, versioned,
     })}`, label: configurationLabel(configuration) };
   }
-  return { key: baseline && !groupSimulatorVersions ? `baseline:${profile.id}` : shell.key,
-    label: groupSimulatorVersions ? shell.label : baseline ? grouping.label : shell.label, baseline, grouping, configuration };
+  return { key: baseline && !aggregateVersions ? `baseline:${profile.id}` : shell.key,
+    label: aggregateVersions ? shell.label : baseline ? grouping.label : shell.label, baseline, grouping, configuration };
 }
 
 /**
@@ -250,14 +274,14 @@ function surfaceIdentity(profile: ReportProfile, baselineId: string, groupSimula
  * original records and comparison contexts remain unchanged.
  */
 export function reportProfilePresentation(
-  report: Pick<InteractiveReport, "profiles" | "baseline_profile_id">, groupSimulatorVersions = false,
+  report: Pick<InteractiveReport, "profiles" | "baseline_profile_id">, aggregateVersions = false,
 ) {
-  const active = groupSimulatorVersions && report.profiles.some(profile => simulatorVersions(profile).length > 0);
+  const active = aggregateVersions && report.profiles.some(profile => componentVersions(profile).length > 0);
   const groups = new Map<string, { id: string; key: string; label: string; baseline: boolean; profileIds: string[];
     title: string; configuration: Record<string, unknown> | undefined }>();
   const identities = report.profiles.map(profile => ({ profile,
     ...surfaceIdentity(profile, report.baseline_profile_id, active),
-    ...(active && !simulatorVersions(profile).length ? { key: `exact-profile:${profile.id}` } : {}),
+    ...(active && !componentVersions(profile).length ? { key: `exact-profile:${profile.id}` } : {}),
   }));
   for (const identity of identities) {
     const group = groups.get(identity.key) ?? { id: "", key: identity.key, label: identity.label,
@@ -269,9 +293,9 @@ export function reportProfilePresentation(
   const ordered = [...groups.values()].sort((a, b) => Number(b.baseline) - Number(a.baseline));
   ordered.forEach((group, index) => {
     group.title = `G${index + 1} · ${group.baseline ? "Baseline · " : ""}${group.label}`;
-    group.id = `simulator-group-${index + 1}`;
+    group.id = `version-group-${index + 1}`;
   });
-  const labels = identities.map(({ profile }) => [profile.label, ...simulatorVersions(profile)].join(" · "));
+  const labels = identities.map(({ profile }) => [profile.label, ...componentVersions(profile)].join(" · "));
   const profiles = new Map(identities.map(({ profile, key }, index) => {
     const group = groups.get(key)!;
     const label = labels.filter(value => value === labels[index]).length > 1 ? `${labels[index]} · ${profile.id}` : labels[index]!;
@@ -303,14 +327,14 @@ export function reportProfilePresentation(
 /** Comparisons consume the same identity as charts, tables, selectors and evidence. */
 export function comparisonGroups<C extends Pick<Comparison, "profile_id" | "verdict">>(
   report: Pick<InteractiveReport, "profiles" | "baseline_profile_id">, comparisons: readonly C[],
-  groupSimulatorVersions = false) {
+  aggregateVersions = false) {
   const groups = new Map<string, { key: string; label: string; baseline: boolean; variants: Array<{
     profile: ReportProfile; comparison: C; grouping: ReturnType<typeof profileGrouping>;
   }> }>();
   for (const comparison of comparisons) {
     const profile = report.profiles.find(item => item.id === comparison.profile_id);
     if (!profile) throw new Error(`Missing profile identity ${comparison.profile_id}`);
-    const { key, label, baseline, grouping } = surfaceIdentity(profile, report.baseline_profile_id, groupSimulatorVersions);
+    const { key, label, baseline, grouping } = surfaceIdentity(profile, report.baseline_profile_id, aggregateVersions);
     const group = groups.get(key) ?? { key, label, baseline, variants: [] };
     group.baseline ||= baseline;
     group.variants.push({ profile, comparison, grouping });

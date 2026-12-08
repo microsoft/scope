@@ -22,10 +22,10 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 600px; overflo
 .section-nav a:hover { color: hsl(var(--primary)); }
 .filters { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 16px; margin-bottom: 32px; }
 .filters label { font-size: 12px; font-weight: 600; color: hsl(var(--muted-foreground)); }
-.filters .simulator-grouping { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 44px; }
-.simulator-grouping input { width: 18px; height: 18px; min-height: 18px; margin: 0; padding: 0; flex: 0 0 18px; accent-color: hsl(var(--primary)); }
-.simulator-grouping small { font-weight: 400; }
-.simulator-revision { display: block; font-family: var(--font-mono); }
+.filters .version-aggregation { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 44px; }
+.version-aggregation input { width: 18px; height: 18px; min-height: 18px; margin: 0; padding: 0; flex: 0 0 18px; accent-color: hsl(var(--primary)); }
+.version-aggregation small { font-weight: 400; }
+.component-revision { display: block; font-family: var(--font-mono); }
 .evidence-profile { overflow-wrap: anywhere; }
 .evaluation { border-top: 1px solid hsl(var(--border)); padding: 16px 0; }
 .finding-state { font-weight: 600; }

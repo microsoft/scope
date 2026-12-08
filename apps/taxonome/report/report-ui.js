@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { aggregateReportProfiles, compactMetric, exactMetric, measurementCoverage, comparisonGroups, comparisonSelection, distributionDomain, inlineDistributions, metricIdentity, reportProfilePresentation, simulatorVersions, variantEffects } from "./comparison.js";
+import { aggregateReportProfiles, compactMetric, exactMetric, measurementCoverage, comparisonGroups, comparisonSelection, distributionDomain, inlineDistributions, metricIdentity, reportProfilePresentation, componentVersions, variantEffects } from "./comparison.js";
 
 /** Text-only DOM construction: report strings never become HTML or executable cells. */
 function node(tag, text, className) {
@@ -402,14 +402,15 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
   const scenario = select("Scenario", report.scenarios.map(item => [item.id, item.label]));
   const profile = select("Profile", [["", "All profiles"], ...report.profiles.map(item => [item.id, item.label])]);
   const behavior = select("Behavior", [["", "All taxonomy elements"], ...report.taxonomy.elements.map(item => [item.id, item.label])]);
-  const groupSimulatorVersions = node("input");
-  groupSimulatorVersions.type = "checkbox";
-  groupSimulatorVersions.setAttribute("aria-label", "Group simulator versions");
-  if (report.profiles.some(item => simulatorVersions(item).length)) {
-    const control = node("label", undefined, "simulator-grouping");
-    const label = node("span", "Group simulator versions");
-    control.append(groupSimulatorVersions, label,
-      node("small", "Aggregate raw records across simulator revisions throughout the report. Original versions and evidence remain inspectable.", "muted"));
+  const aggregateVersions = node("input");
+  aggregateVersions.type = "checkbox";
+  aggregateVersions.checked = true;
+  aggregateVersions.setAttribute("aria-label", "Aggregate versions");
+  if (report.profiles.some(item => componentVersions(item).length)) {
+    const control = node("label", undefined, "version-aggregation");
+    const label = node("span", "Aggregate versions");
+    control.append(aggregateVersions, label,
+      node("small", "Aggregate raw records across recorded component versions throughout the report. Turn off to inspect exact versions; original records and evidence remain available.", "muted"));
     filters.append(control);
   }
   const importedLabel = report.imported_results.kind === "scope-attempts" ? "Imported attempt" : "Legacy";
@@ -430,11 +431,11 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     const current = ++generation;
     for (const view of views.splice(0)) view.finalize();
     content.replaceChildren();
-    const aggregation = aggregateReportProfiles(sourceReport, groupSimulatorVersions.checked);
+    const aggregation = aggregateReportProfiles(sourceReport, aggregateVersions.checked);
     const report = aggregation.report;
     baselineBox.querySelector("strong").textContent = `${aggregation.enabled ? "Pinned source" : "Baseline"} · ${baseline?.label ?? "Missing baseline profile"}`;
     const presentationProfiles = reportProfilePresentation(report);
-    surface.dataset.profileGrouping = aggregation.enabled ? "simulator-versions" : "exact";
+    surface.dataset.profileGrouping = aggregation.enabled ? "aggregate-versions" : "exact";
     const profileLabel = id => presentationProfiles.identity(id).label;
     const profileId = item => item.profile_id;
     // Selectors change their optgroups, never the selected original profile/member ID.
@@ -533,11 +534,11 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       summary.append(node("p", reason, "notice"));
     }
     summary.append(node("p", aggregation.enabled
-      ? "Aggregation ON: simulator-version groups pool original eligible records, not percentages or medians. Taxonomy uses trajectories; imported outcomes and run metrics use distinct attempts. Mixed model/harness/instruction contexts remain Not comparable. Original versions and evidence remain inspectable."
+      ? "Aggregation ON: component-version groups pool original eligible records, not percentages or medians. Taxonomy uses trajectories; imported outcomes and run metrics use distinct attempts. Mixed model/harness/instruction contexts remain Not comparable. Original versions and evidence remain inspectable."
       : "Grouped automatically by recorded tools, resources, skills, MCP servers and extensions. Model, harness settings and instructions are variant context, not product surface. Rates and medians stay per variant; nothing is pooled. Opaque extension labels are preserved, not interpreted. — means no valid recorded measurement.", "muted"));
     const durationMetric = ["coding_seconds", "elapsed_seconds"].find(id => report.run_metrics?.summaries.some(item =>
       item.metric_id === id && item.scenario_id === scenario.value && item.n > 0)) ?? "coding_seconds";
-    const headers = [aggregation.enabled ? "Aggregated simulator-version group / originals" : "Surface combination / variants", "Baseline → profile", "Lift / drag", "Assessed / population",
+    const headers = [aggregation.enabled ? "Aggregated component-version group / originals" : "Surface combination / variants", "Baseline → profile", "Lift / drag", "Assessed / population",
       durationMetric === "elapsed_seconds" ? "Elapsed distribution (s)" : "Coding distribution (s)", "Token distribution"];
     const grouped = table(headers, [], aggregation.enabled
       ? "Aggregated raw records · shared full-range distributions; original profiles remain inspectable"
@@ -604,8 +605,8 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         const identity = node("div");
         identity.dataset.profileId = variant.profile.id;
         identity.append(node("strong", variant.profile.label), node("code", variant.profile.id), node("small", variant.grouping.source, "muted"));
-        if (groupSimulatorVersions.checked) {
-          for (const ref of simulatorVersions(variant.profile)) identity.append(node("small", ref, "simulator-revision"));
+        if (aggregateVersions.checked) {
+          for (const ref of componentVersions(variant.profile)) identity.append(node("small", ref, "component-revision"));
         }
         const context = node("details", undefined, "variant-context");
         context.append(node("summary", "Model, harness & instructions"),
@@ -636,10 +637,10 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
             inspect.addEventListener("click", () => {
               exactProfileBeforeGrouping = original.id;
               profile.value = variant.profile.id;
-              groupSimulatorVersions.checked = false;
+              aggregateVersions.checked = false;
               refresh();
             });
-            return [[original.label, ...simulatorVersions(original)].join(" · "), original.id, rate(comparison),
+            return [[original.label, ...componentVersions(original)].join(" · "), original.id, rate(comparison),
               retainedMetric(original.id, durationMetric), retainedMetric(original.id, "total_tokens"), inspect];
           }), "Original version measurements; inspect to return to the exact-profile view"));
           identity.append(versions);
@@ -994,7 +995,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       content.replaceChildren(node("p", `Report render failed: ${error.message}`, "notice"));
     });
   }
-  for (const input of [scenario, profile, behavior, groupSimulatorVersions]) input.addEventListener("change", refresh);
+  for (const input of [scenario, profile, behavior, aggregateVersions]) input.addEventListener("change", refresh);
   await render();
   return () => { ++generation; for (const view of views) view.finalize(); };
 }

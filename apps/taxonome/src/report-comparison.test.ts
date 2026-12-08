@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import { describe, expect, it } from "vitest";
-import { comparisonGroups, comparisonSelection, distributionDomain, inlineDistributions, metricIdentity, profileGrouping, reportProfilePresentation, simulatorVersions, variantEffects } from "./report-comparison.js";
+import { comparisonGroups, comparisonSelection, distributionDomain, inlineDistributions, metricIdentity, profileGrouping, reportProfilePresentation, componentVersions, variantEffects } from "./report-comparison.js";
 import { buildRunMetricData } from "../../../packages/taxonomy-engine/src/interactive-report-metrics.js";
 import type { ReportMember } from "taxonomy-engine";
 
@@ -70,7 +70,7 @@ describe("inline distribution projection", () => {
 });
 
 describe("surface comparison presentation", () => {
-  it("optionally groups only simulator revision shells, preserving every exact variant and baseline", () => {
+  it("groups recorded component revisions, preserving every exact variant and baseline pin", () => {
     const profiles = ["base", "a", "b"].map((id, index) => ({ id, label: id, metadata: {
       resources: [{ ref: `github-simulator@r${index + 1}`, params: { START_MCP: "false", REPO: "demo/example" } },
         { ref: "github-cli@r1", params: { GH_VERSION: "2.100.0" } }],
@@ -85,9 +85,9 @@ describe("surface comparison presentation", () => {
     const grouped = comparisonGroups(report, comparisons, true);
     expect(grouped).toHaveLength(1);
     expect(grouped[0].baseline).toBe(true);
-    expect(grouped[0].label).toBe("resources: github-simulator + resources: github-cli@r1");
-    expect(grouped[0].variants.map(item => simulatorVersions(item.profile))).toEqual([
-      ["github-simulator@r1"], ["github-simulator@r2"], ["github-simulator@r3"],
+    expect(grouped[0].label).toBe("resources: github-simulator + resources: github-cli");
+    expect(grouped[0].variants.map(item => componentVersions(item.profile))).toEqual([
+      ["github-simulator@r1", "github-cli@r1"], ["github-simulator@r2", "github-cli@r1"], ["github-simulator@r3", "github-cli@r1"],
     ]);
     expect(grouped[0].variants[1].comparison).toBe(comparisons[1]);
     expect(grouped[0].variants[2].comparison).toBe(comparisons[2]);
@@ -96,13 +96,12 @@ describe("surface comparison presentation", () => {
     expect(JSON.stringify({ report, comparisons })).toBe(before);
   });
 
-  it("does not coalesce simulator parameters, other resource revisions, capabilities or opaque names", () => {
+  it("does not coalesce different parameters, component identities, capabilities or opaque names", () => {
     const original = { id: "original", label: "github-simulator@r1", metadata: {
       resources: [{ ref: "github-simulator@r1", params: { START_MCP: "false" } }, { ref: "github-cli@r1" }],
     } };
     const alternatives = [
       { resources: [{ ref: "github-simulator@r2", params: { START_MCP: "true" } }, { ref: "github-cli@r1" }] },
-      { resources: [{ ref: "github-simulator@r2", params: { START_MCP: "false" } }, { ref: "github-cli@r2" }] },
       { ...original.metadata, mcpServers: ["github"] },
       { ...original.metadata, tools: ["other"] },
       { ...original.metadata, skills: ["other"] },
@@ -118,9 +117,40 @@ describe("surface comparison presentation", () => {
     }
     for (const ref of ["github-simulator", "github-simulator@r01", "github-simulator@r0",
       "github-simulator@r9007199254740992", "github-simulator@r1@r2", "github-simulator@r1-preview"]) {
-      expect(simulatorVersions({ id: "p", label: "github-simulator@r1", metadata: { resources: [{ ref }] } })).toEqual([]);
+      expect(componentVersions({ id: "p", label: "github-simulator@r1", metadata: { resources: [{ ref }] } })).toEqual([]);
     }
-    expect(simulatorVersions({ id: "p", label: "github-simulator@r1", metadata: { extensions: ["github-simulator@r1"] } })).toEqual([]);
+    expect(componentVersions({ id: "p", label: "github-simulator@r1", metadata: { extensions: ["github-simulator@r1"] } })).toEqual([]);
+  });
+
+  it("supports explicit component version boundaries across surfaces, never prose or unpinned bindings", () => {
+    const metadata = (revision: number) => ({
+      tools: [{ id: "gh", version: `${revision}.0.0`, params: { mode: "json" } }],
+      resources: [{ ref: `database@r${revision}`, revisionId: `revision-${revision}`, params: { DB: "fixture" } }],
+      skillRevisions: [`owner/repo/review@${String(revision).repeat(40)}`],
+      mcpServers: [{ slug: "github", version: `${revision}.0.0`, command: "gateway", args: ["--safe"] }],
+      extensions: [`publisher.extension@${revision}.0.0`],
+    });
+    const report = { profiles: [1, 2].map(revision => ({ id: String(revision), label: "Opaque v999", metadata: metadata(revision) })),
+      baseline_profile_id: "1" };
+    const before = JSON.stringify(report);
+    expect(reportProfilePresentation(report, true).groups).toHaveLength(1);
+    expect(componentVersions(report.profiles[0]!)).toHaveLength(5);
+    for (const changed of [
+      { ...metadata(2), tools: [{ id: "other", version: "2.0.0", params: { mode: "json" } }] },
+      { ...metadata(2), mcpServers: [{ slug: "github", version: "2.0.0", command: "gateway", args: ["--different"] }] },
+      { ...metadata(2), extensions: ["publisher.other@2.0.0"] },
+      { ...metadata(2), extensions: ["publisher.extension"] },
+      { ...metadata(2), tools: [{ id: "gh", version: "2.0.0", params: { mode: "text" } }] },
+      { ...metadata(2), projectId: "other-project" },
+    ]) {
+      expect(reportProfilePresentation({ ...report, profiles: [report.profiles[0]!, { ...report.profiles[1]!, metadata: changed }] }, true).groups)
+        .toHaveLength(2);
+    }
+    for (const extensions of [["CLI v2 (JSON report)"], ["publisher.extension@latest"], ["publisher.extension@1-preview"]]) {
+      expect(componentVersions({ id: "p", label: "Tool v2", metadata: { extensions } })).toEqual([]);
+    }
+    expect(componentVersions({ id: "p", label: "Tool v2", metadata: { tools: [{ name: "Human label", version: "2.0.0" }] } })).toEqual([]);
+    expect(JSON.stringify(report)).toBe(before);
   });
 
   it("projects one stable group identity across arbitrary profile records without pooling or changing selection", () => {

@@ -111,7 +111,7 @@ it("deduplicates metric attempts without averaging, and rejects conflicting or c
   expect(() => aggregateReportProfiles(source, true)).toThrow("Conflicting duplicate");
   source.run_metrics.samples.at(-1)!.value = 1;
   source.run_metrics.samples.at(-1)!.profile_id = "pin";
-  expect(() => aggregateReportProfiles(source, true)).toThrow("incompatible simulator groups");
+  expect(() => aggregateReportProfiles(source, true)).toThrow("incompatible component-version groups");
 });
 
 it("keeps context mismatch, missing pin and incomplete assessments explicitly Not comparable", async () => {

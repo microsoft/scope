@@ -53,7 +53,7 @@ export function aggregateReportProfiles(source: InteractiveReport, enabled: bool
   for (const sample of source.run_metrics.samples) {
     const key = canonical([sample.metric_id, sample.scenario_id, sample.run_id]);
     const owner = groupId(sample.profile_id);
-    if (owners.has(key) && owners.get(key) !== owner) throw new Error("One metric attempt belongs to incompatible simulator groups");
+    if (owners.has(key) && owners.get(key) !== owner) throw new Error("One metric attempt belongs to incompatible component-version groups");
     owners.set(key, owner);
     const existing = sampleMap.get(key);
     if (existing) {
@@ -196,7 +196,7 @@ export function aggregateReportProfiles(source: InteractiveReport, enabled: bool
   const pooled: InteractiveReport = { ...source, profiles, members, baseline_profile_id: baselineId,
     imported_results: { ...source.imported_results, runs: imported }, comparisons,
     run_metrics: { ...source.run_metrics, samples, summaries,
-      methodology: `${source.run_metrics.methodology} Grouping ON pools eligible original attempt samples across simulator revisions; original profile/sample IDs remain available in evidence. Partial token totals remain excluded.` },
+      methodology: `${source.run_metrics.methodology} Grouping ON pools eligible original attempt samples across component revisions; original profile/sample IDs remain available in evidence. Partial token totals remain excluded.` },
     aggregates: { ...source.aggregates, groups },
     summaries: source.scenarios.flatMap(scenario => profiles.flatMap(profile =>
       (["taxonomy", "imported-criterion", "imported-gate"] as const).map(kind => {
