@@ -68,15 +68,57 @@ export interface ToolResult {
   message?: string; next_cursor?: string; receipt_id: string;
 }
 
+/** Trusted synthesis positions, never report paths or model-authored insight IDs. Indices are zero-based. */
+export interface CitationValidationContext {
+  section: "insights" | "recommendations";
+  item_index: number;
+  source_index: number;
+  counterexample_index?: number;
+}
+
+type CitationFailureCode = "receipt_unknown" | "receipt_unsuccessful" | "receipt_empty" |
+  "dataset_mismatch" | "member_mismatch" | "pointer_mismatch" | "digest_mismatch" |
+  "source_unavailable" | "source_identity_mismatch" | "source_pointer_invalid" | "source_digest_mismatch";
+
+/** Match flags are cumulative within one receipt; null source checks have not run. */
+interface CitationChecks {
+  receipt_known: boolean;
+  receipt_successful: boolean;
+  dataset_matches: boolean;
+  member_matches: boolean;
+  pointer_matches: boolean;
+  digest_matches: boolean;
+  source_available: boolean | null;
+  source_pointer_resolves: boolean | null;
+  source_digest_matches: boolean | null;
+}
+
+/** Safe failure metadata contains no reference values, hashes, evidence, prompts or prose. */
+export class ReportCitationValidationError extends Error {
+  readonly diagnostic: Readonly<CitationChecks & { code: CitationFailureCode; context?: CitationValidationContext }>;
+
+  constructor(code: CitationFailureCode, checks: CitationChecks, context?: CitationValidationContext) {
+    const diagnostic = Object.freeze({ code, ...checks, ...(context ? { context: Object.freeze({
+      section: context.section, item_index: context.item_index, source_index: context.source_index,
+      ...(context.counterexample_index !== undefined ? { counterexample_index: context.counterexample_index } : {}),
+    }) } : {}) });
+    super(`Citation was not returned by a successful retrieval in this exact report or no longer resolves; diagnostic=${JSON.stringify(diagnostic)}`);
+    this.name = "ReportCitationValidationError";
+    this.diagnostic = diagnostic;
+  }
+}
+
+class ReportPointerError extends Error {}
+
 /** Resolves own JSON properties only, with strict RFC 6901 escaping and array indices. */
 export function resolveReportPointer(root: unknown, pointer: string): unknown {
   if (pointer === "") return root;
-  if (!pointer.startsWith("/") || /~(?![01])/u.test(pointer)) throw new Error("Invalid JSON Pointer");
+  if (!pointer.startsWith("/") || /~(?![01])/u.test(pointer)) throw new ReportPointerError("Invalid JSON Pointer");
   let value = root;
   for (const encoded of pointer.slice(1).split("/")) {
     const key = encoded.replaceAll("~1", "/").replaceAll("~0", "~");
     if (!value || typeof value !== "object" || !Object.hasOwn(value, key) ||
-      (Array.isArray(value) && !/^(?:0|[1-9]\d*)$/.test(key))) throw new Error("Pointer is outside the frozen source");
+      (Array.isArray(value) && !/^(?:0|[1-9]\d*)$/.test(key))) throw new ReportPointerError("Pointer is outside the frozen source");
     value = (value as Record<string, unknown>)[key];
   }
   return value;
@@ -174,19 +216,42 @@ export class ReportAnalysisTools {
   }
 
   /** A citation must have been returned by an actual successful access to this snapshot. */
-  validateReference(reference: AnalysisReference): void {
+  validateReference(reference: AnalysisReference, context?: CitationValidationContext): void {
     const receipt = this.ledger.find(receipt => receipt.id === reference.receipt_id);
-    if (!receipt || receipt.status !== "ok" || !receipt.locations.some(location =>
-      location.dataset === reference.dataset && location.member_id === reference.member_id &&
-      location.pointer === reference.pointer && location.sha256 === reference.sha256)) {
-      throw new Error("Citation was not returned by a successful retrieval in this exact report");
-    }
+    const datasets = receipt?.locations.filter(location => location.dataset === reference.dataset) ?? [];
+    const members = datasets.filter(location => location.member_id === reference.member_id);
+    const pointers = members.filter(location => location.pointer === reference.pointer);
+    const checks: CitationChecks = {
+      receipt_known: receipt !== undefined, receipt_successful: receipt?.status === "ok",
+      dataset_matches: datasets.length > 0, member_matches: members.length > 0,
+      pointer_matches: pointers.length > 0, digest_matches: pointers.some(location => location.sha256 === reference.sha256),
+      source_available: null, source_pointer_resolves: null, source_digest_matches: null,
+    };
+    if (!receipt) throw new ReportCitationValidationError("receipt_unknown", checks, context);
+    const fail = (code: CitationFailureCode): never => { throw new ReportCitationValidationError(code, checks, context); };
+    if (!checks.receipt_successful) fail("receipt_unsuccessful");
+    if (!receipt.locations.length) fail("receipt_empty");
+    if (!checks.dataset_matches) fail("dataset_mismatch");
+    if (!checks.member_matches) fail("member_mismatch");
+    if (!checks.pointer_matches) fail("pointer_mismatch");
+    if (!checks.digest_matches) fail("digest_mismatch");
+
     const source = reference.dataset === "report" ? this.report
       : this.report.members.find(member => member.id === reference.member_id)?.evidence;
-    if (!source || (reference.dataset === "report" && reference.member_id !== undefined) ||
-      evidenceDigest(resolveReportPointer(source, reference.pointer)) !== reference.sha256) {
-      throw new Error("Citation identity/path/hash does not resolve in the frozen input");
+    checks.source_available = source !== undefined;
+    if (!source) fail("source_unavailable");
+    if (reference.dataset === "report" && reference.member_id !== undefined) fail("source_identity_mismatch");
+    let value: unknown;
+    try {
+      value = resolveReportPointer(source, reference.pointer);
+      checks.source_pointer_resolves = true;
+    } catch (error) {
+      if (!(error instanceof ReportPointerError)) throw error;
+      checks.source_pointer_resolves = false;
+      fail("source_pointer_invalid");
     }
+    checks.source_digest_matches = evidenceDigest(value) === reference.sha256;
+    if (!checks.source_digest_matches) fail("source_digest_mismatch");
   }
 
   private async worker(tool: AnalysisToolName, selection: unknown, selectedIds: string[], offset: number) {

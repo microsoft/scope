@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { analysisFixture, synthesisFixture } from "./report-analysis.test-fixtures.js";
 import { generateInteractiveReport, validateExistingReportAnalysis, validateReportSynthesis } from "./report-analysis.js";
-import { ReportAnalysisTools, DEFAULT_ANALYSIS_TOOL_LIMITS, evidenceDigest } from "./report-analysis-tools.js";
+import { ReportAnalysisTools, ReportCitationValidationError, DEFAULT_ANALYSIS_TOOL_LIMITS, evidenceDigest, type AnalysisReference } from "./report-analysis-tools.js";
 import { buildReportAnalysisFacts } from "./reporting/report-analysis-facts.js";
 import { interactiveReportSchema, reportInputSchemas } from "./interactive-report-schema.js";
 import { reportSynthesisSchema } from "./report-analysis-contract.js";
@@ -153,6 +153,68 @@ describe("frozen Taxonome analysis evidence", () => {
     for (const item of results[1]!.items) tools.validateReference({ ...item.reference, receipt_id: results[1]!.receipt_id });
   });
 
+  it("round-trips exact returned references from all six tools, including paginated child values", async () => {
+    const tools = new ReportAnalysisTools(await frozen());
+    const results = [
+      await tools.invoke("read_report", { pointer: "/analysis_facts/facts", max_items: 1 }),
+      await tools.invoke("search_report", { text: "Recorded", scope: "scenarios", limit: 1 }),
+      await tools.invoke("query_report", { jsonpath: "$.analysis_facts.facts[0]", limit: 1 }),
+      await tools.invoke("read_trajectory", { member_id: "member-0", max_steps: 1 }),
+      await tools.invoke("search_trajectories", { text: "account/query", member_ids: ["member-0"], limit: 1 }),
+      await tools.invoke("query_trajectories", { jsonpath: "$.steps[*].step_id", member_ids: ["member-0"], limit: 1 }),
+    ];
+    for (const result of results) {
+      expect(result.status).toBe("ok");
+      expect(result.items.length).toBeGreaterThan(0);
+      for (const item of result.items) {
+        expect(() => tools.validateReference({ ...item.reference, receipt_id: result.receipt_id })).not.toThrow();
+      }
+    }
+
+    // A read of an array returns child references; its requested parent is not an implicit citation.
+    const first = results[0]!;
+    expect(first.items[0]!.reference.pointer).toBe("/analysis_facts/facts/0");
+    try {
+      tools.validateReference({ ...first.items[0]!.reference, receipt_id: first.receipt_id, pointer: "/analysis_facts/facts" });
+      throw new Error("Unreturned parent citation was accepted");
+    } catch (error) {
+      if (!(error instanceof ReportCitationValidationError)) throw error;
+      expect(error.diagnostic).toMatchObject({
+        code: "pointer_mismatch", receipt_known: true, receipt_successful: true,
+        dataset_matches: true, member_matches: true, pointer_matches: false, digest_matches: false,
+        source_available: null,
+      });
+    }
+  });
+
+  it("distinguishes unsuccessful and empty receipts from later frozen-source corruption", async () => {
+    const report = await frozen();
+    const tools = new ReportAnalysisTools(report);
+    const result = await tools.invoke("query_report", { jsonpath: "$.analysis_facts.facts[0]" });
+    const reference: AnalysisReference = { ...result.items[0]!.reference, receipt_id: result.receipt_id };
+    const unavailable = await tools.invoke("read_trajectory", { member_id: "member-2" });
+    const empty = await tools.invoke("query_report", { jsonpath: "$.missing[*]" });
+    for (const [receipt, code] of [[unavailable, "receipt_unsuccessful"], [empty, "receipt_empty"]] as const) {
+      expect(() => tools.validateReference({ ...reference, receipt_id: receipt.receipt_id }))
+        .toThrow(expect.objectContaining({ diagnostic: expect.objectContaining({ code, receipt_known: true }) }));
+    }
+
+    // Production freezes these objects; simulate corruption to verify the independent source check.
+    report.analysis_facts!.facts[0]!.value = 123456;
+    expect(() => tools.validateReference(reference)).toThrow(expect.objectContaining({
+      diagnostic: expect.objectContaining({
+        code: "source_digest_mismatch", digest_matches: true,
+        source_available: true, source_pointer_resolves: true, source_digest_matches: false,
+      }),
+    }));
+    delete report.analysis_facts;
+    expect(() => tools.validateReference(reference)).toThrow(expect.objectContaining({
+      diagnostic: expect.objectContaining({
+        code: "source_pointer_invalid", source_available: true, source_pointer_resolves: false, source_digest_matches: null,
+      }),
+    }));
+  });
+
   it("validates actual citation receipts, digests and surface/insight relationships, not plausible references", async () => {
     const report = await frozen();
     const tools = new ReportAnalysisTools(report);
@@ -181,6 +243,58 @@ describe("frozen Taxonome analysis evidence", () => {
 });
 
 describe("analysis generation lifecycle", () => {
+  it.each([
+    { patch: { receipt_id: "private-receipt" }, code: "receipt_unknown" },
+    { patch: { dataset: "trajectory" as const }, code: "dataset_mismatch" },
+    { patch: { member_id: "private-member" }, code: "member_mismatch" },
+    { patch: { pointer: "/private-pointer" }, code: "pointer_mismatch" },
+    { patch: { sha256: "0".repeat(64) }, code: "digest_mismatch" },
+    { patch: { receipt_id: "private-receipt" }, code: "receipt_unknown", recommendation: true },
+    { patch: { receipt_id: "private-receipt" }, code: "receipt_unknown", counterexample: true },
+  ])("rejects $code at production composition with safe source indices ($recommendation/$counterexample)", async variant => {
+    const measured = await analysisFixture();
+    const before = evidenceDigest(measured);
+    const close = vi.fn(async () => {});
+    const analyze = vi.fn(async (_system: string, _user: string, tools: Parameters<CopilotAnalysisTransport["analyze"]>[2]) => {
+      const read = tools.find(tool => tool.name === "read_report")!;
+      const raw: unknown = await read.handler({ pointer: "/analysis_facts/facts", max_items: 1 }, {} as never);
+      const result = JSON.parse(String(raw)) as Awaited<ReturnType<ReportAnalysisTools["invoke"]>>;
+      const fact = result.items[0]!.value as { id: string; surface_id: string };
+      const synthesis = synthesisFixture(result, fact.surface_id, fact.id);
+      const badReference = { ...synthesis.insights[0]!.sources[0]!, ...variant.patch };
+      if (variant.recommendation) synthesis.recommendations[0]!.sources[0] = badReference;
+      else if (variant.counterexample) synthesis.insights[0]!.counterexamples = [{
+        explanation: "Private fixture explanation", sources: [badReference],
+      }];
+      else synthesis.insights[0]!.sources[0] = badReference;
+      return { content: JSON.stringify(synthesis) };
+    });
+    const open = vi.fn(async () => ({
+      complete: async () => { throw new Error("No assessment call"); }, analyze, close,
+    }));
+    const failure: unknown = await generateInteractiveReport(measured, { openTransport: open }).catch(error => error);
+    if (!(failure instanceof ReportCitationValidationError)) throw new Error("Expected scoped citation failure");
+    expect(failure.diagnostic).toMatchObject({
+      code: variant.code,
+      receipt_known: variant.code !== "receipt_unknown",
+      receipt_successful: variant.code !== "receipt_unknown",
+      source_available: null,
+      context: {
+        section: variant.recommendation ? "recommendations" : "insights", item_index: 0, source_index: 0,
+        ...(variant.counterexample ? { counterexample_index: 0 } : {}),
+      },
+    });
+    const logged = `${failure.message} ${JSON.stringify(failure)}`;
+    for (const secret of ["private-receipt", "private-member", "/private-pointer", "Private fixture explanation", "0".repeat(64)]) {
+      expect(logged).not.toContain(secret);
+    }
+    expect(analyze).toHaveBeenCalledOnce();
+    expect(open).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(evidenceDigest(measured)).toBe(before);
+    expect(measured.analysis).toBeUndefined();
+  });
+
   it("defaults on with the assessment model and preserves measured records and input; opt-out opens nothing", async () => {
     const measured = await analysisFixture();
     const before = evidenceDigest(measured);

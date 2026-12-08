@@ -76,24 +76,32 @@ export function validateReportSynthesis(raw: unknown, tools: ReportAnalysisTools
   const facts = report.analysis_facts!;
   const ids = [...synthesis.insights.map(item => item.id), ...synthesis.recommendations.map(item => item.id)];
   if (new Set(ids).size !== ids.length) throw new Error("Duplicate analysis identity");
-  for (const insight of synthesis.insights) {
+  for (const [itemIndex, insight] of synthesis.insights.entries()) {
     if (insight.surface_ids.some(id => !facts.surfaces.some(surface => surface.id === id)) ||
       insight.fact_ids.some(id => !facts.facts.some(fact => fact.id === id && insight.surface_ids.includes(fact.surface_id)))) {
       throw new Error("Insight surface/fact is outside the frozen scope");
     }
     if (insight.kind === "fact" && !insight.fact_ids.length) throw new Error("Factual insights require software fact references");
-    for (const reference of [...insight.sources, ...insight.counterexamples.flatMap(example => example.sources)]) tools.validateReference(reference);
+    insight.sources.forEach((reference, sourceIndex) => tools.validateReference(reference, {
+      section: "insights", item_index: itemIndex, source_index: sourceIndex,
+    }));
+    insight.counterexamples.forEach((example, counterexampleIndex) => example.sources.forEach((reference, sourceIndex) =>
+      tools.validateReference(reference, {
+        section: "insights", item_index: itemIndex, source_index: sourceIndex, counterexample_index: counterexampleIndex,
+      })));
     if (!insight.sources.some(reference => referenceSurfaces(reference, report).some(id => insight.surface_ids.includes(id)))) {
       throw new Error("Insight has no source associated with its recorded surface");
     }
   }
-  for (const recommendation of synthesis.recommendations) {
+  for (const [itemIndex, recommendation] of synthesis.recommendations.entries()) {
     if (!facts.surfaces.some(surface => surface.id === recommendation.surface_id) ||
       recommendation.insight_ids.some(id => !synthesis.insights.some(insight =>
         insight.id === id && insight.surface_ids.includes(recommendation.surface_id)))) {
       throw new Error("Recommendation must link existing insights for the same recorded surface");
     }
-    for (const reference of recommendation.sources) tools.validateReference(reference);
+    recommendation.sources.forEach((reference, sourceIndex) => tools.validateReference(reference, {
+      section: "recommendations", item_index: itemIndex, source_index: sourceIndex,
+    }));
     if (!recommendation.sources.some(reference => referenceSurfaces(reference, report).includes(recommendation.surface_id))) {
       throw new Error("Recommendation friction has no source for its recorded surface");
     }

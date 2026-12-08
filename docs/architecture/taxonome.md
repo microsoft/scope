@@ -1048,6 +1048,17 @@ An SDK-level evidence-tool execution failure stops generation immediately;
 it is not a successful evidence response containing an explicit
 `invalid`, `unavailable` or zero-match result.
 
+Citation rejection reports a structured reason code distinguishing an unknown,
+unsuccessful or empty receipt, dataset/member/pointer/digest mismatches, and
+subsequent source resolution or integrity failures. Match flags are cumulative
+within that exact receipt; source checks are `null` until reached. Trusted
+zero-based insight/recommendation/source/counterexample indices locate the
+failure in the synthesis, without retaining its receipt IDs, locators, digests,
+evidence or prose in diagnostics. Array/object `read_report` pages cite their
+returned children, not an implicitly returned parent. References must copy each
+returned item's original fields and that response's `receipt_id` exactly.
+Validation never repairs references or retries inference.
+
 The canonical input is the complete deterministic report, with
 `analysis_facts` added **before** hashing. These retained surface totals,
 Multi-Turn lift, duration/token distributions and context counts reuse the
