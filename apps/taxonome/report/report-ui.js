@@ -77,6 +77,32 @@ function metricValue(value, unit = "") {
   return label;
 }
 
+/** Retained evidence is text/fields, never executable HTML or a serialized envelope. */
+function readableEvidence(value) {
+  if (typeof value !== "object" || value === null) return node("pre", value === undefined ? "Not recorded" : String(value));
+  const container = node("div", undefined, "readable-fields");
+  if (typeof value.function_name === "string") container.append(node("h5", `Tool: ${value.function_name}`));
+  if (Array.isArray(value)) {
+    const list = node("ol");
+    for (const item of value) {
+      const entry = node("li");
+      entry.append(readableEvidence(item));
+      list.append(entry);
+    }
+    container.append(list);
+  } else {
+    const fields = node("dl");
+    for (const [key, item] of Object.entries(value)) {
+      if (item === undefined || key === "function_name") continue;
+      const description = node("dd");
+      description.append(readableEvidence(item));
+      fields.append(node("dt", key.replaceAll("_", " ")), description);
+    }
+    container.append(fields);
+  }
+  return container;
+}
+
 /** Compact geometry reuses the JSON's summaries and retains a readable median/count. */
 function inlineMetricCell(model, profileId, definition) {
   const projected = model.profiles.get(profileId);
@@ -830,7 +856,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     sources.append(profileTable(["Profile / behavior / source", "Occurrences", "Distinct trajectories", "Evidence references"],
       sourceRows, item => [item.label, item.count, item.runs, JSON.stringify(item.evidence)], "Source attribution with exact contributing references"));
 
-    const evidence = section("evidence", "06 / Contributing records & readable evidence", "Choose any trajectory to inspect original normalized steps, complete assessment envelopes, non-positive states and separately typed imported verdicts.");
+    const evidence = section("evidence", "06 / Contributing records & readable evidence", "Inspect stored findings, exact citations and readable trajectory steps. Citation/schema validation does not establish semantic truth. Complete envelopes and trajectories remain in the downloadable JSON.");
     const picker = node("select");
     picker.setAttribute("aria-label", "Evidence trajectory");
     populateOptions(picker, members, member => member.run.profile.id,
@@ -857,36 +883,83 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       }
       evidenceBody.append(table(["Element", "State", "Retained evaluation"], member.coverage.filter(item => !behavior.value || item.element_id === behavior.value)
         .map(item => [item.element_id, item.state, item.evaluation_id ?? "No evaluation exists"]), "Selected trajectory evaluation coverage"));
-      const details = (title, value, open = false) => {
+      const stepBlocks = new Map();
+      const details = (parent, title, open = false) => {
         const block = node("details");
         block.open = open;
         block.append(node("summary", title));
-        const pre = node("pre", JSON.stringify(value, null, 2));
-        block.append(pre);
-        evidenceBody.append(block);
+        parent.append(block);
+        return block;
       };
       for (const record of records) {
+        const evaluation = record.evaluation;
+        const result = evaluation.result;
         const block = node("article", undefined, "evaluation");
         block.id = record.id;
-        block.append(node("h4", `${record.id} · ${record.evaluation.element.label}`));
+        block.append(node("h4", `${evaluation.element.label} · ${record.id}`),
+          node("p", `${evaluation.status} · ${result?.state ?? "failed"}${result?.observed === undefined ? "" : result.observed ? " · Observed" : " · Not observed"}`, "finding-state"));
+        if (evaluation.error) block.append(readableEvidence(evaluation.error));
+        if (result) {
+          const observations = Object.fromEntries(Object.entries(result).filter(([key]) =>
+            !["state", "observed", "occurrences"].includes(key)));
+          if (Object.keys(observations).length) block.append(readableEvidence(observations));
+          for (const [index, occurrence] of (result.occurrences ?? []).entries()) {
+            const observations = Object.fromEntries(Object.entries(occurrence).filter(([key]) => key !== "evidence"));
+            if (Object.keys(observations).length) {
+              block.append(node("h5", `Occurrence ${index + 1} · stored observations`), readableEvidence(observations));
+            }
+          }
+        }
+        const provenance = details(block, "Assessment identity and evaluator provenance");
+        provenance.append(readableEvidence({ input: evaluation.input, taxonomy: evaluation.taxonomy,
+          implementation: evaluation.implementation }));
         evidenceBody.append(block);
-        details("Complete validated evaluation (including observations and provenance)", record.evaluation, true);
         for (const reference of record.resolved_evidence) {
-          details(`Occurrence ${reference.occurrence + 1} · ${reference.role} · ${reference.path}`, reference.node, true);
+          const citation = details(block, `Occurrence ${reference.occurrence + 1} · ${reference.role} · ${reference.path}`, true);
+          const match = reference.path.match(/^\$(?:\.steps|\["steps"\])\[(\d+)\]/);
+          const index = match ? Number(match[1]) : undefined;
+          const step = index === undefined ? undefined : member.evidence?.steps[index];
+          if (step) {
+            const jump = node("button", `Step ${index + 1} · ${step.source ?? "recorded source"}${step.timestamp ? ` · ${step.timestamp}` : ""}`);
+            jump.type = "button";
+            jump.addEventListener("click", () => {
+              const target = stepBlocks.get(index);
+              target.open = true;
+              target.querySelector("summary").focus();
+              target.scrollIntoView({ block: "start" });
+            });
+            citation.append(jump);
+          }
+          citation.append(readableEvidence(reference.node));
         }
       }
       const imported = sourceReport.imported_results.runs.find(run => run.id === member.run.id);
-      if (imported) details(report.imported_results.kind === "scope-attempts"
-        ? "Imported attempt criteria and gates (not taxonomy assessments)"
-        : "Imported legacy criteria and gates (not taxonomy assessments)", imported, true);
+      if (imported) {
+        const block = details(evidenceBody, report.imported_results.kind === "scope-attempts"
+          ? "Imported attempt criteria and gates (not taxonomy assessments)"
+          : "Imported legacy criteria and gates (not taxonomy assessments)", true);
+        block.append(node("p", `Recorded attempt/run status: ${imported.status}`),
+          table(["Kind", "Measurement", "Stored verdict", "Stored reason"], [
+            ...Object.entries(imported.gates).map(([key, value]) => ["Gate", key, value.status, value.reason ?? "Not recorded"]),
+            ...Object.entries(imported.criteria).map(([key, value]) => ["Criterion", key, value.result, value.reason ?? "Not recorded"]),
+          ], "Imported structured verdicts, distinct from taxonomy findings"));
+      }
       for (const failure of report.failure_records ?? []) {
-        if (failure.member_id === member.id) details(`Persisted root failure · ${failure.id}`, failure.failure, true);
+        if (failure.member_id === member.id) details(evidenceBody, `Persisted root failure · ${failure.id}`, true)
+          .append(readableEvidence(failure.failure));
       }
-      if (member.input_error) details("Input normalization failure", { error: member.input_error, diagnostic: member.diagnostic }, true);
+      if (member.input_error) details(evidenceBody, "Input normalization failure", true)
+        .append(readableEvidence({ error: member.input_error, diagnostic: member.diagnostic }));
       for (const [index, step] of (member.evidence?.steps ?? []).entries()) {
-        details(`Step ${index + 1} · ${step.source ?? step.role ?? "trajectory evidence"} · ${step.step_id ?? ""}`, step);
+        const block = details(evidenceBody, `Step ${index + 1} · ${step.source ?? step.role ?? "trajectory evidence"} · ATIF step ${step.step_id ?? "not recorded"}${step.timestamp ? ` · ${step.timestamp}` : ""}`);
+        block.className = "trajectory-step";
+        stepBlocks.set(index, block);
+        if (step.message !== undefined) block.append(node("h5", "Recorded message"), readableEvidence(step.message));
+        if (step.tool_calls?.length) block.append(node("h5", "Tool calls and arguments"), readableEvidence(step.tool_calls));
+        if (step.observation !== undefined) block.append(node("h5", "Returned observations"), readableEvidence(step.observation));
       }
-      details("Input identity and normalization provenance", { source: member.source, identity: member.identity, origin: member.origin, provenance: member.provenance });
+      details(evidenceBody, "Input identity and normalization provenance").append(
+        readableEvidence({ source: member.source, identity: member.identity, origin: member.origin, provenance: member.provenance }));
     }
     picker.addEventListener("change", () => { selectedMemberId = picker.value; showEvidence(); });
     showEvidence();

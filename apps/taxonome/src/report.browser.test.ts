@@ -489,7 +489,14 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await automatic.locator(".variant-context pre").first().innerText()).toContain('"model": "model-0"');
     expect(await automatic.locator(".variant-context pre").first().innerText()).toContain('"instructions": "instructions 0"');
     expect(await page.locator("#evidence").innerText()).toContain("Occurrence 1 · call · $.steps[1].tool_calls[0]");
-    expect(await page.locator("#evidence").innerText()).toContain('"function_name": "account/query"');
+    expect(await page.locator("#evidence").innerText()).toContain("Tool: account/query");
+    expect(await page.locator("#evidence .finding-state").first().innerText()).toContain("Observed");
+    expect((await page.locator("#evidence details > summary").allTextContents()).join(" "))
+      .not.toContain("Complete validated evaluation");
+    const citedStep = page.locator("#evidence .evaluation").first().getByRole("button", { name: /^Step 2 ·/ }).first();
+    await citedStep.click();
+    expect(await page.locator("#evidence .trajectory-step").nth(1).getAttribute("open")).not.toBeNull();
+    expect(await page.locator("#evidence .trajectory-step").nth(1).innerText()).toContain("Tool: account/query");
     await page.locator("#sources svg .mark-rect path").first().click();
     await expect.poll(() => page.getByLabel("Profile", { exact: true }).inputValue()).toBe("base");
     expect(await page.getByLabel("Behavior", { exact: true }).inputValue()).toBe("malformed");

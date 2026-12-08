@@ -1224,6 +1224,19 @@ explanation on the selected baseline. It appears beside the headline so a
 report-default historical revision is not confused with an experimental pin.
 Current and total trajectory/attempt counts are shown separately.
 
+### Readable evidence
+
+The evidence view renders stored assessment status/observations and ordered,
+typed occurrence citations, not full evaluation-envelope or trajectory JSON
+dumps. Citations show exact JSONPath roles and source/time context, with keyboard
+buttons opening the owning trajectory step. Calls expose tool names and
+key/value arguments; returned content is escaped text, never executable HTML.
+Negative, indeterminate, inapplicable and failed states stay explicit. Imported
+criteria/gates remain separately labeled tables. Input hashes, taxonomy pins
+and evaluator-attempt provenance remain inspectable as fields.
+No rationale is generated, and schema/citation validity is not semantic truth.
+The authoritative download still contains every complete original record.
+
 ### Shared Scope presentation theme
 
 Report HTML and Vega charts use the canonical Portal design tokens from
