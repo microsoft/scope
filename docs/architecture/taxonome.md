@@ -1075,14 +1075,42 @@ files or assuming undocumented validation.
 The report's **Group simulator versions** checkbox is off by default and appears
 only when existing profile resource metadata contains canonical
 `github-simulator@rN` refs (the documented resource slug/revision boundary).
-It changes visual group shells only: simulator revisions stay visible beside
-exact profile variants, with their original rates, denominators, medians,
-mini/full-size distributions, evidence and comparison-context decisions.
-The pinned baseline remains separate. Only that exact resource's revision is
-ignored for the shell key; all resource parameters, other identities/revisions,
+ON creates a derived, report-wide aggregated view, not just visual shells.
+Only that exact resource's revision is
+ignored for the cohort key; all resource parameters, other identities/revisions,
 tools, skills, MCP servers and extensions remain exact. Opaque labels are never
 parsed. No report JSON, source metadata, inference, CLI or ingestion contract
-changes when toggling; switching it off restores the original grouping.
+changes when toggling; switching it off restores the original exact-version view.
+
+The checkbox applies to the **whole report**, through one shared profile
+presentation identity: comparison overviews and bars, every duration/token/
+elapsed chart and statistics/run table, behavior and source views, profile
+coverage, the manifest, and profile/evidence selectors. Group labels are stable
+across sections and filters. Evidence selections retain original member IDs;
+profile selections map to their containing aggregate.
+Global outcome and coverage totals are unchanged.
+
+Each group has one overview row/mini-plot, full-size distribution series,
+statistics row, behavior/source summary and profile-selector option.
+Distributions pool eligible original attempt samples, never profile medians:
+R-7 quartiles, observed Tukey whiskers, all tails and KDE eligibility are
+recomputed by the shared metric helper. Duplicate metric/scenario/attempt
+identities count once; conflicting values or cross-group ownership fail
+explicitly. Partial token subtotals stay excluded from complete-token statistics;
+missing/partial/invalid populations remain visible. Cached tokens are not added
+again. Taxonomy prevalence uses trajectory slots; imported pass rates use
+distinct attempts; attributed source occurrences use original member/occurrence
+identities. Percentages and prior deltas are never averaged.
+
+The group containing the explicit baseline pin becomes the pooled reference,
+including otherwise identical historical simulator revisions. Its note retains
+the original pin and exact membership; the header identifies that source pin
+rather than claiming the grouped reference is a new experimental pin. Effects
+are recomputed against the pooled reference only for complete compatible
+scenario/context cohorts. Mixed or different recorded model/harness/instruction
+contexts remain explicitly Not comparable, even if descriptive rates are shown.
+Expand a group for the original version identities, measurements and an
+**Inspect original profile** action. Run/evidence tables retain original IDs.
 
 The first section is a compact table, not a grid of profile cards. It leads
 with the configured primary outcome and retains its exact kind/key next to
@@ -1093,7 +1121,7 @@ Missing measurements stay explicit. Baseline identity never depends on a
 group name or sort order.
 
 Duration/token cells also render compact horizontal distributions in overview
-and expanded variant rows, never a pooled group plot. Native SVG projects the
+and expanded variant rows (pooled group plots when aggregation is ON). Native SVG projects the
 existing R-7 quartiles, median and observed 1.5-IQR whiskers without recomputing
 statistics. Every retained tail gets a dot; equal-valued tails stack vertically
 at the same measured x coordinate. One or two observations use actual dots
@@ -1112,8 +1140,8 @@ of the delta: a lower-is-better behavior can have a negative delta and an
 upward Lift arrow. Verdict text and signed pp remain; neutral/reference
 states have no movement arrow.
 
-Surface combinations expand into individual profile variants. Grouping is
-visual only: multi-variant rows never pool rates, populations or medians.
+With aggregation OFF, surface combinations expand into individual profile variants.
+Those automatic visual shells never pool rates, populations or medians.
 Their descriptions count existing verdicts (for example, consistent Lift
 or mixed Lift/Drag), not a newly scored group. Charts, exact comparisons,
 measurement availability and the alternative-measurement picker live in
@@ -1171,8 +1199,8 @@ separate settings those substrings cannot be reliably separated: do not
 regex-merge them or infer typed products from names. Historical versions
 with changed resource bindings/parameters likewise remain different
 configurations, even when their human product names match. Expand a variant
-to inspect complete recorded configuration and excluded context; no rates,
-populations or medians are pooled.
+to inspect complete recorded configuration and excluded context. Only the
+explicit simulator-version toggle enables the aggregation described above.
 
 A source adapter may provide a plain-text `metadata.report_reference`
 explanation on the selected baseline. It appears beside the headline so a

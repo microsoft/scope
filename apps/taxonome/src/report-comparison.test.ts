@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import { describe, expect, it } from "vitest";
-import { comparisonGroups, comparisonSelection, inlineDistributions, metricIdentity, profileGrouping, simulatorVersions, variantEffects } from "./report-comparison.js";
+import { comparisonGroups, comparisonSelection, inlineDistributions, metricIdentity, profileGrouping, reportProfilePresentation, simulatorVersions, variantEffects } from "./report-comparison.js";
 import { buildRunMetricData } from "../../../packages/taxonomy-engine/src/interactive-report-metrics.js";
 import type { ReportMember } from "taxonomy-engine";
 
@@ -70,15 +70,15 @@ describe("surface comparison presentation", () => {
     const separated = comparisonGroups(report, comparisons);
     expect(separated).toHaveLength(3);
     const grouped = comparisonGroups(report, comparisons, true);
-    expect(grouped).toHaveLength(2);
-    expect(grouped[0]).toMatchObject({ baseline: true, key: "baseline:base" });
-    expect(grouped[1].label).toBe("resources: github-simulator + resources: github-cli@r1");
-    expect(grouped[1].variants.map(item => simulatorVersions(item.profile))).toEqual([
-      ["github-simulator@r2"], ["github-simulator@r3"],
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0].baseline).toBe(true);
+    expect(grouped[0].label).toBe("resources: github-simulator + resources: github-cli@r1");
+    expect(grouped[0].variants.map(item => simulatorVersions(item.profile))).toEqual([
+      ["github-simulator@r1"], ["github-simulator@r2"], ["github-simulator@r3"],
     ]);
-    expect(grouped[1].variants[0].comparison).toBe(comparisons[1]);
-    expect(grouped[1].variants[1].comparison).toBe(comparisons[2]);
-    expect(grouped[1].variants[1].grouping.configuration).toEqual(profiles[2].metadata);
+    expect(grouped[0].variants[1].comparison).toBe(comparisons[1]);
+    expect(grouped[0].variants[2].comparison).toBe(comparisons[2]);
+    expect(grouped[0].variants[2].grouping.configuration).toEqual(profiles[2].metadata);
     expect(comparisonGroups(report, comparisons, false)).toEqual(separated);
     expect(JSON.stringify({ report, comparisons })).toBe(before);
   });
@@ -108,6 +108,37 @@ describe("surface comparison presentation", () => {
       expect(simulatorVersions({ id: "p", label: "github-simulator@r1", metadata: { resources: [{ ref }] } })).toEqual([]);
     }
     expect(simulatorVersions({ id: "p", label: "github-simulator@r1", metadata: { extensions: ["github-simulator@r1"] } })).toEqual([]);
+  });
+
+  it("projects one stable group identity across arbitrary profile records without pooling or changing selection", () => {
+    // Interleaving other surfaces makes the report-wide arrangement observable.
+    const profiles = ["a", "base", "other", "b"].map((id, index) => ({ id, label: "Same label", metadata: {
+      resources: [{ ref: `github-simulator@r${id === "b" ? 1 : index + 1}`, params: { START_MCP: id === "other" } }],
+    } }));
+    const report = { profiles, baseline_profile_id: "base" };
+    const records = ["b", "other", "a", "base", "b"].map((profile_id, index) => ({
+      profile_id, sample_id: `sample-${index}`, value: index, denominator: index + 1,
+    }));
+    const before = JSON.stringify({ report, records });
+    const separated = reportProfilePresentation(report);
+    expect(separated.active).toBe(false);
+    expect(separated.arrange(records, row => row.profile_id)).toEqual(records);
+    const grouped = reportProfilePresentation(report, true);
+    expect(grouped.groups).toHaveLength(2);
+    expect(grouped.groups[0].profileIds).toEqual(["a", "base", "b"]);
+    expect(grouped.identity("a").group).toBe(grouped.identity("b").group);
+    expect(grouped.identity("a").label).toContain("a");
+    expect(grouped.identity("b").label).toContain("b");
+    const ordered = grouped.arrange(records, row => row.profile_id);
+    expect(ordered.map(row => row.sample_id)).toEqual(["sample-2", "sample-3", "sample-0", "sample-4", "sample-1"]);
+    expect(ordered[2]).toBe(records[0]);
+    expect(grouped.facets(records, row => row.profile_id).map(facet => facet.rows.length)).toEqual([4, 1]);
+    const filtered = grouped.facets(records.filter(row => row.profile_id === "b"), row => row.profile_id);
+    expect(filtered[0]!.group).toBe(grouped.identity("a").group);
+    expect(filtered[0]!.rows).toEqual([records[0], records[4]]);
+    expect(() => grouped.identity("absent")).toThrow("Missing profile identity");
+    expect(reportProfilePresentation(report, false).arrange(records, row => row.profile_id)).toEqual(records);
+    expect(JSON.stringify({ report, records })).toBe(before);
   });
 
   it("groups only recorded product capabilities and preserves opaque legacy descriptions", () => {

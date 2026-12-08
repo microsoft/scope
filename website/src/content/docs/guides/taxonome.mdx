@@ -218,12 +218,22 @@ configurations. Missing source configuration is not treated as an empty
 surface. See the [presentation contract](/reference/taxonome-cli/#report-build-and-report-preview).
 
 When canonical `github-simulator@rN` resource refs are present, **Group simulator
-versions** optionally combines visual shells across those revisions. It is off
-by default. Expand a shell to see exact simulator revisions and profile variants,
-with their separate measurements and evidence; no rates, medians, sample sizes
-or distributions are pooled. Resource parameters and all other capabilities
-remain exact, and baseline compatibility is unchanged. The checkbox changes
-only presentation, not the downloadable JSON or source configuration.
+versions** aggregates records across those revisions. It is off
+by default and applies to the **whole report**, not only the opening table.
+Each cohort gets one overview row/mini-plot, full-size series, statistics row,
+behavior/source summary and profile option. Duration/token distributions pool
+original eligible attempt samples and recompute quartiles, medians, tails and
+densities; they never average profile medians. Partial token subtotals stay
+excluded, with missing/partial/invalid populations visible. Taxonomy prevalence
+uses trajectory slots; imported rates use distinct attempts; source counts retain
+their original member/occurrence grain. Percentages are never averaged.
+The cohort containing the explicit baseline pin is the pooled reference, with
+that original pin and membership retained as provenance. Incompatible contexts
+remain Not comparable. Expand a group to inspect original versions and their
+measurements, or return to an exact profile. Resource parameters and all other
+capabilities remain exact. The checkbox changes only presentation, not the
+downloadable JSON or source configuration; switching it off restores the
+original views and retains the selected original profile/trajectory.
 
 Scenario/profile/behavior controls and chart selections lead
 to the contributing manifest, full retained assessments, readable trajectory

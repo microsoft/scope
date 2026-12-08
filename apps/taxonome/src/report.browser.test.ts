@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { expect, it } from "vitest";
 import { aggregateAttemptTokenUsage, buildInteractiveReport, createHandlerRegistry, createInputIdentity, ingestAtifJson, loadTaxonomy, type InteractiveReport, type ReportMember } from "taxonomy-engine";
+import { aggregateReportProfiles } from "./report-aggregation.js";
 
 /** Explicit real-data acceptance check; ordinary unit tests do not need a browser build. */
 it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a non-root base with charts, filters and readable evidence, without external assets", async () => {
@@ -493,9 +494,8 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(errors).toEqual([]);
 
     // Report-only simulator grouping retains exact measurements and evidence across off/on/off.
-    const simulatorReport = structuredClone(report);
-    simulatorReport.title = "Simulator revision fixture";
-    for (const [index, profile] of simulatorReport.profiles.entries()) {
+    const simulatorProfiles = structuredClone(report.profiles);
+    for (const [index, profile] of simulatorProfiles.entries()) {
       if (profile.id === "base") continue;
       profile.metadata = { version: {
         model: `model-${index}`, instructions: `instructions ${index}`,
@@ -504,6 +504,31 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
         ],
       } };
     }
+    // Three genuine per-profile samples exercise densities and distinct revision series.
+    const simulatorMembers = members.flatMap(member => {
+      if (member.input.kind === "invalid") throw new Error("Invalid simulator fixture input");
+      const input = member.input;
+      return [0, 1, 2].map(index => ({
+        id: `${member.id}-${index}`, run: { ...member.run, id: `${member.run.id}-${index}` },
+        input: { atif: { ...input.atif, session_id: `${input.atif.session_id}-${index}` }, source: `${member.id}-${index}` },
+      }));
+    });
+    const positive = report.evaluations.find(record => record.evaluation.result?.state === "completed" &&
+      record.evaluation.result.observed)!.evaluation;
+    const simulatorReport = buildInteractiveReport({
+      title: "Simulator revision fixture", taxonomy, members: simulatorMembers, profiles: simulatorProfiles,
+      baselineProfileId: "base", directions: { malformed: "lower" },
+      headlineMetric: { kind: "taxonomy", metric_key: "malformed" }, importedResultKind: "scope-attempts",
+      importedRuns: simulatorMembers.map((member, index) => ({
+        id: member.run.id, scenarioId: member.run.scenario.id, profileId: member.run.profile.id, status: "Done",
+        gates: { select: { status: index % 2 ? "pass" : "fail" } },
+        criteria: { Criterion: { result: index % 2 ? "pass" : "fail" } },
+        source_metrics: { durationMs: (index + 1) ** 2 * 1000, tokens: (index + 1) ** 2 * 100 },
+      })),
+      results: simulatorMembers.map(member => ({ run: member.run, results: [{
+        ...positive, input: createInputIdentity(member.input.atif),
+      }] })),
+    });
     await page.evaluate(report => {
       const shell = document.createElement("main");
       shell.id = "observablehq-center";
@@ -525,7 +550,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     ` });
     await page.waitForSelector("#methodology");
     const toggle = page.getByRole("checkbox", { name: "Group simulator versions", exact: true });
-    const variantMeasurements = () => page.locator(".group-variants table tbody tr").evaluateAll(rows =>
+    const variantMeasurements = () => page.locator(".group-variants > td > .table-scroll > table > tbody > tr").evaluateAll(rows =>
       rows.map(row => ({
         profile: row.querySelector<HTMLElement>("[data-profile-id]")!.dataset.profileId,
         values: [...row.querySelectorAll("td")].slice(1, -1).map(cell => cell.textContent),
@@ -539,34 +564,161 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await toggle.isChecked()).toBe(false);
     const beforeMeasurements = await variantMeasurements();
     const beforeHash = await reportHash();
+    const statisticRows = () => page.locator("#metrics > .distribution-grid > article > .table-scroll tr[data-profile-id]")
+      .evaluateAll(rows => rows.map(row => ({
+        profile: (row as HTMLElement).dataset.profileId,
+        metric: row.closest<HTMLElement>("[data-metric]")!.dataset.metric,
+        values: [...row.querySelectorAll("td")].slice(1).map(cell => cell.textContent),
+      })).sort((a, b) => `${a.metric}/${a.profile}`.localeCompare(`${b.metric}/${b.profile}`)));
+    const samplePoints = () => page.locator("#metrics .mark-symbol path").evaluateAll(points => points.map(point => {
+      const item = (point as SVGPathElement & { __data__: { datum: { id: string; profile_id: string; value: number } } }).__data__.datum;
+      return { id: item.id, profile: item.profile_id, value: item.value };
+    }).sort((a, b) => a.id.localeCompare(b.id)));
+    const axisDomains = () => page.locator("#metrics .vega-chart").evaluateAll(charts => charts.map(chart => ({
+      metric: chart.closest<HTMLElement>("[data-metric]")!.dataset.metric,
+      domain: (chart as HTMLElement).dataset.valueDomain,
+    })));
+    const comparisonRows = () => page.locator("#behavior tr[data-profile-id]").evaluateAll(rows => rows.map(row => ({
+      profile: (row as HTMLElement).dataset.profileId,
+      values: [...row.querySelectorAll("td")].slice(1).map(cell => cell.textContent),
+    })).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
+    const sourceReferences = () => page.locator("#sources tr[data-profile-id]").evaluateAll(rows => rows.map(row => ({
+      profile: (row as HTMLElement).dataset.profileId,
+      values: [...row.querySelectorAll("td")].slice(1).map(cell => cell.textContent),
+    })).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
+    const beforeStatistics = await statisticRows();
+    const beforeSamples = await samplePoints();
+    const beforeDomains = await axisDomains();
+    const beforeComparisons = await comparisonRows();
+    const beforeSources = await sourceReferences();
+    const picker = page.getByLabel("Evidence trajectory", { exact: true });
+    await picker.selectOption("variant-alt-1");
+    const selectedMember = await picker.inputValue();
+    const pooled = aggregateReportProfiles(simulatorReport, true);
+    const pooledId = pooled.projection.identity("variant").group.id;
+    const pooledSamples = beforeSamples.map(sample => ({ ...sample,
+      profile: pooled.projection.identity(sample.profile).group.id }));
     for (const theme of ["light", "dark"]) {
       await page.evaluate(theme => document.documentElement.classList.toggle("dark", theme === "dark"), theme);
       expect(await page.locator(".group-overview").count()).toBe(3);
       await toggle.check();
       await page.waitForSelector("#methodology");
       expect(await page.locator(".group-overview").count()).toBe(2);
-      expect(await variantMeasurements()).toEqual(beforeMeasurements);
       expect(await reportHash()).toBe(beforeHash);
-      expect(await page.locator("#metrics .mark-symbol path").count()).toBe(6);
-      expect(await page.getByLabel("Evidence trajectory").locator("option").count()).toBe(3);
-      const simulatorGroup = page.locator(".surface-comparison > table > tbody").filter({ hasText: "resources: github-simulator" });
-      await simulatorGroup.getByRole("button", { name: /Show variants/ }).click();
-      expect(await simulatorGroup.locator(".simulator-revision").allTextContents()).toEqual([
-        "github-simulator@r1", "github-simulator@r2",
+      expect(await page.locator("#metrics .mark-symbol path").count()).toBe(18);
+      expect(await samplePoints()).toEqual(pooledSamples);
+      const pooledStatistics = await statisticRows();
+      expect(pooledStatistics).toHaveLength(pooled.report.run_metrics.summaries.filter(item => item.scenario_id === "s").length);
+      for (const row of pooledStatistics) {
+        const expected = pooled.report.run_metrics.summaries.find(item => item.profile_id === row.profile &&
+          item.metric_id === row.metric && item.scenario_id === "s")!;
+        expect(row.values[0]).toBe(`${expected.n} / ${expected.population}`);
+        expect(row.values.slice(3, 8)).toEqual([expected.min, expected.q1, expected.median, expected.q3, expected.max]
+          .map(value => value === undefined ? "—" : String(value)));
+      }
+      expect([...new Set((await comparisonRows()).map(row => row.profile))]).toEqual([
+        pooled.report.baseline_profile_id, pooledId,
       ]);
-      expect(await simulatorGroup.locator(".group-variants table tbody tr").count()).toBe(2);
+      expect([...new Set((await sourceReferences()).map(row => row.profile))]).toEqual([
+        pooled.report.baseline_profile_id, pooledId,
+      ]);
+      expect(await page.locator("#comparison").innerText()).toContain("different recorded model, harness or instruction contexts");
+      expect(await page.locator("#metrics svg").count()).toBe(2);
+      expect(await page.locator("#metrics .mark-area path").count()).toBe(4);
+      expect(await page.locator("#metrics .vega-chart").evaluateAll(charts => charts.every(chart => {
+        const ids: string[] = JSON.parse((chart as HTMLElement).dataset.profileIds!);
+        return Number(chart.querySelector("svg")!.getAttribute("width")) <= Math.max(640, chart.clientWidth, ids.length * 150 + 100) + 1;
+      }))).toBe(true);
+      for (const domain of await axisDomains()) {
+        expect(domain.domain).toBe(beforeDomains.find(item => item.metric === domain.metric)!.domain);
+      }
+      expect(await page.locator("#coverage").innerText()).toContain("2 pooled groups from 3 original profile revisions");
+      expect(await page.getByLabel("Profile", { exact: true }).locator("option").count()).toBe(3);
+      expect(await picker.locator("optgroup").count()).toBe(2);
+      expect(await picker.locator("option").count()).toBe(9);
+      expect(await picker.inputValue()).toBe(selectedMember);
+      expect(await page.locator(".evidence-profile").innerText()).toContain("github-simulator@r2");
+      expect(await page.locator(".evidence-profile").getAttribute("data-profile-id")).toBe("variant-alt");
+      expect((await page.locator(".group-overview").allTextContents()).join(" ")).not.toContain("Not pooled · expand");
+      const overviewPlots = page.locator(".group-overview .inline-distribution");
+      expect(await overviewPlots.count()).toBe(4);
+      for (const plot of await overviewPlots.all()) {
+        const id = await plot.getAttribute("data-profile-id");
+        const metric = await plot.getAttribute("data-inline-metric");
+        const expected = pooled.report.run_metrics.summaries.find(item => item.profile_id === id &&
+          item.metric_id === metric && item.scenario_id === "s")!;
+        expect(await plot.innerText()).toContain(`n=${expected.n}/${expected.population}`);
+        expect(await plot.locator("svg").getAttribute("aria-label")).toContain(`median ${expected.median}`);
+        expect(await plot.locator("svg").isVisible()).toBe(true);
+      }
+      const simulatorGroup = page.locator(".surface-comparison > table > tbody").filter({ hasText: "resources: github-simulator" });
+      const expandGroup = simulatorGroup.getByRole("button", { name: /Show variants/ });
+      if (await expandGroup.getAttribute("aria-expanded") !== "true") await expandGroup.click();
+      await simulatorGroup.locator(".original-versions > summary").click();
+      expect(await simulatorGroup.locator(".original-versions").innerText()).toContain("github-simulator@r1");
+      expect(await simulatorGroup.locator(".original-versions").innerText()).toContain("github-simulator@r2");
+      expect(await simulatorGroup.locator(".original-versions tbody tr").count()).toBe(2);
+      const tokenRange = page.getByLabel("Total tokens view", { exact: true });
+      await tokenRange.selectOption("central");
+      await expect.poll(() => page.locator('[data-metric="total_tokens"] .range-status').innerText()).toContain("Central range:");
+      expect(new Set((await axisDomains()).filter(item => item.metric === "total_tokens").map(item => item.domain)).size).toBe(1);
+      expect(await statisticRows()).toEqual(pooledStatistics);
+      expect(await samplePoints()).toEqual(pooledSamples);
+      await tokenRange.selectOption("full");
+      await expect.poll(() => page.locator('[data-metric="total_tokens"] .range-status').innerText()).toContain("Full range:");
+      await page.locator("#sources .mark-rect path").last().click();
+      await expect.poll(() => page.getByLabel("Profile", { exact: true }).inputValue()).toBe(pooledId);
+      await page.waitForSelector("#methodology");
+      expect(await page.getByLabel("Behavior", { exact: true }).inputValue()).toBe("malformed");
+      expect(await picker.inputValue()).toBe(selectedMember);
+      await page.getByLabel("Profile", { exact: true }).selectOption("");
+      await page.getByLabel("Behavior", { exact: true }).selectOption("");
+      await page.waitForSelector("#methodology");
       await page.setViewportSize({ width: 390, height: 844 });
       await page.locator(".surface-comparison").focus();
       await page.keyboard.press("ArrowRight");
       await expect.poll(() => page.locator(".surface-comparison").evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
       expect(await page.locator(".surface-comparison").evaluate(element => element.clientWidth <= innerWidth)).toBe(true);
       expect(await toggle.evaluate(element => element.getBoundingClientRect().right <= innerWidth)).toBe(true);
+      await page.locator("#metrics .vega-chart").first().focus();
+      await page.keyboard.press("ArrowRight");
+      await expect.poll(() => page.locator("#metrics .vega-chart").first().evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
+      await page.getByLabel("Profile", { exact: true }).selectOption(pooledId);
+      await page.waitForSelector("#methodology");
+      expect(await picker.inputValue()).toBe(selectedMember);
+      expect(await picker.locator("option").count()).toBe(6);
+      expect(await page.locator("#metrics .mark-symbol path").count()).toBe(12);
+      expect((await samplePoints()).every(item => item.profile === pooledId)).toBe(true);
+      expect(await page.locator(".group-overview .inline-distribution").count()).toBe(2);
+      await page.getByLabel("Behavior", { exact: true }).selectOption("malformed");
+      await page.waitForSelector("#methodology");
+      expect([...new Set((await comparisonRows()).map(item => item.profile))]).toEqual([pooledId]);
+      await page.getByLabel("Behavior", { exact: true }).selectOption("");
+      await page.getByLabel("Profile", { exact: true }).selectOption("");
+      await page.waitForSelector("#methodology");
+      await page.getByLabel("Scenario", { exact: true }).selectOption("other");
+      await page.waitForSelector("#methodology");
+      expect(await picker.locator("option").count()).toBe(3);
+      expect(await picker.locator("optgroup").count()).toBe(1);
+      expect((await samplePoints()).every(item => item.profile === pooledId)).toBe(true);
+      await page.getByLabel("Scenario", { exact: true }).selectOption("s");
+      await page.waitForSelector("#methodology");
+      await picker.selectOption(selectedMember);
       await page.setViewportSize({ width: 1280, height: 720 });
       await toggle.uncheck();
       await page.waitForSelector("#methodology");
       expect(await page.locator(".group-overview").count()).toBe(3);
       expect(await variantMeasurements()).toEqual(beforeMeasurements);
       expect(await reportHash()).toBe(beforeHash);
+      expect(await samplePoints()).toEqual(beforeSamples);
+      expect(await statisticRows()).toEqual(beforeStatistics);
+      expect(await axisDomains()).toEqual(beforeDomains);
+      expect(await comparisonRows()).toEqual(beforeComparisons);
+      expect(await sourceReferences()).toEqual(beforeSources);
+      expect(await page.locator("#metrics .profile-facet").count()).toBe(0);
+      expect(await page.locator("#metrics svg").count()).toBe(2);
+      expect(await page.getByLabel("Profile", { exact: true }).locator("optgroup").count()).toBe(0);
+      expect(await picker.inputValue()).toBe(selectedMember);
     }
     expect(external).toEqual([]);
     expect(errors).toEqual([]);

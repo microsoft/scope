@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { comparisonGroups, comparisonSelection, inlineDistributions, metricIdentity, simulatorVersions, variantEffects } from "./comparison.js";
+import { aggregateReportProfiles, comparisonGroups, comparisonSelection, inlineDistributions, metricIdentity, reportProfilePresentation, simulatorVersions, variantEffects } from "./comparison.js";
 
 /** Text-only DOM construction: report strings never become HTML or executable cells. */
 function node(tag, text, className) {
@@ -13,7 +13,7 @@ function node(tag, text, className) {
 }
 
 /** Accessible equivalents remain usable without chart interactions or color perception. */
-function table(headers, rows, caption) {
+function table(headers, rows, caption, profiles = []) {
   const wrapper = node("div", undefined, "table-scroll");
   wrapper.tabIndex = 0;
   wrapper.setAttribute("role", "region");
@@ -28,9 +28,27 @@ function table(headers, rows, caption) {
     header.append(th);
   }
   head.append(header);
-  const body = node("tbody");
-  for (const row of rows) {
+  let body = node("tbody");
+  element.append(head, body);
+  let groupKey;
+  for (const [index, row] of rows.entries()) {
+    const profile = profiles[index];
+    if (profile?.group && groupKey !== profile.group.key) {
+      if (body.children.length) {
+        body = node("tbody");
+        element.append(body);
+      }
+      groupKey = profile.group.key;
+      body.dataset.profileGroup = groupKey;
+      const heading = node("tr", undefined, "profile-group-heading");
+      const label = node("th", `${profile.group.title} · separate variant measurements`);
+      label.colSpan = headers.length;
+      label.scope = "rowgroup";
+      heading.append(label);
+      body.append(heading);
+    }
     const tr = node("tr");
+    if (profile) tr.dataset.profileId = profile.id;
     for (const value of row) {
       const td = node("td");
       td.append(value instanceof Node ? value : document.createTextNode(String(value ?? "—")));
@@ -38,7 +56,6 @@ function table(headers, rows, caption) {
     }
     body.append(tr);
   }
-  element.append(head, body);
   wrapper.append(element);
   return wrapper;
 }
@@ -112,7 +129,7 @@ function themeColor(name) {
 }
 
 /** Small trusted Vega grammar; all report content enters only data.values. */
-function barSpec(rows, { x, label, title, zero = false, width = 620 }) {
+function barSpec(rows, { x, label, title, zero = false, width = 620, domain }) {
   const color = themeColor;
   const annotationWidth = Math.max(140, ...rows.map(row => String(row.annotation ?? "").length * 7 + 16));
   return {
@@ -123,7 +140,7 @@ function barSpec(rows, { x, label, title, zero = false, width = 620 }) {
     data: [{ name: "rows", values: rows.map((row, index) => ({ ...row, row_index: index, row_label: row[label] })) }],
     signals: [{ name: "selected", value: null, on: [{ events: "rect:click", update: "datum" }] }],
     scales: [
-      { name: "x", type: "linear", domain: zero ? [-100, 100] : { data: "rows", field: x }, range: "width", zero: true, nice: true },
+      { name: "x", type: "linear", domain: domain ?? (zero ? [-100, 100] : { data: "rows", field: x }), range: "width", zero: true, nice: true },
       { name: "y", type: "band", domain: { data: "rows", field: "row_index" }, range: "height", padding: 0.3 },
     ],
     axes: [
@@ -164,14 +181,14 @@ function barSpec(rows, { x, label, title, zero = false, width = 620 }) {
 }
 
 /** Native Vega violins with every run dot, an IQR box, observed whiskers and median. */
-function violinSpec(summaries, samples, definition, width) {
+function violinSpec(summaries, samples, definition, width, domainSummaries = summaries) {
   const color = themeColor;
   const font = getComputedStyle(document.body).fontFamily;
   const measure = document.createElement("canvas").getContext("2d");
   if (!measure) throw new Error("Run metric charts require browser text measurement support");
   measure.font = `12px ${font}`;
   const largestTick = new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 })
-    .format(Math.max(...summaries.map(row => row.max)) * 1.2);
+    .format(Math.max(...domainSummaries.map(row => row.max)) * 1.2);
   const leftPadding = definition.unit === "tokens" ? 64 : Math.max(64, Math.ceil(measure.measureText(largestTick).width) + 36);
   const plotWidth = width - leftPadding - 28;
   const labelWidth = Math.min(180, plotWidth / summaries.length - 20);
@@ -212,11 +229,12 @@ function violinSpec(summaries, samples, definition, width) {
     const peak = Math.max(0, ...row.density.map(point => point.density));
     return row.density.map(point => ({ ...point, profile_index: row.profile_index, relative_width: point.density / peak }));
   });
-  const min = stats.length ? Math.min(...stats.map(row => row.min)) : 0;
-  const max = stats.length ? Math.max(...stats.map(row => row.max)) : 1;
+  // Facets share the selected population's original full and central axis windows.
+  const min = Math.min(...domainSummaries.map(row => row.min));
+  const max = Math.max(...domainSummaries.map(row => row.max));
   const span = max - min || Math.max(1, max * 0.1);
-  const centralMin = Math.min(...stats.map(row => row.whisker_low));
-  const centralMax = Math.max(...stats.map(row => row.whisker_high));
+  const centralMin = Math.min(...domainSummaries.map(row => row.whisker_low));
+  const centralMax = Math.max(...domainSummaries.map(row => row.whisker_high));
   const centralSpan = centralMax - centralMin || Math.max(1, centralMax * 0.1);
   return {
     $schema: "https://vega.github.io/schema/vega/v6.json",
@@ -294,7 +312,8 @@ function violinSpec(summaries, samples, definition, width) {
 }
 
 /** Renders a self-contained data view; filtering never changes packaged records. */
-export async function renderReport(surface, report, vega, presentation = {}) {
+export async function renderReport(surface, sourceReport, vega, presentation = {}) {
+  const report = sourceReport;
   // Framework's default shell omits language and restricts zoom; fix both
   // without hiding the SVG's descriptive label or its adjacent data tables.
   document.documentElement.lang ||= "en";
@@ -346,7 +365,7 @@ export async function renderReport(surface, report, vega, presentation = {}) {
     const control = node("label", undefined, "simulator-grouping");
     const label = node("span", "Group simulator versions");
     control.append(groupSimulatorVersions, label,
-      node("small", "Visual grouping only. Exact revisions and variant measurements stay separate; no pooling.", "muted"));
+      node("small", "Aggregate raw records across simulator revisions throughout the report. Original versions and evidence remain inspectable.", "muted"));
     filters.append(control);
   }
   const importedLabel = report.imported_results.kind === "scope-attempts" ? "Imported attempt" : "Legacy";
@@ -360,12 +379,70 @@ export async function renderReport(surface, report, vega, presentation = {}) {
   let selectedMetricKey;
   let comparisonDetailsOpen = false;
   const expandedGroups = new Set();
+  let exactProfileBeforeGrouping = "";
+  let groupingWasEnabled = false;
 
   async function render() {
     const current = ++generation;
     for (const view of views.splice(0)) view.finalize();
     content.replaceChildren();
+    const aggregation = aggregateReportProfiles(sourceReport, groupSimulatorVersions.checked);
+    const report = aggregation.report;
+    baselineBox.querySelector("strong").textContent = `${aggregation.enabled ? "Pinned source" : "Baseline"} · ${baseline?.label ?? "Missing baseline profile"}`;
+    const presentationProfiles = reportProfilePresentation(report);
+    surface.dataset.profileGrouping = aggregation.enabled ? "simulator-versions" : "exact";
+    const profileLabel = id => presentationProfiles.identity(id).label;
+    const profileId = item => item.profile_id;
+    // Selectors change their optgroups, never the selected original profile/member ID.
+    const populateOptions = (input, rows, identify, choice, placeholder, groupMembers = false) => {
+      const previous = input.value;
+      input.replaceChildren();
+      if (placeholder) {
+        const option = node("option", placeholder);
+        option.value = "";
+        input.append(option);
+      }
+      const facets = groupMembers && aggregation.enabled
+        ? report.profiles.map(item => ({ group: { key: item.id, title: item.label },
+          rows: rows.filter(row => identify(row) === item.id) })).filter(facet => facet.rows.length)
+        : presentationProfiles.facets(rows, identify);
+      for (const facet of facets) {
+        const parent = facet.group ? node("optgroup") : input;
+        if (facet.group) {
+          parent.label = facet.group.title;
+          parent.dataset.profileGroup = facet.group.key;
+          input.append(parent);
+        }
+        for (const row of facet.rows) {
+          const [value, label] = choice(row);
+          const option = node("option", label);
+          option.value = value;
+          option.dataset.profileId = identify(row);
+          parent.append(option);
+        }
+      }
+      if ([...input.options].some(option => option.value === previous)) input.value = previous;
+    };
+    let selectedProfile = profile.value;
+    if (aggregation.enabled && !groupingWasEnabled) {
+      exactProfileBeforeGrouping = selectedProfile;
+      selectedProfile = selectedProfile ? aggregation.projection.identity(selectedProfile).group.id : "";
+    } else if (!aggregation.enabled && groupingWasEnabled) {
+      selectedProfile = exactProfileBeforeGrouping &&
+        reportProfilePresentation(sourceReport, true).identity(exactProfileBeforeGrouping).group.id === selectedProfile ? exactProfileBeforeGrouping : "";
+    }
+    groupingWasEnabled = aggregation.enabled;
+    populateOptions(profile, report.profiles, item => item.id,
+      item => [item.id, presentationProfiles.identity(item.id).exactLabel], "All profiles");
+    profile.value = [...profile.options].some(option => option.value === selectedProfile) ? selectedProfile : "";
     const members = report.members.filter(member => member.run.scenario.id === scenario.value && (!profile.value || member.run.profile.id === profile.value));
+    const profileTable = (headers, rows, cells, caption, identify = profileId) => {
+      const ordered = presentationProfiles.arrange(rows, identify);
+      return table(headers, ordered.map(cells), caption, ordered.map(row => {
+        const identity = presentationProfiles.identity(identify(row));
+        return { id: identity.id, group: presentationProfiles.active ? identity.group : undefined };
+      }));
+    };
     const section = (id, title, description) => {
       const block = node("section");
       block.id = id;
@@ -378,27 +455,29 @@ export async function renderReport(surface, report, vega, presentation = {}) {
         block.append(node("p", "No comparable measurements in this view. Missing is not zero.", "empty-state"));
         return;
       }
-      const target = node("div", undefined, "vega-chart");
-      target.tabIndex = 0;
-      target.setAttribute("role", "region");
-      target.setAttribute("aria-label", `${options.title}; horizontally scrollable on narrow screens`);
-      block.append(target);
-      const view = new vega.View(vega.parse(barSpec(rows, { ...options, width: Math.max(640, Math.min(960, surface.clientWidth - 64)) })), { renderer: "svg" }).initialize(target).hover();
-      views.push(view);
-      view.addSignalListener("selected", (_name, value) => {
-        if (value?.profile_id) {
-          profile.value = value.profile_id;
-          if (value.element_id || value.kind === "taxonomy") behavior.value = value.element_id ?? value.metric_key;
-          refresh();
-        }
-      });
-      await view.runAsync();
-      if (current !== generation) view.finalize();
+        const target = node("div", undefined, "vega-chart");
+        target.tabIndex = 0;
+        target.setAttribute("role", "region");
+        target.setAttribute("aria-label", `${options.title}; horizontally scrollable on narrow screens`);
+        block.append(target);
+        const view = new vega.View(vega.parse(barSpec(rows, {
+          ...options, width: Math.max(640, Math.min(960, surface.clientWidth - 64)),
+        })), { renderer: "svg" }).initialize(target).hover();
+        views.push(view);
+        view.addSignalListener("selected", (_name, value) => {
+          if (value?.profile_id) {
+            profile.value = value.profile_id;
+            if (value.element_id || value.kind === "taxonomy") behavior.value = value.element_id ?? value.metric_key;
+            refresh();
+          }
+        });
+        await view.runAsync();
+        if (current !== generation) { view.finalize(); return; }
     };
     const summary = section("comparison", "01 / Baseline-relative comparison", "Unpaired descriptive rates, not causal effects. Lift and drag use an explicit direction; imported pass rate is higher-is-better.");
     const selection = comparisonSelection(report, presentation, scenario.value, profile.value, selectedMetricKey);
     const selectedDefinition = selection.selected;
-    const comparisons = selection.comparisons;
+    const comparisons = presentationProfiles.arrange(selection.comparisons, profileId);
     summary.append(node("h3", selectedDefinition?.label ?? "No configured primary outcome", "selected-metric"));
     const reference = report.profiles.find(item => item.id === report.baseline_profile_id);
     if (typeof reference?.metadata?.report_reference === "string") {
@@ -409,12 +488,16 @@ export async function renderReport(surface, report, vega, presentation = {}) {
     for (const reason of new Set(comparisons.map(item => item.not_comparable_reason).filter(Boolean))) {
       summary.append(node("p", reason, "notice"));
     }
-    summary.append(node("p", "Grouped automatically by recorded tools, resources, skills, MCP servers and extensions. Model, harness settings and instructions are variant context, not product surface. Rates and medians stay per variant; nothing is pooled. Opaque extension labels are preserved, not interpreted. — means no valid recorded measurement.", "muted"));
+    summary.append(node("p", aggregation.enabled
+      ? "Aggregation ON: simulator-version groups pool original eligible records, not percentages or medians. Taxonomy uses trajectories; imported outcomes and run metrics use distinct attempts. Mixed model/harness/instruction contexts remain Not comparable. Original versions and evidence remain inspectable."
+      : "Grouped automatically by recorded tools, resources, skills, MCP servers and extensions. Model, harness settings and instructions are variant context, not product surface. Rates and medians stay per variant; nothing is pooled. Opaque extension labels are preserved, not interpreted. — means no valid recorded measurement.", "muted"));
     const durationMetric = ["coding_seconds", "elapsed_seconds"].find(id => report.run_metrics?.summaries.some(item =>
       item.metric_id === id && item.scenario_id === scenario.value && item.n > 0)) ?? "coding_seconds";
-    const headers = ["Surface combination / variants", "Baseline → profile", "Lift / drag", "Assessed / population",
+    const headers = [aggregation.enabled ? "Aggregated simulator-version group / originals" : "Surface combination / variants", "Baseline → profile", "Lift / drag", "Assessed / population",
       durationMetric === "elapsed_seconds" ? "Elapsed distribution (s)" : "Coding distribution (s)", "Token distribution"];
-    const grouped = table(headers, [], "Per-variant comparison · shared full-range distributions; no pooled rates or medians");
+    const grouped = table(headers, [], aggregation.enabled
+      ? "Aggregated raw records · shared full-range distributions; original profiles remain inspectable"
+      : "Per-variant comparison · shared full-range distributions; no pooled rates or medians");
     grouped.classList.add("surface-comparison");
     const groupTable = grouped.querySelector("table");
     groupTable.querySelector("tbody").remove();
@@ -439,12 +522,18 @@ export async function renderReport(surface, report, vega, presentation = {}) {
         metricSummary(item.profile_id, durationMetric), metricSummary(item.profile_id, "total_tokens"),
       ];
     };
-    for (const [index, group] of comparisonGroups(report, comparisons, groupSimulatorVersions.checked).entries()) {
+    const comparisonCohorts = aggregation.enabled
+      ? comparisons.flatMap(comparison => comparisonGroups(report, [comparison]))
+      : comparisonGroups(report, comparisons);
+    for (const [index, group] of comparisonCohorts.entries()) {
       const body = node("tbody");
       body.dataset.surfaceGroup = String(index);
       const overview = node("tr", undefined, "group-overview");
       const name = node("td");
-      name.append(node("strong", `${group.baseline ? "Baseline · " : ""}${group.label}`, "surface-label"));
+      const identity = presentationProfiles.identity(group.variants[0].profile.id);
+      if (presentationProfiles.active) body.dataset.profileGroup = identity.group.key;
+      name.append(node("strong", presentationProfiles.active ? identity.group.title
+        : `${group.baseline ? "Baseline · " : ""}${group.label}`, "surface-label"));
       const expand = node("button", `+ ${group.variants.length}`);
       expand.type = "button";
       expand.setAttribute("aria-label", `Show variants for ${group.label}`);
@@ -455,7 +544,8 @@ export async function renderReport(surface, report, vega, presentation = {}) {
       overview.append(name);
       const effects = variantEffects(group.variants.map(item => item.comparison));
       const overviewValues = group.variants.length === 1 ? values(group.variants[0].comparison)
-        : ["Per-variant values below", `${effects.label} · ${effects.description}`, `${group.variants.length} separate variants`, "Not pooled · expand", "Not pooled · expand"];
+        : ["Per-variant values below", `${effects.label} · ${effects.description}`, `${group.variants.length} separate variants`,
+          "Not pooled · expand", "Not pooled · expand"];
       for (const value of overviewValues) {
         const cell = node("td");
         cell.append(value instanceof Node ? value : document.createTextNode(String(value)));
@@ -481,6 +571,33 @@ export async function renderReport(surface, report, vega, presentation = {}) {
           node("pre", variant.grouping.configuration === undefined
             ? "Unavailable; this profile is not merged with others." : JSON.stringify(variant.grouping.configuration, null, 2)));
         identity.append(context, configuration);
+        if (aggregation.enabled) {
+          const originals = variant.profile.metadata.source_profiles;
+          const versions = node("details", undefined, "original-versions");
+          versions.append(node("summary", `Original profile versions and measurements (${originals.length})`));
+          const retainedMetric = (profileId, metricId) => {
+            const item = sourceReport.run_metrics.summaries.find(item => item.profile_id === profileId &&
+              item.scenario_id === scenario.value && item.metric_id === metricId);
+            return item?.n ? `${item.median.toLocaleString("en-US")} (n=${item.n}/${item.population})${item.partial ? `; ${item.partial} partial excluded` : ""}`
+              : `No complete samples (n=0/${item?.population ?? 0})`;
+          };
+          versions.append(table(["Original profile", "Exact source identity", "Original outcome / assessed",
+            "Duration median / n", "Token median / n", "Inspect"], originals.map(original => {
+            const comparison = sourceReport.comparisons.find(item => item.profile_id === original.id &&
+              item.scenario_id === scenario.value && selectedDefinition && metricIdentity(item) === metricIdentity(selectedDefinition));
+            const inspect = node("button", "Inspect original profile");
+            inspect.type = "button";
+            inspect.addEventListener("click", () => {
+              exactProfileBeforeGrouping = original.id;
+              profile.value = variant.profile.id;
+              groupSimulatorVersions.checked = false;
+              refresh();
+            });
+            return [[original.label, ...simulatorVersions(original)].join(" · "), original.id, rate(comparison),
+              retainedMetric(original.id, durationMetric), retainedMetric(original.id, "total_tokens"), inspect];
+          }), "Original version measurements; inspect to return to the exact-profile view"));
+          identity.append(versions);
+        }
         if (variant.comparison.not_comparable_reason) identity.append(node("p", variant.comparison.not_comparable_reason, "muted"));
         const inspect = node("button", "Inspect variant");
         inspect.type = "button";
@@ -526,20 +643,30 @@ export async function renderReport(surface, report, vega, presentation = {}) {
     details.append(unavailable);
     summary.append(details);
     await chart(details, comparisons.filter(item => item.delta_pp !== null).map(item => ({
-      ...item, profile: report.profiles.find(entry => entry.id === item.profile_id)?.label ?? item.profile_id,
+      ...item, profile: profileLabel(item.profile_id),
       annotation: `${delta(item)} · ${item.verdict}`,
-    })), { x: "delta_pp", label: "profile", title: selectedDefinition?.kind === "taxonomy" ? "Baseline-relative behavior prevalence delta" : "Baseline-relative pass-rate delta", zero: true });
+    })), { x: "delta_pp", label: "profile", title: selectedDefinition?.kind === "taxonomy" ? "Baseline-relative behavior prevalence delta" : "Baseline-relative pass-rate delta", zero: true, profiles: true });
     if (current !== generation) return;
     const outcomeLabel = selectedDefinition?.kind === "taxonomy" ? "observed" : "pass";
-    details.append(table(["Profile", "Metric", `Profile ${outcomeLabel} / assessed`, `Baseline ${outcomeLabel} / assessed`, "Population (profile / baseline)", "Delta", "Verdict"],
-      comparisons.map(item => [report.profiles.find(entry => entry.id === item.profile_id)?.label, item.label, rate(item), rate(item.baseline), `${item.population} / ${item.baseline?.population ?? 0}`, delta(item), item.verdict]), `Headline comparison · ${metricKind(selectedDefinition?.kind)}`));
+    details.append(profileTable(["Profile", "Metric", `Profile ${outcomeLabel} / assessed`, `Baseline ${outcomeLabel} / assessed`, "Population (profile / baseline)", "Delta", "Verdict"],
+      comparisons, item => [profileLabel(item.profile_id), item.label, rate(item), rate(item.baseline), `${item.population} / ${item.baseline?.population ?? 0}`, delta(item), item.verdict], `Headline comparison · ${metricKind(selectedDefinition?.kind)}`));
 
     const coverage = section("coverage", "02 / Population & outcome coverage", "All selected members and evaluation states are retained. Pass/fail denominators exclude skipped, absent and non-applicable verdicts; incomplete cohorts are not comparable.");
     const states = ["observed", "negative", "indeterminate", "inapplicable", "failed", "missing", "not-evaluable"];
     const slots = members.flatMap(member => member.coverage.filter(item => !behavior.value || item.element_id === behavior.value));
     const counts = states.map(state => ({ state, count: slots.filter(item => item.state === state).length }));
-    coverage.append(node("p", `${members.length} / ${report.members.length} packaged trajectories in view · ${new Set(members.map(member => member.run.id)).size} distinct runs · ${report.profiles.length} packaged profiles`, "population"));
+    coverage.append(node("p", `${members.length} / ${report.members.length} packaged trajectories in view · ${new Set(members.map(member => member.run.id)).size} distinct runs · ${aggregation.enabled ? `${report.profiles.length} pooled groups from ${sourceReport.profiles.length} original profile revisions` : `${report.profiles.length} packaged profiles`}`, "population"));
     coverage.append(table(["Taxonomy coverage state", "Member × element slots"], counts.map(item => [item.state, item.count]), "Complete taxonomy assessment coverage"));
+    if (aggregation.enabled) {
+      const profileCoverage = report.profiles.filter(item => members.some(member => member.run.profile.id === item.id));
+      coverage.append(profileTable(["Exact profile", "Trajectory slots", "Distinct runs", ...states],
+        profileCoverage, item => {
+          const selected = members.filter(member => member.run.profile.id === item.id);
+          const coverage = selected.flatMap(member => member.coverage.filter(entry => !behavior.value || entry.element_id === behavior.value));
+          return [profileLabel(item.id), selected.length, new Set(selected.map(member => member.run.id)).size,
+            ...states.map(state => coverage.filter(entry => entry.state === state).length)];
+        }, "Per-group taxonomy coverage from original trajectory slots", item => item.id));
+    }
     const missing = counts.find(item => item.state === "missing").count;
     if (missing) coverage.append(node("p", `${missing} taxonomy evaluation slots are missing. No model was called. Imported legacy behavior prose is excluded; a one-time evaluation requires separate approval.`, "notice"));
     const runs = report.imported_results.runs.filter(run => members.some(member => member.run.id === run.id));
@@ -564,11 +691,11 @@ export async function renderReport(surface, report, vega, presentation = {}) {
         block.dataset.metric = definition.id;
         block.append(node("h3", `${definition.label}${definition.unit === "seconds" ? " (seconds)" : ""}`), node("p", definition.description, "muted"));
         metricGrid.append(block);
-        const summaries = report.run_metrics.summaries.filter(item => item.metric_id === definition.id &&
+        const summaries = presentationProfiles.arrange(report.run_metrics.summaries.filter(item => item.metric_id === definition.id &&
           item.scenario_id === scenario.value && (!profile.value || item.profile_id === profile.value))
-          .map(item => ({ ...item, profile_label: `${item.profile_id === report.baseline_profile_id ? "Baseline · " : ""}${report.profiles.find(entry => entry.id === item.profile_id)?.label ?? item.profile_id}` }))
+          .map(item => ({ ...item, profile_label: `${item.profile_id === report.baseline_profile_id ? "Baseline · " : ""}${profileLabel(item.profile_id)}` }))
           .sort((a, b) => a.profile_id === report.baseline_profile_id ? -1 : b.profile_id === report.baseline_profile_id ? 1 :
-            report.profiles.findIndex(item => item.id === a.profile_id) - report.profiles.findIndex(item => item.id === b.profile_id));
+            report.profiles.findIndex(item => item.id === a.profile_id) - report.profiles.findIndex(item => item.id === b.profile_id)), profileId);
         const samples = report.run_metrics.samples.filter(item => item.metric_id === definition.id &&
           item.scenario_id === scenario.value && (!profile.value || item.profile_id === profile.value));
         const measured = summaries.filter(item => item.n > 0);
@@ -592,20 +719,22 @@ export async function renderReport(surface, report, vega, presentation = {}) {
           const rangeStatus = node("p", undefined, "muted range-status");
           rangeStatus.setAttribute("role", "status");
           block.append(rangeLabel, rangeStatus);
-          const target = node("div", undefined, "vega-chart");
-          target.tabIndex = 0;
-          target.setAttribute("role", "region");
-          target.setAttribute("aria-label", `${definition.label} violin plot; scroll horizontally on narrow screens`);
-          block.append(target);
-          const view = new vega.View(vega.parse(violinSpec(measured, samples, definition,
-            Math.max(640, target.clientWidth, measured.length * 150 + 100))), { renderer: "svg" }).initialize(target).hover();
-          views.push(view);
-          view.addSignalListener("selected_run", (_name, sample) => { if (sample) inspect(sample); });
+            const target = node("div", undefined, "vega-chart");
+            target.tabIndex = 0;
+            target.dataset.profileIds = JSON.stringify(measured.map(item => item.profile_id));
+            target.setAttribute("role", "region");
+            target.setAttribute("aria-label", `${definition.label} violin plot; scroll horizontally on narrow screens`);
+            block.append(target);
+            const view = new vega.View(vega.parse(violinSpec(measured, samples, definition,
+              Math.max(640, target.clientWidth, measured.length * 150 + 100))), { renderer: "svg" }).initialize(target).hover();
+            views.push(view);
+            view.addSignalListener("selected_run", (_name, sample) => { if (sample) inspect(sample); });
           // Change only the axis window: never refit density or recompute summaries.
           const updateRange = async () => {
             await view.signal("central_range", range.value === "central").runAsync();
             if (current !== generation) return;
             const [low, high] = view.scale("value").domain();
+            target.dataset.valueDomain = JSON.stringify([low, high]);
             const valid = samples.filter(sample => sample.state === "available");
             const outside = valid.filter(sample => sample.value < low || sample.value > high).length;
             rangeStatus.textContent = range.value === "central"
@@ -621,22 +750,23 @@ export async function renderReport(surface, report, vega, presentation = {}) {
           await updateRange();
           if (current !== generation) { view.finalize(); return; }
         } else block.append(node("p", `No recorded ${definition.unit === "seconds" ? "duration" : "token"} measurements for this selection. Missing values are not zero.`, "notice"));
-        block.append(table(["Profile", "n / population", "Missing", ...(partialRuns ? ["Partial"] : []), "Invalid", "Min", "Q1", "Median", "Q3", "Max", "Whiskers", "Tail samples", "Density"],
-          summaries.map(item => [item.profile_label, `${item.n} / ${item.population}`, item.missing, ...(partialRuns ? [item.partial ?? 0] : []), item.invalid,
+        block.append(profileTable(["Profile", "n / population", "Missing", ...(partialRuns ? ["Partial"] : []), "Invalid", "Min", "Q1", "Median", "Q3", "Max", "Whiskers", "Tail samples", "Density"],
+          summaries, item => [item.profile_label, `${item.n} / ${item.population}`, item.missing, ...(partialRuns ? [item.partial ?? 0] : []), item.invalid,
             item.min, item.q1, item.median, item.q3, item.max,
             item.n ? `${item.whisker_low}–${item.whisker_high}` : "—",
-            item.outlier_sample_ids.length, item.n > 0 && item.n < 10 ? `${item.density_state}; small n` : item.density_state]),
+            item.outlier_sample_ids.length, item.n > 0 && item.n < 10 ? `${item.density_state}; small n` : item.density_state],
           `${definition.label}: complete descriptive statistics; no samples excluded`));
         const details = node("details");
         details.append(node("summary", "Every run, missing value and source field"));
-        details.append(table(["Profile", "Run", definition.unit, "State / reason", "Original source field", "Evidence"],
-          samples.map(sample => {
+        details.append(profileTable(["Profile", "Run", definition.unit, "State / reason", "Original source field", "Evidence"],
+          samples, sample => {
             const button = node("button", "Inspect run");
             button.type = "button";
             button.addEventListener("click", () => inspect(sample));
-            return [report.profiles.find(item => item.id === sample.profile_id)?.label, sample.run_id,
+            const original = aggregation.originalSamples.get(sample.id);
+            return [aggregation.enabled ? `${profileLabel(sample.profile_id)} / ${original.profile_id}` : profileLabel(sample.profile_id), sample.run_id,
               sample.value, sample.reason ?? sample.state, sample.source_path, button];
-          }), `${definition.label}: every retained run metric and evidence association`));
+          }, `${definition.label}: every retained run metric and evidence association`));
         block.append(details);
       }
     } else metricSection.append(node("p", "Run-metric data is not packaged; refresh prepared data to enable these plots.", "notice"));
@@ -648,18 +778,18 @@ export async function renderReport(surface, report, vega, presentation = {}) {
       behaviors.append(node("p", reason, "notice"));
     }
     await chart(behaviors, behaviorRows.filter(item => item.denominator > 0).map(item => ({
-      ...item, cohort: `${report.profiles.find(entry => entry.id === item.profile_id)?.label} / ${item.label}`,
+      ...item, cohort: `${profileLabel(item.profile_id)} / ${item.label}`,
       prevalence: 100 * item.numerator / item.denominator, annotation: rate(item),
-    })), { x: "prevalence", label: "cohort", title: "Taxonomy behavior prevalence (%)" });
+    })), { x: "prevalence", label: "cohort", title: "Taxonomy behavior prevalence (%)", profiles: true });
     if (current !== generation) return;
-    behaviors.append(table(["Profile / behavior", "Observed / assessed", "Selected trajectories", "Direction", "Delta", "Interpretation"],
-      behaviorRows.map(item => [`${report.profiles.find(entry => entry.id === item.profile_id)?.label} / ${item.label}`, rate(item), item.population, item.direction, delta(item),
-        item.not_comparable_reason ? `${item.verdict} · ${item.not_comparable_reason}` : item.verdict]), "Taxonomy behavior prevalence and baseline comparisons"));
+    behaviors.append(profileTable(["Profile / behavior", "Observed / assessed", "Selected trajectories", "Direction", "Delta", "Interpretation"],
+      behaviorRows, item => [`${profileLabel(item.profile_id)} / ${item.label}`, rate(item), item.population, item.direction, delta(item),
+        item.not_comparable_reason ? `${item.verdict} · ${item.not_comparable_reason}` : item.verdict], "Taxonomy behavior prevalence and baseline comparisons"));
     const allDetails = node("details");
     allDetails.append(node("summary", "Every imported criterion and gate comparison"));
     const allComparisons = report.comparisons.filter(item => item.scenario_id === scenario.value && item.kind !== "taxonomy" && (!profile.value || item.profile_id === profile.value));
-    allDetails.append(table(["Profile", "Kind", "Measurement", "Profile", "Baseline", "Delta", "Verdict"],
-      allComparisons.map(item => [report.profiles.find(entry => entry.id === item.profile_id)?.label, item.kind, item.label, rate(item), rate(item.baseline), delta(item), item.verdict]), "Full criteria/gate comparisons; no averages"));
+    allDetails.append(profileTable(["Profile", "Kind", "Measurement", "Profile", "Baseline", "Delta", "Verdict"],
+      allComparisons, item => [profileLabel(item.profile_id), item.kind, item.label, rate(item), rate(item.baseline), delta(item), item.verdict], "Full criteria/gate comparisons; no averages"));
     behaviors.append(allDetails);
 
     const sources = section("sources", "05 / Source attribution", "Attribution is derived only from validated taxonomy occurrence evidence and normalized available_sources, not legacy AI conclusions.");
@@ -668,22 +798,22 @@ export async function renderReport(surface, report, vega, presentation = {}) {
         item.sources.map(source => ({
           profile_id: group.profile.id,
           element_id: item.element_id,
-          label: `${group.profile.label} / ${item.label} / ${source.source.label ?? source.source.id}`,
+          label: `${profileLabel(group.profile.id)} / ${item.label} / ${source.source.label ?? source.source.id}`,
           count: source.occurrences, runs: source.distinct_runs, evidence: source.evidence,
         }))));
-    await chart(sources, sourceRows.map(item => ({ ...item, annotation: `${item.count} occurrences` })), { x: "count", label: "label", title: "Attributed taxonomy occurrences" });
+    await chart(sources, sourceRows.map(item => ({ ...item, annotation: `${item.count} occurrences` })), { x: "count", label: "label", title: "Attributed taxonomy occurrences", profiles: true });
     if (current !== generation) return;
-    sources.append(table(["Profile / behavior / source", "Occurrences", "Distinct trajectories", "Evidence references"],
-      sourceRows.map(item => [item.label, item.count, item.runs, JSON.stringify(item.evidence)]), "Source attribution with exact contributing references"));
+    sources.append(profileTable(["Profile / behavior / source", "Occurrences", "Distinct trajectories", "Evidence references"],
+      sourceRows, item => [item.label, item.count, item.runs, JSON.stringify(item.evidence)], "Source attribution with exact contributing references"));
 
     const evidence = section("evidence", "06 / Contributing records & readable evidence", "Choose any trajectory to inspect original normalized steps, complete assessment envelopes, non-positive states and separately typed imported verdicts.");
     const picker = node("select");
     picker.setAttribute("aria-label", "Evidence trajectory");
-    for (const member of members) {
-      const option = node("option", `${member.run.profile.label} / ${member.run.id} / ${member.id}`);
-      option.value = member.id;
-      picker.append(option);
-    }
+    populateOptions(picker, members, member => member.run.profile.id,
+      member => {
+        const original = aggregation.originalMembers.get(member.id);
+        return [member.id, `${aggregation.enabled ? aggregation.projection.identity(original.run.profile.id).exactLabel : profileLabel(member.run.profile.id)} / ${member.run.id} / ${member.id}`];
+      }, undefined, true);
     if (members.some(member => member.id === selectedMemberId)) picker.value = selectedMemberId;
     const evidenceBody = node("div");
     evidence.append(picker, evidenceBody);
@@ -691,9 +821,16 @@ export async function renderReport(surface, report, vega, presentation = {}) {
       evidenceBody.replaceChildren();
       const member = members.find(item => item.id === picker.value);
       if (!member) return;
+      selectedMemberId = member.id;
       const records = report.evaluations.filter(record => record.member_id === member.id &&
         (!behavior.value || record.evaluation.element.id === behavior.value));
       evidenceBody.append(node("h3", `${member.run.id} · ${member.input_state}`));
+      if (aggregation.enabled) {
+        const original = aggregation.originalMembers.get(member.id);
+        const profile = node("p", `${profileLabel(member.run.profile.id)} / Original profile: ${aggregation.projection.identity(original.run.profile.id).exactLabel}`, "evidence-profile");
+        profile.dataset.profileId = original.run.profile.id;
+        evidenceBody.append(profile);
+      }
       evidenceBody.append(table(["Element", "State", "Retained evaluation"], member.coverage.filter(item => !behavior.value || item.element_id === behavior.value)
         .map(item => [item.element_id, item.state, item.evaluation_id ?? "No evaluation exists"]), "Selected trajectory evaluation coverage"));
       const details = (title, value, open = false) => {
@@ -714,7 +851,7 @@ export async function renderReport(surface, report, vega, presentation = {}) {
           details(`Occurrence ${reference.occurrence + 1} · ${reference.role} · ${reference.path}`, reference.node, true);
         }
       }
-      const imported = report.imported_results.runs.find(run => run.id === member.run.id);
+      const imported = sourceReport.imported_results.runs.find(run => run.id === member.run.id);
       if (imported) details(report.imported_results.kind === "scope-attempts"
         ? "Imported attempt criteria and gates (not taxonomy assessments)"
         : "Imported legacy criteria and gates (not taxonomy assessments)", imported, true);
@@ -730,21 +867,23 @@ export async function renderReport(surface, report, vega, presentation = {}) {
     picker.addEventListener("change", () => { selectedMemberId = picker.value; showEvidence(); });
     showEvidence();
     if (focusEvidence) { focusEvidence = false; picker.focus(); picker.scrollIntoView({ block: "start" }); }
-    evidence.append(table(["Packaged member", "Run", "Profile", "Input state", "Evaluation records"], members.map(member => [
-      member.id, member.run.id, member.run.profile.label, member.input_state,
+    evidence.append(profileTable(["Packaged member", "Run", "Profile", "Input state", "Evaluation records"], members, member => [
+      member.id, member.run.id, aggregation.enabled
+        ? `${profileLabel(member.run.profile.id)} / ${aggregation.originalMembers.get(member.id).run.profile.id}` : profileLabel(member.run.profile.id), member.input_state,
       report.evaluations.filter(record => record.member_id === member.id).map(record => record.id).join(", ") || "Missing",
-    ]), "Complete filtered manifest (no sampling)"));
+    ], "Complete filtered manifest (no sampling)", member => member.run.profile.id));
     const methodology = section("methodology", "07 / Methodology, definitions & provenance", "Phase 1 is a complete deterministic product. No report-generation AI, credentials, reevaluation or narrative dependency.");
     methodology.append(table(["Definition", "Contract"], Object.entries(report.methodology), "Measurement definitions"));
     const provenance = node("pre", JSON.stringify({
       schema_version: report.schema_version, taxonomy: report.taxonomy, provenance: report.provenance,
-      failures: report.failures, baseline_profile_id: report.baseline_profile_id,
+      failures: report.failures, baseline_profile_id: sourceReport.baseline_profile_id,
+      ...(aggregation.enabled ? { pooled_reference_group: report.baseline_profile_id } : {}),
     }, null, 2));
     const provenanceDetails = node("details");
     provenanceDetails.append(node("summary", "Pinned taxonomy, source inventory and complete provenance"), provenance);
     methodology.append(provenanceDetails);
     const download = node("a", "Download authoritative complete report JSON");
-    const blob = URL.createObjectURL(new Blob([JSON.stringify(report)], { type: "application/json" }));
+    const blob = URL.createObjectURL(new Blob([JSON.stringify(sourceReport)], { type: "application/json" }));
     download.href = blob;
     download.download = "report.json";
     methodology.append(download);

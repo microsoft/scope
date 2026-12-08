@@ -291,7 +291,7 @@ async function presentationSource(root: string, data: string, live: boolean,
   await cp(data, join(root, "report.json"));
   await writeFile(join(root, "presentation.json"), JSON.stringify(presentation));
   await build({
-    entryPoints: [fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "./report-comparison.ts" : "./report-comparison.js", import.meta.url))],
+    entryPoints: [fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "./report-aggregation.ts" : "./report-aggregation.js", import.meta.url))],
     bundle: true, platform: "browser", format: "esm", outfile: join(root, "comparison.js"),
   });
   await build({

@@ -215,7 +215,83 @@ export function variantEffects(variants: readonly { verdict: string }[]) {
   return { label, description };
 }
 
-/** Baseline identity remains separate even if its surfaces match another profile. */
+/** The exact baseline stays separate OFF; ON its simulator cohort contains the pin. */
+function surfaceIdentity(profile: ReportProfile, baselineId: string, groupSimulatorVersions: boolean) {
+  const grouping = profileGrouping(profile);
+  const baseline = profile.id === baselineId;
+  let shell = { key: grouping.key, label: grouping.label };
+  let configuration = grouping.configuration;
+  const resources = grouping.configuration?.resources;
+  if (groupSimulatorVersions && Array.isArray(resources) && resources.some(value => simulatorRef(value))) {
+    // Only the presentation identity loses this revision; parameters and other surfaces remain exact.
+    configuration = { ...grouping.configuration, resources: resources.map(value =>
+      simulatorRef(value) ? { ...record(value), ref: "github-simulator" } : value) };
+    const metadata = record(profile.metadata);
+    const projectId = record(metadata?.version)?.projectId ?? metadata?.projectId;
+    shell = { key: `simulator-versions:${canonical({
+      ...(typeof projectId === "string" ? { projectId } : {}), configuration,
+    })}`, label: configurationLabel(configuration) };
+  }
+  return { key: baseline && !groupSimulatorVersions ? `baseline:${profile.id}` : shell.key,
+    label: groupSimulatorVersions ? shell.label : baseline ? grouping.label : shell.label, baseline, grouping, configuration };
+}
+
+/**
+ * Report-wide identity projection. Aggregation consumes these memberships while
+ * original records and comparison contexts remain unchanged.
+ */
+export function reportProfilePresentation(
+  report: Pick<InteractiveReport, "profiles" | "baseline_profile_id">, groupSimulatorVersions = false,
+) {
+  const active = groupSimulatorVersions && report.profiles.some(profile => simulatorVersions(profile).length > 0);
+  const groups = new Map<string, { id: string; key: string; label: string; baseline: boolean; profileIds: string[];
+    title: string; configuration: Record<string, unknown> | undefined }>();
+  const identities = report.profiles.map(profile => ({ profile,
+    ...surfaceIdentity(profile, report.baseline_profile_id, active),
+    ...(active && !simulatorVersions(profile).length ? { key: `exact-profile:${profile.id}` } : {}),
+  }));
+  for (const identity of identities) {
+    const group = groups.get(identity.key) ?? { id: "", key: identity.key, label: identity.label,
+      baseline: false, profileIds: [], title: "", configuration: identity.configuration };
+    group.baseline ||= identity.baseline;
+    group.profileIds.push(identity.profile.id);
+    groups.set(identity.key, group);
+  }
+  const ordered = [...groups.values()].sort((a, b) => Number(b.baseline) - Number(a.baseline));
+  ordered.forEach((group, index) => {
+    group.title = `G${index + 1} · ${group.baseline ? "Baseline · " : ""}${group.label}`;
+    group.id = `simulator-group-${index + 1}`;
+  });
+  const labels = identities.map(({ profile }) => [profile.label, ...simulatorVersions(profile)].join(" · "));
+  const profiles = new Map(identities.map(({ profile, key }, index) => {
+    const group = groups.get(key)!;
+    const label = labels.filter(value => value === labels[index]).length > 1 ? `${labels[index]} · ${profile.id}` : labels[index]!;
+    return [profile.id, { id: profile.id, group, label: active ? label : profile.label,
+      exactLabel: active ? `${label} · ${profile.id}` : profile.label }];
+  }));
+  const ranks = new Map(ordered.flatMap(group => group.profileIds).map((id, index) => [id, index]));
+  const identity = (id: string) => {
+    const value = profiles.get(id);
+    if (!value) throw new Error(`Missing profile identity ${id}`);
+    return value;
+  };
+  const arrange = <T>(rows: readonly T[], profileId: (row: T) => string): T[] => {
+    if (!active) return [...rows];
+    return [...rows].sort((a, b) => {
+      identity(profileId(a));
+      identity(profileId(b));
+      return ranks.get(profileId(a))! - ranks.get(profileId(b))!;
+    });
+  };
+  const facets = <T>(rows: readonly T[], profileId: (row: T) => string) => active
+    ? ordered.flatMap(group => {
+      const selected = arrange(rows.filter(row => identity(profileId(row)).group.key === group.key), profileId);
+      return selected.length ? [{ group, rows: selected }] : [];
+    }) : [{ group: undefined, rows: [...rows] }];
+  return { active, groups: ordered, identity, arrange, facets };
+}
+
+/** Comparisons consume the same identity as charts, tables, selectors and evidence. */
 export function comparisonGroups<C extends Pick<Comparison, "profile_id" | "verdict">>(
   report: Pick<InteractiveReport, "profiles" | "baseline_profile_id">, comparisons: readonly C[],
   groupSimulatorVersions = false) {
@@ -225,23 +301,9 @@ export function comparisonGroups<C extends Pick<Comparison, "profile_id" | "verd
   for (const comparison of comparisons) {
     const profile = report.profiles.find(item => item.id === comparison.profile_id);
     if (!profile) throw new Error(`Missing profile identity ${comparison.profile_id}`);
-    const grouping = profileGrouping(profile);
-    const baseline = profile.id === report.baseline_profile_id;
-    let shell = { key: grouping.key, label: grouping.label };
-    const resources = grouping.configuration?.resources;
-    if (groupSimulatorVersions && Array.isArray(resources) && resources.some(value => simulatorRef(value))) {
-      // Only the visual shell loses this revision; all parameters, other capabilities,
-      // variant measurements, source configuration and baseline compatibility stay exact.
-      const configuration = { ...grouping.configuration, resources: resources.map(value =>
-        simulatorRef(value) ? { ...record(value), ref: "github-simulator" } : value) };
-      const metadata = record(profile.metadata);
-      const projectId = record(metadata?.version)?.projectId ?? metadata?.projectId;
-      shell = { key: `simulator-versions:${canonical({
-        ...(typeof projectId === "string" ? { projectId } : {}), configuration,
-      })}`, label: configurationLabel(configuration) };
-    }
-    const key = baseline ? `baseline:${profile.id}` : shell.key;
-    const group = groups.get(key) ?? { key, label: baseline ? grouping.label : shell.label, baseline, variants: [] };
+    const { key, label, baseline, grouping } = surfaceIdentity(profile, report.baseline_profile_id, groupSimulatorVersions);
+    const group = groups.get(key) ?? { key, label, baseline, variants: [] };
+    group.baseline ||= baseline;
     group.variants.push({ profile, comparison, grouping });
     groups.set(key, group);
   }
