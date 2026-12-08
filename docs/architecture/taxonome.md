@@ -1645,6 +1645,13 @@ Markdown viewer does not execute Observable cells. Framework builds the
 trusted cells directly and explicitly imports the Vega runtime, not
 Vega-Lite, Observable Plot, or an inert Markdown Vega fence.
 
+The opening comparison keeps baseline/profile values, lift/drag and assessed
+denominators ahead of extended methodology. The compact inventory and filters
+remain visible; reference provenance, exact metric identity and the full pooling
+policy expand under **Reference, comparison method, charts & alternatives**.
+Non-comparability warnings and member/attempt coverage remain beside the results,
+not hidden in that disclosure.
+
 ### Compiled Observable browser host
 
 `packages/taxonome-report` embeds the **same repository-owned `report/index.md`**

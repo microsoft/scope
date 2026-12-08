@@ -680,8 +680,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
   const baseline = report.profiles.find(profile => profile.id === report.baseline_profile_id);
   const heading = node("header", undefined, "report-header");
   heading.append(node("div", "TAXONOME / DETERMINISTIC READOUT", "eyebrow"), node("h1", report.title),
-    node("p", "See what changed. Follow the evidence.", "subtitle"),
-    node("p", "Descriptive comparisons, complete coverage and a direct path from every finding to its recorded source.", "report-deck"));
+    node("p", "Baseline-relative outcomes, complete coverage and a direct path to recorded evidence.", "report-deck"));
   const inventory = node("div", undefined, "report-inventory");
   for (const [value, label] of [[new Set(report.members.map(member => member.run.id)).size, "attempts"],
     [report.members.length, "trajectory slots"], [report.evaluations.length, "assessments"],
@@ -851,23 +850,19 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         await view.runAsync();
         if (current !== generation) { view.finalize(); return; }
     };
-    const summary = section("comparison", "01 / Baseline-relative comparison", "Unpaired descriptive rates, not causal effects. Lift and drag use an explicit direction; imported pass rate is higher-is-better.");
+    const summary = section("comparison", "01 / Baseline-relative comparison", "Unpaired, not causal. Lift/drag follow metric direction; pass rate is higher-is-better.");
     const selection = comparisonSelection(report, presentation, scenario.value, profile.value, selectedMetricKey);
     const selectedDefinition = selection.selected;
     const comparisons = presentationProfiles.arrange(selection.comparisons, profileId);
     summary.append(node("h3", selectedDefinition?.label ?? "No configured primary outcome", "selected-metric"));
     const reference = report.profiles.find(item => item.id === report.baseline_profile_id);
-    if (typeof reference?.metadata?.report_reference === "string") {
-      summary.append(node("p", reference.metadata.report_reference, "notice"));
-    }
-    summary.append(node("p", `${members.length} of ${report.members.length} trajectory slots selected across ${new Set(members.map(member => member.run.id)).size} of ${new Set(report.members.map(member => member.run.id)).size} distinct ${report.imported_results.kind === "scope-attempts" ? "coding attempts" : "runs"}. Taxonomy uses trajectory slots; imported criteria, gates and run metrics use distinct attempts/runs.`, "muted"));
-    if (selectedDefinition) summary.append(node("p", `${metricKind(selectedDefinition.kind)} · Exact metric identity: ${selectedDefinition.metric_key}`, "metric-identity"));
+    summary.append(node("p", `${members.length}/${report.members.length} trajectory slots · ${new Set(members.map(member => member.run.id)).size}/${new Set(report.members.map(member => member.run.id)).size} distinct ${report.imported_results.kind === "scope-attempts" ? "attempts" : "runs"} · ${aggregation.enabled ? "Component versions pooled" : "Exact versions"}. Taxonomy uses trajectories; imported outcomes use attempts/runs.`, "comparison-population muted"));
     for (const reason of new Set(comparisons.map(item => item.not_comparable_reason).filter(Boolean))) {
       summary.append(node("p", reason, "notice"));
     }
-    summary.append(node("p", aggregation.enabled
+    const groupingPolicy = aggregation.enabled
       ? "Aggregation ON: component-version groups pool original eligible records, not percentages or medians. Taxonomy uses trajectories; imported outcomes and run metrics use distinct attempts. Mixed model/harness/instruction contexts remain Not comparable. Original versions and evidence remain inspectable."
-      : "Grouped automatically by recorded tools, resources, skills, MCP servers and extensions. Model, harness settings and instructions are variant context, not product surface. Rates and medians stay per variant; nothing is pooled. Opaque extension labels are preserved, not interpreted. — means no valid recorded measurement.", "muted"));
+      : "Grouped automatically by recorded tools, resources, skills, MCP servers and extensions. Model, harness settings and instructions are variant context, not product surface. Rates and medians stay per variant; nothing is pooled. Opaque extension labels are preserved, not interpreted. — means no valid recorded measurement.";
     const durationMetric = ["coding_seconds", "elapsed_seconds"].find(id => report.run_metrics?.summaries.some(item =>
       item.metric_id === id && item.scenario_id === scenario.value && item.n > 0)) ?? "coding_seconds";
     const headers = [aggregation.enabled ? "Aggregated component-version group / originals" : "Surface combination / variants", "Baseline → profile", "Lift / drag", "Assessed / population",
@@ -1003,7 +998,12 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     }
     const details = node("details", undefined, "comparison-details");
     details.open = comparisonDetailsOpen;
-    details.append(node("summary", "Charts, comparable alternatives & measurement coverage"));
+    details.append(node("summary", "Reference, comparison method, charts & alternatives"));
+    if (typeof reference?.metadata?.report_reference === "string") {
+      details.append(node("p", reference.metadata.report_reference, "notice"));
+    }
+    details.append(node("p", groupingPolicy, "muted"));
+    if (selectedDefinition) details.append(node("p", `${metricKind(selectedDefinition.kind)} · Exact metric identity: ${selectedDefinition.metric_key}`, "metric-identity"));
     const alternativeLabel = node("label", "Comparison measurement", "secondary-measurement");
     const alternative = node("select");
     alternative.setAttribute("aria-label", "Comparison measurement");
