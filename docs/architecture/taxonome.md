@@ -1661,6 +1661,11 @@ rejects unreviewed template imports, attachments or cell modes. Framework is a
 build dependency, not an application runtime. Downloaded Markdown and report
 strings are never compiled or executed.
 
+The workspace's `source` export lets Vitest resolve mocked host imports before
+generated output exists on a clean checkout. Actual browser mounting still
+requires the explicit template build; the source condition does not compile
+templates at runtime.
+
 `mountTaxonomeReport(element, options)` accepts an already validated complete
 report, optional presentation data, theme and initial finding, plus cancellation
 and finding-navigation callbacks. A mount owns its Observable Runtime, observed
