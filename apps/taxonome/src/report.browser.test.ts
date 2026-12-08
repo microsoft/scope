@@ -83,6 +83,9 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       }));
       expect(actual).toEqual(expected);
       expect(await page.locator("#metrics .mark-symbol path").count()).toBe(70);
+      expect(await page.locator("#completion-by-turn").innerText()).toContain("0/50 attempts have known histories; 50 unknown");
+      expect(await page.locator("#completion-by-turn").innerText()).toContain("curve unavailable");
+      expect(await page.locator("#completion-by-turn svg").count()).toBe(0);
       for (const stylesheet of await page.locator('link[rel="stylesheet"]').evaluateAll(links =>
         links.map(link => (link as HTMLLinkElement).href))) {
         const response = await page.request.get(stylesheet);
@@ -808,6 +811,25 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     ` });
     await page.waitForSelector("#methodology");
     const turnsBlock = page.locator('[data-metric="turns_to_first_pass"]');
+    const completionCurve = page.locator("#completion-by-turn");
+    const completionPoints = () => completionCurve.locator(".completion-point").evaluateAll(points => points.map(point => {
+      const { profileId, turn, completed, denominator } = (point as SVGElement).dataset;
+      return { profileId, turn: Number(turn), completed: Number(completed), denominator: Number(denominator) };
+    }));
+    expect(await completionCurve.getAttribute("data-horizon")).toBe("2");
+    expect(await completionCurve.innerText()).toContain("9/9 attempts have known histories; 0 unknown");
+    expect(await completionCurve.innerText()).toContain("limited by a nonterminal or unconfirmed no-pass history");
+    const initialCompletion = await completionPoints();
+    expect(initialCompletion.map(point => [point.completed, point.denominator])).toEqual([[3, 3], [3, 3], [2, 6], [4, 6]]);
+    expect(await completionCurve.locator(".completion-turn-tick").allTextContents()).toEqual(["1", "2"]);
+    const curveStyles = () => completionCurve.locator("path.completion-series").evaluateAll(paths => paths.map(path => ({
+      family: (path as SVGElement).dataset.productFamily, color: getComputedStyle(path).stroke,
+      dash: path.getAttribute("stroke-dasharray"),
+    })));
+    const originalStyles = await curveStyles();
+    expect(new Set(originalStyles.map(style => style.color)).size).toBe(2);
+    await completionCurve.locator(".completion-point").first().focus();
+    expect(await completionCurve.locator(".completion-point").first().getAttribute("aria-label")).toContain("turn 1: 3/3 (100%)");
     expect(await turnsBlock.locator(".mark-symbol path").count()).toBe(8);
     expect(await turnsBlock.innerText()).toContain("8 observed completions / 9 selected attempts; 1 not reached");
     expect(await turnsBlock.locator(".vega-chart").getAttribute("data-profile-ids")).toBe('["version-group-1","version-group-2"]');
@@ -822,9 +844,17 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await page.getByRole("checkbox", { name: "Aggregate versions", exact: true }).uncheck();
     await page.waitForSelector("#methodology");
     expect(await turnPoints()).toEqual(beforeTurns);
+    expect((await completionPoints()).map(point => point.denominator)).toEqual([3, 3, 3, 3, 3, 3]);
+    for (const style of await curveStyles()) {
+      expect(style.color).toBe(originalStyles.find(original => original.family === style.family)!.color);
+    }
     await page.getByLabel("Profile", { exact: true }).selectOption("variant-alt");
     await page.waitForSelector("#methodology");
     expect(await turnsBlock.locator(".mark-symbol path").count()).toBe(2);
+    expect(await completionPoints()).toEqual([
+      { profileId: "variant-alt", turn: 1, completed: 1, denominator: 3 },
+      { profileId: "variant-alt", turn: 2, completed: 2, denominator: 3 },
+    ]);
     expect(await turnsBlock.innerText()).toContain("too-few-samples; small n");
     await turnsBlock.locator("details").first().locator(":scope > summary").click();
     expect(await turnsBlock.innerText()).toContain("Not reached: no overall gate pass observed through iteration 2");
@@ -833,11 +863,14 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await page.getByLabel("Scenario", { exact: true }).selectOption("other-scenario");
     await page.waitForSelector("#methodology");
     expect(await turnsBlock.locator(".mark-symbol path").count()).toBe(1);
+    expect((await completionPoints()).map(point => [point.turn, point.completed, point.denominator])).toEqual([[1, 0, 1], [2, 1, 1]]);
     expect(await turnsBlock.innerText()).toContain("1 observed completions / 1 selected attempts; 0 not reached");
     await page.getByRole("checkbox", { name: "Aggregate versions", exact: true }).check();
     await page.getByLabel("Scenario", { exact: true }).selectOption("s");
     await page.waitForSelector("#methodology");
     expect(await turnPoints()).toEqual(beforeTurns);
+    expect(await completionPoints()).toEqual(initialCompletion);
+    expect(await curveStyles()).toEqual(originalStyles);
 
     // One product contains several configured/native contexts; failed and absent evidence still count.
     const balanceReport = structuredClone(turnsReport);

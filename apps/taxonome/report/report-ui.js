@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { aggregateReportProfiles, deriveContextBalance, deriveTurnsMetric, compactMetric, exactMetric, measurementCoverage, comparisonGroups, comparisonSelection, distributionDomain, inlineDistributions, metricIdentity, reportProfilePresentation, componentVersions, variantEffects } from "./comparison.js";
+import { aggregateReportProfiles, completionByTurn, completionSeriesStyles, deriveContextBalance, deriveTurnsMetric, compactMetric, exactMetric, measurementCoverage, comparisonGroups, comparisonSelection, distributionDomain, inlineDistributions, metricIdentity, reportProfilePresentation, componentVersions, variantEffects } from "./comparison.js";
 
 /** Text-only DOM construction: report strings never become HTML or executable cells. */
 function node(tag, text, className) {
@@ -198,6 +198,121 @@ function contextBalanceView(balance, source) {
   container.append(node("p", "Scroll horizontally for all product columns. Enter opens context, product and attempt source details.", "table-scroll-hint muted"), limitations);
   if (!balance.total) container.append(node("p", "No recorded attempts in the selected scenario/profile cohort.", "muted"));
   return container;
+}
+
+/** Discrete first-pass curves retain fixed attempt denominators and observed/configured support. */
+function completionCurveView(curve, profileLabel, baselineId, gate, styles) {
+  const block = node("article", undefined, "completion-curve");
+  block.id = "completion-by-turn";
+  block.dataset.horizon = curve.horizon;
+  block.append(node("h3", "Completion by turn"),
+    node("p", `Cumulative first overall ${gate?.metric_key ?? "headline"} gate passes by integer turn budget, not sustained passing at every later iteration. Unlike the violin, this denominator includes known noncompleters. Unlike the final completion rate, this shows when completion was reached.`, "muted"),
+    node("p", `${curve.known}/${curve.population} attempts have known histories; ${curve.unknown} unknown (missing, invalid or conflicting budget/history). Unknowns are excluded, not counted as failures or successes. With incomplete coverage these are known-history shares, not all-submission estimates.`, curve.unknown ? "notice" : "muted"));
+  if (curve.horizon) block.append(node("p",
+    `Shared plotted turn budgets: 1–${curve.horizon} (${curve.horizon_basis}${curve.restricted_by_open_history ? "; limited by a nonterminal or unconfirmed no-pass history" : ""}). ${curve.configured_budgets.length ? `Recorded configured limits: ${curve.configured_budgets.join(", ")} iterations. ` : "No configured limits inferred. "}All curves use this same support and fixed denominators. A confirmed finished failure stays a noncompletion of that recorded attempt; no extra executed turns, hypothetical continuation or completion time is invented. This is not a Kaplan–Meier estimate.`, "muted"));
+  block.append(table(["Product configuration", "Known / selected attempts", "Unknown", "Missing history", "Invalid / budget conflict",
+    "Confirmed terminal failures", "Other observed noncompleters"], curve.series.map(series => [
+    `${series.profile_id === baselineId ? "Baseline/reference · " : ""}${profileLabel(series.profile_id)}`,
+    `${series.denominator} / ${series.population}`, series.unknown, series.missing, series.invalid,
+    series.terminal_failures, series.observed_noncompleters,
+  ]), "Completion-curve coverage · fixed original-attempt denominators"));
+  const plotted = curve.series.filter(series => series.points.length);
+  if (!plotted.length) {
+    block.append(node("p", "Completion-by-turn curve unavailable: no supported overall gate histories in this selection. Missing histories are not zero completion.", "notice"));
+    return block;
+  }
+  const target = node("div", undefined, "completion-plot");
+  target.tabIndex = 0;
+  target.setAttribute("role", "region");
+  target.setAttribute("aria-label", "Completion-by-turn curves; scroll horizontally for the full integer-budget axis. Exact counts and source membership follow in the data table.");
+  const width = 720, height = 340, left = 64, right = 688, top = 24, bottom = 276;
+  const x = turn => curve.horizon === 1 ? (left + right) / 2 : left + (turn - 1) / (curve.horizon - 1) * (right - left);
+  const y = rate => bottom - rate * (bottom - top);
+  const svg = svgNode("svg", { width, height, viewBox: `0 0 ${width} ${height}`, role: "img",
+    "aria-label": `Cumulative first-pass share at turn budgets 1 through ${curve.horizon}. ${curve.known} known histories of ${curve.population} selected attempts. Fixed denominators; exact counts in accompanying table.` });
+  const title = svgNode("title", {});
+  title.textContent = `Completion by turn · ${curve.horizon_basis} · no paired, causal or statistical significance claim`;
+  svg.append(title);
+  for (const tick of [0, 0.25, 0.5, 0.75, 1]) {
+    const text = svgNode("text", { x: left - 12, y: y(tick) + 4, "text-anchor": "end", class: "completion-axis-label" });
+    text.textContent = `${tick * 100}%`;
+    svg.append(svgNode("line", { x1: left, x2: right, y1: y(tick), y2: y(tick), class: "completion-gridline" }), text);
+  }
+  const stride = Math.max(1, Math.ceil(curve.horizon / 12));
+  for (let turn = 1; turn <= curve.horizon; turn++) {
+    if (turn !== 1 && turn !== curve.horizon && turn % stride !== 0) continue;
+    const text = svgNode("text", { x: x(turn), y: bottom + 22, "text-anchor": "middle", class: "completion-turn-tick" });
+    text.textContent = String(turn);
+    svg.append(text);
+  }
+  const axisTitle = svgNode("text", { x: (left + right) / 2, y: height - 14, "text-anchor": "middle" });
+  axisTitle.textContent = "Turn budget (coding/evaluation iterations)";
+  const yTitle = svgNode("text", { x: left, y: 14 });
+  yTitle.textContent = "Cumulative completed share (%)";
+  svg.append(axisTitle, yTitle);
+  const legend = node("ul", undefined, "completion-legend");
+  for (const [index, series] of plotted.entries()) {
+    const label = `${series.profile_id === baselineId ? "Baseline/reference · " : ""}${profileLabel(series.profile_id)}`;
+    const style = styles.get(series.profile_id);
+    if (!style) throw new Error(`Missing completion-curve configuration style ${series.profile_id}`);
+    const attributes = { class: "completion-series", "stroke-dasharray": style.dash,
+      style: `--completion-color: ${style.color}` };
+    const d = series.points.map((point, position) => position === 0 ? `M${x(point.turn)},${y(point.rate)}`
+      : `H${x(point.turn)}V${y(point.rate)}`).join("");
+    const path = svgNode("path", { ...attributes, d, "data-profile-id": series.profile_id,
+      "data-product-family": style.family_key });
+    svg.append(path);
+    for (const point of series.points) {
+      const description = `${label}; turn ${point.turn}: ${point.completed}/${point.denominator} (${exactMetric(100 * point.rate)}%); selected population ${point.population}; ${series.unknown} unknown excluded.`;
+      const dot = svgNode("circle", { cx: x(point.turn), cy: y(point.rate), r: 3 + index % 2, tabindex: 0,
+        class: "completion-point", style: `--completion-color: ${style.color}`,
+        "data-profile-id": series.profile_id, "data-turn": point.turn,
+        "data-completed": point.completed, "data-denominator": point.denominator,
+        "aria-label": description });
+      const tooltip = svgNode("title", {});
+      tooltip.textContent = description;
+      dot.append(tooltip);
+      svg.append(dot);
+    }
+    const item = node("li");
+    const swatch = svgNode("svg", { width: 48, height: 16, "aria-hidden": "true" });
+    swatch.append(svgNode("line", { ...attributes, x1: 0, x2: 48, y1: 8, y2: 8 }));
+    item.append(swatch, node("span", `${label} · n=${series.denominator}/${series.population}`));
+    legend.append(item);
+  }
+  target.append(svg);
+  block.append(target, legend, node("p",
+    "Colors identify product configurations, not Lift/Drag verdicts. Exact version variants retain their product family's hue with distinct line patterns; labels and exact counts remain authoritative.", "muted"));
+  const data = node("details");
+  data.append(node("summary", "Exact completion counts and contributing attempts"));
+  data.append(table(["Product configuration", "Turn budget", "Completed / known attempts", "Selected population",
+    "Cumulative share", "Contributing attempt IDs"], plotted.flatMap(series => series.points.map(point => {
+    const membership = node("details");
+    membership.append(node("summary", `${point.completed} completed / ${point.denominator} denominator attempts`),
+      readableEvidence({ completed_attempt_ids: point.completed_ids, denominator_attempt_ids: series.denominator_ids }));
+    const share = node("span", `${compactMetric(100 * point.rate)}%`);
+    share.title = `${exactMetric(100 * point.rate)}% (${point.completed}/${point.denominator})`;
+    share.setAttribute("aria-label", share.title);
+    return [profileLabel(series.profile_id), point.turn, `${point.completed} / ${point.denominator}`,
+      point.population, share, membership];
+  })), "Cumulative completion by turn · exact counts, fixed denominators and original attempt membership"));
+  const sources = node("details");
+  sources.append(node("summary", "Attempt support, terminal status and configured-budget sources"));
+  for (const attempt of curve.attempts) {
+    const detail = node("details");
+    detail.append(node("summary", `${attempt.run_id} · ${attempt.state}${attempt.terminal_failure ? " · confirmed terminal failure" : ""}`),
+      readableEvidence({ original_profile_id: attempt.original_profile_id, member_ids: attempt.member_ids,
+        completion_turn: attempt.value ?? "Not observed", observed_through: attempt.observed_through ?? "Unknown",
+        gate_history_path: attempt.source_path, first_pass_path: attempt.first_pass_source_path ?? "Not observed",
+        configured_budget: attempt.configured_budget ?? "Not recorded", budget_source_path: attempt.budget_source_path ?? "Not recorded",
+        original_attempt_source_path: attempt.snapshot_path ?? "Not recorded",
+        terminal_source: attempt.terminal_source ?? "Not established", known_for_curve: attempt.known,
+        budget_conflict: attempt.budget_conflict, reason: attempt.reason, support_note: attempt.note }));
+    sources.append(detail);
+  }
+  data.append(sources);
+  block.append(data);
+  return block;
 }
 
 /** Compact geometry reuses the JSON's summaries and retains a readable median/count. */
@@ -475,7 +590,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
   surface.append(heading);
   const navigation = node("nav", undefined, "section-nav");
   navigation.setAttribute("aria-label", "Report sections");
-  for (const [id, label] of [["comparison", "01 Comparison"], ["coverage", "02 Coverage"], ["metrics", "03 Distributions"], ["behavior", "04 Behaviors"], ["sources", "05 Sources"], ["evidence", "06 Evidence"], ["methodology", "07 Methodology"]]) {
+  for (const [id, label] of [["comparison", "01 Comparison"], ["coverage", "02 Coverage"], ["metrics", "03 Completion & distributions"], ["behavior", "04 Behaviors"], ["sources", "05 Sources"], ["evidence", "06 Evidence"], ["methodology", "07 Methodology"]]) {
     const link = node("a", label);
     link.href = `#${id}`;
     navigation.append(link);
@@ -821,11 +936,15 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     coverage.append(contextBalanceView(deriveContextBalance(sourceReport, scenario.value,
       aggregateVersions.checked, members.map(member => member.id)), sourceReport));
 
-    const metricSection = section("metrics", "03 / Duration, token & turns distributions",
+    const metricSection = section("metrics", "03 / Completion by turn & distributions",
       "All valid recorded samples are retained; full-range view shows every tail. Coding-stage and attempt elapsed seconds are distinct measurements; reported tokens are not dollar cost. Small-sample densities are descriptive only.");
     if (report.run_metrics) {
       const turns = deriveTurnsMetric(sourceReport, presentation.primary_outcome ?? sourceReport.headline_metric,
         id => aggregation.enabled ? aggregation.projection.identity(id).group.id : id);
+      metricSection.append(completionCurveView(completionByTurn(sourceReport, turns.samples.filter(sample =>
+        sample.scenario_id === scenario.value && (!profile.value || sample.profile_id === profile.value)),
+      presentation.primary_outcome ?? sourceReport.headline_metric), profileLabel, report.baseline_profile_id,
+      presentation.primary_outcome ?? sourceReport.headline_metric, completionSeriesStyles(sourceReport, aggregation.enabled)));
       const metrics = { ...report.run_metrics,
         definitions: [...report.run_metrics.definitions, turns.definition],
         samples: [...report.run_metrics.samples, ...turns.samples],

@@ -1203,6 +1203,48 @@ paths, first-pass citation and the readable full gate history remain inspectable
 This metric is derived only in report presentation: downloaded JSON retains
 the unchanged original histories, not a new persisted metric or schema.
 
+**Completion by turn** reuses those first-overall-gate-pass samples, but includes
+known noncompleters in a fixed denominator per product configuration. At integer
+budget `k`, the numerator is distinct attempts whose first overall gate pass
+was at or before `k`. This is an absorbing first-pass event, not sustained
+passing at every later iteration. It differs from both the completers-only
+violin and the final completion rate; no RMST or survival estimator is added.
+Scenario/profile filters and version aggregation operate on original attempts,
+never average profile percentages. Missing/invalid histories and contradictory
+recorded budgets remain unknown, with exact known/selected coverage per curve.
+Partial-coverage shares are explicitly known-history shares, not all-submission
+estimates.
+
+The shared X domain ends at the smallest supported budget across selected known
+histories. When every known attempt has a uniquely linked original request
+snapshot with a positive integer `maxIterations`, the common configured budget
+is used. Otherwise the plotted ceiling starts from the largest actual observed
+history, capped by any known smaller configured limits. A no-pass history that
+is not demonstrably terminal limits **all** curves to its observed horizon.
+The report never silently removes that attempt to extend a curve.
+
+A nested original Scope attempt can establish terminal noncompletion only when
+its exact attempt identity links unambiguously to the request, its status is
+`done`, outcome is `failed`, `finishedAt` is valid, its recorded gate turns match
+the complete imported history, and its configured budget is available. Such a
+finished failed attempt remains in the denominator after its final executed
+turn as a noncompletion of that **recorded submission**, not a hypothetical
+failure on unexecuted turns. No extra turns or completion time are fabricated.
+Unconfirmed/open histories do not receive that treatment. Explicit conflicting
+request IDs never match; unique nested membership supports snapshots omitting
+the redundant request ID.
+
+Curves use discrete step lines, integer budget ticks and a zero-to-100% Y axis.
+Colors and matching legend swatches reuse existing theme tokens categorically,
+not as Lift/Drag verdicts. Full-report product identities keep hues stable under
+filters and reference changes; exact versions of one product family share a
+hue with distinct dash patterns, and the pooled version retains that hue.
+Text labels, dash patterns, keyboard-accessible points, exact count/membership
+tables and terminal/budget/history source details remain usable without color.
+The curve is a presentation-only derivation; source JSON and assessments remain
+unchanged. Selections requiring more than 10,000 integer budgets fail explicitly
+rather than silently sampling or truncating them.
+
 Each metric uses one full-range linear scale across the profiles selected by
 the current scenario/profile filters, including every tail. Expanded variants
 use that same scale, not row autoscaling. No duration types or units are mixed.

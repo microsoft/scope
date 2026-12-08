@@ -384,6 +384,34 @@ attempt/profile IDs, source paths and readable overall gate histories in
 the run details. Downloaded JSON remains unchanged and contains the source
 histories used by this deterministic presentation calculation.
 
+**Completion by turn** answers a different question: what share of attempts
+first passed the overall configured gate by budget `k`? Each configuration
+gets a step curve with integer turn budgets, exact cumulative counts and a
+fixed denominator that includes known noncompleters. A later regression
+does not undo a first completion. This is neither the completers-only
+violin nor the final completion rate, and it is not a survival estimator.
+Missing or invalid histories remain explicitly unknown and excluded:
+with incomplete coverage the plot describes known-history shares, not
+all-submission estimates.
+
+All curves share a supported budget. When every known attempt has a
+linked recorded configured limit, the smallest limit is used; otherwise
+the ceiling uses actual observed histories and any known smaller limits.
+An open or unconfirmed no-pass history limits the plot to its last observed
+turn. A confirmed finished failure, with matching complete gate history,
+terminal source fields and recorded budget, instead remains a noncompletion
+of that submitted attempt. This does **not** invent more executed turns or
+claim what a hypothetical continuation would have done.
+
+Open the count table to inspect numerators, denominators, original attempt
+membership and terminal/budget/history source references. Distinct curve
+colors match the legend and remain stable under filtering. Exact versions
+of the same product family retain its hue with different line patterns;
+version aggregation retains the family hue. Colors identify configurations,
+not Lift/Drag. Text labels, dash patterns and accessible exact counts keep
+the plot readable without relying on color. Scenario/profile filters apply;
+unsupported SPFx histories show an explicit unavailable/coverage state.
+
 All samples, including the baseline's 668-second/4,175,020-token tail, stay
 visible. Width is normalized separately per profile, not proportional to n.
 Small n is disclosed; fewer than three or constant samples do not get an
