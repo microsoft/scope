@@ -272,6 +272,13 @@ report consumers. Fresh output uses `assessmentSchema`, `validateAssessment`,
 Ground-truth files follow the fresh schema, while semantic scoring does not
 require literal reason-text equality.
 
+The Scope platform's `TaxonomyRunResultResponseSchema` is a fresh-artifact
+boundary and likewise requires/preserves the assessment-level reason on both
+completed branches; its worker/API artifact parser must not reject that field
+as an extra property. Portal's `parsePersistedAssessment` is a browser
+historical-read boundary: it retains genuine completed reasons and leaves legacy
+reason absence absent, without replacing it or changing occurrence grouping.
+
 No artifact rewrite or taxonomy-version/digest change is required. The
 experimental v1 identifiers remain unchanged: the shared output schema and
 trusted wrapper change the prompt contract hash, invalidating old optimized
