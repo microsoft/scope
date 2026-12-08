@@ -10,17 +10,20 @@ type Session = Pick<CopilotSession, "on" | "sendAndWait" | "abort" | "disconnect
 export interface SdkAnalysisBudget {
   maxModelAttempts: number;
   maxTokens: number;
+  /** Analysis-only runtime hook failure, carrying a payload-free Error reason. */
+  runtimeFailure?: AbortSignal;
 }
 
 /**
  * Submits once and always attempts session cleanup.
  * Cancellation and cleanup failures are reported alongside inference errors.
  *
- * @param session - Isolated SDK session with no tools or ambient configuration.
+ * @param session - Isolated SDK session with no ambient configuration.
  * @param prompt - Model-visible user prompt text.
  * @param deleteSession - Removes persisted SDK session data after disconnect.
  * @param signal - Optional caller cancellation signal.
  * @param timeoutMs - Request deadline in milliseconds; defaults to 120000.
+ * @param analysisBudget - Analysis-only continuation limits and runtime failure notification.
  * @returns Assistant text and SDK usage when exposed.
  */
 export async function executeSdkCall(
@@ -32,26 +35,32 @@ export async function executeSdkCall(
   analysisBudget?: SdkAnalysisBudget,
 ): Promise<{ content: string; usage?: Record<string, unknown>; usages?: Record<string, unknown>[]; modelAttempts?: number }> {
   const usages: Record<string, unknown>[] = [];
+  const eventCounts: Record<string, number> = {};
   let attempts = 0;
   let turns = 0;
-  let budgetFailure: Error | undefined;
+  let terminalFailure: Error | undefined;
   let primaryError: unknown;
   let output: { content: string; usage?: Record<string, unknown>; usages?: Record<string, unknown>[]; modelAttempts?: number } | undefined;
   const cleanupErrors: unknown[] = [];
   const pendingAborts: Promise<void>[] = [];
+  let interrupt: (error: Error) => void = () => {};
+  let abortRequested = false;
 
-  // Queue aborts so cleanup can wait for every attempt without hiding abort failures.
+  // Abort once, and wait for it during cleanup without hiding its failure.
   const abortSession = () => {
+    if (abortRequested) return;
+    abortRequested = true;
     pendingAborts.push(session.abort().catch(error => {
       cleanupErrors.push(error);
     }));
   };
 
   const unsubscribe = session.on((event: SessionEvent) => {
+    // Counts describe the lifecycle without retaining messages, arguments or tool results.
+    if (analysisBudget) eventCounts[event.type] = (eventCounts[event.type] ?? 0) + 1;
     if (analysisBudget && event.type === "assistant.turn_start") {
       if (++turns > analysisBudget.maxModelAttempts) {
-        budgetFailure = new Error("Analysis model continuation budget exhausted");
-        abortSession();
+        interrupt(new Error("Analysis model continuation budget exhausted"));
       }
     }
     // Usage and failure events enforce the one-model-attempt contract.
@@ -71,36 +80,56 @@ export async function executeSdkCall(
       if (analysisBudget && (attempts > analysisBudget.maxModelAttempts ||
         usages.reduce((total, item) => total + (typeof item.inputTokens === "number" ? item.inputTokens : 0) +
           (typeof item.outputTokens === "number" ? item.outputTokens : 0), 0) > analysisBudget.maxTokens)) {
-        budgetFailure = new Error("Analysis model attempt/token budget exhausted");
-        abortSession();
+        interrupt(new Error("Analysis model attempt/token budget exhausted"));
       }
     }
 
     if (event.type === "model.call_failure") {
       attempts++;
-      if (analysisBudget) budgetFailure = new Error("Analysis model call failed; ambiguous chargeable calls are not retried");
-      abortSession();
+      if (analysisBudget) {
+        // Raw provider errorMessage is restricted telemetry, not a report/log field.
+        interrupt(new Error(`Analysis model call failed (source=${event.data.source}; status=${event.data.statusCode ?? "unknown"}); ambiguous chargeable calls are not retried`));
+      } else {
+        abortSession();
+      }
     }
   });
 
   let removeAbortListener: () => void = () => { };
+  let removeRuntimeListener: () => void = () => { };
   let stopReason: Error | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   // Resolve rather than reject so the timeout/cancellation race is safely observed.
   const stopped = new Promise<Error>(resolve => {
-    const onAbort = () => {
-      stopReason = new Error("Copilot SDK request cancelled");
+    interrupt = error => {
+      if (terminalFailure || stopReason) return;
+      terminalFailure = error;
+      // Settle the failure before abort() can synchronously produce session.idle.
+      resolve(error);
       abortSession();
-      resolve(stopReason);
     };
+    const onAbort = () => {
+      if (terminalFailure || stopReason) return;
+      stopReason = new Error("Copilot SDK request cancelled");
+      resolve(stopReason);
+      abortSession();
+    };
+    const onRuntimeFailure = () => interrupt(
+      analysisBudget?.runtimeFailure?.reason instanceof Error
+        ? analysisBudget.runtimeFailure.reason
+        : new Error("Analysis SDK runtime hook failed"),
+    );
     signal?.addEventListener("abort", onAbort, { once: true });
     removeAbortListener = () => signal?.removeEventListener("abort", onAbort);
+    analysisBudget?.runtimeFailure?.addEventListener("abort", onRuntimeFailure, { once: true });
+    removeRuntimeListener = () => analysisBudget?.runtimeFailure?.removeEventListener("abort", onRuntimeFailure);
     timer = setTimeout(
       () => {
+        if (terminalFailure || stopReason) return;
         stopReason = new Error(`Copilot SDK request timed out after ${timeoutMs}ms`);
-        abortSession();
         resolve(stopReason);
+        abortSession();
       },
       timeoutMs
     );
@@ -110,6 +139,12 @@ export async function executeSdkCall(
     if (signal?.aborted) {
       throw new Error("Copilot SDK request cancelled before submission");
     }
+    if (analysisBudget?.runtimeFailure?.aborted) {
+      interrupt(analysisBudget.runtimeFailure.reason instanceof Error
+        ? analysisBudget.runtimeFailure.reason
+        : new Error("Analysis SDK runtime hook failed"));
+      throw terminalFailure;
+    }
 
     // Cancellation and timeout explicitly abort the server-side session.
     const response = await Promise.race([
@@ -118,10 +153,18 @@ export async function executeSdkCall(
         throw error;
       }),
     ]);
+    // An abort-induced idle may win sendAndWait's race; never mask its initiating failure.
+    if (terminalFailure) throw terminalFailure;
+    if (stopReason) throw stopReason;
     if (!response?.data.content) {
-      throw new Error("Copilot SDK returned no assistant content");
+      const state = response === undefined ? "missing message"
+        : response.data.toolRequests?.length ? "tool-only message" : "empty message";
+      throw new Error(`Copilot SDK returned no assistant content${analysisBudget
+        ? ` (${state}; lifecycle=${JSON.stringify(eventCounts)})` : ""}`);
     }
-    if (budgetFailure) throw budgetFailure;
+    if (analysisBudget && response.data.toolRequests?.length) {
+      throw new Error("Analysis SDK became idle with unfinished tool requests; no final synthesis");
+    }
     if (!analysisBudget && attempts > 1) {
       throw new Error("SDK emitted more than one model attempt; single-call contract violated");
     }
@@ -130,12 +173,13 @@ export async function executeSdkCall(
       ? { content: response.data.content, usages, modelAttempts: Math.max(1, turns, attempts) }
       : { content: response.data.content, usage: usages[0] };
   } catch (error) {
-    primaryError = error;
+    primaryError = terminalFailure ?? stopReason ?? error;
     abortSession();
   } finally {
     // Both cleanup paths run independently, even after the primary failure.
     clearTimeout(timer);
     removeAbortListener();
+    removeRuntimeListener();
     await Promise.all(pendingAborts);
     unsubscribe();
 

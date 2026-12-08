@@ -333,6 +333,7 @@ export async function openCopilotTransport(
         options.reasoningEffort === undefined
           ? DEFAULT_REASONING_EFFORT
           : options.reasoningEffort;
+      const analysisFailure = analysisTools ? new AbortController() : undefined;
       const createSession = () => client.createSession({
         // Empty mode plus explicit denials prevents ambient tools, instructions, skills, and storage.
         model,
@@ -359,7 +360,14 @@ export async function openCopilotTransport(
         infiniteSessions: { enabled: false },
         systemMessage: { mode: "replace", content: system },
         onPermissionRequest: () => ({ kind: "denied-by-rules", rules: [] }),
-        hooks: { onErrorOccurred: () => ({ errorHandling: "abort", retryCount: 0 }) },
+        hooks: { onErrorOccurred: input => {
+          // A hook abort can end in idle without session.error or an assistant message.
+          // Expose only typed context/recoverability, never the raw provider payload.
+          analysisFailure?.abort(new Error(
+            `Analysis SDK runtime hook failed (context=${input.errorContext}; recoverable=${input.recoverable}); retries disabled`,
+          ));
+          return { errorHandling: "abort", retryCount: 0 };
+        } },
       });
 
       try {
@@ -378,7 +386,7 @@ export async function openCopilotTransport(
           () => client.deleteSession(session.sessionId),
           signal,
           120_000,
-          analysisTools ? { maxModelAttempts: 16, maxTokens: 200_000 } : undefined,
+          analysisFailure ? { maxModelAttempts: 16, maxTokens: 200_000, runtimeFailure: analysisFailure.signal } : undefined,
         );
       } catch (error) {
         failed = true;

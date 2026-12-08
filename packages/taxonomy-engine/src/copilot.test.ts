@@ -124,6 +124,13 @@ describe("analysis-only SDK continuation capability", () => {
     session.sendAndWait = vi.fn(async () => {
       for (let index = 0; index < 2; index++) {
         listener({ type: "assistant.turn_start", data: {} } as SessionEvent);
+        if (index === 0) {
+          // Tool-only intermediate messages are valid; only terminal requests are rejected.
+          listener({ type: "assistant.message", data: { content: "",
+            toolRequests: [{ name: "read_report", toolCallId: "tool-1" }] } } as SessionEvent);
+          listener({ type: "tool.execution_start", data: { toolCallId: "tool-1", toolName: "read_report" } } as SessionEvent);
+          listener({ type: "tool.execution_complete", data: { toolCallId: "tool-1", success: true } } as SessionEvent);
+        }
         listener({ type: "assistant.usage", data: { model: "mock", inputTokens: 10, outputTokens: 5 } } as SessionEvent);
       }
       return { data: { content: "structured output" } } as never;
@@ -138,6 +145,123 @@ describe("analysis-only SDK continuation capability", () => {
     expect(session.abort).toHaveBeenCalled();
     expect(session.disconnect).toHaveBeenCalledTimes(3);
     expect(deleted).toHaveBeenCalledTimes(3);
+  });
+
+  it("propagates hook aborts that produce idle without an assistant message, without exposing raw errors", async () => {
+    const transport = await openCopilotTransport("mock-model", async () => ({ token: "fixture", source: "environment" }));
+    const tools = ["read_report", "search_report", "query_report", "read_trajectory", "search_trajectories", "query_trajectories"]
+      .map(name => ({ name, description: "fixture", parameters: { type: "object" as const, properties: {} }, handler: async () => "fixture" }));
+    sdkMocks.sendAndWait.mockImplementationOnce(async () => {
+      const hooks = sdkMocks.sessionOptions.at(-1)!.hooks as {
+        onErrorOccurred(input: { error: string; errorContext: "model_call"; recoverable: boolean }): unknown;
+      };
+      expect(hooks.onErrorOccurred({
+        error: "Bearer private-credential and private trajectory payload",
+        errorContext: "model_call", recoverable: true,
+      })).toEqual({ errorHandling: "abort", retryCount: 0 });
+      return { data: { content: "" } };
+    });
+
+    try {
+      const error: unknown = await transport.analyze("system", "analysis", tools).catch(error => error);
+      if (!(error instanceof Error)) throw new Error("Expected causal hook failure");
+      expect(error.message).toBe("Analysis SDK runtime hook failed (context=model_call; recoverable=true); retries disabled");
+      expect(sdkMocks.sendAndWait).toHaveBeenCalledOnce();
+      expect(sdkMocks.disconnect).toHaveBeenCalledOnce();
+      expect(sdkMocks.deleteSession).toHaveBeenCalledOnce();
+      expect(transport.isHealthy?.()).toBe(false);
+    } finally { await transport.close(); }
+  });
+
+  it.each(["idle", "pending"])("preserves model failure before abort-induced %s and independent cleanup errors", async end => {
+    const { session, deleted } = fixture();
+    let listener: (event: SessionEvent) => void = () => {};
+    session.on = vi.fn(callback => { listener = callback; return () => {}; }) as typeof session.on;
+    session.abort = vi.fn(async () => { listener({ type: "session.idle", data: { aborted: true } } as SessionEvent); });
+    session.sendAndWait = vi.fn(async () => {
+      listener({ type: "model.call_failure", data: {
+        source: "top_level", statusCode: 400, errorMessage: "private provider payload",
+      } } as SessionEvent);
+      return end === "idle" ? undefined : await new Promise<never>(() => {});
+    });
+    deleted.mockRejectedValue(new Error("delete failed"));
+
+    const error: unknown = await executeSdkCall(session, "prompt", deleted, undefined, 120_000,
+      { maxModelAttempts: 2, maxTokens: 100 }).catch(error => error);
+    if (!(error instanceof AggregateError)) throw new Error("Expected independent cleanup failure");
+    expect(error.errors.map((cause: Error) => cause.message)).toEqual([
+      "Analysis model call failed (source=top_level; status=400); ambiguous chargeable calls are not retried",
+      "delete failed",
+    ]);
+    expect(session.sendAndWait).toHaveBeenCalledOnce();
+    expect(session.abort).toHaveBeenCalledOnce();
+    expect(session.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it.each(["turns", "tokens"])("does not mask the %s budget with empty SDK output", async limit => {
+    const { session, deleted } = fixture();
+    session.on = vi.fn(callback => {
+      session.sendAndWait = vi.fn(async () => {
+        callback(limit === "turns"
+          ? { type: "assistant.turn_start", data: {} } as SessionEvent
+          : { type: "assistant.usage", data: { inputTokens: 101, outputTokens: 1 } } as SessionEvent);
+        return undefined;
+      });
+      return () => {};
+    }) as typeof session.on;
+    await expect(executeSdkCall(session, "prompt", deleted, undefined, 120_000,
+      { maxModelAttempts: limit === "turns" ? 0 : 1, maxTokens: 100 })).rejects.toThrow("budget exhausted");
+    expect(session.sendAndWait).toHaveBeenCalledOnce();
+    expect(session.abort).toHaveBeenCalledOnce();
+  });
+
+  it.each([undefined, ""])("distinguishes empty result %j with lifecycle counts, without message payloads", async content => {
+    const { session, deleted } = fixture();
+    session.on = vi.fn(callback => {
+      session.sendAndWait = vi.fn(async () => {
+        callback({ type: "assistant.turn_start", data: {} } as SessionEvent);
+        callback({ type: "assistant.message", data: { content: "private intermediate text" } } as SessionEvent);
+        callback({ type: "session.idle", data: {} } as SessionEvent);
+        return content === undefined ? undefined : { data: { content } } as never;
+      });
+      return () => {};
+    }) as typeof session.on;
+    const error: unknown = await executeSdkCall(session, "prompt", deleted, undefined, 120_000,
+      { maxModelAttempts: 2, maxTokens: 100 }).catch(error => error);
+    if (!(error instanceof Error)) throw new Error("Expected empty completion failure");
+    expect(error.message).toContain(content === undefined ? "missing message" : "empty message");
+    expect(error.message).toContain('"assistant.message":1');
+    expect(error.message).not.toContain("private intermediate text");
+    expect(session.sendAndWait).toHaveBeenCalledOnce();
+  });
+
+  it.each(["", "intermediate narration"])("rejects terminal tool requests even with text %j", async content => {
+    const { session, deleted } = fixture();
+    vi.mocked(session.sendAndWait).mockResolvedValue({
+      data: { content, toolRequests: [{ name: "read_report", toolCallId: "tool-1" }] },
+    } as never);
+    await expect(executeSdkCall(session, "prompt", deleted, undefined, 120_000,
+      { maxModelAttempts: 2, maxTokens: 100 })).rejects.toThrow(content ? "unfinished tool requests" : "tool-only message");
+    expect(session.sendAndWait).toHaveBeenCalledOnce();
+    expect(deleted).toHaveBeenCalledOnce();
+  });
+
+  it.each(["cancel", "timeout"])("preserves %s over the empty response produced by abort-induced idle", async reason => {
+    vi.useFakeTimers();
+    const { session, deleted } = fixture();
+    const controller = new AbortController();
+    let finish!: (value: undefined) => void;
+    session.sendAndWait = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+    session.abort = vi.fn(async () => { finish(undefined); });
+    const operation = executeSdkCall(session, "prompt", deleted, controller.signal, 10,
+      { maxModelAttempts: 2, maxTokens: 100 });
+    const rejection = expect(operation).rejects.toThrow(reason === "cancel" ? "cancelled" : "timed out");
+    if (reason === "cancel") controller.abort();
+    else await vi.advanceTimersByTimeAsync(10);
+    await rejection;
+    expect(session.sendAndWait).toHaveBeenCalledOnce();
+    expect(session.abort).toHaveBeenCalledOnce();
+    expect(deleted).toHaveBeenCalledOnce();
   });
 });
 

@@ -1031,6 +1031,16 @@ two hundred thousand reported tokens and a two-minute inference deadline
 within a three-minute overall generation deadline. There is no chargeable retry
 or schema-correction loop.
 
+Model-call, runtime-hook and budget failures take precedence over the empty
+assistant response that an abort-induced SDK idle can produce. Runtime-hook
+diagnostics expose only context/recoverability; model-call diagnostics retain
+source/status, never raw provider payloads. An otherwise unexplained empty
+completion reports missing versus empty/tool-only messages and lifecycle event
+counts, not message text, arguments or evidence. Unfinished tool requests are
+not final synthesis. Each submission is aborted at most once, and independent
+cleanup failures remain attached to its primary failure; no failure triggers
+another model submission.
+
 The canonical input is the complete deterministic report, with
 `analysis_facts` added **before** hashing. These retained surface totals,
 Multi-Turn lift, duration/token distributions and context counts reuse the
