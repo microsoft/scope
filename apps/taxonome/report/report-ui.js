@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { aggregateReportProfiles, compactMetric, exactMetric, measurementCoverage, comparisonGroups, comparisonSelection, distributionDomain, inlineDistributions, metricIdentity, reportProfilePresentation, componentVersions, variantEffects } from "./comparison.js";
+import { aggregateReportProfiles, deriveTurnsMetric, compactMetric, exactMetric, measurementCoverage, comparisonGroups, comparisonSelection, distributionDomain, inlineDistributions, metricIdentity, reportProfilePresentation, componentVersions, variantEffects } from "./comparison.js";
 
 /** Text-only DOM construction: report strings never become HTML or executable cells. */
 function node(tag, text, className) {
@@ -378,7 +378,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
   surface.append(heading);
   const navigation = node("nav", undefined, "section-nav");
   navigation.setAttribute("aria-label", "Report sections");
-  for (const [id, label] of [["comparison", "01 Comparison"], ["coverage", "02 Coverage"], ["metrics", "03 Run metrics"], ["behavior", "04 Behaviors"], ["sources", "05 Sources"], ["evidence", "06 Evidence"], ["methodology", "07 Methodology"]]) {
+  for (const [id, label] of [["comparison", "01 Comparison"], ["coverage", "02 Coverage"], ["metrics", "03 Distributions"], ["behavior", "04 Behaviors"], ["sources", "05 Sources"], ["evidence", "06 Evidence"], ["methodology", "07 Methodology"]]) {
     const link = node("a", label);
     link.href = `#${id}`;
     navigation.append(link);
@@ -722,9 +722,15 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     if (current !== generation) return;
     coverage.append(table(["Imported run status", "Run count"], outcomes.map(item => [item.status, item.count]), "Imported outcome coverage"));
 
-    const metricSection = section("metrics", "03 / Duration & token distributions",
+    const metricSection = section("metrics", "03 / Duration, token & turns distributions",
       "All valid recorded samples are retained; full-range view shows every tail. Coding-stage and attempt elapsed seconds are distinct measurements; reported tokens are not dollar cost. Small-sample densities are descriptive only.");
     if (report.run_metrics) {
+      const turns = deriveTurnsMetric(sourceReport, presentation.primary_outcome ?? sourceReport.headline_metric,
+        id => aggregation.enabled ? aggregation.projection.identity(id).group.id : id);
+      const metrics = { ...report.run_metrics,
+        definitions: [...report.run_metrics.definitions, turns.definition],
+        samples: [...report.run_metrics.samples, ...turns.samples],
+        summaries: [...report.run_metrics.summaries, ...turns.summaries] };
       const metricGrid = node("div", undefined, "distribution-grid");
       metricSection.append(metricGrid, node("p", report.run_metrics.methodology, "muted"));
       const inspect = sample => {
@@ -733,24 +739,30 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         focusEvidence = true;
         refresh();
       };
-      for (const definition of report.run_metrics.definitions) {
+      for (const definition of metrics.definitions) {
+        const isTurns = definition.unit === "iterations";
+        const measurement = isTurns ? "turn" : definition.unit === "seconds" ? "duration" : "token";
         const block = node("article", undefined, "distribution");
         block.dataset.metric = definition.id;
         block.append(node("h3", `${definition.label}${definition.unit === "seconds" ? " (seconds)" : ""}`), node("p", definition.description, "muted"));
         metricGrid.append(block);
-        const summaries = presentationProfiles.arrange(report.run_metrics.summaries.filter(item => item.metric_id === definition.id &&
+        const summaries = presentationProfiles.arrange(metrics.summaries.filter(item => item.metric_id === definition.id &&
           item.scenario_id === scenario.value && (!profile.value || item.profile_id === profile.value))
           .map(item => ({ ...item, profile_label: `${item.profile_id === report.baseline_profile_id ? "Baseline · " : ""}${profileLabel(item.profile_id)}` }))
           .sort((a, b) => a.profile_id === report.baseline_profile_id ? -1 : b.profile_id === report.baseline_profile_id ? 1 :
             report.profiles.findIndex(item => item.id === a.profile_id) - report.profiles.findIndex(item => item.id === b.profile_id)), profileId);
-        const samples = report.run_metrics.samples.filter(item => item.metric_id === definition.id &&
+        const samples = metrics.samples.filter(item => item.metric_id === definition.id &&
           item.scenario_id === scenario.value && (!profile.value || item.profile_id === profile.value));
         const measured = summaries.filter(item => item.n > 0);
         const missingRuns = summaries.reduce((count, item) => count + item.missing, 0);
         const partialRuns = summaries.reduce((count, item) => count + (item.partial ?? 0), 0);
         const invalidRuns = summaries.reduce((count, item) => count + item.invalid, 0);
+        const notReached = summaries.reduce((count, item) => count + (item.not_reached ?? 0), 0);
+        if (isTurns) block.append(node("p",
+          `${summaries.reduce((count, item) => count + item.n, 0)} observed completions / ${samples.length} selected attempts; ${notReached} not reached in recorded history, ${missingRuns} missing histories, ${invalidRuns} invalid/incomplete histories. Not-reached attempts have no observed completion turn and are excluded from the violin, median and mean; these statistics are conditional on observed completion, not an all-attempt efficiency or success-rate estimate.`,
+          notReached || missingRuns || invalidRuns ? "notice" : "muted"));
         if (missingRuns || partialRuns || invalidRuns) block.append(node("p",
-          `${summaries.length - measured.length} of ${summaries.length} profiles have no ${partialRuns ? "complete" : "recorded"} ${definition.unit === "seconds" ? "duration" : "token"} measurements (n=0). ${missingRuns} missing run values; ${invalidRuns} invalid.${partialRuns ? ` ${partialRuns} partial ${partialRuns === 1 ? "attempt is" : "attempts are"} excluded from complete-token medians; known subtotals remain in the JSON.` : ""} Every cohort remains in the statistics table and complete JSON.`,
+          `${summaries.length - measured.length} of ${summaries.length} profiles have no ${partialRuns ? "complete" : "recorded"} ${measurement} measurements (n=0). ${missingRuns} missing run values; ${invalidRuns} invalid.${partialRuns ? ` ${partialRuns} partial ${partialRuns === 1 ? "attempt is" : "attempts are"} excluded from complete-token medians; known subtotals remain in the JSON.` : ""} Every cohort remains in the statistics table; source records remain in the complete JSON.`,
           "notice"));
         if (samples.some(sample => sample.state === "available")) {
           const rangeLabel = node("label", `${definition.label} view`, "distribution-controls");
@@ -781,7 +793,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
             await view.signal("central_range", range.value === "central").runAsync();
             if (current !== generation) return;
             const [low, high] = view.scale("value").domain();
-            const ticks = view.scale("value").ticks(6);
+            const ticks = view.scale("value").ticks(6).filter(value => !isTurns || Number.isInteger(value));
             await view.signal("value_ticks", ticks).signal("value_labels",
               Object.fromEntries(ticks.map(value => [value, compactMetric(value)]))).runAsync();
             target.dataset.valueDomain = JSON.stringify([low, high]);
@@ -799,14 +811,17 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
           });
           await updateRange();
           if (current !== generation) { view.finalize(); return; }
-        } else block.append(node("p", `No recorded ${definition.unit === "seconds" ? "duration" : "token"} measurements for this selection. Missing values are not zero.`, "notice"));
-        block.append(profileTable(["Profile", "n / population", "Missing", ...(partialRuns ? ["Partial"] : []), "Invalid", "Min", "Q1", "Median", "Q3", "Max", "Whiskers", "Tail samples", "Density"],
+        } else block.append(node("p", `No recorded ${measurement} measurements for this selection. Missing values are not zero.`, "notice"));
+        block.append(profileTable(["Profile", "n / population", isTurns ? "Missing history" : "Missing", ...(partialRuns ? ["Partial"] : []), isTurns ? "Invalid history" : "Invalid",
+          ...(isTurns ? ["Not reached", "Mean"] : []), "Min", "Q1", "Median", "Q3", "Max", "Whiskers", "Tail samples", "Density"],
           summaries, item => [item.profile_label, `${item.n} / ${item.population}`, item.missing, ...(partialRuns ? [item.partial ?? 0] : []), item.invalid,
+            ...(isTurns ? [item.not_reached, metricValue(item.mean, definition.unit)] : []),
             ...[item.min, item.q1, item.median, item.q3, item.max].map(value => metricValue(value, definition.unit)),
             item.n ? (() => { const span = node("span"); span.append(metricValue(item.whisker_low, definition.unit),
               "–", metricValue(item.whisker_high, definition.unit)); return span; })() : "—",
             item.outlier_sample_ids.length, item.n > 0 && item.n < 10 ? `${item.density_state}; small n` : item.density_state],
-          `${definition.label}: complete descriptive statistics; no samples excluded`));
+          isTurns ? "Observed-completion descriptive statistics; not-reached and unavailable histories remain explicit"
+            : `${definition.label}: complete descriptive statistics; no samples excluded`));
         const details = node("details");
         details.append(node("summary", "Every run, missing value and source field"));
         details.append(profileTable(["Profile", "Run", definition.unit, "State / reason", "Original source field", "Evidence"],
@@ -814,9 +829,18 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
             const button = node("button", "Inspect run");
             button.type = "button";
             button.addEventListener("click", () => inspect(sample));
-            const original = aggregation.originalSamples.get(sample.id);
-            return [aggregation.enabled ? `${profileLabel(sample.profile_id)} / ${original.profile_id}` : profileLabel(sample.profile_id), sample.run_id,
-              metricValue(sample.value, definition.unit), sample.reason ?? sample.state, sample.source_path, button];
+            const originalProfile = isTurns ? sample.original_profile_id : aggregation.originalSamples.get(sample.id)?.profile_id;
+            if (!originalProfile) throw new Error(`Missing original metric owner ${sample.id}`);
+            const source = node("div");
+            source.append(node("code", sample.source_path));
+            if (isTurns) {
+              const history = node("details");
+              history.append(node("summary", "Recorded overall gate history"), readableEvidence(sample.source_value));
+              if (sample.first_pass_source_path) history.append(node("code", sample.first_pass_source_path));
+              source.append(history);
+            }
+            return [aggregation.enabled ? `${profileLabel(sample.profile_id)} / ${originalProfile}` : profileLabel(sample.profile_id), sample.run_id,
+              metricValue(sample.value, definition.unit), sample.reason ?? sample.state, source, button];
           }, `${definition.label}: every retained run metric and evidence association`));
         block.append(details);
       }

@@ -1145,6 +1145,29 @@ Explicit statistics tables and full plot descriptions always retain exact n/popu
 Partial exclusions are explained by that coverage control, without a duplicate
 warning line underneath each mini-plot.
 
+Section 3 also derives **turns to first gate pass** from the configured primary
+outcome (or report headline) when it identifies an imported overall gate.
+Each distinct selected attempt contributes its earliest `passed: true`
+iteration in that gate's `source_verdicts`, never an ATIF step/message/tool-call
+count or the maximum of individual criteria's first-pass indices. Histories
+must contain unique, contiguous positive iterations `1..N` and boolean verdicts.
+Missing, malformed, incomplete and inconsistent histories remain explicit.
+No gate is chosen implicitly for unsupported headline kinds or missing history.
+
+Nonpassing attempts are **not reached through the last recorded iteration**:
+their completion turn is unobserved, not zero or their last observed turn.
+They remain in the population and per-attempt provenance table, separately from
+missing/invalid histories, but not in the completion violin, median or mean.
+These statistics are conditional on observed completion, not all-attempt
+efficiency or a success-rate estimate. Version aggregation pools the original
+attempt samples before recomputing statistics. The same violin/IQR/whisker/tail
+renderer applies; iteration axes have integer ticks, and KDE is explicitly
+descriptive smoothing of discrete observations. Profile/scenario filters apply
+to samples and every denominator. Original profile/attempt IDs, exact source
+paths, first-pass citation and the readable full gate history remain inspectable.
+This metric is derived only in report presentation: downloaded JSON retains
+the unchanged original histories, not a new persisted metric or schema.
+
 Each metric uses one full-range linear scale across the profiles selected by
 the current scenario/profile filters, including every tail. Expanded variants
 use that same scale, not row autoscaling. No duration types or units are mixed.

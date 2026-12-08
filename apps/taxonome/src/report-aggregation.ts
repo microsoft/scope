@@ -6,6 +6,7 @@ import { summarizeRunMetric } from "../../../packages/taxonomy-engine/dist/inter
 import { profileGrouping, reportProfilePresentation } from "./report-comparison.js";
 export * from "./report-comparison.js";
 export * from "./report-format.js";
+export * from "./report-turns.js";
 
 type Comparison = InteractiveReport["comparisons"][number];
 type Sample = InteractiveReport["run_metrics"]["samples"][number];

@@ -586,7 +586,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await page.waitForSelector("#methodology");
     const beforeMeasurements = await variantMeasurements();
     const beforeHash = await reportHash();
-    const statisticRows = () => page.locator("#metrics > .distribution-grid > article > .table-scroll tr[data-profile-id]")
+    const statisticRows = () => page.locator('#metrics > .distribution-grid > article:not([data-metric="turns_to_first_pass"]) > .table-scroll tr[data-profile-id]')
       .evaluateAll(rows => rows.map(row => ({
         profile: (row as HTMLElement).dataset.profileId,
         metric: row.closest<HTMLElement>("[data-metric]")!.dataset.metric,
@@ -778,6 +778,66 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await explanation.focus();
     await page.keyboard.press("Enter");
     expect(await incomplete.locator(".coverage-explanation").isVisible()).toBe(true);
+
+    // Completion turns use overall gate histories at attempt grain, with censoring kept outside the violin.
+    const turnsMembers = [...simulatorMembers, { ...simulatorMembers[0]!, id: "other-member",
+      input: { ...simulatorMembers[0]!.input, source: "other-turns-source",
+        atif: { ...simulatorMembers[0]!.input.atif, session_id: "other-turns-session" } },
+      run: { ...simulatorMembers[0]!.run, id: "other-attempt", scenario: { id: "other-scenario", label: "Other scenario" } } }];
+    const turnsReport = buildInteractiveReport({
+      title: "Completion iterations", taxonomy, members: turnsMembers, profiles: simulatorProfiles, baselineProfileId: "base",
+      headlineMetric: { kind: "imported-gate", metric_key: "select" }, importedResultKind: "scope-attempts",
+      importedRuns: turnsMembers.map((member, index) => {
+        const last = member.run.id === "variant-alt-2";
+        const length = last || member.run.scenario.id === "other-scenario" ? 2 : member.run.profile.id === "base" ? 1 : index % 3 + 1;
+        return { id: member.run.id, profileId: member.run.profile.id, scenarioId: member.run.scenario.id, status: "Done",
+          gates: { select: { status: last ? "fail" : "pass", source_verdicts: Array.from({ length },
+            (_, turn) => ({ iteration: turn + 1, passed: !last && turn + 1 === length })) } }, criteria: {} };
+      }),
+      results: turnsMembers.map(member => ({ run: member.run, results: [{ ...positive, input: createInputIdentity(member.input.atif) }] })),
+    });
+    await page.evaluate(report => {
+      document.querySelector("#simulator-fixture-data")!.textContent = JSON.stringify(report);
+    }, turnsReport);
+    await page.addScriptTag({ type: "module", content: `
+      import { renderReport } from ${JSON.stringify(`/spfx/_import/${ui}`)};
+      import * as runtime from ${JSON.stringify(`/spfx/_import/${vega}`)};
+      document.querySelector("#simulator-fixture").replaceChildren();
+      await renderReport(document.querySelector("#simulator-fixture"),
+        JSON.parse(document.querySelector("#simulator-fixture-data").textContent), runtime);
+    ` });
+    await page.waitForSelector("#methodology");
+    const turnsBlock = page.locator('[data-metric="turns_to_first_pass"]');
+    expect(await turnsBlock.locator(".mark-symbol path").count()).toBe(8);
+    expect(await turnsBlock.innerText()).toContain("8 observed completions / 9 selected attempts; 1 not reached");
+    expect(await turnsBlock.locator(".vega-chart").getAttribute("data-profile-ids")).toBe('["version-group-1","version-group-2"]');
+    expect(await turnsBlock.innerText()).toContain("constant; small n");
+    const turnPoints = () => turnsBlock.locator(".mark-symbol path").evaluateAll(points => points.map(point =>
+      (point as SVGPathElement & { __data__: { datum: { id: string; value: number } } }).__data__.datum)
+      .map(({ id, value }) => ({ id, value })).sort((a, b) => a.id.localeCompare(b.id)));
+    const beforeTurns = await turnPoints();
+    const turnTicks = await turnsBlock.locator(".role-axis").first().locator(".role-axis-label text").allTextContents();
+    expect(turnTicks.length).toBeGreaterThan(0);
+    expect(turnTicks.every(label => /^\d+$/.test(label))).toBe(true);
+    await page.getByRole("checkbox", { name: "Aggregate versions", exact: true }).uncheck();
+    await page.waitForSelector("#methodology");
+    expect(await turnPoints()).toEqual(beforeTurns);
+    await page.getByLabel("Profile", { exact: true }).selectOption("variant-alt");
+    await page.waitForSelector("#methodology");
+    expect(await turnsBlock.locator(".mark-symbol path").count()).toBe(2);
+    expect(await turnsBlock.innerText()).toContain("too-few-samples; small n");
+    await turnsBlock.locator("details").first().locator(":scope > summary").click();
+    expect(await turnsBlock.innerText()).toContain("Not reached: no overall gate pass observed through iteration 2");
+    expect(await turnsBlock.locator("details details code").count()).toBeGreaterThan(0);
+    await page.getByLabel("Profile", { exact: true }).selectOption("");
+    await page.getByLabel("Scenario", { exact: true }).selectOption("other-scenario");
+    await page.waitForSelector("#methodology");
+    expect(await turnsBlock.locator(".mark-symbol path").count()).toBe(1);
+    expect(await turnsBlock.innerText()).toContain("1 observed completions / 1 selected attempts; 0 not reached");
+    await page.getByRole("checkbox", { name: "Aggregate versions", exact: true }).check();
+    await page.getByLabel("Scenario", { exact: true }).selectOption("s");
+    await page.waitForSelector("#methodology");
+    expect(await turnPoints()).toEqual(beforeTurns);
     expect(external).toEqual([]);
     expect(errors).toEqual([]);
   } finally {

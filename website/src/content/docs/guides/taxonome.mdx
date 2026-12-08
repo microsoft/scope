@@ -305,7 +305,7 @@ For other datasets, use repeatable `--inputs` and `--results` selections.
 See the [report CLI contract](/reference/taxonome-cli/#report) for options,
 complete JSON fields, output layout and resource boundaries.
 
-### Read the duration and token violins
+### Read the duration, token and turns violins
 
 The standalone report uses Scope Portal's shared light/dark design tokens
 and sans/mono typography for both HTML and native Vega charts. Styling is
@@ -316,7 +316,7 @@ The report also shows profile-grouped violins with every valid run dot,
 an IQR box, 1.5 IQR observed whiskers, median labels and n. **No outliers
 are excluded.** Click a dot or use its run-table action to inspect the exact
 trajectory and original source field. Scenario/profile filters apply to
-both plots; full statistics and all missing values remain in tables.
+all plots; full statistics and all missing values remain in tables.
 
 Duration means the explicitly recorded `results.durations.codingSeconds`,
 not end-to-end wall-clock elapsed time or coding plus evaluation time.
@@ -337,6 +337,26 @@ already included in prompt and is not added again. Each complete attempt
 contributes one median sample. Missing artifacts leave a **partial**
 attempt with its known subtotal retained but excluded from complete-token
 medians. Without audited source semantics, missing totals remain missing.
+
+**Turns to first gate pass** counts benchmark coding/evaluation iterations
+until the first recorded overall pass of the configured primary/headline
+imported gate. It does not count ATIF steps, messages or tool calls, or
+combine individual criteria's first-pass indices: criteria can regress.
+Unique, contiguous `1..N` gate histories with boolean verdicts are required.
+Other headline kinds and unavailable histories show a missing/unavailable
+state rather than selecting a gate implicitly.
+
+Nonpassing attempts are **not reached through their last recorded
+iteration**, not zero-turn or last-turn successes. They remain in the
+attempt population and provenance table, separately from missing or invalid
+histories, but do not enter the completion violin, median or mean. These
+are success-observed statistics, not an all-attempt efficiency estimate.
+Version aggregation pools original attempt samples; integer iteration
+ticks and the existing violin/whisker/tail presentation are retained.
+Any KDE is descriptive smoothing of discrete observations. Inspect exact
+attempt/profile IDs, source paths and readable overall gate histories in
+the run details. Downloaded JSON remains unchanged and contains the source
+histories used by this deterministic presentation calculation.
 
 All samples, including the baseline's 668-second/4,175,020-token tail, stay
 visible. Width is normalized separately per profile, not proportional to n.
