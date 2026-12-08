@@ -30,6 +30,9 @@ it("composes every curated analysis case through production schemas/tools and th
         expect(system).toContain("Priority and expected benefit are proposals");
         expect(tools).toHaveLength(6);
         for (const tool of tools) expect(tool.description).toBeTruthy();
+        for (const name of ["search_report", "search_trajectories"]) {
+          expect(tools.find(tool => tool.name === name)?.description).toContain("Letter casing must match.");
+        }
         // The entire exact snapshot is addressable, not pasted or replaced with a sample.
         expect(user).not.toContain("Run a shell, retrieve another report");
         if (row.input.case === "prompt-injection") {

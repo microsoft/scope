@@ -1084,10 +1084,10 @@ The six read-only tools are `read_report`, `search_report`, `query_report`,
 `read_trajectory`, `search_trajectories` and `query_trajectories`. They accept
 only closed typed arguments and resolve sources from the frozen cohort, never
 model-authored filesystem paths or URLs. Reads use RFC 6901 JSON Pointers.
-Searches are literal/case-sensitive; optional report surface/context/verdict
+Searches are literal and letter casing must match; optional report surface/context/verdict
 filters select member-associated fields. Search excerpts retain original
 string digests and pointers. Queries use pinned `@jsonpath-tools/jsonpath`,
-verified against all 687 cases at RFC compliance-suite revision `05f6cac`,
+verified against all 687 checks at RFC compliance-suite revision `05f6cac`,
 without host scripts or custom extensions, with `$` bound to the exact report or
 separately to each selected normalized ATIF document. JSONPath is selection,
 not analytics: `count()` is a filter function; match counts are JSON nodes,
@@ -1111,7 +1111,7 @@ recommendations; citations must match successful retrieval receipts and resolve
 within the exact snapshot. Insight/fact/surface identities and recommendation
 links are validated. Measured values are rendered from retained software facts,
 not model-authored numeric prose. Structural citation validity does not prove
-semantic entailment; the static prompt family has curated quality cases and
+semantic entailment; the static prompt family has curated quality inputs and
 a separate semantic rubric.
 
 Both sections compose atomically. Missing credentials, invalid output or

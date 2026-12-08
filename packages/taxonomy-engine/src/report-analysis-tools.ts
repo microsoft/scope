@@ -36,10 +36,10 @@ export type AnalysisToolName = keyof typeof reportAnalysisToolSchemas;
 /** Tool descriptions are trusted instructions; all returned strings are untrusted evidence. */
 export const reportAnalysisToolDescriptions: Record<AnalysisToolName, string> = {
   read_report: "Read exact frozen report JSON via JSON Pointer. Arrays/objects paginate; oversized scalar values fail explicitly. Returned references cite original values. No paths or URLs.",
-  search_report: "Literal case-sensitive text search of frozen report strings. Optional scope is a top-level report section. Surface/context/verdict filters select member-associated records, not a joined analytics dataset. No match is not absence of behavior.",
+  search_report: "Literal text search of frozen report strings. Letter casing must match. Optional scope is a top-level report section. Surface/context/verdict filters select member-associated records, not a joined analytics dataset. No match is not absence of behavior.",
   query_report: "RFC 9535 JSONPath selection with $ bound to the exact report. No host scripts, custom functions, sorting, joins or aggregate pipeline. count() is a filter function. Node counts are not attempts or prevalence. Full selection precedes output pagination; budget failure is explicit.",
   read_trajectory: "Read bounded normalized ATIF metadata and ordered steps for an exact report member. Available unassessed traces are illustrative, never new assessments. No fetching. Preserve step IDs and original source locations.",
-  search_trajectories: "Literal case-sensitive search of normalized messages, reasoning, tool calls and observations across selected report members. Reports selected/available/unavailable populations and scan completeness. Snippets are not full evidence or assessments.",
+  search_trajectories: "Literal text search of normalized messages, reasoning, tool calls and observations across selected report members. Letter casing must match. Reports selected/available/unavailable populations and scan completeness. Snippets are not full evidence or assessments.",
   query_trajectories: "RFC 9535 selection separately on each selected member's normalized ATIF with $ bound to that document. Not a joined wrapper, grouping or sum/avg pipeline. Original member/trajectory/step references and scan coverage are retained. Output pagination never limits the selection scan.",
 };
 
