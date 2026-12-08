@@ -99,6 +99,7 @@ section { scroll-margin-top: 24px; border-top: 1px solid hsl(var(--input)); padd
 .completion-lift-value:hover { background: transparent; text-decoration: underline dotted; text-underline-offset: 4px; }
 .report-tooltip { position: fixed; inset: auto; margin: 0; width: min(460px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto; padding: 20px; border: 1px solid hsl(var(--border)); border-radius: var(--radius); background: hsl(var(--card)); color: hsl(var(--foreground)); box-shadow: 0 8px 32px rgb(0 0 0 / 18%); font: 13px/1.5 var(--font-sans); white-space: normal; }
 .report-tooltip > strong { display: block; font-size: 15px; }
+.report-tooltip > strong:not(:first-child) { margin-top: 16px; }
 .report-tooltip p { margin: 12px 0 0; }
 .report-tooltip::backdrop { background: transparent; pointer-events: none; }
 .column-help-trigger { border: 0; border-radius: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: left; text-decoration: underline dotted; text-underline-offset: 4px; cursor: help; }

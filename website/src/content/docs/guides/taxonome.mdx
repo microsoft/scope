@@ -486,11 +486,18 @@ the secondary comparison details, not a second opening-table lift column.
 For a common supported horizon of `B` turns:
 
 ```text
-F_profile(k) = attempts in the profile first passing the gate by turn k
-               / all attempts in the profile
+F_g(k) = (1 / N_g) × Σ[i=1..N_g] 1[T_g,i ≤ k]
 
 L_B = (100 / B) × Σ[k=1..B] (F_profile(k) − F_baseline(k))
 ```
+
+Here `g` denotes either the profile or the baseline, and `N_g` is its
+original-attempt count. `T_g,i` is attempt `i`'s first recorded overall
+primary-gate pass turn, or infinity if no pass is recorded. The indicator
+`1[T_g,i ≤ k]` is 1 if the attempt has passed by budget `k` and 0 otherwise.
+Thus `F_g(k)` is **completed attempts by turn `k` / all attempts in group `g`**.
+Known noncompleters remain in `N_g` and contribute zero; missing or invalid
+histories are unknown and prevent a numeric lift, not zero-valued attempts.
 
 `L_B` is in **percentage points**, between -100 and +100. Positive means
 **Lift**, negative means **Drag**, and zero means **No change** in the
@@ -560,8 +567,10 @@ Open **What is Multi-Turn lift?** below the report's comparison
 table for the formula, units, example, current gate and horizon. This
 native disclosure works with mouse, touch and keyboard. Hover, focus or
 tap the score for a rich tooltip: Integrated Completion Lift appears with
-a typeset fraction, summation limits and subscripts, plus profile and
-baseline scores. Escape dismisses it. Native MathML keeps the equation
+a typeset lift equation and the `F_g(k)` equation, defining its group,
+original-attempt count, first-pass turn and 0/1 indicator, plus profile and
+baseline scores. The header tooltip includes the same definition.
+Escape dismisses it. Native MathML keeps the equations
 accessible and self-contained without remote fonts or math scripts.
 Like the completion
 curves, the metric is deterministically derived from retained source

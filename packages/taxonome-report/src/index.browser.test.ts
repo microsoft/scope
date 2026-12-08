@@ -188,7 +188,11 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
       const bounds = await help.boundingBox();
       expect(bounds!.x).toBeGreaterThanOrEqual(12);
       expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(1440 - 12);
-      if (index === 2) expect(await help.locator("math mfrac").count()).toBe(1);
+      if (index === 2) {
+        expect(await help.locator("math mfrac").count()).toBe(2);
+        expect(await help.locator(".completion-share-formula").getAttribute("aria-label")).toContain("one divided by N g");
+        expect(await help.innerText()).toContain("N_g is its number of original attempts");
+      }
       if (index === 3) expect(await help.innerText()).toContain("being assessed does not mean it passed");
       if (index === 4) expect(await help.innerText()).toContain("observed completions only");
       await page.keyboard.press("Escape");
@@ -215,9 +219,12 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     const tooltip = lift.locator(".completion-lift-tooltip");
     await trigger.focus();
     expect(await tooltip.evaluate(element => element.matches(":popover-open"))).toBe(true);
-    expect(await tooltip.locator("math").getAttribute("aria-label")).toContain("Integrated Completion Lift in percentage points");
-    expect(await tooltip.locator("mfrac").count()).toBe(1);
-    expect(await tooltip.locator("munderover").count()).toBe(1);
+    expect(await tooltip.locator("math").first().getAttribute("aria-label")).toContain("Integrated Completion Lift in percentage points");
+    expect(await tooltip.locator("mfrac").count()).toBe(2);
+    expect(await tooltip.locator("munderover").count()).toBe(2);
+    expect(await tooltip.locator(".completion-share-formula").textContent()).toContain("𝟙[Tg,i≤k]");
+    expect(await tooltip.innerText()).toContain("1 if that first pass is by budget k and 0 otherwise");
+    expect(await tooltip.innerText()).toContain("Known noncompleters remain in N_g");
     expect(await tooltip.getAttribute("id")).toBe(await trigger.getAttribute("aria-describedby"));
     await page.keyboard.press("Escape");
     expect(await tooltip.evaluate(element => element.matches(":popover-open"))).toBe(false);
@@ -232,7 +239,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     await explanation.locator("summary").focus();
     await page.keyboard.press("Enter");
     expect(await explanation.getAttribute("open")).not.toBeNull();
-    expect(await explanation.locator("mfrac").count()).toBe(1);
+    expect(await explanation.locator("mfrac").count()).toBe(2);
     expect(await explanation.innerText()).toContain("At B=1");
     expect(await explanation.innerText()).toContain("Integrated Completion Lift");
     expect(await explanation.locator("summary").innerText()).toBe("What is Multi-Turn lift?");

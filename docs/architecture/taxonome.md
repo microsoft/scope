@@ -1311,6 +1311,13 @@ table, is a deterministic presentation projection of
 these same original-attempt curves. For the configured primary imported overall
 gate, it computes `L_B = (100 / B) * sum(k=1..B, F_profile(k) - F_baseline(k))`,
 where `F(k)` is the fixed-denominator first-pass share by integer budget `k`.
+Specifically, `F_g(k) = (1 / N_g) * sum(i=1..N_g, 1[T_g,i <= k])` for
+group `g` (profile or baseline), original-attempt count `N_g`, and first
+recorded overall gate-pass turn `T_g,i` (infinity when no pass is recorded).
+The indicator is one if the attempt passed by `k` and zero otherwise;
+known noncompleters remain in the denominator, whereas unknown histories
+prevent a scored comparison. Header, score and disclosure help share this
+typeset definition and its symbol/indicator explanation.
 The result is a signed percentage-point difference of normalized discrete
 completion AUCs, not relative percentage lift, RMST, significance or a causal
 effect. Equal checkpoint weights reward early completion at more budgets.

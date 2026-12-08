@@ -19,13 +19,15 @@ function node(tag, text, className) {
   return element;
 }
 
-/** Native MathML keeps the equation typeset and accessible without remote fonts or scripts. */
+/** Native MathML keeps equations typeset without remote fonts, scripts or HTML parsing. */
+function math(tag, ...children) {
+  const element = document.createElementNS("http://www.w3.org/1998/Math/MathML", tag);
+  element.append(...children.map(child => typeof child === "string" ? document.createTextNode(child) : child));
+  return element;
+}
+
+/** Discrete area between original-attempt completion curves, expressed in percentage points. */
 function completionLiftFormula() {
-  const math = (tag, ...children) => {
-    const element = document.createElementNS("http://www.w3.org/1998/Math/MathML", tag);
-    element.append(...children.map(child => typeof child === "string" ? document.createTextNode(child) : child));
-    return element;
-  };
   const share = name => math("mrow", math("msub", math("mi", "F"), math("mtext", name)),
     math("mo", "("), math("mi", "k"), math("mo", ")"));
   const formula = math("math", math("mrow",
@@ -37,6 +39,24 @@ function completionLiftFormula() {
   formula.setAttribute("aria-label", "Integrated Completion Lift in percentage points equals 100 divided by B, times the sum from k equals 1 to B of F profile at k minus F baseline at k.");
   formula.classList.add("completion-lift-formula");
   return formula;
+}
+
+/** Define the cumulative share identically wherever the lift equation is explained. */
+function completionShareDefinition() {
+  const population = () => math("msub", math("mi", "N"), math("mi", "g"));
+  const formula = math("math", math("mrow",
+    math("mrow", math("msub", math("mi", "F"), math("mi", "g")), math("mo", "("), math("mi", "k"), math("mo", ")")), math("mo", "="),
+    math("mfrac", math("mn", "1"), population()), math("mo", "⁢"),
+    math("munderover", math("mo", "∑"), math("mrow", math("mi", "i"), math("mo", "="), math("mn", "1")), population()),
+    math("mrow", math("mi", "𝟙"), math("mo", "["),
+      math("msub", math("mi", "T"), math("mrow", math("mi", "g"), math("mo", ","), math("mi", "i"))),
+      math("mo", "≤"), math("mi", "k"), math("mo", "]"))));
+  formula.setAttribute("display", "block");
+  formula.setAttribute("aria-label", "Cumulative completion share F for group g at budget k equals one divided by N g, times the sum over its N g attempts of the indicator that first gate-pass turn T g i is at most k.");
+  formula.classList.add("completion-lift-formula", "completion-share-formula");
+  return [node("strong", "Cumulative completion share"), formula,
+    node("p", "For group g (profile or baseline), N_g is its number of original attempts. T_g,i is attempt i's first recorded overall primary-gate pass turn, or ∞ if no pass is recorded."),
+    node("p", "The indicator 𝟙[...] is 1 if that first pass is by budget k and 0 otherwise. F_g(k) is therefore the completed share by k. Known noncompleters remain in N_g and contribute 0; missing/invalid histories are unknown and prevent a numeric lift.")];
 }
 
 let tooltipSequence = 0;
@@ -965,9 +985,9 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
           ? "Taxonomy rates count assessed trajectory slots. Missing, indeterminate and inapplicable assessments do not count as negative results."
           : "Imported gate/criterion rates count distinct attempts or runs, not trajectory slots. Missing or skipped verdicts are excluded from assessed counts."),
         node("p", "These are the selected outcome's recorded verdicts, not completion speed. Choosing an alternative measurement changes these rates; Multi-Turn lift still uses the primary overall gate.", "muted")],
-      () => [node("strong", "Integrated Completion Lift"), completionLiftFormula(),
-        node("p", `F(k) is the original-attempt share first passing the primary overall gate by turn k. B is the common supported scenario horizon${scenarioCurve.horizon ? ` (${scenarioCurve.horizon} turns here)` : " (unavailable here)"}. The result is an absolute difference in percentage points.`),
-        node("p", "Earlier completion earns credit at more budgets. Positive is Lift; negative is Drag. Known noncompleters remain in the denominator; missing or incompatible histories make the comparison unavailable. At B = 1, this reduces to ordinary absolute success-rate lift.")],
+      () => [node("strong", "Integrated Completion Lift"), completionLiftFormula(), ...completionShareDefinition(),
+        node("p", `B is the common supported scenario horizon${scenarioCurve.horizon ? ` (${scenarioCurve.horizon} turns here)` : " (unavailable here)"}. The result is an absolute difference in percentage points.`),
+        node("p", "Earlier completion earns credit at more budgets. Positive is Lift; negative is Drag. Incompatible comparison contexts make the lift unavailable. At B = 1, this reduces to ordinary absolute success-rate lift.")],
       () => [node("strong", "Assessed / population"),
         node("p", "Assessed is the number of usable verdicts for the selected comparison measurement; population is all selected records for that profile. The parenthesized base counts describe the pinned baseline."),
         node("p", "Imported outcomes count distinct attempts/runs; taxonomy outcomes count trajectory slots. Missing, skipped, indeterminate or inapplicable verdicts can reduce the assessed count. A record being assessed does not mean it passed."),
@@ -1017,8 +1037,8 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       if (item?.delta_pp == null) value.append(node("strong", "Not comparable", "effect-delta"));
       else value.append(node("strong", `${item.delta_pp > 0 ? "+" : ""}${item.delta_pp.toFixed(1)} pp`, "effect-delta"),
         node("span", `· ${profileId === report.baseline_profile_id ? "Reference" : verdict}`, "effect-verdict"));
-      const tooltip = richTooltip(value, [node("strong", "Integrated Completion Lift"), completionLiftFormula(),
-        node("p", "F(k) is the fraction of original attempts first passing the overall gate by turn k. B is the common supported turn budget. The result is in percentage points."),
+      const tooltip = richTooltip(value, [node("strong", "Integrated Completion Lift"), completionLiftFormula(), ...completionShareDefinition(),
+        node("p", "B is the common supported turn budget. The result is in percentage points."),
         node("p", item?.delta_pp == null ? reason
           : `B = ${item.horizon} · Profile score: ${(100 * item.score).toFixed(2)}% · Baseline score: ${(100 * item.baseline_score).toFixed(2)}%`),
         node("p", "Earlier completion earns credit at more budgets. At B = 1, this is absolute success-rate lift. Full assumptions and examples are below the table.", "muted")], "completion-lift-tooltip");
@@ -1136,7 +1156,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     const completionHelp = node("details", undefined, "completion-lift-help");
     completionHelp.append(node("summary", "What is Multi-Turn lift?"),
       node("p", "Multi-Turn lift is the report label for Integrated Completion Lift: a single experience metric combining whether attempts complete and how soon. Positive is Lift; negative is Drag. Each integer budget checkpoint has equal weight, so earlier completion earns credit at more checkpoints. It can trade some late successes for faster successes; it does not prioritize final success above speed."),
-      completionLiftFormula(),
+      completionLiftFormula(), ...completionShareDefinition(),
       node("p", `F(k) is the fraction of original attempts whose first overall gate pass occurs by turn k; B is the common supported scenario horizon${scenarioCurve.horizon ? ` (${scenarioCurve.horizon} here, ${scenarioCurve.horizon_basis})` : ""}. Gate: ${completionGate?.label ?? "not configured"}. Turns mean coding/evaluation iterations, not messages or tool calls. Profile filters keep the baseline and horizon; changing the scenario or version aggregation can change B. This metric always uses that primary gate, not the alternative comparison measurement.`),
       node("p", "At B=1 this is the ordinary absolute success-rate difference, not relative percentage lift. With B=10, completion at turn 3 scores 80%, turn 5 scores 60%, and no completion within the horizon scores 0%; the first profile has +20 pp integrated lift over the second."),
       node("p", "Known noncompleters remain in fixed attempt denominators. Missing/invalid histories do not count as failures: incomplete or context-incompatible profile/baseline comparisons are Not comparable. Open nonpassing histories shorten the common horizon; verified terminal failures remain noncompletions, without inventing executed turns. The score is descriptive, not causal or an industry-standard benchmark."));
