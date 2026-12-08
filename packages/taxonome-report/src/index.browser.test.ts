@@ -204,6 +204,10 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     expect(await one.locator("#comparison > h2").innerText()).toBe("01 / Overview");
     expect(await one.locator("#comparison .overview-visuals > #completion-by-turn").count()).toBe(1);
     expect(await one.locator("#completion-by-turn").count()).toBe(1);
+    const curveStyles = await one.locator(".completion-plot path.completion-series").evaluateAll(paths => paths.map(path =>
+      ({ color: getComputedStyle(path).stroke, dash: path.getAttribute("stroke-dasharray") })));
+    expect(curveStyles.every(style => !style.dash)).toBe(true);
+    expect(new Set(curveStyles.map(style => style.color)).size).toBe(curveStyles.length);
     const overviewPlots = one.locator(".overview-distributions > .distribution");
     expect(await overviewPlots.evaluateAll(plots => plots.map(plot => (plot as HTMLElement).dataset.metric)))
       .toEqual(["turns_to_first_pass", "elapsed_seconds", "total_tokens"]);

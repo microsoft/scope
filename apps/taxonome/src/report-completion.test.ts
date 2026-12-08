@@ -129,7 +129,7 @@ it("pools raw unequal attempt populations, filters exact groups, and rejects dup
   expect(() => completionByTurn(source, exact, gate)).toThrow("10,000");
 });
 
-it("keeps product hues stable through version aggregation, source ordering and baseline selection", () => {
+it("uses distinct solid colors before dash patterns, stable under source ordering and baseline selection", () => {
   const source = { baseline_profile_id: "a1", profiles: [
     { id: "a1", label: "A1", metadata: { resources: [{ ref: "product@r1", params: { mode: "a" } }] } },
     { id: "a2", label: "A2", metadata: { resources: [{ ref: "product@r2", params: { mode: "a" } }] } },
@@ -138,14 +138,24 @@ it("keeps product hues stable through version aggregation, source ordering and b
   const exact = completionSeriesStyles(source, false);
   const pooled = completionSeriesStyles(source, true);
   const projection = reportProfilePresentation(source, true);
-  expect(exact.get("a1")!.color).toBe(exact.get("a2")!.color);
+  expect(new Set([...exact.values()].map(style => style.color)).size).toBe(3);
   expect(exact.get("a1")!.color).not.toBe(exact.get("b")!.color);
-  expect(exact.get("a1")!.dash).not.toBe(exact.get("a2")!.dash);
-  for (const profile of source.profiles) {
+  expect([...exact.values()].every(style => style.dash === "")).toBe(true);
+  for (const profile of [source.profiles[0]!, source.profiles[2]!]) {
     expect(pooled.get(projection.identity(profile.id).group.id)!.color).toBe(exact.get(profile.id)!.color);
   }
   const changed = completionSeriesStyles({ profiles: [...source.profiles].reverse(), baseline_profile_id: "b" }, false);
   expect(changed).toEqual(exact);
+
+  // Unequal revision counts must not leave unused colors before introducing dashes.
+  const crowded = { baseline_profile_id: "a1", profiles: [...Array.from({ length: 5 }, (_, index) =>
+    ({ id: `a${index + 1}`, label: `A${index + 1}`,
+      metadata: { resources: [{ ref: `product@r${index + 1}`, params: { mode: "a" } }] } })), source.profiles[2]!] };
+  const styles = [...completionSeriesStyles(crowded, false).values()];
+  expect(new Set(styles.map(style => style.color)).size).toBe(5);
+  expect(styles.filter(style => style.dash === "")).toHaveLength(5);
+  const reused = styles.find(style => style.dash !== "")!;
+  expect(styles.some(style => style.dash === "" && style.color === reused.color)).toBe(true);
 });
 
 /** Reuse the report's existing context-comparison decision, independent of curve scores. */

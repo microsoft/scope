@@ -1232,7 +1232,7 @@ grid stacks below a 900px report-container width; compact Vega views resize with
 their host and retain horizontal scrolling for larger profile cohorts. Short
 `P1`/`P2` configuration keys map to full names in the completion legend and remain
 stable across profile filtering. Curve and violin colors share the same categorical
-product-family palette, never Lift/Drag semantics. Exact statistics, definitions,
+configuration palette, never Lift/Drag semantics. Exact statistics, definitions,
 curve coverage and source records remain in native disclosures. Missing/partial
 measurement warnings remain visible.
 
@@ -1478,8 +1478,9 @@ axes, pairs, original counts, provenance and frozen JSON/evaluations.
 Curves use discrete step lines, integer budget ticks and a zero-to-100% Y axis.
 Colors and matching legend swatches reuse existing theme tokens categorically,
 not as Lift/Drag verdicts. Full-report product identities keep hues stable under
-filters and reference changes; exact versions of one product family share a
-hue with distinct dash patterns, and the pooled version retains that hue.
+filters and reference changes. Displayed configurations use distinct solid
+colors first, including exact revisions. Dash patterns are introduced only
+after all five palette colors are in use, to distinguish reused hues.
 Text labels, dash patterns, keyboard-accessible points, exact count/membership
 tables and terminal/budget/history source details remain usable without color.
 The curve is a presentation-only derivation; source JSON and assessments remain

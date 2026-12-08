@@ -494,7 +494,7 @@ function completionCurveView(curve, profileLabel, baselineId, gate, styles) {
   target.append(svg);
   block.append(target, legend, assumptions);
   assumptions.append(node("p",
-    "Colors identify product configurations, not Lift/Drag verdicts. Exact version variants retain their product family's hue with distinct line patterns; labels and exact counts remain authoritative.", "muted"));
+    "Colors identify product configurations, not Lift/Drag verdicts. Lines stay solid while distinct palette colors are available; dash patterns distinguish reused colors only after the palette is exhausted. Labels and exact counts remain authoritative.", "muted"));
   const data = node("details");
   data.append(node("summary", "Exact completion counts and contributing attempts"));
   data.append(table(["Product configuration", "Turn budget", "Completed / known attempts", "Selected population",

@@ -16,6 +16,11 @@ export function completionSeriesStyles(
   const families = reportProfilePresentation({ profiles: source.profiles, baseline_profile_id: "" }, true);
   const display = reportProfilePresentation(source, aggregateVersions);
   const keys = [...families.groups.map(group => group.key)].sort();
+  // Give every displayed revision a color before reusing hues with a dash pattern.
+  const revisions = families.groups.flatMap(group => [...group.profileIds].sort().map((id, revision) =>
+    ({ id, revision, family: keys.indexOf(group.key) })))
+    .sort((left, right) => left.revision - right.revision || left.family - right.family);
+  const exactRanks = new Map(revisions.map((profile, rank) => [profile.id, rank]));
   // Reuse existing theme-aware report hues; their use here is categorical, never a verdict.
   const colors = ["hsl(var(--primary))", "var(--status-success)", "var(--status-danger)",
     "hsl(var(--foreground))", "hsl(var(--muted-foreground))"];
@@ -23,11 +28,11 @@ export function completionSeriesStyles(
   return new Map(source.profiles.map(profile => {
     const family = families.identity(profile.id).group;
     const index = keys.indexOf(family.key);
-    const exactIndex = [...family.profileIds].sort().indexOf(profile.id);
-    const rank = display.active ? index : index + exactIndex * keys.length;
+    const rank = display.active ? index : exactRanks.get(profile.id)!;
+    const cycle = Math.floor(rank / colors.length);
     return [display.active ? display.identity(profile.id).group.id : profile.id, {
-      family_key: family.key, color: colors[index % colors.length]!, color_token: tokens[index % tokens.length]!,
-      dash: rank === 0 ? "" : `${2 + rank * 2} ${3 + rank % 3}`,
+      family_key: family.key, color: colors[rank % colors.length]!, color_token: tokens[rank % tokens.length]!,
+      dash: cycle === 0 ? "" : `${2 + cycle * 2} ${3 + cycle % 3}`,
     }];
   }));
 }
