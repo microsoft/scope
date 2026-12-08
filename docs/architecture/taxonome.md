@@ -1618,8 +1618,11 @@ axes, pairs, original counts, provenance and frozen JSON/evaluations.
 
 Curves use discrete step lines, integer budget ticks and a zero-to-100% Y axis.
 Colors and matching legend swatches use eight dedicated `--report-series-*`
-tokens: restrained blue, teal, violet, ochre, rose, cyan, olive and slate, with
-separate light/dark values. These categorical colors are shared by completion,
+tokens: blue, amber, magenta, teal, vermilion, cyan, olive and slate, with
+separate light/dark values. Widely separated leading hues distinguish the common
+three-surface comparison; browser checks cover both perceptual separation and
+background contrast rather than merely checking for different RGB values.
+These categorical colors are shared by completion,
 violin and paired-output plots, independently of semantic Lift/Drag colors.
 Full-report product identities keep hues stable under
 filters and reference changes. Displayed configurations use distinct solid

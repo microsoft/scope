@@ -206,7 +206,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     expect(await page.locator("#outside").evaluate(element => getComputedStyle(element).color)).toBe("rgb(1, 2, 3)");
     expect(await one.evaluate(element => getComputedStyle(element).color)).not.toBe(
       await two.evaluate(element => getComputedStyle(element).color));
-    // Both themes must resolve every categorical token with visible non-text contrast.
+    // Contrast against the page alone misses similar series: check perceptual separation too.
     const palettes: string[][] = [];
     for (const host of [one, two]) {
       const palette = await host.locator(".taxonome-report").evaluate(element => {
@@ -216,10 +216,23 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
           probe.style.color = `hsl(var(${token}))`;
           return getComputedStyle(probe).color;
         };
+        const linearRgb = (color: string) => color.match(/[\d.]+/g)!.map(Number).map(value => value / 255)
+          .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
         const luminance = (color: string) => {
-          const channels = color.match(/[\d.]+/g)!.map(Number).map(value => value / 255)
-            .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+          const channels = linearRgb(color);
           return channels[0]! * 0.2126 + channels[1]! * 0.7152 + channels[2]! * 0.0722;
+        };
+        // OKLab measures color differences more uniformly than RGB or hue angles.
+        const oklab = (color: string) => {
+          const [red, green, blue] = linearRgb(color);
+          const l = Math.cbrt(0.4122214708 * red! + 0.5363325363 * green! + 0.0514459929 * blue!);
+          const m = Math.cbrt(0.2119034982 * red! + 0.6806995451 * green! + 0.1073969566 * blue!);
+          const s = Math.cbrt(0.0883024619 * red! + 0.2817188376 * green! + 0.6299787005 * blue!);
+          return [
+            0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+            1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+            0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+          ];
         };
         const background = luminance(resolve("--background"));
         const colors = Array.from({ length: 8 }, (_, index) => resolve(`--report-series-${index + 1}`));
@@ -227,16 +240,20 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
           const foreground = luminance(color);
           return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
         });
+        const leadingColors = colors.slice(0, 3).map(oklab);
+        const separations = leadingColors.flatMap((left, index) => leadingColors.slice(index + 1).map(right =>
+          Math.hypot(...left.map((value, channel) => value - right[channel]!))));
         const theme = getComputedStyle(element);
         const statuses = ["--status-success", "--status-danger"].map(token => {
           probe.style.color = theme.getPropertyValue(token);
           return getComputedStyle(probe).color;
         });
         probe.remove();
-        return { colors, contrasts, statuses };
+        return { colors, contrasts, separations, statuses };
       });
       expect(new Set(palette.colors).size).toBe(8);
       expect(palette.contrasts.every(contrast => contrast >= 3)).toBe(true);
+      expect(palette.separations.every(distance => distance >= 0.2)).toBe(true);
       expect(palette.colors.every(color => !palette.statuses.includes(color))).toBe(true);
       palettes.push(palette.colors);
     }

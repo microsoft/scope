@@ -24,8 +24,13 @@ and emerald-400/red-400 in dark mode. They indicate verdicts, not actions;
 retain textual Lift/Drag labels instead of relying on color alone.
 
 The eight `--report-series-1` through `--report-series-8` HSL tokens identify
-categorical product surfaces: blue, teal, violet, ochre, rose, cyan, olive and
-slate, with dedicated light/dark values. Taxonome uses them consistently across
+categorical product surfaces: blue, amber, magenta, teal, vermilion, cyan, olive
+and slate, with dedicated light/dark values. The first three use widely separated
+hues rather than neighboring cool tones; browser checks require pairwise OKLab
+distance of at least 0.20 for those leading colors in both themes, in addition to
+3:1 contrast against the background for every series. This is a palette regression
+guard, not a guarantee of distinguishability for every form of color vision.
+Taxonome uses them consistently across
 its comparison summary, completion curves, distributions and paired-output
 plots. They are neither actions nor success/failure verdicts; preserve labels
 and introduce line dashes only after all eight distinct colors are exhausted.
