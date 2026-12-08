@@ -1217,13 +1217,30 @@ contexts remain explicitly Not comparable, even if descriptive rates are shown.
 Expand a group for the original version identities, measurements and an
 **Inspect original profile** action. Run/evidence tables retain original IDs.
 
-The first section is a compact table, not a grid of profile cards. It leads
+The first section is **Overview**, not a grid of profile cards. It leads
 with the configured primary outcome and retains its exact kind/key next to
 any friendly display label. Each variant keeps its own outcome
 rate, behavioral-assessment coverage, signed Multi-Turn lift in percentage points,
 turn-to-first-pass distribution, coding seconds and reported tokens with their own recorded n.
 Missing measurements stay explicit. Baseline identity never depends on a
 group name or sort order.
+
+Overview keeps that table, the completion curve and three compact violin plots
+together, without duplicating them in Detailed metrics. Violin order is completion
+turns, the table's selected coding/elapsed duration, then total tokens. A three-column
+grid stacks below a 900px report-container width; compact Vega views resize with
+their host and retain horizontal scrolling for larger profile cohorts. Short
+`P1`/`P2` configuration keys map to full names in the completion legend and remain
+stable across profile filtering. Curve and violin colors share the same categorical
+product-family palette, never Lift/Drag semantics. Exact statistics, definitions,
+curve coverage and source records remain in native disclosures. Missing/partial
+measurement warnings remain visible.
+
+Section order is Overview, Detailed metrics, Coverage, Behaviors, Source attribution,
+Findings & evidence, then Methodology. Stable `#comparison` and `#metrics` anchors
+now identify Overview and Detailed metrics; `#completion-by-turn` is retained.
+Detailed metrics keeps output-token scatter/bagplots, additional recorded metrics
+and methodology. Coverage immediately precedes Behaviors.
 
 Every data-column header except the first identity/configuration column has
 rich top-layer help for its definition, denominator, units and exclusions.
@@ -1265,7 +1282,7 @@ Explicit statistics tables and full plot descriptions always retain exact n/popu
 Partial exclusions are explained by that coverage control, without a duplicate
 warning line underneath each mini-plot.
 
-Section 3 also derives **turns to first gate pass** from the configured primary
+Overview also derives **turns to first gate pass** from the configured primary
 outcome (or report headline) when it identifies an imported overall gate.
 Each distinct selected attempt contributes its earliest `passed: true`
 iteration in that gate's `source_verdicts`, never an ATIF step/message/tool-call

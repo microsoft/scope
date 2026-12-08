@@ -85,6 +85,7 @@ async function completionFixture() {
     headlineMetric: { kind: "imported-gate", metric_key: "select" }, importedResultKind: "scope-attempts",
     importedRuns: runs.map((run, index) => ({
       id: run.id, profileId: run.profile.id, scenarioId: "scenario", status: index === 2 ? "failed" : "succeeded",
+      source_metrics: { durationMs: (index + 1) * 1000, tokens: (index + 1) * 1000 },
       gates: { select: { status: index === 2 ? "fail" : "pass", source_verdicts: histories[index] } }, criteria: {},
     })),
   });
@@ -194,6 +195,55 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     // The compiled host shows a signed, attempt-weighted score and keyboard-accessible formula.
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.evaluate(() => window.mountCompletionReport());
+    // The overview owns each key visualization once; coverage sits immediately before behaviors.
+    expect(await one.locator(".taxonome-report > div > section").evaluateAll(sections => sections.map(section => section.id)))
+      .toEqual(["comparison", "metrics", "coverage", "behavior", "sources", "evidence", "methodology"]);
+    expect(await one.locator(".section-nav a").allTextContents()).toEqual([
+      "01 Overview", "02 Detailed metrics", "03 Coverage", "04 Behaviors", "05 Sources", "06 Evidence", "07 Methodology",
+    ]);
+    expect(await one.locator("#comparison > h2").innerText()).toBe("01 / Overview");
+    expect(await one.locator("#comparison .overview-visuals > #completion-by-turn").count()).toBe(1);
+    expect(await one.locator("#completion-by-turn").count()).toBe(1);
+    const overviewPlots = one.locator(".overview-distributions > .distribution");
+    expect(await overviewPlots.evaluateAll(plots => plots.map(plot => (plot as HTMLElement).dataset.metric)))
+      .toEqual(["turns_to_first_pass", "elapsed_seconds", "total_tokens"]);
+    expect(await overviewPlots.locator(".distribution-details[open]").count()).toBe(0);
+    expect(await overviewPlots.locator(".distribution-details table").count()).toBe(6);
+    const plotBounds = () => overviewPlots.evaluateAll(plots => plots.map(plot => {
+      const { x, y, width, height } = plot.getBoundingClientRect();
+      return { x, y, width, height, svgWidth: plot.querySelector("svg")!.getBoundingClientRect().width };
+    }));
+    await expect.poll(async () => (await plotBounds()).every(plot => plot.svgWidth <= plot.width + 1)).toBe(true);
+    const widePlots = await plotBounds();
+    expect(widePlots.every(plot => plot.y === widePlots[0]!.y)).toBe(true);
+    expect(widePlots[1]!.x).toBeGreaterThan(widePlots[0]!.x + widePlots[0]!.width);
+    // A narrow embedded host stacks the charts and resizing back refits their actual Vega bounds.
+    await one.evaluate(element => { element.style.width = "550px"; });
+    const narrowPlots = await plotBounds();
+    expect(narrowPlots.every(plot => plot.x === narrowPlots[0]!.x)).toBe(true);
+    expect(narrowPlots[1]!.y).toBeGreaterThanOrEqual(narrowPlots[0]!.y + narrowPlots[0]!.height);
+    await one.evaluate(element => { element.style.width = ""; });
+    await expect.poll(async () => (await plotBounds()).every(plot => plot.svgWidth <= plot.width + 1)).toBe(true);
+    // Every violin reuses the completion curve's categorical profile color, not Lift/Drag color semantics.
+    const curveColor = await one.locator('.completion-series[data-profile-id="variant"]').evaluate(element => getComputedStyle(element).stroke);
+    for (const plot of await overviewPlots.all()) {
+      const points = plot.locator(".mark-symbol path");
+      const colors = await points.evaluateAll(points => points.filter(point =>
+        (point as SVGPathElement & { __data__: { datum: { profile_id: string } } }).__data__.datum.profile_id === "variant")
+        .map(point => getComputedStyle(point).fill));
+      expect(colors.length).toBeGreaterThan(0);
+      expect(colors.every(color => color === curveColor)).toBe(true);
+      expect(await plot.locator(".role-axis-label text").allTextContents()).toContain("P1n=1");
+    }
+    // Existing verdict filtering separates observed/negative, non-binary and failed findings.
+    const verdictFilter = one.getByLabel("Finding verdict", { exact: true });
+    for (const [verdict, count] of [["Observed", 0], ["Not observed", 1], ["indeterminate", 1],
+      ["inapplicable", 1], ["Evaluation failed", 1]] as const) {
+      await verdictFilter.selectOption(verdict);
+      expect(await one.locator(".finding-select").count()).toBe(count);
+    }
+    await verdictFilter.selectOption("");
+    expect(await one.locator(".finding-select").count()).toBe(4);
     // Every metric header explains its own denominator/units; profile identity stays plain.
     const columnHeaders = one.locator(".surface-comparison > table > thead th");
     expect(await columnHeaders.count()).toBe(7);

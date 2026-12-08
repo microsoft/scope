@@ -75,11 +75,11 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       const actual = await page.evaluate(() => ({
         background: getComputedStyle(document.body).backgroundColor, foreground: getComputedStyle(document.body).color,
         font: getComputedStyle(document.body).fontFamily, mono: getComputedStyle(document.querySelector("code")!).fontFamily,
-        action: getComputedStyle(document.querySelector("#metrics .distribution .mark-symbol path")!).fill,
-        secondary: getComputedStyle(document.querySelector("#metrics .role-axis-label text")!).fill,
+        action: getComputedStyle(document.querySelector("#methodology a[download]")!).color,
+        secondary: getComputedStyle(document.querySelector(".distribution .role-axis-label text")!).fill,
       }));
       expect(actual).toEqual(expected);
-      expect(await page.locator("#metrics .distribution .mark-symbol path").count()).toBe(70);
+      expect(await page.locator(".distribution .mark-symbol path").count()).toBe(70);
       expect(await page.locator("#completion-by-turn").innerText()).toContain("0/50 attempts have known histories; 50 unknown");
       expect(await page.locator("#completion-by-turn").innerText()).toContain("curve unavailable");
       expect(await page.locator("#completion-by-turn svg").count()).toBe(0);
@@ -97,7 +97,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await page.waitForSelector("#methodology");
     expect(await page.locator("html").getAttribute("lang")).toBe("en");
     expect(await page.locator('meta[name="viewport"]').getAttribute("content")).not.toContain("maximum-scale");
-    expect(await page.locator("#comparison .vega-chart svg").count()).toBe(1);
+    expect(await page.locator(".comparison-details .vega-chart svg").count()).toBe(1);
     expect(await page.locator(".group-overview").count()).toBe(10);
     expect(await page.locator(".surface-comparison").evaluate(element => element.scrollHeight <= element.clientHeight + 1)).toBe(true);
     expect(await page.locator(".profile-card").count()).toBe(0);
@@ -148,7 +148,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await firstVariant.getByText("Model, harness & instructions", { exact: true }).click();
     expect(await firstVariant.locator("pre").first().innerText()).toContain('"harness"');
     expect(await firstVariant.locator("pre").first().innerText()).toContain('"model"');
-    expect(await page.locator("#metrics .distribution .mark-symbol path").count()).toBe(70);
+    expect(await page.locator(".distribution .mark-symbol path").count()).toBe(70);
     expect(await page.locator("html").getAttribute("data-storage-writes")).toBe(storageBefore);
     const downloadedHash = await page.evaluate(async () => {
       const link = document.querySelector<HTMLAnchorElement>("#methodology a[download]")!;
@@ -189,17 +189,17 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await page.getByLabel("Comparison measurement", { exact: true }).selectOption(JSON.stringify(["imported-criterion", "Upgraded to SPFx v1.22.0"]));
     await page.waitForSelector("#methodology");
     expect(await page.locator("#comparison").innerText()).toContain("-20.0 pp");
-    const labels = await page.locator("#comparison .role-axis-label text").allTextContents();
+    const labels = await page.locator(".comparison-details .role-axis-label text").allTextContents();
     expect(labels).toContain("No extensions");
     expect(await page.locator("#coverage .role-axis-label text").allTextContents()).toContain("Done");
-    const annotations = await page.locator("#comparison .mark-text text").allTextContents();
+    const annotations = await page.locator(".comparison-details .mark-text text").allTextContents();
     expect(annotations.some(text => text.includes("Lift"))).toBe(true);
     expect(annotations.some(text => text.includes("Drag"))).toBe(true);
     expect(annotations.some(text => text.includes("No change"))).toBe(true);
-    const fills = await page.locator("#comparison .mark-rect path").evaluateAll(paths =>
+    const fills = await page.locator(".comparison-details .mark-rect path").evaluateAll(paths =>
       paths.map(path => path.getAttribute("fill")));
     expect(new Set(fills).size).toBe(3);
-    const clipped = await page.locator("#comparison .mark-text text").evaluateAll(labels =>
+    const clipped = await page.locator(".comparison-details .mark-text text").evaluateAll(labels =>
       labels.filter(label => {
         const bounds = label.getBoundingClientRect();
         const svg = label.closest("svg")!.getBoundingClientRect();
@@ -208,9 +208,9 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(clipped).toEqual([]);
     // Narrow views pan the complete chart rather than clipping its verdict text.
     await page.setViewportSize({ width: 390, height: 844 });
-    const chartRegion = page.locator("#comparison .vega-chart");
+    const chartRegion = page.locator(".comparison-details .vega-chart");
     await chartRegion.evaluate(element => { element.scrollLeft = element.scrollWidth; });
-    const annotation = await page.locator("#comparison .mark-text text").filter({ hasText: "+80.0 pp · Lift" }).first().boundingBox();
+    const annotation = await page.locator(".comparison-details .mark-text text").filter({ hasText: "+80.0 pp · Lift" }).first().boundingBox();
     const region = await chartRegion.boundingBox();
     expect(annotation!.x).toBeGreaterThanOrEqual(region!.x);
     expect(annotation!.x + annotation!.width).toBeLessThanOrEqual(region!.x + region!.width);
@@ -220,15 +220,15 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.locator("#coverage svg").count()).toBe(1);
     expect(await page.locator("#behavior").innerText()).toContain("No comparable measurements");
     expect(await page.locator("#sources").innerText()).toContain("No comparable measurements");
-    expect(await page.locator("#metrics .distribution svg").count()).toBe(2);
+    expect(await page.locator(".distribution svg").count()).toBe(2);
     const seconds = page.locator('[data-metric="coding_seconds"]');
     const tokens = page.locator('[data-metric="total_tokens"]');
     expect(await seconds.locator(".mark-symbol path").count()).toBe(20);
     expect(await tokens.locator(".mark-symbol path").count()).toBe(50);
-    expect(await seconds.innerText()).toContain("(n=0)");
+    expect(await seconds.textContent()).toContain("(n=0)");
     expect(await seconds.innerText()).toContain("255 s");
     expect(await tokens.innerText()).toContain("941K");
-    const values = await page.locator("#metrics .distribution .mark-symbol path").evaluateAll(paths => paths.map(path =>
+    const values = await page.locator(".distribution .mark-symbol path").evaluateAll(paths => paths.map(path =>
       (path as SVGPathElement & { __data__: { datum: { value: number } } }).__data__.datum.value));
     expect(values).toEqual(expect.arrayContaining([668, 752, 4175020]));
     for (const [metric, block] of [["coding_seconds", seconds], ["total_tokens", tokens]] as const) {
@@ -238,7 +238,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     }
 
     // Measure the rendered closed polygons, not merely the presence of Vega area nodes.
-    const geometry = await page.locator("#metrics .mark-area path").evaluateAll(paths => paths.map(path => {
+    const geometry = await page.locator(".distribution .mark-area path").evaluateAll(paths => paths.map(path => {
       const points = [...path.getAttribute("d")!.matchAll(/[ML](-?[\d.]+),(-?[\d.]+)/g)]
         .map(match => [Number(match[1]), Number(match[2])]);
       const center = (Math.min(...points.map(point => point[0])) + Math.max(...points.map(point => point[0]))) / 2;
@@ -269,7 +269,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await seconds.locator("table").first().locator("tbody tr").count()).toBe(10);
     expect((await seconds.locator(".role-axis-label text").allTextContents()).some(label => /e\+\d/.test(label))).toBe(false);
     // Actual SVG bounds prove labels neither collide with samples nor clip at edges.
-    const labelGeometry = () => page.locator("#metrics .distribution svg").evaluateAll(charts => charts.map(svg => {
+    const labelGeometry = () => page.locator(".distribution svg").evaluateAll(charts => charts.map(svg => {
       const bounds = svg.getBoundingClientRect();
       const medians = [...svg.querySelectorAll(".median_labels text")].map(label => label.getBoundingClientRect());
       const points = [...svg.querySelectorAll(".mark-symbol path")].map(point => point.getBoundingClientRect());
@@ -326,7 +326,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await firstDot.click();
     await page.waitForSelector("#methodology");
     expect(await page.locator("#evidence .finding-attempt").innerText()).toContain(selectedRun);
-    expect(await page.locator("#metrics .distribution .mark-symbol path").count()).toBe(10);
+    expect(await page.locator(".distribution .mark-symbol path").count()).toBe(10);
     await page.getByLabel("Profile", { exact: true }).selectOption("");
     await page.waitForSelector("#methodology");
     await page.getByLabel("Profile", { exact: true }).selectOption("6a16eaf2e315e6ee91a2051b");
@@ -345,7 +345,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await page.waitForSelector("#methodology");
 
     // A real chart mark selects a cohort, while native selects provide keyboard parity.
-    await page.locator("#comparison svg .mark-rect path").first().click();
+    await page.locator(".comparison-details svg .mark-rect path").first().click();
     await expect.poll(() => page.locator(".group-overview").count()).toBe(1);
     expect(await page.locator("#coverage").innerText()).toContain("5 / 50 packaged trajectories");
     await page.getByLabel("Profile", { exact: true }).selectOption("69eb344eb8c034dc13bf4b13");
@@ -457,15 +457,15 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.evaluate(() => "injected" in window)).toBe(false);
     expect(await page.locator("#behavior svg").count()).toBe(1);
     expect(await page.locator("#sources svg").count()).toBe(1);
-    expect(await page.locator("#metrics .distribution .mark-symbol path").count()).toBe(6);
+    expect(await page.locator(".distribution .mark-symbol path").count()).toBe(6);
     expect(await page.locator('[data-metric="total_tokens"] .mark-symbol path').count()).toBe(3);
     const baselineTokens = report.run_metrics.samples.find(sample => sample.metric_id === "total_tokens" && sample.run_id === "base")!.value!;
     expect(await page.locator(".group-overview").first().innerText()).toContain(compactMetric(baselineTokens));
     expect(await page.locator('.group-overview [data-inline-metric="total_tokens"] .inline-metric-label').first().innerText()).not.toContain("n=");
-    expect(await page.locator("#metrics .mark-area path").count()).toBe(0);
-    expect(await page.locator("#metrics").innerText()).toContain("constant; small n");
+    expect(await page.locator(".distribution .mark-area path").count()).toBe(0);
+    expect(await page.locator(".distribution-grid").allTextContents()).toEqual(expect.arrayContaining([expect.stringContaining("constant; small n")]));
     expect(await page.locator("#comparison").getByRole("columnheader", { name: "Elapsed distribution (s)", exact: true }).count()).toBeGreaterThan(0);
-    expect(await page.locator('#metrics [data-metric="elapsed_seconds"]').innerText()).toContain("attempt.durationMs");
+    expect(await page.locator('[data-metric="elapsed_seconds"]').textContent()).toContain("attempt.durationMs");
     expect(await page.locator("#evidence").innerText()).toContain("Imported attempt criteria and gates");
     expect(await page.locator(".group-overview").count()).toBe(2);
     const automatic = page.locator(".surface-comparison > table > tbody").filter({ hasText: "mcp_servers: fixture-server" });
@@ -517,7 +517,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await page.waitForSelector("#methodology");
     expect(await page.locator("#comparison").innerText()).toContain("Not comparable");
     expect(await page.locator("#comparison .effect-indicator").count()).toBe(0);
-    expect(await page.locator("#comparison .vega-chart svg").count()).toBe(0);
+    expect(await page.locator(".comparison-details .vega-chart svg").count()).toBe(0);
     expect(await page.getByLabel("Evidence trajectory").locator("option").count()).toBe(2);
     expect(external).toEqual([]);
     expect(errors).toEqual([]);
@@ -596,17 +596,17 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await page.waitForSelector("#methodology");
     const beforeMeasurements = await variantMeasurements();
     const beforeHash = await reportHash();
-    const statisticRows = () => page.locator('#metrics > .distribution-grid > article:not([data-metric="turns_to_first_pass"]) > .table-scroll tr[data-profile-id]')
+    const statisticRows = () => page.locator('.distribution-grid > article:not([data-metric="turns_to_first_pass"]) > .distribution-details > .table-scroll tr[data-profile-id]')
       .evaluateAll(rows => rows.map(row => ({
         profile: (row as HTMLElement).dataset.profileId,
         metric: row.closest<HTMLElement>("[data-metric]")!.dataset.metric,
         values: [...row.querySelectorAll("td")].slice(1).map(cell => cell.textContent),
       })).sort((a, b) => `${a.metric}/${a.profile}`.localeCompare(`${b.metric}/${b.profile}`)));
-    const samplePoints = () => page.locator("#metrics .distribution .mark-symbol path").evaluateAll(points => points.map(point => {
+    const samplePoints = () => page.locator(".distribution .mark-symbol path").evaluateAll(points => points.map(point => {
       const item = (point as SVGPathElement & { __data__: { datum: { id: string; profile_id: string; value: number } } }).__data__.datum;
       return { id: item.id, profile: item.profile_id, value: item.value };
     }).sort((a, b) => a.id.localeCompare(b.id)));
-    const axisDomains = () => page.locator("#metrics .vega-chart").evaluateAll(charts => charts.map(chart => ({
+    const axisDomains = () => page.locator(".distribution .vega-chart").evaluateAll(charts => charts.map(chart => ({
       metric: chart.closest<HTMLElement>("[data-metric]")!.dataset.metric,
       domain: (chart as HTMLElement).dataset.valueDomain,
     })));
@@ -637,7 +637,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       await page.waitForSelector("#methodology");
       expect(await page.locator(".group-overview").count()).toBe(2);
       expect(await reportHash()).toBe(beforeHash);
-      expect(await page.locator("#metrics .distribution .mark-symbol path").count()).toBe(18);
+      expect(await page.locator(".distribution .mark-symbol path").count()).toBe(18);
       expect(await samplePoints()).toEqual(pooledSamples);
       const pooledStatistics = await statisticRows();
       expect(pooledStatistics).toHaveLength(pooled.report.run_metrics.summaries.filter(item => item.scenario_id === "s").length);
@@ -655,9 +655,9 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
         pooled.report.baseline_profile_id, pooledId,
       ]);
       expect(await page.locator("#comparison").innerText()).toContain("different recorded model, harness or instruction contexts");
-      expect(await page.locator("#metrics .distribution svg").count()).toBe(2);
-      expect(await page.locator("#metrics .mark-area path").count()).toBe(4);
-      expect(await page.locator("#metrics .vega-chart").evaluateAll(charts => charts.every(chart => {
+      expect(await page.locator(".distribution svg").count()).toBe(2);
+      expect(await page.locator(".distribution .mark-area path").count()).toBe(4);
+      expect(await page.locator(".distribution .vega-chart").evaluateAll(charts => charts.every(chart => {
         const ids: string[] = JSON.parse((chart as HTMLElement).dataset.profileIds!);
         return Number(chart.querySelector("svg")!.getAttribute("width")) <= Math.max(640, chart.clientWidth, ids.length * 150 + 100) + 1;
       }))).toBe(true);
@@ -713,14 +713,14 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       await expect.poll(() => page.locator(".surface-comparison").evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
       expect(await page.locator(".surface-comparison").evaluate(element => element.clientWidth <= innerWidth)).toBe(true);
       expect(await toggle.evaluate(element => element.getBoundingClientRect().right <= innerWidth)).toBe(true);
-      await page.locator("#metrics .vega-chart").first().focus();
+      await page.locator(".distribution .vega-chart").first().focus();
       await page.keyboard.press("ArrowRight");
-      await expect.poll(() => page.locator("#metrics .vega-chart").first().evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
+      await expect.poll(() => page.locator(".distribution .vega-chart").first().evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
       await page.getByLabel("Profile", { exact: true }).selectOption(pooledId);
       await page.waitForSelector("#methodology");
       expect(await picker.inputValue()).toBe(selectedMember);
       expect(await picker.locator("option").count()).toBe(7);
-      expect(await page.locator("#metrics .distribution .mark-symbol path").count()).toBe(12);
+      expect(await page.locator(".distribution .mark-symbol path").count()).toBe(12);
       expect((await samplePoints()).every(item => item.profile === pooledId)).toBe(true);
       expect(await page.locator('.group-overview .inline-distribution:not([data-inline-metric="turns_to_first_pass"])').count()).toBe(2);
       await page.getByLabel("Behavior", { exact: true }).selectOption("malformed");
@@ -748,8 +748,8 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       expect(await axisDomains()).toEqual(beforeDomains);
       expect(await comparisonRows()).toEqual(beforeComparisons);
       expect(await sourceReferences()).toEqual(beforeSources);
-      expect(await page.locator("#metrics .profile-facet").count()).toBe(0);
-      expect(await page.locator("#metrics .distribution svg").count()).toBe(2);
+      expect(await page.locator(".distribution-grid .profile-facet").count()).toBe(0);
+      expect(await page.locator(".distribution svg").count()).toBe(2);
       expect(await page.getByLabel("Profile", { exact: true }).locator("optgroup").count()).toBe(0);
       expect(await picker.inputValue()).toBe(selectedMember);
     }

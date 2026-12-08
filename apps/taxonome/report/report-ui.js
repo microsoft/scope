@@ -412,12 +412,16 @@ function completionCurveView(curve, profileLabel, baselineId, gate, styles) {
   const block = node("article", undefined, "completion-curve");
   block.id = "completion-by-turn";
   block.dataset.horizon = curve.horizon;
+  const assumptions = node("details", undefined, "completion-curve-details");
+  assumptions.append(node("summary", "Coverage, turn budgets & interpretation"),
+    node("p", `Cumulative first overall ${gate?.metric_key ?? "headline"} gate passes by integer turn budget, not sustained passing at every later iteration. Unlike the violin, this denominator includes known noncompleters. Unlike the final completion rate, this shows when completion was reached.`, "muted"));
   block.append(node("h3", "Completion by turn"),
-    node("p", `Cumulative first overall ${gate?.metric_key ?? "headline"} gate passes by integer turn budget, not sustained passing at every later iteration. Unlike the violin, this denominator includes known noncompleters. Unlike the final completion rate, this shows when completion was reached.`, "muted"),
-    node("p", `${curve.known}/${curve.population} attempts have known histories; ${curve.unknown} unknown (missing, invalid or conflicting budget/history). Unknowns are excluded, not counted as failures or successes. With incomplete coverage these are known-history shares, not all-submission estimates.`, curve.unknown ? "notice" : "muted"));
-  if (curve.horizon) block.append(node("p",
+    node("p", `${curve.known}/${curve.population} attempts have known histories; ${curve.unknown} unknown.${curve.unknown
+      ? " Missing, invalid or conflicting histories are excluded, not counted as failures or successes. These are known-history shares, not all-submission estimates."
+      : " Fixed denominators include known noncompleters."}`, curve.unknown ? "notice" : "muted"));
+  if (curve.horizon) assumptions.append(node("p",
     `Shared plotted turn budgets: 1–${curve.horizon} (${curve.horizon_basis}${curve.restricted_by_open_history ? "; limited by a nonterminal or unconfirmed no-pass history" : ""}). ${curve.configured_budgets.length ? `Recorded configured limits: ${curve.configured_budgets.join(", ")} iterations. ` : "No configured limits inferred. "}All curves use this same support and fixed denominators. A confirmed finished failure stays a noncompletion of that recorded attempt; no extra executed turns, hypothetical continuation or completion time is invented. This is not a Kaplan–Meier estimate.`, "muted"));
-  block.append(table(["Product configuration", "Known / selected attempts", "Unknown", "Missing history", "Invalid / budget conflict",
+  assumptions.append(table(["Product configuration", "Known / selected attempts", "Unknown", "Missing history", "Invalid / budget conflict",
     "Confirmed terminal failures", "Other observed noncompleters"], curve.series.map(series => [
     `${series.profile_id === baselineId ? "Baseline/reference · " : ""}${profileLabel(series.profile_id)}`,
     `${series.denominator} / ${series.population}`, series.unknown, series.missing, series.invalid,
@@ -425,7 +429,7 @@ function completionCurveView(curve, profileLabel, baselineId, gate, styles) {
   ]), "Completion-curve coverage · fixed original-attempt denominators"));
   const plotted = curve.series.filter(series => series.points.length);
   if (!plotted.length) {
-    block.append(node("p", "Completion-by-turn curve unavailable: no supported overall gate histories in this selection. Missing histories are not zero completion.", "notice"));
+    block.append(node("p", "Completion-by-turn curve unavailable: no supported overall gate histories in this selection. Missing histories are not zero completion.", "notice"), assumptions);
     return block;
   }
   const target = node("div", undefined, "completion-plot");
@@ -488,7 +492,8 @@ function completionCurveView(curve, profileLabel, baselineId, gate, styles) {
     legend.append(item);
   }
   target.append(svg);
-  block.append(target, legend, node("p",
+  block.append(target, legend, assumptions);
+  assumptions.append(node("p",
     "Colors identify product configurations, not Lift/Drag verdicts. Exact version variants retain their product family's hue with distinct line patterns; labels and exact counts remain authoritative.", "muted"));
   const data = node("details");
   data.append(node("summary", "Exact completion counts and contributing attempts"));
@@ -638,7 +643,7 @@ function barSpec(rows, { x, label, title, zero = false, width = 620, domain, the
 }
 
 /** Native Vega violins with every run dot, an IQR box, observed whiskers and median. */
-function violinSpec(summaries, samples, definition, width, domainSummaries = summaries, themeRoot = document.body) {
+function violinSpec(summaries, samples, definition, width, domainSummaries, themeRoot, styles, compact) {
   const color = name => themeColor(name, themeRoot);
   const font = getComputedStyle(themeRoot).fontFamily;
   const measure = document.createElement("canvas").getContext("2d");
@@ -668,20 +673,26 @@ function violinSpec(summaries, samples, definition, width, domainSummaries = sum
     if (line) lines.push(line);
     return lines;
   };
-  const rows = summaries.map((summary, index) => ({
-    ...summary, profile_index: index,
-    axis_label: [...wrapLabel(summary.profile_label), `n=${summary.n}`],
-    annotation: summary.median === undefined ? "" : `${compactMetric(summary.median)}${definition.unit === "seconds" ? " s" : ""}`,
-  }));
+  const rows = summaries.map((summary, index) => {
+    const style = styles.get(summary.profile_id);
+    if (!style) throw new Error(`Missing distribution configuration style ${summary.profile_id}`);
+    return {
+      ...summary, profile_index: index, profile_color: color(style.color_token),
+      axis_label: [...wrapLabel(summary.short_label ?? summary.profile_label), `n=${summary.n}`],
+      annotation: summary.median === undefined ? "" : `${compactMetric(summary.median)}${definition.unit === "seconds" ? " s" : ""}`,
+    };
+  });
   const stats = rows.filter(row => row.n > 0);
   const points = samples.filter(sample => sample.state === "available").map(sample => {
     const summary = rows.find(row => row.profile_id === sample.profile_id);
     const index = summary.valid_sample_ids.indexOf(sample.id);
-    return { ...sample, profile_index: summary.profile_index, offset: summary.n === 1 ? 0 : (index / (summary.n - 1) - 0.5) * 0.45 };
+    return { ...sample, profile_index: summary.profile_index, profile_color: summary.profile_color,
+      offset: summary.n === 1 ? 0 : (index / (summary.n - 1) - 0.5) * 0.45 };
   });
   const density = rows.flatMap(row => {
     const peak = Math.max(0, ...row.density.map(point => point.density));
-    return row.density.map(point => ({ ...point, profile_index: row.profile_index, relative_width: point.density / peak }));
+    return row.density.map(point => ({ ...point, profile_index: row.profile_index, profile_color: row.profile_color,
+      relative_width: point.density / peak }));
   });
   // Facets share the selected population's original full and central axis windows.
   const min = Math.min(...domainSummaries.map(row => row.min));
@@ -691,7 +702,7 @@ function violinSpec(summaries, samples, definition, width, domainSummaries = sum
   return {
     $schema: "https://vega.github.io/schema/vega/v6.json",
     description: `${definition.label} by profile; all valid run samples, IQR box, median and 1.5 IQR whiskers.`,
-    width: plotWidth, height: 380,
+    width: plotWidth, height: compact ? 240 : 380,
     padding: { left: leftPadding, right: 28, top: 48, bottom: 24 + Math.max(...rows.map(row => row.axis_label.length)) * 14 },
     // Fixed plot bounds prevent off-window tails from changing zoomed SVG layout.
     autosize: "none",
@@ -732,7 +743,7 @@ function violinSpec(summaries, samples, definition, width, domainSummaries = sum
             x: { signal: "bandwidth('profile') * (0.5 - datum.relative_width * 0.45)" },
             width: { signal: "bandwidth('profile') * datum.relative_width * 0.9" },
             y: { scale: "value", field: "value" },
-            fill: { value: color("--primary") }, fillOpacity: { value: 0.08 }, stroke: { value: color("--primary") },
+            fill: { field: "profile_color" }, fillOpacity: { value: 0.08 }, stroke: { field: "profile_color" },
           } } }] },
       { type: "rule", aria: false, clip: true, from: { data: "stats" }, encode: { update: {
         x: { scale: "profile", field: "profile_index", band: 0.5 },
@@ -755,7 +766,7 @@ function violinSpec(summaries, samples, definition, width, domainSummaries = sum
       { type: "symbol", name: "run_points", aria: false, clip: true, from: { data: "samples" }, encode: { update: {
         x: { signal: "scale('profile', datum.profile_index) + bandwidth('profile') * (0.5 + datum.offset)" },
         y: { scale: "value", field: "value" }, size: { value: 28 },
-        fill: { value: color("--primary") }, stroke: { value: color("--card") }, strokeWidth: { value: 0.75 },
+        fill: { field: "profile_color" }, stroke: { value: color("--card") }, strokeWidth: { value: 0.75 },
         cursor: { value: "pointer" }, tooltip: { signal: "datum" },
       } } },
       { type: "text", name: "median_labels", aria: false, interactive: false, from: { data: "stats" }, encode: { update: {
@@ -804,7 +815,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
   surface.append(heading);
   const navigation = node("nav", undefined, "section-nav");
   navigation.setAttribute("aria-label", "Report sections");
-  for (const [id, label] of [["comparison", "01 Comparison"], ["coverage", "02 Coverage"], ["metrics", "03 Completion & distributions"], ["behavior", "04 Behaviors"], ["sources", "05 Sources"], ["evidence", "06 Evidence"], ["methodology", "07 Methodology"]]) {
+  for (const [id, label] of [["comparison", "01 Overview"], ["metrics", "02 Detailed metrics"], ["coverage", "03 Coverage"], ["behavior", "04 Behaviors"], ["sources", "05 Sources"], ["evidence", "06 Evidence"], ["methodology", "07 Methodology"]]) {
     const link = node("a", label);
     link.href = `#${id}`;
     navigation.append(link);
@@ -955,7 +966,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         await view.runAsync();
         if (current !== generation) { view.finalize(); return; }
     };
-    const summary = section("comparison", "01 / Baseline-relative comparison", "Unpaired, not causal. Multi-Turn lift summarizes completion and speed relative to the baseline at a common turn budget.");
+    const summary = section("comparison", "01 / Overview", "Compare task outcomes, completion speed, elapsed or coding time, and reported tokens. Descriptive, unpaired comparisons—not causal effects.");
     const selection = comparisonSelection(report, presentation, scenario.value, profile.value, selectedMetricKey);
     const selectedDefinition = selection.selected;
     const comparisons = presentationProfiles.arrange(selection.comparisons, profileId);
@@ -1164,6 +1175,10 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     summary.append(grouped,
       node("p", "Boxes: Q1–Q3 · stroke: median · whiskers: observed 1.5-IQR range · dots: all tails, or actual observations when n<3. Constants show one position. Shared full-range linear scale per metric; labels retain median and n. Turns show first overall gate pass for observed completions only; noncompleters are excluded and disclosed in n, never assigned a completion turn.", "inline-plot-legend muted"),
       node("p", "On narrow screens, scroll the table horizontally; focus it and use Left/Right arrow keys.", "table-scroll-hint muted"));
+    // Keep the key charts next to the table, ahead of optional comparison explanations.
+    const overviewVisuals = node("div", undefined, "overview-visuals");
+    const overviewDistributions = node("div", undefined, "distribution-grid overview-distributions");
+    summary.append(overviewVisuals);
     // A native disclosure is available to touch, keyboard and screen-reader users.
     const completionHelp = node("details", undefined, "completion-lift-help");
     completionHelp.append(node("summary", "What is Multi-Turn lift?"),
@@ -1210,7 +1225,9 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     details.append(profileTable(["Profile", "Metric", `Profile ${outcomeLabel} / assessed`, `Baseline ${outcomeLabel} / assessed`, "Population (profile / baseline)", "Delta", "Verdict"],
       comparisons, item => [profileLabel(item.profile_id), item.label, rate(item), rate(item.baseline), `${item.population} / ${item.baseline?.population ?? 0}`, delta(item), item.verdict], `Headline comparison · ${metricKind(selectedDefinition?.kind)}`));
 
-    const coverage = section("coverage", "02 / Population & outcome coverage", "All selected members and evaluation states are retained. Pass/fail denominators exclude skipped, absent and non-applicable verdicts; incomplete cohorts are not comparable.");
+    const metricSection = section("metrics", "02 / Detailed metrics",
+      "Inspect output-token relationships, exact measurements and source records. Coding-stage and attempt elapsed seconds are distinct; reported tokens are not dollar cost.");
+    const coverage = section("coverage", "03 / Population & outcome coverage", "All selected members and evaluation states are retained. Pass/fail denominators exclude skipped, absent and non-applicable verdicts; incomplete cohorts are not comparable.");
     const states = ["observed", "negative", "indeterminate", "inapplicable", "failed", "missing", "not-evaluable"];
     const slots = members.flatMap(member => member.coverage.filter(item => !behavior.value || item.element_id === behavior.value));
     const counts = states.map(state => ({ state, count: slots.filter(item => item.state === state).length }));
@@ -1236,8 +1253,6 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     coverage.append(contextBalanceView(deriveContextBalance(sourceReport, scenario.value,
       aggregateVersions.checked, members.map(member => member.id)), sourceReport));
 
-    const metricSection = section("metrics", "03 / Completion by turn & distributions",
-      "All valid recorded samples are retained; full-range view shows every tail. Coding-stage and attempt elapsed seconds are distinct measurements; reported tokens are not dollar cost. Small-sample densities are descriptive only.");
     if (report.run_metrics) {
       const selectedAttempts = scenarioCurve.attempts.filter(attempt => !profile.value || attempt.profile_id === profile.value);
       const curve = { ...scenarioCurve, attempts: selectedAttempts,
@@ -1245,8 +1260,12 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         unknown: selectedAttempts.filter(attempt => !attempt.known).length,
         series: scenarioCurve.series.filter(series => !profile.value || series.profile_id === profile.value) };
       const styles = completionSeriesStyles(sourceReport, aggregation.enabled);
-      metricSection.append(completionCurveView(curve, profileLabel, report.baseline_profile_id,
+      // These short keys and colors stay fixed across metrics and profile filtering.
+      const shortLabels = new Map(report.profiles.map((profile, index) => [profile.id, `P${index + 1}`]));
+      const overviewProfileLabel = id => `${shortLabels.get(id)} · ${profileLabel(id)}`;
+      overviewVisuals.append(completionCurveView(curve, overviewProfileLabel, report.baseline_profile_id,
         presentation.primary_outcome ?? sourceReport.headline_metric, styles));
+      overviewVisuals.append(overviewDistributions);
       const metrics = displayMetrics;
       const metricGrid = node("div", undefined, "distribution-grid");
       const inspect = sample => {
@@ -1379,16 +1398,24 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         plot.append(pairData);
       }
       metricSection.append(metricGrid, node("p", report.run_metrics.methodology, "muted"));
-      for (const definition of metrics.definitions) {
+      const overviewMetricIds = [turns.definition.id, durationMetric, "total_tokens"];
+      const metricDefinitions = [...overviewMetricIds.map(id => metrics.definitions.find(definition => definition.id === id)).filter(Boolean),
+        ...metrics.definitions.filter(definition => !overviewMetricIds.includes(definition.id))];
+      for (const definition of metricDefinitions) {
+        const compact = overviewMetricIds.includes(definition.id);
         const isTurns = definition.unit === "iterations";
         const measurement = isTurns ? "turn" : definition.unit === "seconds" ? "duration" : "token";
         const block = node("article", undefined, "distribution");
         block.dataset.metric = definition.id;
-        block.append(node("h3", `${definition.label}${definition.unit === "seconds" ? " (seconds)" : ""}`), node("p", definition.description, "muted"));
-        metricGrid.append(block);
+        block.append(node("h3", `${definition.label}${definition.unit === "seconds" ? " (seconds)" : ""}`));
+        const distributionDetails = node("details", undefined, "distribution-details");
+        distributionDetails.append(node("summary", "Definitions, exact statistics & source records"),
+          node("p", definition.description, "muted"));
+        (compact ? overviewDistributions : metricGrid).append(block);
         const summaries = presentationProfiles.arrange(metrics.summaries.filter(item => item.metric_id === definition.id &&
           item.scenario_id === scenario.value && (!profile.value || item.profile_id === profile.value))
-          .map(item => ({ ...item, profile_label: `${item.profile_id === report.baseline_profile_id ? "Baseline · " : ""}${profileLabel(item.profile_id)}` }))
+          .map(item => ({ ...item, ...(compact ? { short_label: shortLabels.get(item.profile_id) } : {}),
+            profile_label: `${item.profile_id === report.baseline_profile_id ? "Baseline · " : ""}${overviewProfileLabel(item.profile_id)}` }))
           .sort((a, b) => a.profile_id === report.baseline_profile_id ? -1 : b.profile_id === report.baseline_profile_id ? 1 :
             report.profiles.findIndex(item => item.id === a.profile_id) - report.profiles.findIndex(item => item.id === b.profile_id)), profileId);
         const samples = metrics.samples.filter(item => item.metric_id === definition.id &&
@@ -1398,10 +1425,18 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         const partialRuns = summaries.reduce((count, item) => count + (item.partial ?? 0), 0);
         const invalidRuns = summaries.reduce((count, item) => count + item.invalid, 0);
         const notReached = summaries.reduce((count, item) => count + (item.not_reached ?? 0), 0);
-        if (isTurns) block.append(node("p",
+        if (compact) {
+          const exclusions = [[notReached, "not reached"], [missingRuns, "missing"],
+            [partialRuns, "partial"], [invalidRuns, "invalid"]].filter(([count]) => count)
+            .map(([count, label]) => `${count} ${label}`).join(" · ");
+          block.append(node("p", `${summaries.reduce((count, item) => count + item.n, 0)}/${samples.length} ${
+            isTurns ? "observed completions" : "usable attempts"}${exclusions ? ` · ${exclusions} excluded` : ""}`,
+          "overview-measurement-coverage muted"));
+        }
+        if (isTurns) distributionDetails.append(node("p",
           `${summaries.reduce((count, item) => count + item.n, 0)} observed completions / ${samples.length} selected attempts; ${notReached} not reached in recorded history, ${missingRuns} missing histories, ${invalidRuns} invalid/incomplete histories. Not-reached attempts have no observed completion turn and are excluded from the violin, median and mean; these statistics are conditional on observed completion, not an all-attempt efficiency or success-rate estimate.`,
           notReached || missingRuns || invalidRuns ? "notice" : "muted"));
-        if (missingRuns || partialRuns || invalidRuns) block.append(node("p",
+        if (missingRuns || partialRuns || invalidRuns) (compact ? distributionDetails : block).append(node("p",
           `${summaries.length - measured.length} of ${summaries.length} profiles have no ${partialRuns ? "complete" : "recorded"} ${measurement} measurements (n=0). ${missingRuns} missing run values; ${invalidRuns} invalid.${partialRuns ? ` ${partialRuns} partial ${partialRuns === 1 ? "attempt is" : "attempts are"} excluded from complete-token medians; known subtotals remain in the JSON.` : ""} Every cohort remains in the statistics table; source records remain in the complete JSON.`,
           "notice"));
         if (samples.some(sample => sample.state === "available")) {
@@ -1424,9 +1459,25 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
             target.setAttribute("role", "region");
             target.setAttribute("aria-label", `${definition.label} violin plot; scroll horizontally on narrow screens`);
             block.append(target);
-            const view = new vega.View(vega.parse(violinSpec(measured, samples, definition,
-              Math.max(640, target.clientWidth, measured.length * 150 + 100), measured, surface)), { renderer: "svg" }).initialize(target).hover();
+            const minWidth = compact ? Math.max(300, measured.length * 90 + 92) : Math.max(640, measured.length * 150 + 100);
+            const spec = violinSpec(measured, samples, definition,
+              Math.max(minWidth, target.clientWidth), measured, surface, styles, compact);
+            const view = new vega.View(vega.parse(spec), { renderer: "svg" }).initialize(target).hover();
             views.push(view);
+            if (compact) {
+              const observer = new ResizeObserver(() => {
+                if (current !== generation) return;
+                const width = Math.max(minWidth, target.clientWidth) - spec.padding.left - spec.padding.right;
+                if (view.width() === width) return;
+                void view.width(width).runAsync().catch(error => {
+                  if (current !== generation) return;
+                  rangeStatus.setAttribute("role", "alert");
+                  rangeStatus.textContent = `Chart resize failed: ${error.message}`;
+                });
+              });
+              observer.observe(target);
+              views.push({ finalize() { observer.disconnect(); } });
+            }
             view.addSignalListener("selected_run", (_name, sample) => { if (sample) inspect(sample); });
           // Change only the axis window: never refit density or recompute summaries.
           const updateRange = async () => {
@@ -1452,7 +1503,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
           await updateRange();
           if (current !== generation) { view.finalize(); return; }
         } else block.append(node("p", `No recorded ${measurement} measurements for this selection. Missing values are not zero.`, "notice"));
-        block.append(profileTable(["Profile", "n / population", isTurns ? "Missing history" : "Missing", ...(partialRuns ? ["Partial"] : []), isTurns ? "Invalid history" : "Invalid",
+        distributionDetails.append(profileTable(["Profile", "n / population", isTurns ? "Missing history" : "Missing", ...(partialRuns ? ["Partial"] : []), isTurns ? "Invalid history" : "Invalid",
           ...(isTurns ? ["Not reached", "Mean"] : []), "Min", "Q1", "Median", "Q3", "Max", "Whiskers", "Tail samples", "Density"],
           summaries, item => [item.profile_label, `${item.n} / ${item.population}`, item.missing, ...(partialRuns ? [item.partial ?? 0] : []), item.invalid,
             ...(isTurns ? [item.not_reached, metricValue(item.mean, definition.unit)] : []),
@@ -1482,7 +1533,8 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
             return [aggregation.enabled ? `${profileLabel(sample.profile_id)} / ${originalProfile}` : profileLabel(sample.profile_id), sample.run_id,
               metricValue(sample.value, definition.unit), sample.reason ?? sample.state, source, button];
           }, `${definition.label}: every retained run metric and evidence association`));
-        block.append(details);
+        distributionDetails.append(details);
+        block.append(distributionDetails);
       }
     } else metricSection.append(node("p", "Run-metric data is not packaged; refresh prepared data to enable these plots.", "notice"));
 

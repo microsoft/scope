@@ -149,6 +149,14 @@ section h2 { font-size: 28px; line-height: 1.2; margin-bottom: 12px; }
 .completion-curve, .output-turns, .distribution { padding: 24px 0; }
 .completion-curve + .output-turns, .output-turns + .output-turns, .distribution + .distribution { border-top: 1px solid hsl(var(--border)); }
 .completion-curve h3, .output-turns h3, .distribution h3 { font-size: 22px; letter-spacing: -0.02em; }
+.overview-distributions { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 24px; align-items: start; }
+.overview-distributions .distribution { padding: 16px 0; border-top: 1px solid hsl(var(--border)); }
+.overview-distributions .distribution h3 { font-size: 18px; min-height: 48px; }
+.overview-measurement-coverage { min-height: 36px; margin: 8px 0; font-size: 12px; line-height: 18px; }
+.overview-distributions .vega-chart { margin: 12px 0; }
+.overview-distributions .distribution-controls, .overview-distributions .notice { font-size: 12px; }
+.overview-visuals .completion-plot > svg { max-height: 340px; }
+.distribution-details, .completion-curve-details { font-size: 13px; }
 .completion-legend { display: flex; flex-wrap: wrap; gap: 4px 28px; margin: 12px 0 24px; }
 .completion-legend li { max-width: 50ch; }
 .table-scroll { border-radius: 10px; }
@@ -191,6 +199,10 @@ th, td { padding: 12px 16px; line-height: 1.6; }
 .finding-reader details code { display: block; overflow-wrap: anywhere; margin: 8px 0; }
 .finding-reader .evaluation > a { display: inline-block; font-size: 12px; margin-top: 16px; }
 .finding-reader .table-scroll { margin-bottom: 0; }
+@container taxonome (max-width: 900px) {
+  .overview-distributions { grid-template-columns: minmax(0,1fr); }
+  .overview-distributions .distribution h3 { min-height: 0; }
+}
 @container taxonome (max-width: 1050px) {
   .report-header { display: block; }
   .report-header .baseline-box { margin-top: 24px; }
