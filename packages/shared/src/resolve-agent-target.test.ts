@@ -2,6 +2,8 @@
 // Licensed under the MIT License.
 
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { parse } from "yaml";
 import type { CodingAgentDocument } from "./types/types.js";
 import { resolveAgentTarget } from "./resolve-agent-target.js";
 
@@ -124,6 +126,16 @@ describe("resolveAgentTarget", () => {
     expect(
       resolveAgentTarget(resourceAgent, undefined, { resources: true }, true),
     ).toMatchObject({ agentVersion: "v1", queueName: "synthetic-custom-queue" });
+  });
+
+  it("routes resource-backed Claude profiles using the registered worker manifest", () => {
+    const manifest: Pick<CodingAgentDocument, "_id" | "capabilities"> = parse(readFileSync(
+      new URL("../../../apps/workers/coder-acp-claude-code/agent.yaml", import.meta.url),
+      "utf8",
+    ));
+    const claude = agent({ ...manifest });
+    expect(resolveAgentTarget(claude, "v1", { resources: true, mcpServers: true }, true))
+      .toMatchObject({ agentVersion: "v1", queueName: "synthetic-custom-queue" });
   });
 
   it("keeps capability enforcement disabled during rollout when strict mode is off", () => {

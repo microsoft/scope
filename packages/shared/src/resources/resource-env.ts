@@ -26,6 +26,20 @@ export interface ParseEnvResult {
 /** Valid shell environment variable name. */
 const NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+/** Reject ambiguous visibility when a resource publishes a name to both channels. */
+export function assertNoPublishChannelCollision(
+  values: Record<string, string>,
+  concealed: Record<string, string>,
+): void {
+  const collisions = Object.keys(concealed).filter((key) => key in values);
+  if (collisions.length > 0) {
+    throw new Error(
+      `Resource setup published the same key to both the public and concealed channels: ${collisions.sort().join(", ")}. `
+      + "Publish each key to exactly one of $SCOPE_SETUP_ENV or $SCOPE_CONCEALED_ENV.",
+    );
+  }
+}
+
 /**
  * Parse the contents of a `$SCOPE_SETUP_ENV` file.
  *

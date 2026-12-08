@@ -2,29 +2,29 @@
 /apps/portal/ @manekinekko
 
 # Core API and orchestration.
-/apps/api/ @cedricvidal @jduffney
-/apps/scheduler/ @cedricvidal @jduffney
+/apps/api/ @cedricvidal @duffney
+/apps/scheduler/ @cedricvidal @duffney
 
 # CLI.
 /apps/cli/ @cedricvidal @manekinekko
 
 # Evaluation and agent workers.
-/apps/judge/ @cedricvidal @jduffney
-/apps/workers/ @cedricvidal @jduffney
-/packages/llm-eval/ @cedricvidal @jduffney
+/apps/judge/ @cedricvidal @duffney
+/apps/workers/ @cedricvidal @duffney
+/packages/llm-eval/ @cedricvidal @duffney
 
 # AI gateway.
 /apps/gateway/ @cedricvidal
 
 # Authentication and credentials.
-/apps/token-manager/ @cedricvidal @manekinekko @jduffney
-/apps/key-updaters/ @cedricvidal @manekinekko @jduffney
-/packages/github-auth/ @cedricvidal @manekinekko @jduffney
+/apps/token-manager/ @cedricvidal @manekinekko @duffney
+/apps/key-updaters/ @cedricvidal @manekinekko @duffney
+/packages/github-auth/ @cedricvidal @manekinekko @duffney
 
 # Shared platform and data.
-/packages/shared/ @cedricvidal @jduffney
+/packages/shared/ @cedricvidal @duffney
 /packages/db-migrations/ @cedricvidal
-/packages/telemetry/ @cedricvidal @jduffney
+/packages/telemetry/ @cedricvidal @duffney
 
 # Documentation and configuration.
 /website/ @manekinekko
@@ -32,6 +32,6 @@
 /config/ @cedricvidal @manekinekko
 
 # CI and infrastructure.
-/.github/ @cedricvidal @jduffney @manekinekko
+/.github/ @cedricvidal @duffney @manekinekko
 /infra/ @cedricvidal
 /scripts/ @cedricvidal @manekinekko
