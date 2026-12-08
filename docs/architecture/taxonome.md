@@ -1312,8 +1312,10 @@ these same original-attempt curves. For the configured primary imported overall
 gate, it computes `L_B = (100 / B) * sum(k=1..B, F_profile(k) - F_baseline(k))`,
 where `F(k)` is the fixed-denominator first-pass share by integer budget `k`.
 Specifically, `F_g(k) = (1 / N_g) * sum(i=1..N_g, 1[T_g,i <= k])` for
-group `g` (profile or baseline), original-attempt count `N_g`, and first
-recorded overall gate-pass turn `T_g,i` (infinity when no pass is recorded).
+group `g` (profile or baseline) and original-attempt count `N_g`.
+`T_g,i` is the turn when attempt `i` first completes the task, or infinity
+if no completion is recorded. Completion means passing the report's main success
+check (the configured primary overall gate).
 The indicator is one if the attempt passed by `k` and zero otherwise;
 known noncompleters remain in the denominator, whereas unknown histories
 prevent a scored comparison. Header, score and disclosure help share this

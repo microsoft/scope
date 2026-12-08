@@ -52,10 +52,10 @@ function completionShareDefinition() {
       math("msub", math("mi", "T"), math("mrow", math("mi", "g"), math("mo", ","), math("mi", "i"))),
       math("mo", "≤"), math("mi", "k"), math("mo", "]"))));
   formula.setAttribute("display", "block");
-  formula.setAttribute("aria-label", "Cumulative completion share F for group g at budget k equals one divided by N g, times the sum over its N g attempts of the indicator that first gate-pass turn T g i is at most k.");
+  formula.setAttribute("aria-label", "Cumulative completion share F for group g at budget k equals one divided by N g, times the sum over its N g attempts of the indicator that first task-completion turn T g i is at most k.");
   formula.classList.add("completion-lift-formula", "completion-share-formula");
   return [node("strong", "Cumulative completion share"), formula,
-    node("p", "For group g (profile or baseline), N_g is its number of original attempts. T_g,i is attempt i's first recorded overall primary-gate pass turn, or ∞ if no pass is recorded."),
+    node("p", "For group g (profile or baseline), N_g is its number of original attempts. T_g,i is the turn when attempt i first completes the task. If no completion is recorded, we use ∞. Completion means passing the report's main success check."),
     node("p", "The indicator 𝟙[...] is 1 if that first pass is by budget k and 0 otherwise. F_g(k) is therefore the completed share by k. Known noncompleters remain in N_g and contribute 0; missing/invalid histories are unknown and prevent a numeric lift.")];
 }
 

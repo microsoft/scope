@@ -492,8 +492,9 @@ L_B = (100 / B) × Σ[k=1..B] (F_profile(k) − F_baseline(k))
 ```
 
 Here `g` denotes either the profile or the baseline, and `N_g` is its
-original-attempt count. `T_g,i` is attempt `i`'s first recorded overall
-primary-gate pass turn, or infinity if no pass is recorded. The indicator
+original-attempt count. `T_g,i` is the turn when attempt `i` first completes
+the task. If no completion is recorded, we use infinity. Completion means passing
+the report's main success check. The indicator
 `1[T_g,i ≤ k]` is 1 if the attempt has passed by budget `k` and 0 otherwise.
 Thus `F_g(k)` is **completed attempts by turn `k` / all attempts in group `g`**.
 Known noncompleters remain in `N_g` and contribute zero; missing or invalid
