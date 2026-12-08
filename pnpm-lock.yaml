@@ -464,9 +464,15 @@ importers:
       tailwind-merge:
         specifier: ^2.6.0
         version: 2.6.1
+      taxonome-report:
+        specifier: workspace:*
+        version: link:../../packages/taxonome-report
       yaml:
         specifier: ^2.8.3
         version: 2.8.3
+      zod:
+        specifier: ^4.3.6
+        version: 4.6.6
     devDependencies:
       '@storybook/react-vite':
         specifier: ^10.4.0
@@ -516,6 +522,9 @@ importers:
       tailwindcss-animate:
         specifier: ^1.0.7
         version: 1.0.7(tailwindcss@3.4.19(tsx@4.21.0)(yaml@2.8.3))
+      taxonomy-engine:
+        specifier: workspace:*
+        version: link:../../packages/taxonomy-engine
       typescript:
         specifier: ^5.6.2
         version: 5.9.3
@@ -1099,6 +1108,34 @@ importers:
       yazl:
         specifier: ^3.3.1
         version: 3.3.1
+
+  packages/taxonome-report:
+    dependencies:
+      '@observablehq/runtime':
+        specifier: 6.1.0
+        version: 6.1.0
+    devDependencies:
+      '@observablehq/framework':
+        specifier: 1.13.3
+        version: 1.13.3(@types/markdown-it@14.2.0)
+      '@types/node':
+        specifier: ^22.7.0
+        version: 22.19.10
+      esbuild:
+        specifier: ^0.28.1
+        version: 0.28.1
+      playwright:
+        specifier: 1.58.2
+        version: 1.58.2
+      taxonomy-engine:
+        specifier: workspace:*
+        version: link:../taxonomy-engine
+      typescript:
+        specifier: ^5.6.2
+        version: 5.9.3
+      vega:
+        specifier: 6.2.0
+        version: 6.2.0
 
   packages/taxonomy-engine:
     dependencies:

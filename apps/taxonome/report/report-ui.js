@@ -3,6 +3,13 @@
 
 import { aggregateReportProfiles, completionByTurn, completionSeriesStyles, deriveOutputTurns, deriveOutputSteps, outputTurnsSpec, outputStepsSpec, outputStepsBagplots, deriveContextBalance, deriveTurnsMetric, compactMetric, exactMetric, measurementCoverage, comparisonGroups, comparisonSelection, distributionDomain, inlineDistributions, metricIdentity, reportProfilePresentation, componentVersions, variantEffects, findingExplanation, findingVerdict, evidenceRoleLabel, safeEvidenceUrl } from "./comparison.js";
 
+const environments = new WeakMap();
+
+/** Mount-local host services are trusted code, never fields in the report artifact. */
+export function configureReportSurface(surface, environment) {
+  environments.set(surface, environment);
+}
+
 /** Text-only DOM construction: report strings never become HTML or executable cells. */
 function node(tag, text, className) {
   const element = document.createElement(tag);
@@ -467,15 +474,15 @@ function delta(measure) {
 }
 
 /** Native Vega receives canonical Scope colors, without CSS-variable expressions. */
-function themeColor(name) {
-  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+function themeColor(name, root = document.documentElement) {
+  const value = getComputedStyle(root).getPropertyValue(name).trim();
   if (!value) throw new Error(`Missing Scope theme token ${name}; rebuild the report assets`);
   return name.startsWith("--status-") ? value : `hsl(${value.split(/\s+/).join(", ")})`;
 }
 
 /** Small trusted Vega grammar; all report content enters only data.values. */
-function barSpec(rows, { x, label, title, zero = false, width = 620, domain }) {
-  const color = themeColor;
+function barSpec(rows, { x, label, title, zero = false, width = 620, domain, themeRoot = document.body }) {
+  const color = name => themeColor(name, themeRoot);
   const annotationWidth = Math.max(140, ...rows.map(row => String(row.annotation ?? "").length * 7 + 16));
   return {
     $schema: "https://vega.github.io/schema/vega/v6.json",
@@ -515,7 +522,7 @@ function barSpec(rows, { x, label, title, zero = false, width = 620, domain }) {
       } } },
     ],
     config: {
-      font: getComputedStyle(document.body).fontFamily,
+      font: getComputedStyle(themeRoot).fontFamily,
       axis: {
         labelColor: color("--muted-foreground"),
         titleColor: color("--foreground"),
@@ -526,9 +533,9 @@ function barSpec(rows, { x, label, title, zero = false, width = 620, domain }) {
 }
 
 /** Native Vega violins with every run dot, an IQR box, observed whiskers and median. */
-function violinSpec(summaries, samples, definition, width, domainSummaries = summaries) {
-  const color = themeColor;
-  const font = getComputedStyle(document.body).fontFamily;
+function violinSpec(summaries, samples, definition, width, domainSummaries = summaries, themeRoot = document.body) {
+  const color = name => themeColor(name, themeRoot);
+  const font = getComputedStyle(themeRoot).fontFamily;
   const measure = document.createElement("canvas").getContext("2d");
   if (!measure) throw new Error("Run metric charts require browser text measurement support");
   measure.font = `12px ${font}`;
@@ -659,11 +666,15 @@ function violinSpec(summaries, samples, definition, width, domainSummaries = sum
 /** Renders a self-contained data view; filtering never changes packaged records. */
 export async function renderReport(surface, sourceReport, vega, presentation = {}) {
   const report = sourceReport;
+  const environment = environments.get(surface);
+  const color = name => themeColor(name, surface);
   // Framework's default shell omits language and restricts zoom; fix both
   // without hiding the SVG's descriptive label or its adjacent data tables.
-  document.documentElement.lang ||= "en";
-  const viewport = document.querySelector('meta[name="viewport"]');
-  if (viewport) viewport.content = "width=device-width, initial-scale=1";
+  if (!environment?.embedded) {
+    document.documentElement.lang ||= "en";
+    const viewport = document.querySelector('meta[name="viewport"]');
+    if (viewport) viewport.content = "width=device-width, initial-scale=1";
+  }
   surface.className = "taxonome-report";
   const views = [];
   const baseline = report.profiles.find(profile => profile.id === report.baseline_profile_id);
@@ -730,8 +741,9 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
   const content = node("div");
   surface.append(content);
   let generation = 0;
-  let selectedEvaluationId = globalThis.location?.hash.slice(1);
+  let selectedEvaluationId = environment?.initialFinding ?? (!environment?.embedded ? globalThis.location?.hash.slice(1) : undefined);
   const initialFinding = sourceReport.evaluations.find(record => record.id === selectedEvaluationId);
+  let initialFindingFocus = Boolean(initialFinding);
   let selectedMemberId = initialFinding?.member_id;
   if (initialFinding) {
     const member = sourceReport.members.find(member => member.id === initialFinding.member_id);
@@ -826,7 +838,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         target.setAttribute("aria-label", `${options.title}; horizontally scrollable on narrow screens`);
         block.append(target);
         const view = new vega.View(vega.parse(barSpec(rows, {
-          ...options, width: Math.max(640, Math.min(960, surface.clientWidth - 64)),
+          ...options, themeRoot: surface, width: Math.max(640, Math.min(960, surface.clientWidth - 64)),
         })), { renderer: "svg" }).initialize(target).hover();
         views.push(view);
         view.addSignalListener("selected", (_name, value) => {
@@ -1090,7 +1102,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
           const configurations = paired.summaries.map(summary => {
             const style = styles.get(summary.profile_id);
             if (!style) throw new Error(`Missing output/turn configuration style ${summary.profile_id}`);
-            return { id: summary.profile_id, color: themeColor(style.color_token),
+            return { id: summary.profile_id, color: color(style.color_token),
               dash: style.dash ? style.dash.split(" ").map(Number) : [] };
           });
           const bagplots = isSteps ? outputStepsBagplots(points) : [];
@@ -1134,9 +1146,9 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
           plot.append(target);
           const spec = (isSteps ? outputStepsSpec : outputTurnsSpec)(
             points.map(pair => ({ ...pair, label: profileLabel(pair.profile_id) })), configurations, bagplots);
-          spec.config = { font: getComputedStyle(document.body).fontFamily,
-            axis: { labelColor: themeColor("--muted-foreground"), titleColor: themeColor("--foreground"),
-              gridColor: themeColor("--border"), domainColor: themeColor("--border"), tickColor: themeColor("--border") } };
+          spec.config = { font: getComputedStyle(surface).fontFamily,
+            axis: { labelColor: color("--muted-foreground"), titleColor: color("--foreground"),
+              gridColor: color("--border"), domainColor: color("--border"), tickColor: color("--border") } };
           const view = new vega.View(vega.parse(spec), { renderer: "svg" }).initialize(target).hover();
           views.push(view);
           if (bagplotToggle) bagplotToggle.addEventListener("change", async () => {
@@ -1236,7 +1248,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
             target.setAttribute("aria-label", `${definition.label} violin plot; scroll horizontally on narrow screens`);
             block.append(target);
             const view = new vega.View(vega.parse(violinSpec(measured, samples, definition,
-              Math.max(640, target.clientWidth, measured.length * 150 + 100))), { renderer: "svg" }).initialize(target).hover();
+              Math.max(640, target.clientWidth, measured.length * 150 + 100), measured, surface)), { renderer: "svg" }).initialize(target).hover();
             views.push(view);
             view.addSignalListener("selected_run", (_name, sample) => { if (sample) inspect(sample); });
           // Change only the axis window: never refit density or recompute summaries.
@@ -1524,7 +1536,10 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
           button.tabIndex = active ? 0 : -1;
         }
         showEvidence(record);
-        if (updateHash) history.replaceState(history.state, "", `#${encodeURIComponent(record.id)}`);
+        if (updateHash) {
+          if (environment?.embedded) environment.onFindingChange?.(record.id);
+          else history.replaceState(history.state, "", `#${encodeURIComponent(record.id)}`);
+        }
       };
       for (const record of records) {
         const member = members.find(member => member.id === record.member_id);
@@ -1555,10 +1570,11 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     verdict.addEventListener("change", updateFindings);
     picker.addEventListener("change", () => { selectedEvaluationId = undefined; updateFindings(); });
     updateFindings();
-    if (focusEvidence || initialFinding?.id === selectedEvaluationId) {
+    if (focusEvidence || (initialFindingFocus && initialFinding?.id === selectedEvaluationId)) {
       const selected = evidenceBody.querySelector(".evaluation");
       if (focusEvidence) selected?.scrollIntoView({ block: "start" });
       focusEvidence = false;
+      initialFindingFocus = false;
       selected?.focus({ preventScroll: true });
     }
     evidenceDetails(evidence, "Complete filtered manifest · every selected trajectory, including missing inputs").append(
@@ -1593,8 +1609,9 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     });
   }
   for (const input of [scenario, profile, behavior, aggregateVersions]) input.addEventListener("change", refresh);
-  const navigateFinding = () => {
-    const record = sourceReport.evaluations.find(record => record.id === globalThis.location?.hash.slice(1));
+  const navigateFinding = id => {
+    const target = typeof id === "string" ? id : globalThis.location?.hash.slice(1);
+    const record = sourceReport.evaluations.find(record => record.id === target);
     if (!record) return;
     selectedEvaluationId = record.id;
     selectedMemberId = record.member_id;
@@ -1602,11 +1619,43 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     focusEvidence = true;
     refresh();
   };
-  globalThis.addEventListener("hashchange", navigateFinding);
-  await render();
-  return () => {
+  const navigateSection = event => {
+    const link = event.target.closest?.('a[href^="#"]');
+    if (!link || !surface.contains(link)) return;
+    event.preventDefault();
+    const id = decodeURIComponent(link.getAttribute("href").slice(1));
+    if (sourceReport.evaluations.some(record => record.id === id)) {
+      navigateFinding(id);
+      environment.onFindingChange?.(id);
+    } else {
+      const target = [...surface.querySelectorAll("[id]")].find(element => element.id === id);
+      target?.scrollIntoView({ block: "start" });
+    }
+  };
+  const unsubscribeFinding = environment?.subscribeFinding?.(navigateFinding);
+  const unsubscribeTheme = environment?.subscribeTheme?.(refresh);
+  if (environment?.embedded) surface.addEventListener("click", navigateSection);
+  else globalThis.addEventListener("hashchange", navigateFinding);
+  const dispose = () => {
     ++generation;
     globalThis.removeEventListener("hashchange", navigateFinding);
+    surface.removeEventListener("click", navigateSection);
+    environment?.signal.removeEventListener("abort", dispose);
+    unsubscribeFinding?.();
+    unsubscribeTheme?.();
     for (const view of views) view.finalize();
+    views.length = 0;
   };
+  environment?.signal.addEventListener("abort", dispose, { once: true });
+  if (environment?.signal.aborted) {
+    dispose();
+    environment.signal.throwIfAborted();
+  }
+  try {
+    await render();
+    return dispose;
+  } catch (error) {
+    dispose();
+    throw error;
+  }
 }

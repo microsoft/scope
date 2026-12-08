@@ -1645,6 +1645,42 @@ Markdown viewer does not execute Observable cells. Framework builds the
 trusted cells directly and explicitly imports the Vega runtime, not
 Vega-Lite, Observable Plot, or an inert Markdown Vega fence.
 
+### Compiled Observable browser host
+
+`packages/taxonome-report` embeds the **same repository-owned `report/index.md`**
+in application views. Its build invokes Framework's Markdown parser and cell
+transpiler, bundles the shared renderer/projection and pinned Vega locally, and
+rejects unreviewed template imports, attachments or cell modes. Framework is a
+build dependency, not an application runtime. Downloaded Markdown and report
+strings are never compiled or executed.
+
+`mountTaxonomeReport(element, options)` accepts an already validated complete
+report, optional presentation data, theme and initial finding, plus cancellation
+and finding-navigation callbacks. A mount owns its Observable Runtime, observed
+cells, ShadowRoot, styles, charts and object URLs. Its `FileAttachment` adapter
+only returns the injected `report.json` and `presentation.json`: it does not
+fetch artifact-selected paths. This is not a host for arbitrary artifact HTML.
+
+The returned controller exposes `dispose()`, `setTheme(theme)` and
+`navigateToFinding(id)`. Application hosts update theme/navigation through that
+controller rather than remounting and clearing filters. Disposal invalidates
+pending cells and releases charts/listeners; cancelling an unfinished mount
+rejects instead of committing late output. Embedded views do not modify the
+document viewport, global report IDs, styles or hash listeners.
+
+Build and exercise the real-browser isolation/lifecycle contract with:
+
+```bash
+pnpm --filter taxonome-report build
+TAXONOME_REPORT_BROWSER=1 pnpm exec vitest run packages/taxonome-report/src/index.browser.test.ts
+```
+
+The opt-in test uses installed Chrome/Playwright, blocks external requests and
+checks simultaneous light/dark instances, inert report text, retained filters,
+chart repainting, narrow layouts, independent disposal and cancellation/remount.
+Authenticated artifact loading, size/SHA/schema validation and project/execution
+selection belong to the application boundary, not the Observable cells.
+
 Vega is bundled from the installed pinned package, default external font
 stylesheets are disabled, and real-browser acceptance blocks external
 requests while exercising a non-root `/spfx/` build. Framework may resolve
