@@ -219,19 +219,24 @@ generated data and required assets are packaged locally. An ordinary
 Markdown viewer cannot execute the Observable cells.
 
 The report starts with the primary outcome and a compact surface-combination
-table: baseline → profile result, Multi-Turn lift, sample counts, turn
+table: each profile's outcome rate, Multi-Turn lift, sample counts, turn
 distribution, coding duration and reported tokens. Expand a combination to inspect its individual
 variants. Multi-variant groups show per-variant values rather than a pooled
 effect and **never pool rates or medians**. Charts and comparable alternative
 measurements live in secondary details; unavailable measurements have a
 coverage explanation instead of a blank picker option.
 
-Every data-column header has rich help on hover, keyboard focus or tap;
+Every data-column header and value cell has rich help on hover, keyboard focus or tap;
 the first profile/configuration header remains plain. These tooltips
-explain baseline/profile rates, the Integrated Completion Lift formula,
+explain each row's outcome rate, the Integrated Completion Lift formula,
 assessed/population denominators, turns, duration units and token accounting.
 Distribution help explains the mini-plots and excluded samples. Escape
 dismisses a tooltip, and the popup stays above scrollable table boundaries.
+Distribution-cell help also includes its exact recorded statistics.
+Rates and coverage counts belong only to the row's profile; baseline values
+appear in the baseline row rather than being repeated in every row.
+Multi-Turn lift still uses the pinned baseline, even when a profile filter
+hides its row; its score tooltip retains the reference score.
 
 Groups come automatically from recorded **tools, resources, skills, MCP
 servers and extensions**. Model settings, harness settings and instructions

@@ -200,6 +200,34 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
       await page.keyboard.press("Escape");
       expect(await help.evaluate(element => element.matches(":popover-open"))).toBe(false);
     }
+    // Cells explain the row's own values without repeating the baseline's rates or counts.
+    const variantCells = one.locator('.group-overview:has(.integrated-completion-lift[data-profile-id="variant"])')
+      .locator(":scope > td");
+    expect(await columnHeaders.nth(1).getAttribute("aria-label")).toBe("Outcome rate");
+    expect(await variantCells.nth(1).innerText()).toBe("1/2 (50%)");
+    expect(await variantCells.nth(3).innerText()).toBe("2/2");
+    expect(await variantCells.first().getAttribute("aria-describedby")).toBeNull();
+    for (let index = 1; index < 7; index++) {
+      const cell = variantCells.nth(index);
+      const trigger = index === 2 ? cell.locator(".completion-lift-value") : cell;
+      await trigger.focus();
+      const help = one.locator(`#${await trigger.getAttribute("aria-describedby")}`);
+      expect(await help.evaluate(element => element.matches(":popover-open"))).toBe(true);
+      expect(await help.getAttribute("role")).toBe("tooltip");
+      const plot = cell.locator(".inline-distribution");
+      if (await plot.locator("svg").count()) {
+        expect(await help.textContent()).toContain(await plot.locator("svg").getAttribute("aria-label"));
+        expect(await plot.getAttribute("title")).toBeNull();
+      }
+      await page.keyboard.press("Escape");
+      expect(await help.evaluate(element => element.matches(":popover-open"))).toBe(false);
+    }
+    const outcomeCell = variantCells.nth(1);
+    await outcomeCell.hover();
+    const outcomeHelp = one.locator(`#${await outcomeCell.getAttribute("aria-describedby")}`);
+    expect(await outcomeHelp.evaluate(element => element.matches(":popover-open"))).toBe(true);
+    await page.mouse.move(0, 0);
+    await expect.poll(() => outcomeHelp.evaluate(element => element.matches(":popover-open"))).toBe(false);
     // Expanded headers need fresh help nodes; constructing them must not move the overview's.
     await one.locator(".group-overview").first().getByRole("button", { name: /^Show variants/ }).click();
     const expandedHeader = one.locator(".surface-comparison > table > tbody > .group-variants").first()
@@ -212,11 +240,16 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     expect(await columnHeaders.locator(".column-help-trigger").count()).toBe(6);
     expect(expandedId).not.toBe(await columnHeaders.nth(1).getByRole("button").getAttribute("aria-describedby"));
     await page.keyboard.press("Escape");
+    const expandedOutcomeCell = expandedHeader.locator("..").locator(":scope > tbody > tr > td:nth-child(2)").first();
+    await expandedOutcomeCell.focus();
+    const expandedOutcomeId = await expandedOutcomeCell.getAttribute("aria-describedby");
+    expect(await one.locator(`#${expandedOutcomeId}`).evaluate(element => element.matches(":popover-open"))).toBe(true);
+    await page.keyboard.press("Escape");
     const lift = one.locator('.group-overview .integrated-completion-lift[data-profile-id="variant"]');
     expect(await lift.getAttribute("data-horizon")).toBe("3");
     expect(Number(await lift.getAttribute("data-delta-pp"))).toBeCloseTo(-100 / 3);
     expect(await lift.innerText()).toMatch(/-33\.3 pp\s*· Drag/);
-    expect(await lift.innerText()).toContain("2/2 histories · base 1/1");
+    expect(await lift.locator("small").first().innerText()).toBe("2/2 histories");
     const trigger = lift.locator(".completion-lift-value");
     const tooltip = lift.locator(".completion-lift-tooltip");
     await trigger.focus();
@@ -227,6 +260,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     expect(await tooltip.locator(".completion-share-formula").textContent()).toContain("𝟙[Tg,i≤k]");
     expect(await tooltip.textContent()).toContain("1 if that first pass is by budget k and 0 otherwise");
     expect(await tooltip.textContent()).toContain("Known noncompleters remain in");
+    expect(await tooltip.textContent()).toContain("Baseline score: 66.67%");
     expect(await tooltip.locator("p math msub").count()).toBeGreaterThanOrEqual(4);
     expect(await tooltip.textContent()).not.toMatch(/N_g|T_g,i|F_g\(k\)/);
     expect(await tooltip.getAttribute("id")).toBe(await trigger.getAttribute("aria-describedby"));
@@ -255,6 +289,12 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     expect(await turnCell.locator(".inline-dot").count()).toBe(1);
     expect(await turnCell.locator("svg").getAttribute("aria-label")).toContain("Observed completions only");
     expect(await turnCell.locator(".measurement-coverage summary").getAttribute("aria-label")).toContain("1 not reached");
+    // Opening the original coverage disclosure must not reopen an overlapping cell tooltip.
+    await turnCell.locator(".measurement-coverage summary").focus();
+    await page.keyboard.press("Enter");
+    expect(await turnCell.locator(".measurement-coverage").getAttribute("open")).not.toBeNull();
+    expect(await one.locator(".report-tooltip:popover-open").count()).toBe(0);
+    await page.keyboard.press("Enter");
     expect(await turnCell.getAttribute("data-domain-min")).toBe("1");
     expect(await turnCell.getAttribute("data-domain-max")).toBe("2");
     const dragArrow = lift.locator(".compact-effect.drag .effect-indicator");

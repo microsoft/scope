@@ -111,7 +111,11 @@ function richTooltip(trigger, contents, className = "") {
   };
   trigger.addEventListener("mouseenter", show);
   trigger.addEventListener("focus", show);
-  trigger.addEventListener("click", show);
+  trigger.addEventListener("click", event => {
+    const control = event.target instanceof Element ? event.target.closest("button, summary, a, input, select") : null;
+    if (control && control !== trigger) { hide(); return; }
+    show();
+  });
   trigger.addEventListener("blur", hide);
   trigger.addEventListener("mouseleave", event => {
     if (!tooltip.contains(event.relatedTarget) && trigger !== document.activeElement) scheduleHide();
@@ -122,6 +126,21 @@ function richTooltip(trigger, contents, className = "") {
   });
   trigger.addEventListener("keydown", event => { if (event.key === "Escape") hide(); });
   return tooltip;
+}
+
+/** Reuse column help at the cell, retaining exact plot statistics without a competing native title. */
+function explainTableCell(cell, header) {
+  if (!header?.tooltip || cell.querySelector(".completion-lift-tooltip")) return;
+  const contents = header.tooltip();
+  const metric = cell.querySelector(".inline-distribution");
+  if (metric?.title) {
+    contents.splice(1, 0, node("p", metric.title));
+    metric.removeAttribute("title");
+    metric.querySelector("svg > title")?.remove();
+  }
+  cell.tabIndex = 0;
+  cell.classList.add("comparison-cell-help");
+  cell.append(richTooltip(cell, contents, "comparison-cell-tooltip"));
 }
 
 /** Accessible equivalents remain usable without chart interactions or color perception. */
@@ -171,6 +190,7 @@ function table(headers, rows, caption, profiles = [], rowHeaders = false) {
       const td = node(rowHeaders && column === 0 ? "th" : "td");
       if (rowHeaders && column === 0) td.scope = "row";
       td.append(value instanceof Node ? value : document.createTextNode(String(value ?? "—")));
+      explainTableCell(td, headers[column]);
       tr.append(td);
     }
     body.append(tr);
@@ -992,14 +1012,14 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       : "Grouped automatically by recorded tools, resources, skills, MCP servers and extensions. Model, harness settings and instructions are variant context, not product surface. Rates and medians stay per variant; nothing is pooled. Opaque extension labels are preserved, not interpreted. — means no valid recorded measurement.";
     const durationMetric = ["coding_seconds", "elapsed_seconds"].find(id => report.run_metrics?.summaries.some(item =>
       item.metric_id === id && item.scenario_id === scenario.value && item.n > 0)) ?? "coding_seconds";
-    const headerLabels = [aggregation.enabled ? "Aggregated component-version group / originals" : "Surface combination / variants", "Baseline → profile",
+    const headerLabels = [aggregation.enabled ? "Aggregated component-version group / originals" : "Surface combination / variants", "Outcome rate",
       `Multi-Turn lift${scenarioCurve.horizon ? ` · ${scenarioCurve.horizon} turns` : ""}`, "Assessed / population",
       "Turn distribution", durationMetric === "elapsed_seconds" ? "Elapsed distribution (s)" : "Coding distribution (s)", "Token distribution"];
     const plotExplanation = "Box: Q1–Q3. Stroke: median. Whiskers: observed values within 1.5 IQR. Dots retain tails; fewer than three samples show actual observations, and constants share one position. Each metric uses a shared full-range scale across visible profiles; n counts usable measurements, not trajectory slots.";
     const headerExplanations = [
       undefined,
-      () => [node("strong", "Baseline → profile"),
-        node("p", `Compares the pinned baseline (left) with this profile (right) for ${selectedDefinition?.label ?? "the selected outcome"}. Each side shows positive / assessed records and their percentage, not a percentage-point difference.`),
+      () => [node("strong", "Outcome rate"),
+        node("p", `This row's results for ${selectedDefinition?.label ?? "the selected outcome"}: positive / assessed records and their percentage. The baseline's rate appears in its own row, not repeated in each profile row.`),
         node("p", selectedDefinition?.kind === "taxonomy"
           ? "Taxonomy rates count assessed trajectory slots. Missing, indeterminate and inapplicable assessments do not count as negative results."
           : "Imported gate/criterion rates count distinct attempts or runs, not trajectory slots. Missing or skipped verdicts are excluded from assessed counts."),
@@ -1008,7 +1028,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         node("p", `B is the common supported scenario horizon${scenarioCurve.horizon ? ` (${scenarioCurve.horizon} turns here)` : " (unavailable here)"}. The result is an absolute difference in percentage points.`),
         node("p", "Earlier completion earns credit at more budgets. Positive is Lift; negative is Drag. Incompatible comparison contexts make the lift unavailable. At B = 1, this reduces to ordinary absolute success-rate lift.")],
       () => [node("strong", "Assessed / population"),
-        node("p", "Assessed is the number of usable verdicts for the selected comparison measurement; population is all selected records for that profile. The parenthesized base counts describe the pinned baseline."),
+        node("p", "Assessed is the number of usable verdicts for the selected comparison measurement; population is all selected records for this row's profile. The baseline's counts appear only in its own row."),
         node("p", "Imported outcomes count distinct attempts/runs; taxonomy outcomes count trajectory slots. Missing, skipped, indeterminate or inapplicable verdicts can reduce the assessed count. A record being assessed does not mean it passed."),
         node("p", "These counts concern outcome coverage, not token/duration coverage or the gate histories required for Multi-Turn lift. Incomplete outcome coverage is not treated as failure or favorable lift.", "muted")],
       () => [node("strong", "Turn distribution"),
@@ -1062,14 +1082,14 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
           : `B = ${item.horizon} · Profile score: ${(100 * item.score).toFixed(2)}% · Baseline score: ${(100 * item.baseline_score).toFixed(2)}%`),
         node("p", "Earlier completion earns credit at more budgets. At B = 1, this is absolute success-rate lift. Full assumptions and examples are below the table.", "muted")], "completion-lift-tooltip");
       cell.append(value, tooltip);
-      cell.append(node("small", `${item?.known ?? 0}/${item?.population ?? 0} histories · base ${item?.baseline_known ?? 0}/${item?.baseline_population ?? 0}`, "muted"));
+      cell.append(node("small", `${item?.known ?? 0}/${item?.population ?? 0} histories`, "muted"));
       if (item?.delta_pp == null) cell.append(node("small", reason, "muted"));
       return cell;
     };
     const values = item => {
       return [
-        `${rate(item.baseline)} → ${rate(item)}`, completionCell(item.profile_id),
-        `${item.denominator}/${item.population} (base ${item.baseline?.denominator ?? 0}/${item.baseline?.population ?? 0})`,
+        rate(item), completionCell(item.profile_id),
+        `${item.denominator}/${item.population}`,
         metricSummary(item.profile_id, turns.definition.id), metricSummary(item.profile_id, durationMetric), metricSummary(item.profile_id, "total_tokens"),
       ];
     };
@@ -1096,9 +1116,10 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       const overviewValues = group.variants.length === 1 ? values(group.variants[0].comparison)
         : ["Per-variant values below", "Per-variant values below", `${group.variants.length} separate variants`,
           "Not pooled · expand", "Not pooled · expand", "Not pooled · expand"];
-      for (const value of overviewValues) {
+      for (const [column, value] of overviewValues.entries()) {
         const cell = node("td");
         cell.append(value instanceof Node ? value : document.createTextNode(String(value)));
+        explainTableCell(cell, headers[column + 1]);
         overview.append(cell);
       }
       const detailRow = node("tr", undefined, "group-variants");

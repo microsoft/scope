@@ -104,6 +104,7 @@ section { scroll-margin-top: 24px; border-top: 1px solid hsl(var(--input)); padd
 .report-tooltip::backdrop { background: transparent; pointer-events: none; }
 .column-help-trigger { border: 0; border-radius: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: left; text-decoration: underline dotted; text-underline-offset: 4px; cursor: help; }
 .column-help-trigger:hover { background: transparent; }
+.comparison-cell-help { cursor: help; }
 .completion-lift-help { margin-bottom: 20px; font-size: 13px; }
 .completion-lift-help p { max-width: 1000px; }
 .completion-lift-formula { font-family: math, "Cambria Math", serif; font-size: 20px; margin: 16px 0; overflow-x: auto; }

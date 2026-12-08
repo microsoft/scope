@@ -1219,18 +1219,23 @@ Expand a group for the original version identities, measurements and an
 
 The first section is a compact table, not a grid of profile cards. It leads
 with the configured primary outcome and retains its exact kind/key next to
-any friendly display label. Each variant keeps its baseline-to-profile
-result, assessed/population counts, signed Multi-Turn lift in percentage points,
+any friendly display label. Each variant keeps its own outcome
+rate, assessed/population counts, signed Multi-Turn lift in percentage points,
 turn-to-first-pass distribution, coding seconds and reported tokens with their own recorded n.
 Missing measurements stay explicit. Baseline identity never depends on a
 group name or sort order.
 
-Every data-column header except the first identity/configuration column has
+Every data-column header and cell except the first identity/configuration column has
 rich top-layer help for its definition, denominator, units and exclusions.
 Main and expanded per-variant tables use the same descriptions. Header help
 and per-score math help share hover/focus/tap, Escape dismissal, viewport
-placement and single-open-tooltip behavior; retained report text is never
-parsed as executable HTML.
+placement and single-open-tooltip behavior. Distribution-cell help retains
+the exact statistics from the SVG's accessible description without a competing
+native summary title; sample-dot titles and expandable coverage details remain.
+Rates, assessed/population and history counts show only the row's profile;
+the baseline's values appear in its own row. The lift calculation and its
+reference score in help remain pinned to the baseline when its row is filtered
+out. Retained report text is never parsed as executable HTML.
 
 Turn/duration/token cells also render compact horizontal distributions in overview
 and expanded variant rows (pooled group plots when aggregation is ON). Native SVG projects the

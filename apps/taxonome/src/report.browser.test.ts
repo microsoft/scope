@@ -110,8 +110,8 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.locator(".group-overview").first().innerText()).toContain("255 s");
     expect(await page.locator(".group-overview").first().innerText()).toContain("941K");
     expect(await page.locator('.group-overview [data-inline-metric="total_tokens"] .inline-metric-label').first().innerText()).not.toContain("n=");
-    expect(await page.locator('.group-overview .inline-distribution[data-inline-metric="total_tokens"]').first()
-      .getAttribute("title")).toContain("median 940665");
+    expect(await page.locator('.group-overview td:has(.inline-distribution[data-inline-metric="total_tokens"]) .comparison-cell-tooltip').first()
+      .textContent()).toContain("median 940665");
 
     // Native mini plots use the same full-range domain and retained statistics in every row.
     const packaged: InteractiveReport = JSON.parse(await readFile(join(root, "source/report.json"), "utf8"));
@@ -480,7 +480,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await automatic.locator(".effect-indicator").count()).toBe(0);
     expect(await page.locator(".comparison-details").textContent()).toContain("-100.0 pp");
     for (const row of await automatic.locator(".group-variants table tbody tr").all()) {
-      expect(await row.innerText()).toContain("1/1 (100%) → 0/1 (0%)");
+      expect(await row.locator(":scope > td").nth(1).innerText()).toBe("0/1 (0%)");
     }
     await automatic.getByText("Model, harness & instructions", { exact: true }).first().click();
     expect(await automatic.locator(".variant-context pre").first().innerText()).toContain('"model": "model-0"');
