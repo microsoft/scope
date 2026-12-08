@@ -11,6 +11,7 @@ export * from "./input-identity.js";
 export * from "./preconditions/index.js";
 export * from "./input.js";
 export * from "./readout-v2.js";
+export * from "./report.js";
 export * from "./archive.js";
 export * from "./handlers.js";
 export * from "./json-schema.js";

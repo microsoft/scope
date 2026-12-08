@@ -553,7 +553,7 @@ describe("ExperimentDetail", { timeout: 30_000 }, () => {
     } else if (state === "rolled") {
       expect(await screen.findByText(/current Taxonome execution has changed/)).toBeTruthy();
       expect(screen.queryByRole("link", { name: "JSON" })).toBeNull();
-      expect(screen.getByRole("button", { name: "Generate" }).hasAttribute("disabled")).toBe(true);
+      expect(screen.getByRole("button", { name: "Retry" }).hasAttribute("disabled")).toBe(true);
     } else {
       expect(screen.queryByText("Taxonome readout")).toBeNull();
       expect(api.getTaxonomyReadout).not.toHaveBeenCalled();

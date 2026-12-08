@@ -1,0 +1,201 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+import { readFile, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createServer, type Server } from "node:http";
+import { gzipSync } from "node:zlib";
+import { parse, stringify } from "yaml";
+import { afterEach, expect, it } from "vitest";
+import { generateTaxonomyReport, mergeAtifDocuments, REPORT_LIMITS, type ReportMember } from "./report.js";
+import { createHandlerRegistry } from "./handlers.js";
+import { loadTaxonomy } from "./taxonomy.js";
+import { parseScopeAtif } from "./scope-atif.js";
+import { createInputIdentity } from "./input-identity.js";
+import { buildReadoutV2, readoutMarkdownV2 } from "./readout-v2.js";
+import { loadBytes } from "./input.js";
+
+const fixture = new URL("../conformance/trajectory-taxonomy-format/valid/", import.meta.url);
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
+
+async function fixtures() {
+  const taxonomy = await loadTaxonomy(new URL("taxonomy.yaml", fixture).pathname, { handlers: createHandlerRegistry() });
+  const bytes = await readFile(new URL("atif-v17.json", fixture));
+  const atif = parseScopeAtif(JSON.parse(bytes.toString()) as unknown);
+  return { taxonomy, bytes, atif };
+}
+
+function member(taxonomy: Awaited<ReturnType<typeof fixtures>>["taxonomy"],
+  atif: Awaited<ReturnType<typeof fixtures>>["atif"], requestId = "q1", runId = "r1"): ReportMember {
+  const run = { id: runId, scenario: { id: "task", label: "Same task" }, profile: { id: "profile@r1", label: "Profile" } };
+  return { requestId, run, state: "completed", trajectories: ["atif"], result: {
+    run, metadata: { requestId, runId },
+    results: [{ schema_version: "scope/taxonomy-evaluation/v1", taxonomy: {
+      id: taxonomy.id, version: taxonomy.version, digest: taxonomy.digest },
+      element: { id: "malformed", label: "Malformed" }, input: createInputIdentity(atif, { requestId, runId }),
+      implementation: { type: "prompt", attempts: [{ attempt: 1, kind: "initial", outcome: "succeeded" }] },
+      status: "succeeded", result: { state: "completed", observed: true, occurrences: [{
+        evidence: [{ role: "call", path: "$.steps[1].tool_calls[0]" }, { role: "issue",
+          path: "$.steps[1].tool_calls[0].extra.scope.input_validation.issues[0]" }],
+      }] } }],
+  } };
+}
+
+/** Real local HTTP transport, bound only to loopback with an OS-selected test port. */
+async function serve(handler: Parameters<typeof createServer>[0]) {
+  const server: Server = createServer(handler);
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  cleanups.push(() => new Promise<void>((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  }));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Test server has no TCP port");
+  return `http://127.0.0.1:${address.port}`;
+}
+
+it("delegates aggregation and Markdown with exact shared semantics and no executor", async () => {
+  const { taxonomy, bytes, atif } = await fixtures();
+  const members = [member(taxonomy, atif), member(taxonomy, atif, "q2", "r2")];
+  const output = await generateTaxonomyReport({ taxonomy, members, readResource: async () => bytes });
+  const expected = buildReadoutV2(members.map(item => item.result), taxonomy, members.map(item => ({
+    atif, source: "atif", context: { requestId: item.requestId, runId: item.run.id },
+  })));
+  expect(output.report).toEqual(expected);
+  expect(output.markdown).toBe(readoutMarkdownV2(expected));
+  expect(output.report.groups).toHaveLength(1);
+  expect(output.report.groups[0].behaviors.find(item => item.element_id === "malformed"))
+    .toMatchObject({ distinct_runs: 2, occurrences: 2, coverage: { total: 2, assessed: 2 } });
+});
+
+it("accounts for all terminal members in denominators without fabricated assessments", async () => {
+  const { taxonomy } = await fixtures();
+  const run = { scenario: { id: "task", label: "<script>task</script>" }, profile: { id: "profile", label: "Profile" } };
+  const members: ReportMember[] = [
+    { requestId: "q1", run: { id: "r1", ...run }, state: "runtime-failure", error: "<img src=x onerror=bad>" },
+    { requestId: "q2", run: { id: "r2", ...run }, state: "missing" },
+    { requestId: "q3", run: { id: "r3", ...run }, state: "not-evaluable", reason: "no-atif" },
+  ];
+  const output = await generateTaxonomyReport({ taxonomy, members });
+  expect(output.report.coverage).toEqual({ total: 3, completed: 0, runtime_failure: 1, missing: 1, not_evaluable: 1 });
+  expect(output.report.groups[0].behaviors[0].coverage).toMatchObject({
+    total: 3, assessed: 0, unknown: 0, error: 1, missing: 1, not_evaluable: 1,
+  });
+  expect(output.markdown).toContain("Non-success members");
+  expect(output.markdown).not.toContain("<script>");
+  expect(output.markdown).not.toContain("<img");
+  await expect(generateTaxonomyReport({ taxonomy, members: [members[0], members[0]] })).rejects.toThrow("Duplicate");
+});
+
+it("loads disk and URL collections identically, resolving references from the redirected exact manifest", async () => {
+  const { taxonomy, atif, bytes } = await fixtures();
+  const directory = await mkdtemp(join(tmpdir(), "taxonome-report-"));
+  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  const original = member(taxonomy, atif);
+  // Plain collection inputs retain their original self-described identity. Transport is not that identity.
+  const result = original.result as { results: { input: unknown }[] };
+  result.results[0].input = createInputIdentity(atif);
+  const serialized = JSON.stringify(original.result);
+  await writeFile(join(directory, "result.json"), serialized);
+  await writeFile(join(directory, "atif.json"), bytes);
+  const document = parse(await readFile(new URL("taxonomy.yaml", fixture), "utf8")) as { elements: unknown[] };
+  const elementBytes = stringify(document.elements[0]);
+  const manifest = stringify({ ...document, elements: [{ path: "malformed.yaml" }, ...document.elements.slice(1)] });
+  const requests: string[] = [];
+  const base = await serve((req, res) => {
+    requests.push(req.url!);
+    if (req.url === "/start") { res.writeHead(302, { Location: "/exact/r1/taxonomy.yaml" }); res.end(); }
+    else if (req.url === "/exact/r1/taxonomy.yaml") res.end(manifest);
+    else if (req.url === "/exact/r1/malformed.yaml") res.end(elementBytes);
+    else if (req.url === "/result") res.end(gzipSync(serialized));
+    else if (req.url === "/atif") res.end(bytes);
+    else { res.statusCode = 404; res.end(); }
+  });
+  const local = await generateTaxonomyReport({ taxonomy, results: [join(directory, "result.json")], inputs: [join(directory, "atif.json")] });
+  const remote = await generateTaxonomyReport({ taxonomy: { source: `${base}/start`, options: { handlers: createHandlerRegistry() } },
+    results: [`${base}/result`], inputs: [`${base}/atif`] });
+  expect(remote.json).toBe(local.json);
+  expect(remote.markdown).toBe(local.markdown);
+  expect(requests).toContain("/exact/r1/malformed.yaml");
+});
+
+it("fails explicitly for HTTP authentication, unsafe redirects, cancellation and byte overflow", async () => {
+  const base = await serve((req, res) => {
+    if (req.url === "/auth") { res.statusCode = 401; res.end(); }
+    else if (req.url === "/redirect") { res.writeHead(302, { Location: "http://user:password@localhost/private" }); res.end(); }
+    else if (req.url === "/wait") { /* The caller must cancel this response. */ }
+    else res.end("too many bytes");
+  });
+  await expect(loadBytes(`${base}/auth`)).rejects.toThrow("HTTP 401");
+  await expect(loadBytes(`${base}/redirect`)).rejects.toThrow("Unsafe ATIF redirect");
+  await expect(loadBytes(`${base}/size`, { maxBytes: 1 })).rejects.toThrow("exceeds");
+  const controller = new AbortController();
+  const pending = loadBytes(`${base}/wait`, { signal: controller.signal });
+  controller.abort(new Error("cancel report"));
+  await expect(pending).rejects.toThrow("cancel report");
+});
+
+it("rejects stored hash, exact identity and evidence-path tampering without evaluating", async () => {
+  const { taxonomy, atif, bytes } = await fixtures();
+  const original = member(taxonomy, atif);
+  const readResource = async () => bytes;
+  for (const change of [
+    (value: Record<string, unknown>) => { value.sha256 = "f".repeat(64); },
+    (value: Record<string, unknown>) => { value.run_id = "other-run"; },
+  ]) {
+    const corrupted = structuredClone(original);
+    const result = corrupted.result as { results: { input: Record<string, unknown> }[] };
+    change(result.results[0].input);
+    await expect(generateTaxonomyReport({ taxonomy, members: [corrupted], readResource })).rejects.toThrow();
+  }
+  const corrupted = structuredClone(original);
+  const result = corrupted.result as { results: { result: { occurrences: { evidence: { path: string }[] }[] } }[] };
+  result.results[0].result.occurrences[0].evidence[0].path = "$.steps[999]";
+  await expect(generateTaxonomyReport({ taxonomy, members: [corrupted], readResource })).rejects.toThrow("invalid evidence");
+});
+
+it("preserves the evaluation's merged-turn hash and evidence indices", async () => {
+  const { taxonomy, atif, bytes } = await fixtures();
+  const raw = JSON.parse(bytes.toString()) as { steps: unknown[] };
+  const first = { ...raw, steps: raw.steps.slice(0, 1) };
+  const second = { ...raw, steps: raw.steps.slice(1) };
+  expect(parseScopeAtif(mergeAtifDocuments([first, second]))).toEqual(atif);
+  const selected = { ...member(taxonomy, atif), trajectories: ["turn-1", "turn-2"] };
+  const output = await generateTaxonomyReport({ taxonomy, members: [selected],
+    readResource: async location => Buffer.from(JSON.stringify(location === "turn-1" ? first : second)) });
+  expect(output.report.groups[0].behaviors.find(item => item.element_id === "malformed")?.evidence[0].references)
+    .toContainEqual({ role: "call", path: "$.steps[1].tool_calls[0]" });
+  // An invalid role on the second turn must diagnose its original file/index, not the synthetic merged index.
+  const invalid = structuredClone(selected);
+  const result = invalid.result as { results: { result: { occurrences: { evidence: { path: string }[] }[] } }[] };
+  result.results[0].result.occurrences[0].evidence[0].path = "$.steps[1]";
+  await expect(generateTaxonomyReport({ taxonomy, members: [invalid],
+    readResource: async location => Buffer.from(JSON.stringify(location === "turn-1" ? first : second)) }))
+    .rejects.toMatchObject({ diagnostic: { file: "turn-2", original_path: "$.steps[0]", normalized_path: "$.steps[1]" } });
+});
+
+it("refuses oversized complete Markdown instead of silently truncating member failures", async () => {
+  const { taxonomy } = await fixtures();
+  await expect(generateTaxonomyReport({ taxonomy, members: [{
+    requestId: "q", run: { id: "r", scenario: { id: "task", label: "Task" }, profile: { id: "p", label: "P" } },
+    state: "runtime-failure", error: "x".repeat(REPORT_LIMITS.markdownBytes),
+  }] })).rejects.toThrow("Markdown exceeds the output byte limit");
+});
+
+it("bounds gzip expansion and rejects URL element traversal without contacting a different resource", async () => {
+  const { taxonomy } = await fixtures();
+  const manifest = { schema_version: "scope/taxonomy/v1", id: "catalog", version: "1.0.0",
+    surfaces: [], elements: [{ path: "%2e%2e/latest.yaml" }] };
+  const bomb = gzipSync(Buffer.alloc(REPORT_LIMITS.resourceBytes + 1, 0x20));
+  const paths: string[] = [];
+  const base = await serve((req, res) => {
+    paths.push(req.url!);
+    res.end(req.url === "/bomb" ? bomb : stringify(manifest));
+  });
+  await expect(generateTaxonomyReport({ taxonomy, results: [`${base}/bomb`] })).rejects.toThrow("malformed JSON");
+  await expect(generateTaxonomyReport({ taxonomy: { source: `${base}/r1/taxonomy.yaml`,
+    options: { handlers: createHandlerRegistry() } } })).rejects.toThrow();
+  expect(paths).toEqual(["/bomb", "/r1/taxonomy.yaml"]);
+});

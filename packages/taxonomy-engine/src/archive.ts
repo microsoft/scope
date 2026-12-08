@@ -948,17 +948,19 @@ export async function loadAtifInput(
 export async function loadAtifInputResult(
   location: string,
   taxonomy: NormalizedTaxonomy,
+  signal?: AbortSignal,
+  limits: ArchiveLimits = {},
 ): Promise<AtifIngestionResult<ScopeAtif> & {
   inputKind: AtifInputKind;
   archiveRoot?: string;
 }> {
-  const bytes = await loadBytes(location, { maxBytes: 32 * 1024 * 1024 });
+  const bytes = await loadBytes(location, { maxBytes: 32 * 1024 * 1024, signal });
   if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
     const roots = await normalizeScopeArchiveRoots(
       bytes,
       taxonomy,
-      {},
-      {},
+      limits,
+      { signal },
       { file: location },
     );
     if (roots.length !== 1) {
@@ -1028,7 +1030,7 @@ export async function loadAtifInputs(
     }
   }
 
-  const loaded = await loadAtifInputResult(location, taxonomy);
+  const loaded = await loadAtifInputResult(location, taxonomy, scanOptions.signal, options);
   const atif = loaded.atif;
   return [{
     inputKind: loaded.inputKind,

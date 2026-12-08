@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import { Readable } from "node:stream";
+import { readFileSync } from "node:fs";
 import { buffer } from "node:stream/consumers";
 import { gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
@@ -10,6 +11,17 @@ import {
   type TaxonomyReadoutJob, type RunState, type RunHistoryDocument,
 } from "shared";
 import { processTaxonomyReadout } from "./taxonomy-readout.js";
+import { normalizeTaxonomyDocuments, createHandlerRegistry, createInputIdentity, parseScopeAtif,
+  generateTaxonomyReport } from "taxonomy-engine";
+
+const atifBytes = readFileSync(new URL("../../../../packages/taxonomy-engine/conformance/trajectory-taxonomy-format/valid/atif-v17.json", import.meta.url));
+const atif = parseScopeAtif(JSON.parse(atifBytes.toString()) as unknown);
+const element = { id: "behavior", label: "Behavior", implementation: { type: "prompt", prompt: "Unused" },
+  output: { evidence_roles: { step: { type: "atif.step", description: "Grounded step" } } } };
+const taxonomy = normalizeTaxonomyDocuments({
+  schema_version: "scope/taxonomy/v1", id: "catalog", version: "1.0.0", surfaces: [{ id: "surface-mcp", label: "MCP" }],
+  elements: [element],
+}, [element], { handlers: createHandlerRegistry() });
 
 type Pair = Pick<ExperimentRequestState, "requestId" | "runId">;
 const job: TaxonomyReadoutJob = { type: "taxonomy-readout", projectId: "p", experimentId: "exp",
@@ -32,11 +44,11 @@ function setup(pairs: Pair[], count = pairs.length) {
     ids.map(_id => ({ _id })));
   const history = vi.fn(async (_project: string, _refs: readonly Pair[]): Promise<RunHistoryDocument[]> => []);
   const storage = {
-    openBlobReadStream: vi.fn(async (url: string) => ({ body: Readable.from([blobs.get(url)!]) })),
+    openBlobReadStream: vi.fn(async (url: string) => ({ body: Readable.from([url.startsWith("atif/") ? atifBytes : blobs.get(url)!]) })),
     uploadJsonStream: vi.fn(async (url: string, body: Readable) => { blobs.set(url, await buffer(body)); return url; }),
     uploadText: vi.fn(async (url: string, body: string) => { blobs.set(url, Buffer.from(body)); return url; }),
   };
-  const reader = { store: { iterateExecutionRequestPages: vector }, storage, requests, history,
+  const reader = { store: { iterateExecutionRequestPages: vector }, storage, requests, history, taxonomy: vi.fn(async () => taxonomy),
     experiments: { updateOne, findOneAndUpdate, findOne } as unknown as ExperimentCollections["experiments"] };
   const terminal = () => updateOne.mock.calls.at(-1)?.[1].$set["execution.taxonomyReadout"];
   return { reader, storage, requests, history, vector, blobs, terminal, updateOne, findOneAndUpdate, findOne };
@@ -45,13 +57,18 @@ function setup(pairs: Pair[], count = pairs.length) {
 function artifact(pair: Pair, overrides = {}) {
   const result = {
     run: { id: pair.runId, scenario: { id: "scenario", label: "S" }, profile: { id: "profile", label: "P" } },
-    results: [], metadata: { ...pair, experimentExecutionId: "older-source-execution", taxonomyRevisionId: "rev",
+    results: [{ schema_version: "scope/taxonomy-evaluation/v1", taxonomy: { id: taxonomy.id, version: taxonomy.version, digest: taxonomy.digest },
+      element: { id: "behavior", label: "Behavior" }, input: createInputIdentity(atif, pair),
+      implementation: { type: "prompt", attempts: [{ attempt: 1, kind: "initial", outcome: "succeeded" }] },
+      status: "succeeded", result: { state: "completed", observed: false } }],
+    metadata: { ...pair, experimentId: "exp", experimentExecutionId: "older-source-execution", taxonomyRevisionId: "rev",
       taxonomyRef: pin.ref, ...overrides },
   };
   const bytes = Buffer.from(JSON.stringify(result));
   const ref = { taxonomyRevisionId: "rev", schemaVersion: "scope/taxonomy-run-result/v1", sizeBytes: bytes.length,
     url: `blob/${pair.runId}`, contentSha256: taxonomySha256(bytes) };
-  return { run: { _id: pair.runId, status: "done", attemptNumber: 1, handlerStatus, taxonomyEvaluation: ref } as const,
+  return { run: { _id: pair.runId, status: "done", attemptNumber: 1, handlerStatus, taxonomyEvaluation: ref,
+    turns: [{ iteration: 1, judgeFeedback: "", snapshotUrl: "", passed: true, timestamp: new Date(), atifUrl: `atif/${pair.runId}` }] } satisfies RunState,
     ref, compressed: gzipSync(bytes), result };
 }
 
@@ -67,10 +84,17 @@ describe("typed Taxonome worker", () => {
     expect(ref.status).toBe("done");
     expect(ref).not.toHaveProperty("partCount");
     expect(JSON.parse(f.blobs.get(ref.jsonUrl)!.toString())).toMatchObject({
-      schemaVersion: "scope/taxonomy-experiment-readout/v1",
-      runs: [{ ...pairs[0], state: "completed", result: completed.result }, { ...pairs[1], state: "missing" }],
+      schema_version: "scope/taxonomy-readout/v1", taxonomy_digest: taxonomy.digest,
+      members: [{ run_id: "r0", request_id: "q0", state: "completed" }, { run_id: "r1", request_id: "q1", state: "missing" }],
     });
-    expect(f.blobs.get(ref.markdownUrl)!.toString()).toContain("Exact runs (2 of 2)");
+    expect(f.blobs.get(ref.markdownUrl)!.toString()).toContain("missing: 1");
+    const delegated = await generateTaxonomyReport({ taxonomy, members: [
+      { requestId: "q0", run: completed.result.run, state: "completed", result: completed.result, trajectories: ["atif/r0"] },
+      { requestId: "q1", run: { id: "r1", scenario: { id: "q1", label: "Scope scenario" },
+        profile: { id: "unprofiled", label: "Unprofiled" } }, state: "missing" },
+    ], readResource: async () => atifBytes });
+    expect(f.blobs.get(ref.jsonUrl)!.toString()).toBe(delegated.json);
+    expect(f.blobs.get(ref.markdownUrl)!.toString()).toBe(delegated.markdown);
   });
 
   it("pages project-scoped exact lookup keys, never substitutes a newer attempt, and verifies both staged artifacts", async () => {
@@ -101,19 +125,18 @@ describe("typed Taxonome worker", () => {
       ["p", L.page], ["p", 1], ["p", L.page], ["p", 1],
     ]);
     expect(f.history.mock.calls[0][1][0]).toEqual(pairs[0]);
-    expect(f.storage.openBlobReadStream.mock.calls.map(([url]) => url)).toEqual([archived.ref.url, wrongIdentity.ref.url]);
+    expect(f.storage.openBlobReadStream.mock.calls.map(([url]) => url)).toEqual([archived.ref.url, wrongIdentity.ref.url, "atif/r0"]);
     const published = f.terminal();
     expect(published.status).toBe("done");
     for (const format of ["json", "markdown"] as const) {
       const bytes = f.blobs.get(published[`${format}Url`])!;
       expect(published[`${format}Integrity`]).toEqual({ sizeBytes: bytes.length, sha256: taxonomySha256(bytes) });
     }
-    const parsed: { runs: (Pair & { state: string; result?: unknown })[] } = JSON.parse(f.blobs.get(published.jsonUrl)!.toString());
-    expect(parsed.runs.map(({ requestId, runId }) => ({ requestId, runId }))).toEqual(pairs);
-    expect(parsed.runs.slice(0, 6).map(row => row.state)).toEqual([
+    const parsed: { members: { request_id: string; run_id: string; state: string }[] } = JSON.parse(f.blobs.get(published.jsonUrl)!.toString());
+    expect(parsed.members.map(({ request_id, run_id }) => ({ requestId: request_id, runId: run_id }))).toEqual(pairs);
+    expect(parsed.members.slice(0, 6).map(row => row.state)).toEqual([
       "completed", "missing", "runtime-failure", "not-evaluable", "runtime-failure", "missing",
     ]);
-    expect(parsed.runs[0].result).toEqual(archived.result);
   });
 
   it("waits durably for live pre-attach skip or stale-pin stamps without reading even the first ready member's blob", async () => {
@@ -133,34 +156,16 @@ describe("typed Taxonome worker", () => {
     }
   });
 
-  it("reads more than 32 MiB of valid expanded results and publishes complete v1 bytes in bounded fragments", async () => {
-    const pairs = Array.from({ length: 9 }, (_, i) => ({ requestId: `q${i}`, runId: `r${i}` }));
-    const f = setup(pairs);
-    const padding = "x".repeat(4 * 1024 * 1024);
-    f.requests.mockResolvedValue(pairs.map(pair => {
-      const result = artifact(pair, { padding });
-      f.blobs.set(result.ref.url, result.compressed);
-      return { _id: pair.requestId, run: result.run };
-    }));
-
-    // Measure the real production streams rather than buffering the whole readout in the test.
-    const sizes: number[] = [];
-    let largestWrite = 0;
-    f.storage.uploadJsonStream.mockImplementation(async (url, body) => {
-      let total = 0;
-      for await (const chunk of body as AsyncIterable<Buffer>) {
-        largestWrite = Math.max(chunk.length, largestWrite);
-        total += chunk.length;
-      }
-      sizes.push(total);
-      return url;
-    });
+  it("fails explicitly for an oversized evidence descriptor before opening a blob", async () => {
+    const pair = { requestId: "q", runId: "r" };
+    const f = setup([pair]);
+    const result = artifact(pair);
+    f.requests.mockResolvedValue([{ _id: "q", run: { ...result.run,
+      taxonomyEvaluation: { ...result.ref, sizeBytes: L.resultBytes + 1 } } }]);
     await processTaxonomyReadout(f.reader, job);
-    expect(f.terminal()).toMatchObject({ status: "done", partCount: 2, jsonGeneration: expect.any(String) });
-    expect(f.storage.openBlobReadStream).toHaveBeenCalledTimes(pairs.length);
-    expect(sizes[0]).toBe(32 * 1024 * 1024);
-    expect(sizes[1]).toBeGreaterThan(4 * 1024 * 1024);
-    expect(largestWrite).toBeLessThanOrEqual(128 * 1024);
+    expect(f.terminal()).toMatchObject({ status: "failed", error: "Taxonomy evaluation exceeds the expanded byte limit" });
+    expect(f.storage.openBlobReadStream).not.toHaveBeenCalled();
+    expect(f.storage.uploadJsonStream).not.toHaveBeenCalled();
   });
 
   it("fails instead of rescheduling forever when an armed producer never completes", async () => {
