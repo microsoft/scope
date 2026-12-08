@@ -82,11 +82,20 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
       - name: Test website accessibility and privacy links
         run: pnpm exec playwright test
+      # Avoid upload-pages-artifact's mutable transitive action reference.
+      - name: Archive Pages artifact
+        if: github.ref == 'refs/heads/main'
+        run: |
+          tar --dereference --hard-dereference --directory dist \
+            -cf "$RUNNER_TEMP/artifact.tar" --exclude=.git --exclude=.github .
       - name: Upload artifact
         if: github.ref == 'refs/heads/main'
-        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          path: ./website/dist
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          retention-days: 1
+          if-no-files-found: error
 
   deploy:
     needs: build

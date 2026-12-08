@@ -180,11 +180,29 @@ describe("Integration branch CI", () => {
   it("builds the site on integration branches without uploading or deploying Pages", () => {
     const { jobs } = parse(readFileSync(".github/workflows/static.yml", "utf8")) as { jobs: Record<string, Job> };
     expect(jobs.build.if).toBeUndefined();
-    for (const action of ["actions/configure-pages", "actions/upload-pages-artifact"]) {
+    for (const action of ["actions/configure-pages", "actions/upload-artifact"]) {
       const step = jobs.build.steps.find(({ uses }) => uses?.startsWith(`${action}@`));
       expect(step?.if, action).toBe("github.ref == 'refs/heads/main'");
     }
     expect(jobs.deploy.if).toBe("github.ref == 'refs/heads/main'");
+  });
+
+  it("uploads a Pages-compatible tar through a directly pinned action", () => {
+    const { jobs } = parse(readFileSync(".github/workflows/static.yml", "utf8")) as { jobs: Record<string, Job> };
+    const archive = jobs.build.steps.find(({ name }) => name === "Archive Pages artifact");
+    const upload = jobs.build.steps.find(({ name }) => name === "Upload artifact");
+
+    // Pages expects artifact.tar at the artifact root, not an uploaded site directory.
+    expect(archive?.if).toBe("github.ref == 'refs/heads/main'");
+    expect(archive?.run).toContain('--directory dist');
+    expect(archive?.run).toContain('"$RUNNER_TEMP/artifact.tar"');
+    expect(upload?.with).toEqual({
+      name: "github-pages",
+      path: "${{ runner.temp }}/artifact.tar",
+      "retention-days": 1,
+      "if-no-files-found": "error",
+    });
+    expect(jobs.build.steps.some(({ uses }) => uses?.startsWith("actions/upload-pages-artifact@"))).toBe(false);
   });
 });
 
