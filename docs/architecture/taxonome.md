@@ -1327,8 +1327,18 @@ identities. Percentages and prior deltas are never averaged.
 
 The group containing the explicit baseline pin becomes the pooled reference,
 including otherwise identical historical component revisions. Its note retains
-the original pin and exact membership; the header identifies that source pin
-rather than claiming the grouped reference is a new experimental pin. Effects
+the original pin and exact membership; the high-level header names the reference,
+counts distinct attempts, and lists the alternative product surfaces using the
+same categorical colors as the charts, independently of chart filters.
+Profile-version counts and opaque identities stay out of this summary.
+The header also shows each experiment task's recorded scenario description
+(`task`, falling back to its label), not an opaque scenario ID. Long descriptions
+expand from a short preview; this context describes the full packaged experiment,
+not just the currently selected chart rows.
+A Sources disclosure lists all original reference identities
+and their attempt counts, and explains that the original pin selects a group,
+not an exclusive revision. Exact-version mode restores the original reference
+identity. The pooled reference is not a new experimental pin. Effects
 are recomputed against the pooled reference for complete same-scenario
 measurement cohorts. Product-surface aggregation deliberately pools different
 models, harnesses and instructions: execution context is an inspectable
@@ -1600,11 +1610,14 @@ original linear measurement space, not screen pixels. OFF/ON/OFF preserves
 axes, pairs, original counts, provenance and frozen JSON/evaluations.
 
 Curves use discrete step lines, integer budget ticks and a zero-to-100% Y axis.
-Colors and matching legend swatches reuse existing theme tokens categorically,
-not as Lift/Drag verdicts. Full-report product identities keep hues stable under
+Colors and matching legend swatches use eight dedicated `--report-series-*`
+tokens: restrained blue, teal, violet, ochre, rose, cyan, olive and slate, with
+separate light/dark values. These categorical colors are shared by completion,
+violin and paired-output plots, independently of semantic Lift/Drag colors.
+Full-report product identities keep hues stable under
 filters and reference changes. Displayed configurations use distinct solid
 colors first, including exact revisions. Dash patterns are introduced only
-after all five palette colors are in use, to distinguish reused hues.
+after all eight palette colors are in use, to distinguish reused hues.
 Text labels, dash patterns, keyboard-accessible points, exact count/membership
 tables and terminal/budget/history source details remain usable without color.
 The curve is a presentation-only derivation; source JSON and assessments remain

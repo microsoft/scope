@@ -19,6 +19,13 @@ function node(tag, text, className) {
   return element;
 }
 
+/** Friendly recorded names are display-only; product membership still uses configuration. */
+function productSurfaceLabel(profile) {
+  const originals = Array.isArray(profile?.metadata?.source_profiles) ? profile.metadata.source_profiles : [profile];
+  const named = originals.find(original => typeof original?.metadata?.name === "string" && original.metadata.name.trim());
+  return named?.metadata.name ?? profile?.label ?? "Missing baseline profile";
+}
+
 /** Analysis is already validated data. Render plain text, never compile its Markdown. */
 function renderAnalysis(section, report, navigate) {
   const analysis = report.analysis;
@@ -868,7 +875,6 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
   }
   surface.className = "taxonome-report";
   const views = [];
-  const baseline = report.profiles.find(profile => profile.id === report.baseline_profile_id);
   const heading = node("header", undefined, "report-header");
   heading.append(node("div", "TAXONOME / DETERMINISTIC READOUT", "eyebrow"), node("h1", report.title),
     node("p", "Baseline-relative outcomes, complete coverage and a direct path to recorded evidence.", "report-deck"));
@@ -881,12 +887,25 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     inventory.append(item);
   }
   heading.append(inventory);
+  const comparisonScope = node("div", undefined, "comparison-scope");
   const baselineBox = node("div", undefined, "baseline-box");
-  const baselineMetadata = [baseline?.metadata?.harness, baseline?.metadata?.model].filter(value => typeof value === "string").join(" / ");
-  baselineBox.append(node("strong", `Baseline · ${baseline?.label ?? "Missing baseline profile"}`),
-    node("code", report.baseline_profile_id),
-    node("span", baselineMetadata || "Exact profile identity"));
-  heading.append(baselineBox);
+  const alternativesBox = node("div", undefined, "alternative-surfaces");
+  comparisonScope.append(baselineBox, alternativesBox);
+  heading.append(comparisonScope);
+  const tasks = node("div", undefined, "experiment-task");
+  tasks.append(node("span", report.scenarios.length === 1 ? "Task" : "Tasks", "muted"));
+  for (const scenario of report.scenarios) {
+    const description = scenario.task?.trim() || scenario.label;
+    if (description.length > 240) {
+      const disclosure = node("details");
+      disclosure.append(node("summary", `${description.slice(0, 240).trimEnd()}...`),
+        node("p", description, "task-description"));
+      tasks.append(disclosure);
+    } else {
+      tasks.append(node("p", description, "task-description"));
+    }
+  }
+  heading.append(tasks);
   surface.append(heading);
   const navigation = node("nav", undefined, "section-nav");
   navigation.setAttribute("aria-label", "Report sections");
@@ -957,7 +976,36 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     content.replaceChildren();
     const aggregation = aggregateReportProfiles(sourceReport, aggregateVersions.checked);
     const report = aggregation.report;
-    baselineBox.querySelector("strong").textContent = `${aggregation.enabled ? "Pinned source" : "Baseline"} · ${baseline?.label ?? "Missing baseline profile"}`;
+    const styles = completionSeriesStyles(sourceReport, aggregation.enabled);
+    // Describe the full reference cohort, independently of chart/profile filters.
+    const baseline = report.profiles.find(profile => profile.id === report.baseline_profile_id);
+    const baselineMembers = report.members.filter(member => member.run.profile.id === report.baseline_profile_id);
+    const baselineAttempts = new Set(baselineMembers.map(member => member.run.id)).size;
+    const baselineOriginals = aggregation.enabled
+      ? aggregation.projection.groups.find(group => group.id === report.baseline_profile_id)?.profileIds ?? []
+      : [report.baseline_profile_id];
+    baselineBox.replaceChildren(node("strong", `Baseline · ${productSurfaceLabel(baseline)}`),
+      node("span", `${baselineAttempts} ${report.imported_results.kind === "scope-attempts" ? "attempt" : "run"}${baselineAttempts === 1 ? "" : "s"}`));
+    if (aggregation.enabled) {
+      baselineBox.append(node("span", "Pooled across profile versions"));
+      const link = node("a", "View contributing versions");
+      link.href = "#baseline-sources";
+      baselineBox.append(link);
+    }
+    const alternatives = node("ul", undefined, "surface-list");
+    for (const alternative of report.profiles.filter(profile => profile.id !== report.baseline_profile_id)) {
+      const style = styles.get(alternative.id);
+      if (!style) throw new Error(`Missing product-surface style ${alternative.id}`);
+      const item = node("li");
+      item.dataset.profileId = alternative.id;
+      const swatch = node("span", undefined, "surface-swatch");
+      swatch.setAttribute("aria-hidden", "true");
+      swatch.style.backgroundColor = style.color;
+      item.append(swatch, node("span", productSurfaceLabel(alternative)));
+      alternatives.append(item);
+    }
+    alternativesBox.replaceChildren(node("span", "Compared with", "muted"), alternatives);
+    alternativesBox.hidden = !alternatives.childElementCount;
     const presentationProfiles = reportProfilePresentation(report);
     surface.dataset.profileGrouping = aggregation.enabled ? "aggregate-versions" : "exact";
     const profileLabel = id => presentationProfiles.identity(id).label;
@@ -1346,7 +1394,6 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         population: selectedAttempts.length, known: selectedAttempts.filter(attempt => attempt.known).length,
         unknown: selectedAttempts.filter(attempt => !attempt.known).length,
         series: scenarioCurve.series.filter(series => !profile.value || series.profile_id === profile.value) };
-      const styles = completionSeriesStyles(sourceReport, aggregation.enabled);
       // These short keys and colors stay fixed across metrics and profile filtering.
       const shortLabels = new Map(report.profiles.map((profile, index) => [profile.id, `P${index + 1}`]));
       const overviewProfileLabel = id => `${shortLabels.get(id)} · ${profileLabel(id)}`;
@@ -1647,6 +1694,19 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     behaviors.append(allDetails);
 
     const sources = section("sources", "05 / Source attribution", "Attribution is derived only from validated taxonomy occurrence evidence and normalized available_sources, not legacy AI conclusions.");
+    const baselineSources = node("details", undefined, "baseline-sources");
+    baselineSources.id = "baseline-sources";
+    baselineSources.append(node("summary", "Baseline reference & contributing profile versions"),
+      node("p", aggregation.enabled
+        ? "The original exact profile selects the baseline product-surface group, not an exclusive revision. This reference includes all retained versions below; chart filters do not change its membership."
+        : "Exact-version mode uses only the originally selected profile as its reference."),
+      node("p", `Originally selected profile: ${sourceReport.baseline_profile_id}`, "muted"),
+      table(["Original profile", "Exact identity", report.imported_results.kind === "scope-attempts" ? "Attempts" : "Runs"],
+        sourceReport.profiles.filter(profile => baselineOriginals.includes(profile.id)).map(profile => [
+          profile.label, profile.id, new Set(sourceReport.members.filter(member => member.run.profile.id === profile.id)
+            .map(member => member.run.id)).size,
+        ]), "Full-report baseline membership, independent of filters"));
+    sources.append(baselineSources);
     const sourceRows = report.aggregates.groups.filter(group => group.scenario.id === scenario.value && (!profile.value || group.profile.id === profile.value)).flatMap(group =>
       group.behaviors.filter(item => !behavior.value || item.element_id === behavior.value).flatMap(item =>
         item.sources.map(source => ({

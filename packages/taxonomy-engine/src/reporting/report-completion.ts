@@ -21,10 +21,8 @@ export function completionSeriesStyles(
     ({ id, revision, family: keys.indexOf(group.key) })))
     .sort((left, right) => left.revision - right.revision || left.family - right.family);
   const exactRanks = new Map(revisions.map((profile, rank) => [profile.id, rank]));
-  // Reuse existing theme-aware report hues; their use here is categorical, never a verdict.
-  const colors = ["hsl(var(--primary))", "var(--status-success)", "var(--status-danger)",
-    "hsl(var(--foreground))", "hsl(var(--muted-foreground))"];
-  const tokens = ["--primary", "--status-success", "--status-danger", "--foreground", "--muted-foreground"];
+  const tokens = Array.from({ length: 8 }, (_, index) => `--report-series-${index + 1}`);
+  const colors = tokens.map(token => `hsl(var(${token}))`);
   return new Map(source.profiles.map(profile => {
     const family = families.identity(profile.id).group;
     const index = keys.indexOf(family.key);

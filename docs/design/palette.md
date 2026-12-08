@@ -23,6 +23,13 @@ Portal Tailwind emerald/red status hues: emerald-600/red-600 in light mode
 and emerald-400/red-400 in dark mode. They indicate verdicts, not actions;
 retain textual Lift/Drag labels instead of relying on color alone.
 
+The eight `--report-series-1` through `--report-series-8` HSL tokens identify
+categorical product surfaces: blue, teal, violet, ochre, rose, cyan, olive and
+slate, with dedicated light/dark values. Taxonome uses them consistently across
+its comparison summary, completion curves, distributions and paired-output
+plots. They are neither actions nor success/failure verdicts; preserve labels
+and introduce line dashes only after all eight distinct colors are exhausted.
+
 ## Tokens
 
 | Token        | Hex      | HSB          | HSL              | Tailwind utility     | Role                          |

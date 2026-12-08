@@ -20,6 +20,7 @@ declare global {
     reportViews: Record<string, TaxonomeReportView>;
     mountReport: (id: string, theme: "light" | "dark", initialFinding?: string) => Promise<void>;
     mountCompletionReport: () => Promise<void>;
+    mountVersionedReport: () => Promise<void>;
     mountAnalysisReport: () => Promise<void>;
   }
 }
@@ -48,14 +49,16 @@ async function fixture() {
 }
 
 /** Authored gate histories exercise the real comparison table, not a precomputed UI score. */
-async function completionFixture() {
+async function completionFixture(versioned = false) {
   const root = new URL("../../taxonomy-engine/conformance/trajectory-taxonomy-format/valid/", import.meta.url);
   const taxonomy = await loadTaxonomy(fileURLToPath(new URL("taxonomy.yaml", root)), { handlers: createHandlerRegistry() });
   const atif = ingestAtifJson(await readFile(new URL("atif-v17.json", root), "utf8")).atif;
   const runs = ["base", "fast", "failed", "instant"].map((id, index) => ({
-    id, profile: { id: index === 3 ? "instant" : index ? "variant" : "baseline",
-      label: index === 3 ? "Instant" : index ? "Variant" : "Baseline" },
-    scenario: { id: "scenario", label: "Scenario" },
+    id, profile: versioned && (index === 0 || index === 3)
+      ? { id: index === 0 ? "baseline" : "baseline@35", label: `Baseline @${index === 0 ? 34 : 35}` }
+      : { id: index === 3 ? "instant" : index ? "variant" : "baseline",
+        label: index === 3 ? "Instant" : index ? "Variant" : "Baseline" },
+    scenario: { id: "scenario", label: "Scenario", task: "Resolve a recorded issue and open a pull request." },
   }));
   const histories = [
     [{ iteration: 1, passed: false }, { iteration: 2, passed: true }],
@@ -85,7 +88,16 @@ async function completionFixture() {
         { ...evaluationBase("failed", "content"), status: "failed", error: { code: "execution_failed", message: "Fixture failure" } },
       ] },
     ],
-    profiles: [runs[0]!.profile, runs[1]!.profile, runs[3]!.profile],
+    profiles: [runs[0]!.profile, runs[1]!.profile, runs[3]!.profile].map(profile => ({
+      ...profile,
+      ...(versioned ? {
+        metadata: { name: profile.id.startsWith("baseline") ? "Baseline surface" : profile.label,
+          ...(profile.id.startsWith("baseline") ? {
+            resources: [{ ref: `product@r${profile.id === "baseline" ? 34 : 35}`, params: { mode: "baseline" } }],
+          } : {}),
+        },
+      } : {}),
+    })),
     members: runs.map(run => ({ id: run.id, run, input: { atif, source: "fixture", context: { runId: run.id } } })),
     headlineMetric: { kind: "imported-gate", metric_key: "select" }, importedResultKind: "scope-attempts",
     importedRuns: runs.map((run, index) => ({
@@ -104,6 +116,7 @@ async function completionFixture() {
 it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observable report in isolated, cancellable browser mounts", async () => {
   const report = await fixture();
   const completionReport = await completionFixture();
+  const versionedReport = await completionFixture(true);
   const analysisReport = (await generateInteractiveReport(report, {
     openTransport: async () => ({
       close: async () => {}, complete: async () => { throw new Error("No assessment calls"); },
@@ -138,6 +151,10 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
       const completion=await (await fetch("/completion.json")).json();
       window.reportViews.one=await mountTaxonomeReport(document.getElementById("one"),{report:completion});
     };
+    window.mountVersionedReport=async()=>{
+      const versioned=await (await fetch("/versioned.json")).json();
+      window.reportViews.one=await mountTaxonomeReport(document.getElementById("one"),{report:versioned});
+    };
     window.mountAnalysisReport=async()=>{
       const analysis=await (await fetch("/analysis.json")).json();
       window.reportViews.one=await mountTaxonomeReport(document.getElementById("one"),{report:analysis});
@@ -153,6 +170,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     if (request.url === "/host.js") response.setHeader("Content-Type", "text/javascript").end(bundle.outputFiles[0]!.text);
     else if (request.url === "/report.json") response.setHeader("Content-Type", "application/json").end(JSON.stringify(report));
     else if (request.url === "/completion.json") response.setHeader("Content-Type", "application/json").end(JSON.stringify(completionReport));
+    else if (request.url === "/versioned.json") response.setHeader("Content-Type", "application/json").end(JSON.stringify(versionedReport));
     else if (request.url === "/analysis.json") response.setHeader("Content-Type", "application/json").end(JSON.stringify(analysisReport));
     else if (request.url === "/") response.setHeader("Content-Type", "text/html").end(html);
     else response.writeHead(404).end();
@@ -178,6 +196,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     await expect.poll(() => one.locator("#methodology").count()).toBe(1);
     expect(await one.locator(".finding-explanation").textContent()).toContain("cited call and validation issue");
     expect(await one.locator("h1").textContent()).toBe(report.title);
+    expect(await one.locator(".experiment-task .task-description").textContent()).toBe("Scenario");
     expect(await one.locator("script").count()).toBe(0);
     if (media) {
       await page.screenshot({ path: join(media, "before.png") });
@@ -187,6 +206,41 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     expect(await page.locator("#outside").evaluate(element => getComputedStyle(element).color)).toBe("rgb(1, 2, 3)");
     expect(await one.evaluate(element => getComputedStyle(element).color)).not.toBe(
       await two.evaluate(element => getComputedStyle(element).color));
+    // Both themes must resolve every categorical token with visible non-text contrast.
+    const palettes: string[][] = [];
+    for (const host of [one, two]) {
+      const palette = await host.locator(".taxonome-report").evaluate(element => {
+        const probe = document.createElement("span");
+        element.append(probe);
+        const resolve = (token: string) => {
+          probe.style.color = `hsl(var(${token}))`;
+          return getComputedStyle(probe).color;
+        };
+        const luminance = (color: string) => {
+          const channels = color.match(/[\d.]+/g)!.map(Number).map(value => value / 255)
+            .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+          return channels[0]! * 0.2126 + channels[1]! * 0.7152 + channels[2]! * 0.0722;
+        };
+        const background = luminance(resolve("--background"));
+        const colors = Array.from({ length: 8 }, (_, index) => resolve(`--report-series-${index + 1}`));
+        const contrasts = colors.map(color => {
+          const foreground = luminance(color);
+          return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+        });
+        const theme = getComputedStyle(element);
+        const statuses = ["--status-success", "--status-danger"].map(token => {
+          probe.style.color = theme.getPropertyValue(token);
+          return getComputedStyle(probe).color;
+        });
+        probe.remove();
+        return { colors, contrasts, statuses };
+      });
+      expect(new Set(palette.colors).size).toBe(8);
+      expect(palette.contrasts.every(contrast => contrast >= 3)).toBe(true);
+      expect(palette.colors.every(color => !palette.statuses.includes(color))).toBe(true);
+      palettes.push(palette.colors);
+    }
+    expect(palettes[0]!.every((color, index) => color !== palettes[1]![index])).toBe(true);
     const axisPaint = () => one.locator("svg .role-axis-label text").first()
       .evaluate(element => getComputedStyle(element).fill);
     const lightAxis = await axisPaint();
@@ -456,6 +510,37 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     expect(mobileBounds!.x).toBeGreaterThanOrEqual(12);
     expect(mobileBounds!.x + mobileBounds!.width).toBeLessThanOrEqual(390 - 12);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    // A pooled reference describes both historical revisions, not just its original pin.
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.evaluate(() => window.mountVersionedReport());
+    const baselineHeader = one.locator(".baseline-box");
+    expect(await baselineHeader.innerText()).toContain("2 attempts");
+    expect(await baselineHeader.innerText()).toContain("Pooled across profile versions");
+    expect(await baselineHeader.innerText()).not.toContain("@34");
+    expect(await baselineHeader.locator("code").count()).toBe(0);
+    const alternatives = one.locator(".alternative-surfaces");
+    expect(await alternatives.innerText()).toContain("Compared with");
+    expect(await alternatives.locator("li").count()).toBe(1);
+    expect(await alternatives.innerText()).toContain("Variant");
+    expect(await alternatives.innerText()).not.toContain("baseline@35");
+    expect(await one.locator(".comparison-scope").evaluate(element => element.getBoundingClientRect().height)).toBeLessThan(140);
+    const referenceBefore = await baselineHeader.innerText();
+    const alternativeId = await alternatives.locator("li").getAttribute("data-profile-id");
+    await one.getByLabel("Profile", { exact: true }).selectOption(alternativeId!);
+    expect(await baselineHeader.innerText()).toBe(referenceBefore);
+    expect(await alternatives.locator("li").count()).toBe(1);
+    await baselineHeader.getByRole("link", { name: "View contributing versions" }).click();
+    await one.locator("#baseline-sources > summary").click();
+    expect(await one.locator("#baseline-sources tbody tr").count()).toBe(2);
+    expect(await one.locator("#baseline-sources").innerText()).toContain("Baseline @34");
+    expect(await one.locator("#baseline-sources").innerText()).toContain("Baseline @35");
+    // Exact-version inspection restores the explicit reference without pooling another revision.
+    await one.getByLabel("Aggregate versions", { exact: true }).uncheck();
+    expect(await baselineHeader.innerText()).toContain("Baseline · Baseline surface");
+    expect(await baselineHeader.innerText()).toContain("1 attempt");
+    expect(await baselineHeader.locator("code").count()).toBe(0);
+    expect(await one.locator(".experiment-task").innerText()).toContain("Resolve a recorded issue and open a pull request.");
+    expect(await one.locator(".experiment-task").innerText()).not.toContain("scenario");
     await page.evaluate(() => window.reportViews.one!.dispose());
     expect(errors).toEqual([]);
     await page.context().close();
