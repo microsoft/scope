@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { aggregateReportProfiles, completionByTurn, completionSeriesStyles, deriveOutputTurns, deriveOutputSteps, outputTurnsSpec, outputStepsSpec, outputStepsBagplots, deriveContextBalance, deriveTurnsMetric, compactMetric, exactMetric, measurementCoverage, comparisonGroups, comparisonSelection, distributionDomain, inlineDistributions, metricIdentity, reportProfilePresentation, componentVersions, variantEffects } from "./comparison.js";
+import { aggregateReportProfiles, completionByTurn, completionSeriesStyles, deriveOutputTurns, deriveOutputSteps, outputTurnsSpec, outputStepsSpec, outputStepsBagplots, deriveContextBalance, deriveTurnsMetric, compactMetric, exactMetric, measurementCoverage, comparisonGroups, comparisonSelection, distributionDomain, inlineDistributions, metricIdentity, reportProfilePresentation, componentVersions, variantEffects, findingExplanation, findingVerdict, evidenceRoleLabel, safeEvidenceUrl } from "./comparison.js";
 
 /** Text-only DOM construction: report strings never become HTML or executable cells. */
 function node(tag, text, className) {
@@ -101,6 +101,95 @@ function readableEvidence(value) {
     }
     container.append(fields);
   }
+  return container;
+}
+
+/** Bound the first view, not the retained source; full text is available on an explicit action. */
+function evidenceExcerpt(value) {
+  const text = typeof value === "string" ? value : JSON.stringify(value, null, 2) ?? "Not recorded";
+  const container = node("div", undefined, "source-excerpt");
+  container.append(node("pre", text.slice(0, 1600), "source-text"));
+  if (text.length > 1600) {
+    container.append(node("small", `Excerpt · first 1,600 of ${exactMetric(text.length)} characters. Nothing is removed from the source.`, "muted"));
+    const full = node("details");
+    full.append(node("summary", "Expand full content"));
+    full.addEventListener("toggle", () => {
+      if (full.open && full.childElementCount === 1) full.append(node("pre", text, "source-text"));
+    });
+    container.append(full);
+  }
+  return container;
+}
+
+/** Present common native tool/message shapes as recorded fields, never generated trace summaries. */
+function sourceEvidence(value) {
+  const container = node("div", undefined, "source-content");
+  if (typeof value === "string" && /^\s*[\[{]/.test(value)) {
+    let decoded;
+    try { decoded = JSON.parse(value); }
+    catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+    if (decoded !== null && typeof decoded === "object") {
+      container.append(sourceEvidence(decoded));
+      const original = node("details");
+      original.append(node("summary", "Original returned text"));
+      original.addEventListener("toggle", () => {
+        if (original.open && original.childElementCount === 1) original.append(evidenceExcerpt(value));
+      });
+      container.append(original);
+      return container;
+    }
+  }
+  if (typeof value !== "object" || value === null) {
+    container.append(evidenceExcerpt(value));
+    return container;
+  }
+  if (Array.isArray(value)) {
+    for (const [index, item] of value.slice(0, 3).entries()) {
+      const entry = node("div", undefined, "source-item");
+      if (value.length > 1) entry.append(node("h6", `Recorded item ${index + 1}`));
+      entry.append(sourceEvidence(item));
+      container.append(entry);
+    }
+    if (value.length > 3) {
+      const rest = node("details");
+      rest.append(node("summary", `Show all ${value.length} recorded items`));
+      rest.addEventListener("toggle", () => {
+        if (rest.open && rest.childElementCount === 1) {
+          for (const item of value) rest.append(sourceEvidence(item));
+        }
+      });
+      container.append(rest);
+    }
+    return container;
+  }
+  if (typeof value.function_name === "string") container.append(node("h5", `Tool: ${value.function_name}`));
+  if (typeof value.title === "string") container.append(node("h5", `${value.number ? `#${value.number} · ` : ""}${value.title}`));
+  const url = safeEvidenceUrl(value.html_url ?? value.url);
+  if (url) {
+    const link = node("a", "Open recorded source");
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    container.append(link);
+  }
+  const fields = ["message", "text", "body", "content", "arguments", "command", "description", "tool_calls", "observation", "results", "stdout", "stderr"];
+  let visible = false;
+  for (const field of fields) {
+    if (value[field] === undefined) continue;
+    visible = true;
+    container.append(node("h6", field.replaceAll("_", " ")),
+      ["tool_calls", "content", "observation", "results", "arguments"].includes(field)
+        ? sourceEvidence(value[field]) : evidenceExcerpt(value[field]));
+  }
+  if (!visible && typeof value.function_name !== "string" && typeof value.title !== "string") {
+    container.append(evidenceExcerpt(value));
+  }
+  const raw = node("details", undefined, "source-raw");
+  raw.append(node("summary", "Exact source JSON · all recorded fields"));
+  raw.addEventListener("toggle", () => {
+    if (raw.open && raw.childElementCount === 1) raw.append(node("pre", JSON.stringify(value, null, 2)));
+  });
+  container.append(raw);
   return container;
 }
 
@@ -580,7 +669,17 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
   const baseline = report.profiles.find(profile => profile.id === report.baseline_profile_id);
   const heading = node("header", undefined, "report-header");
   heading.append(node("div", "TAXONOME / DETERMINISTIC READOUT", "eyebrow"), node("h1", report.title),
-    node("p", "Outcome differences, with every denominator and contributing record.", "subtitle"));
+    node("p", "See what changed. Follow the evidence.", "subtitle"),
+    node("p", "Descriptive comparisons, complete coverage and a direct path from every finding to its recorded source.", "report-deck"));
+  const inventory = node("div", undefined, "report-inventory");
+  for (const [value, label] of [[new Set(report.members.map(member => member.run.id)).size, "attempts"],
+    [report.members.length, "trajectory slots"], [report.evaluations.length, "assessments"],
+    [report.profiles.length, "exact profiles"]]) {
+    const item = node("span");
+    item.append(node("strong", exactMetric(value)), document.createTextNode(` ${label}`));
+    inventory.append(item);
+  }
+  heading.append(inventory);
   const baselineBox = node("div", undefined, "baseline-box");
   const baselineMetadata = [baseline?.metadata?.harness, baseline?.metadata?.model].filter(value => typeof value === "string").join(" / ");
   baselineBox.append(node("strong", `Baseline · ${baseline?.label ?? "Missing baseline profile"}`),
@@ -631,7 +730,16 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
   const content = node("div");
   surface.append(content);
   let generation = 0;
-  let selectedMemberId;
+  let selectedEvaluationId = globalThis.location?.hash.slice(1);
+  const initialFinding = sourceReport.evaluations.find(record => record.id === selectedEvaluationId);
+  let selectedMemberId = initialFinding?.member_id;
+  if (initialFinding) {
+    const member = sourceReport.members.find(member => member.id === initialFinding.member_id);
+    if (member) scenario.value = member.run.scenario.id;
+  }
+  let evidenceMemberFilter = initialFinding?.member_id ?? "";
+  let findingSearch = "";
+  let findingVerdictFilter = "";
   let focusEvidence = false;
   let selectedMetricKey;
   let comparisonDetailsOpen = false;
@@ -1224,88 +1332,151 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     sources.append(profileTable(["Profile / behavior / source", "Occurrences", "Distinct trajectories", "Evidence references"],
       sourceRows, item => [item.label, item.count, item.runs, JSON.stringify(item.evidence)], "Source attribution with exact contributing references"));
 
-    const evidence = section("evidence", "06 / Contributing records & readable evidence", "Inspect stored findings, exact citations and readable trajectory steps. Citation/schema validation does not establish semantic truth. Complete envelopes and trajectories remain in the downloadable JSON.");
+    const evidence = section("evidence", "06 / Findings & evidence", "Choose a finding. Read the evaluator’s recorded explanation, then inspect the cited source. An observed behavior is not a task outcome; citation validation does not establish semantic truth.");
+    const workspace = node("div", undefined, "findings-workspace");
+    const indexPanel = node("div", undefined, "findings-index");
+    const findingFilters = node("div", undefined, "finding-filters");
+    const searchLabel = node("label", "Search findings");
+    const search = node("input");
+    search.type = "search";
+    search.setAttribute("aria-label", "Search findings");
+    search.placeholder = "Behavior, explanation or attempt…";
+    search.value = findingSearch;
+    searchLabel.append(search);
+    const verdictLabel = node("label", "Finding verdict");
+    const verdict = node("select");
+    verdict.setAttribute("aria-label", "Finding verdict");
+    for (const [value, label] of [["", "All verdicts"], ["Observed", "Observed"], ["Not observed", "Not observed"],
+      ["indeterminate", "Indeterminate"], ["inapplicable", "Inapplicable"], ["Evaluation failed", "Evaluation failed"]]) {
+      const option = node("option", label);
+      option.value = value;
+      verdict.append(option);
+    }
+    verdict.value = findingVerdictFilter;
+    verdictLabel.append(verdict);
     const picker = node("select");
     picker.setAttribute("aria-label", "Evidence trajectory");
     populateOptions(picker, members, member => member.run.profile.id,
       member => {
         const original = aggregation.originalMembers.get(member.id);
         return [member.id, `${aggregation.enabled ? aggregation.projection.identity(original.run.profile.id).exactLabel : profileLabel(member.run.profile.id)} / ${member.run.id} / ${member.id}`];
-      }, undefined, true);
-    if (members.some(member => member.id === selectedMemberId)) picker.value = selectedMemberId;
-    const evidenceBody = node("div");
-    evidence.append(picker, evidenceBody);
-    function showEvidence() {
+      }, "All selected trajectories", true);
+    if (focusEvidence && members.some(member => member.id === selectedMemberId)) evidenceMemberFilter = selectedMemberId;
+    picker.value = members.some(member => member.id === evidenceMemberFilter) ? evidenceMemberFilter : "";
+    const trajectoryLabel = node("label", "Trajectory");
+    trajectoryLabel.append(picker);
+    findingFilters.append(searchLabel, verdictLabel, trajectoryLabel);
+    const findingCount = node("p", undefined, "finding-count muted");
+    findingCount.setAttribute("aria-live", "polite");
+    const findingList = node("div", undefined, "finding-list");
+    findingList.setAttribute("role", "group");
+    findingList.setAttribute("aria-label", "Matching findings; use arrow keys to navigate");
+    indexPanel.append(findingFilters, findingCount, findingList);
+    const evidenceBody = node("div", undefined, "finding-reader");
+    workspace.append(indexPanel, evidenceBody);
+    evidence.append(workspace);
+    const evidenceDetails = (parent, title, open = false) => {
+      const block = node("details");
+      block.open = open;
+      block.append(node("summary", title));
+      parent.append(block);
+      return block;
+    };
+    function showEvidence(record, explicitMember) {
       evidenceBody.replaceChildren();
-      const member = members.find(item => item.id === picker.value);
-      if (!member) return;
-      selectedMemberId = member.id;
-      const records = report.evaluations.filter(record => record.member_id === member.id &&
-        (!behavior.value || record.evaluation.element.id === behavior.value));
-      evidenceBody.append(node("h3", `${member.run.id} · ${member.input_state}`));
-      if (aggregation.enabled) {
-        const original = aggregation.originalMembers.get(member.id);
-        const profile = node("p", `${profileLabel(member.run.profile.id)} / Original profile: ${aggregation.projection.identity(original.run.profile.id).exactLabel}`, "evidence-profile");
-        profile.dataset.profileId = original.run.profile.id;
-        evidenceBody.append(profile);
+      const member = members.find(item => item.id === (record?.member_id ?? explicitMember));
+      if (!member) {
+        evidenceBody.append(node("p", "No findings match these filters. Missing evaluations are not negative assessments; inspect coverage or choose a trajectory.", "empty-state"));
+        return;
       }
-      evidenceBody.append(table(["Element", "State", "Retained evaluation"], member.coverage.filter(item => !behavior.value || item.element_id === behavior.value)
-        .map(item => [item.element_id, item.state, item.evaluation_id ?? "No evaluation exists"]), "Selected trajectory evaluation coverage"));
+      selectedMemberId = member.id;
+      const original = aggregation.originalMembers.get(member.id);
+      const identity = node("p", aggregation.enabled
+        ? `${profileLabel(member.run.profile.id)} / Original profile: ${aggregation.projection.identity(original.run.profile.id).exactLabel}`
+        : profileLabel(member.run.profile.id), "evidence-profile");
+      identity.dataset.profileId = original.run.profile.id;
+      evidenceBody.append(identity, node("p", `Attempt ${member.run.id} · ${member.input_state}`, "finding-attempt muted"));
       const stepBlocks = new Map();
-      const details = (parent, title, open = false) => {
-        const block = node("details");
-        block.open = open;
-        block.append(node("summary", title));
-        parent.append(block);
-        return block;
-      };
-      for (const record of records) {
+      let trajectoryContext;
+      if (record) {
         const evaluation = record.evaluation;
         const result = evaluation.result;
+        const definition = report.taxonomy.elements.find(element => element.id === evaluation.element.id);
+        const explanation = findingExplanation(result);
         const block = node("article", undefined, "evaluation");
         block.id = record.id;
-        block.append(node("h4", `${evaluation.element.label} · ${record.id}`),
-          node("p", `${evaluation.status} · ${result?.state ?? "failed"}${result?.observed === undefined ? "" : result.observed ? " · Observed" : " · Not observed"}`, "finding-state"));
+        block.tabIndex = -1;
+        const heading = node("div", undefined, "finding-heading");
+        heading.append(node("h3", evaluation.element.label), node("span", findingVerdict(evaluation), "finding-state"));
+        block.append(heading);
+        if (definition?.description) block.append(node("p", definition.description, "behavior-definition muted"));
+        block.append(node("h4", "Evaluator explanation"),
+          node("p", explanation.text, explanation.recorded ? "finding-explanation" : "finding-explanation explanation-missing"));
+        if (!explanation.recorded) block.append(node("p", "Evidence roles below identify what was cited, not why the evaluator reached its verdict.", "muted"));
         if (evaluation.error) block.append(readableEvidence(evaluation.error));
         if (result) {
           const observations = Object.fromEntries(Object.entries(result).filter(([key]) =>
-            !["state", "observed", "occurrences"].includes(key)));
-          if (Object.keys(observations).length) block.append(readableEvidence(observations));
+            !["state", "observed", "occurrences", "reason"].includes(key)));
+          if (Object.keys(observations).length) evidenceDetails(block, "Other recorded assessment fields").append(readableEvidence(observations));
           for (const [index, occurrence] of (result.occurrences ?? []).entries()) {
             const observations = Object.fromEntries(Object.entries(occurrence).filter(([key]) => key !== "evidence"));
-            if (Object.keys(observations).length) {
-              block.append(node("h5", `Occurrence ${index + 1} · stored observations`), readableEvidence(observations));
-            }
+            if (Object.keys(observations).length) evidenceDetails(block, `Occurrence ${index + 1} · other recorded fields`).append(readableEvidence(observations));
           }
         }
-        const provenance = details(block, "Assessment identity and evaluator provenance");
-        provenance.append(readableEvidence({ input: evaluation.input, taxonomy: evaluation.taxonomy,
-          implementation: evaluation.implementation }));
         evidenceBody.append(block);
-        for (const reference of record.resolved_evidence) {
-          const citation = details(block, `Occurrence ${reference.occurrence + 1} · ${reference.role} · ${reference.path}`, true);
-          const match = reference.path.match(/^\$(?:\.steps|\["steps"\])\[(\d+)\]/);
-          const index = match ? Number(match[1]) : undefined;
-          const step = index === undefined ? undefined : member.evidence?.steps[index];
-          if (step) {
-            const jump = node("button", `Step ${index + 1} · ${step.source ?? "recorded source"}${step.timestamp ? ` · ${step.timestamp}` : ""}`);
-            jump.type = "button";
-            jump.addEventListener("click", () => {
-              const target = stepBlocks.get(index);
-              target.open = true;
-              target.querySelector("summary").focus();
-              target.scrollIntoView({ block: "start" });
-            });
-            citation.append(jump);
+        const occurrences = [...new Set(record.resolved_evidence.map(reference => reference.occurrence))];
+        for (const occurrence of occurrences) {
+          block.append(node("h4", `Cited evidence · occurrence ${occurrence + 1}`));
+          const pair = node("div", undefined, "evidence-pair");
+          for (const reference of record.resolved_evidence.filter(item => item.occurrence === occurrence)) {
+            const citation = node("div", undefined, "evidence-citation");
+            citation.append(node("h5", evidenceRoleLabel(reference.role)));
+            const role = definition?.evidence_roles?.[reference.role]?.description;
+            if (role) citation.append(node("p", role, "muted"));
+            const match = reference.path.match(/^\$(?:\.steps|\["steps"\])\[(\d+)\]/);
+            const index = match ? Number(match[1]) : undefined;
+            const step = index === undefined ? undefined : member.evidence?.steps[index];
+            citation.append(sourceEvidence(reference.node));
+            const source = evidenceDetails(citation, "Citation and nearby trajectory context");
+            source.append(node("code", `${reference.role} · ${reference.path}`));
+            if (step) {
+              const jump = node("button", `Step ${index + 1} · ${step.source ?? "recorded source"}${step.timestamp ? ` · ${step.timestamp}` : ""}`);
+              jump.type = "button";
+              jump.addEventListener("click", () => {
+                const target = stepBlocks.get(index);
+                trajectoryContext.open = true;
+                target.open = true;
+                target.querySelector("summary").focus();
+                target.scrollIntoView({ block: "start" });
+              });
+              source.append(jump);
+            }
+            pair.append(citation);
           }
-          citation.append(readableEvidence(reference.node));
+          block.append(pair);
         }
+        const provenance = evidenceDetails(block, "Assessment identity, evaluator execution and provenance");
+        provenance.append(node("p", `Evaluator execution: ${evaluation.status} · assessment state: ${result?.state ?? "no result"}. This is not coding-task success or confidence.`),
+          node("code", record.id), readableEvidence({ input: evaluation.input, taxonomy: evaluation.taxonomy,
+            implementation: evaluation.implementation }));
+        const raw = evidenceDetails(block, "Exact assessment JSON");
+        raw.addEventListener("toggle", () => {
+          if (raw.open && raw.childElementCount === 1) raw.append(node("pre", JSON.stringify(evaluation, null, 2)));
+        });
+        const permalink = node("a", "Link to this finding");
+        permalink.href = `#${record.id}`;
+        block.append(permalink);
+      } else {
+        evidenceBody.append(node("p", "No retained assessment matches this trajectory and the current filters. Missing is not a negative finding.", "empty-state"));
       }
+      const coverage = evidenceDetails(evidenceBody, `Trajectory coverage · ${member.coverage.filter(item => item.evaluation_id).length}/${member.coverage.length} assessment records retained`);
+      coverage.append(table(["Element", "State", "Retained evaluation"], member.coverage.filter(item => !behavior.value || item.element_id === behavior.value)
+        .map(item => [item.element_id, item.state, item.evaluation_id ?? "No evaluation exists"]), "Selected trajectory evaluation coverage"));
       const imported = sourceReport.imported_results.runs.find(run => run.id === member.run.id);
       if (imported) {
-        const block = details(evidenceBody, report.imported_results.kind === "scope-attempts"
+        const block = evidenceDetails(evidenceBody, report.imported_results.kind === "scope-attempts"
           ? "Imported attempt criteria and gates (not taxonomy assessments)"
-          : "Imported legacy criteria and gates (not taxonomy assessments)", true);
+          : "Imported legacy criteria and gates (not taxonomy assessments)");
         block.append(node("p", `Recorded attempt/run status: ${imported.status}`),
           table(["Kind", "Measurement", "Stored verdict", "Stored reason"], [
             ...Object.entries(imported.gates).map(([key, value]) => ["Gate", key, value.status, value.reason ?? "Not recorded"]),
@@ -1313,26 +1484,85 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
           ], "Imported structured verdicts, distinct from taxonomy findings"));
       }
       for (const failure of report.failure_records ?? []) {
-        if (failure.member_id === member.id) details(evidenceBody, `Persisted root failure · ${failure.id}`, true)
+        if (failure.member_id === member.id) evidenceDetails(evidenceBody, `Persisted root failure · ${failure.id}`, true)
           .append(readableEvidence(failure.failure));
       }
-      if (member.input_error) details(evidenceBody, "Input normalization failure", true)
+      if (member.input_error) evidenceDetails(evidenceBody, "Input normalization failure", true)
         .append(readableEvidence({ error: member.input_error, diagnostic: member.diagnostic }));
+      trajectoryContext = evidenceDetails(evidenceBody, `Full trajectory context · ${member.evidence?.steps.length ?? 0} retained ATIF steps`);
       for (const [index, step] of (member.evidence?.steps ?? []).entries()) {
-        const block = details(evidenceBody, `Step ${index + 1} · ${step.source ?? step.role ?? "trajectory evidence"} · ATIF step ${step.step_id ?? "not recorded"}${step.timestamp ? ` · ${step.timestamp}` : ""}`);
+        const block = evidenceDetails(trajectoryContext, `Step ${index + 1} · ${step.source ?? step.role ?? "trajectory evidence"} · ATIF step ${step.step_id ?? "not recorded"}${step.timestamp ? ` · ${step.timestamp}` : ""}`);
         block.className = "trajectory-step";
         stepBlocks.set(index, block);
-        if (step.message !== undefined) block.append(node("h5", "Recorded message"), readableEvidence(step.message));
-        if (step.tool_calls?.length) block.append(node("h5", "Tool calls and arguments"), readableEvidence(step.tool_calls));
-        if (step.observation !== undefined) block.append(node("h5", "Returned observations"), readableEvidence(step.observation));
+        block.addEventListener("toggle", () => {
+          if (block.open && block.childElementCount === 1) block.append(sourceEvidence(step));
+        });
       }
-      details(evidenceBody, "Input identity and normalization provenance").append(
+      evidenceDetails(evidenceBody, "Input identity and normalization provenance").append(
         readableEvidence({ source: member.source, identity: member.identity, origin: member.origin, provenance: member.provenance }));
     }
-    picker.addEventListener("change", () => { selectedMemberId = picker.value; showEvidence(); });
-    showEvidence();
-    if (focusEvidence) { focusEvidence = false; picker.focus(); picker.scrollIntoView({ block: "start" }); }
-    evidence.append(profileTable(["Packaged member", "Run", "Profile", "Input state", "Evaluation records"], members, member => [
+    function updateFindings() {
+      findingSearch = search.value;
+      findingVerdictFilter = verdict.value;
+      evidenceMemberFilter = picker.value;
+      const memberIds = new Set(members.map(member => member.id));
+      const query = findingSearch.toLocaleLowerCase();
+      const records = report.evaluations.filter(record => memberIds.has(record.member_id) &&
+        (!picker.value || record.member_id === picker.value) &&
+        (!behavior.value || record.evaluation.element.id === behavior.value) &&
+        (!verdict.value || findingVerdict(record.evaluation) === verdict.value) &&
+        (!query || `${record.id} ${record.member_id} ${record.evaluation.element.label} ${profileLabel(members.find(member => member.id === record.member_id).run.profile.id)} ${record.evaluation.result?.reason ?? ""}`.toLocaleLowerCase().includes(query)));
+      findingCount.textContent = `${exactMetric(records.length)} matching findings · ${members.length} selected trajectory slots. Missing evaluations are shown in coverage, never as negative findings.`;
+      findingList.replaceChildren();
+      const selected = records.find(record => record.id === selectedEvaluationId) ?? records[0];
+      selectedEvaluationId = selected?.id;
+      const choose = (record, updateHash) => {
+        selectedEvaluationId = record.id;
+        for (const button of findingList.querySelectorAll("button")) {
+          const active = button.dataset.evaluationId === record.id;
+          button.setAttribute("aria-pressed", String(active));
+          button.tabIndex = active ? 0 : -1;
+        }
+        showEvidence(record);
+        if (updateHash) history.replaceState(history.state, "", `#${encodeURIComponent(record.id)}`);
+      };
+      for (const record of records) {
+        const member = members.find(member => member.id === record.member_id);
+        const button = node("button", undefined, "finding-select");
+        button.type = "button";
+        button.dataset.evaluationId = record.id;
+        button.append(node("strong", record.evaluation.element.label),
+          node("span", findingVerdict(record.evaluation), "finding-list-verdict"),
+          node("small", `${profileLabel(member.run.profile.id)} · ${record.id}`, "muted"));
+        button.addEventListener("click", () => choose(record, true));
+        findingList.append(button);
+      }
+      findingList.onkeydown = event => {
+        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+        const buttons = [...findingList.querySelectorAll("button")];
+        if (!buttons.length) return;
+        event.preventDefault();
+        const current = buttons.findIndex(button => button.getAttribute("aria-pressed") === "true");
+        const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+          : Math.max(0, Math.min(buttons.length - 1, current + (event.key === "ArrowDown" ? 1 : -1)));
+        buttons[next].click();
+        buttons[next].focus();
+      };
+      if (selected) choose(selected, false);
+      else showEvidence(undefined, picker.value || selectedMemberId || members[0]?.id);
+    }
+    search.addEventListener("input", updateFindings);
+    verdict.addEventListener("change", updateFindings);
+    picker.addEventListener("change", () => { selectedEvaluationId = undefined; updateFindings(); });
+    updateFindings();
+    if (focusEvidence || initialFinding?.id === selectedEvaluationId) {
+      const selected = evidenceBody.querySelector(".evaluation");
+      if (focusEvidence) selected?.scrollIntoView({ block: "start" });
+      focusEvidence = false;
+      selected?.focus({ preventScroll: true });
+    }
+    evidenceDetails(evidence, "Complete filtered manifest · every selected trajectory, including missing inputs").append(
+      profileTable(["Packaged member", "Run", "Profile", "Input state", "Evaluation records"], members, member => [
       member.id, member.run.id, aggregation.enabled
         ? `${profileLabel(member.run.profile.id)} / ${aggregation.originalMembers.get(member.id).run.profile.id}` : profileLabel(member.run.profile.id), member.input_state,
       report.evaluations.filter(record => record.member_id === member.id).map(record => record.id).join(", ") || "Missing",
@@ -1363,6 +1593,20 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     });
   }
   for (const input of [scenario, profile, behavior, aggregateVersions]) input.addEventListener("change", refresh);
+  const navigateFinding = () => {
+    const record = sourceReport.evaluations.find(record => record.id === globalThis.location?.hash.slice(1));
+    if (!record) return;
+    selectedEvaluationId = record.id;
+    selectedMemberId = record.member_id;
+    evidenceMemberFilter = record.member_id;
+    focusEvidence = true;
+    refresh();
+  };
+  globalThis.addEventListener("hashchange", navigateFinding);
   await render();
-  return () => { ++generation; for (const view of views) view.finalize(); };
+  return () => {
+    ++generation;
+    globalThis.removeEventListener("hashchange", navigateFinding);
+    for (const view of views) view.finalize();
+  };
 }

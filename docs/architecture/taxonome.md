@@ -741,10 +741,14 @@ The result envelope version is `scope/taxonomy-evaluation/v1`. It contains:
 - a result validated against the element's authored output schema;
 - grounded occurrence references for source/turn/call drill-downs.
 
-Completed absence is `{"state":"completed","observed":false}`. Unknown evidence
+New completed absence includes an assessment-level explanation:
+`{"state":"completed","observed":false,"reason":"The supplied trajectory does not establish this behavior."}`. Unknown evidence
 is `{"state":"indeterminate","reason":"..."}`. Confidence is intentionally
 absent. Invalid or ungrounded output is an explicit error. The engine never
 initiates a second model call.
+All fresh assessments require a nonblank `reason` of at most 2,000 characters.
+Historical-read schemas deliberately accept missing completed reasons without
+inventing an explanation; fresh output and resume validation remain strict.
 
 ## Prompt execution, inputs, optimization, and readout
 
@@ -1421,15 +1425,31 @@ Current and total trajectory/attempt counts are shown separately.
 
 ### Readable evidence
 
-The evidence view renders stored assessment status/observations and ordered,
-typed occurrence citations, not full evaluation-envelope or trajectory JSON
-dumps. Citations show exact JSONPath roles and source/time context, with keyboard
-buttons opening the owning trajectory step. Calls expose tool names and
-key/value arguments; returned content is escaped text, never executable HTML.
+The evidence view is a searchable finding index and one selected readable
+assessment. Global scenario/profile/behavior controls, trajectory selection
+and verdict filtering preserve original record identities; individual
+`#evaluation-N` links select the owning finding. Arrow keys navigate the index.
+The finding leads with its behavioral verdict and genuinely recorded
+assessment-level `reason`, labeled **Evaluator explanation**. Legacy absence
+is explicitly **Explanation not recorded**; citations are not presented as
+an explanation. Evaluator execution status is secondary provenance, not task
+success or confidence.
+
+Ordered occurrence evidence is grouped by its recorded roles. Returned content
+and later misuse are presented alongside one another, without generated trace
+summaries. Newly prepared reports retain pinned behavior descriptions and
+evidence-role descriptions; older documents remain readable without them.
+Source excerpts are explicitly bounded at 1,600 characters, with full content
+available on demand. Every array item, original JSON/text field and full native
+step remains accessible; collapsed content is not sampled out of the report.
+Calls expose tool names and arguments; known source links allow ordinary HTTP(S)
+without embedded credentials. Returned text, including decoded JSON strings,
+is escaped data, never executable HTML. Citation/context controls show exact
+JSONPath roles and open the owning trajectory step.
 Negative, indeterminate, inapplicable and failed states stay explicit. Imported
 criteria/gates remain separately labeled tables. Input hashes, taxonomy pins
 and evaluator-attempt provenance remain inspectable as fields.
-No rationale is generated, and schema/citation validity is not semantic truth.
+No display-generated rationale or inference is used; schema/citation validity is not semantic truth.
 The authoritative download still contains every complete original record.
 
 ### Shared Scope presentation theme

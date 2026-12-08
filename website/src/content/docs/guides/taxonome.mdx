@@ -280,11 +280,18 @@ Scenario/profile/behavior controls and chart selections lead
 to the contributing manifest, full retained assessments, readable trajectory
 steps and resolved evidence. Accessible tables accompany charts. Filters
 change the view, never the packaged dataset.
-Findings show stored statuses/observations and exact role/JSONPath citations,
-with buttons opening cited steps, readable tool arguments and returned text.
-Complete evaluation/trajectory JSON is available in the download rather than
-inline dumps. Classifier findings remain assessments, not proof established by
-schema validation; no explanatory AI prose is generated.
+The findings workspace has a searchable index, verdict/trajectory filters and
+one selected assessment. Individual `#evaluation-N` links are preserved; use
+arrow keys to move through the index. **Evaluator explanation** displays the
+assessment's recorded `reason`, ahead of role-aware source evidence.
+Historical results without that field explicitly say **Explanation not recorded**;
+the report never invents a reason from a trace or runs inference on refresh.
+Evaluator execution status is secondary metadata, not coding-task success.
+Exact role/JSONPath citations open the owning steps. Tool arguments and source
+text are readable, with labeled excerpts and **Expand full content** for long
+values. Original fields, all items and full JSON remain available on demand
+and in the download. Classifier findings remain assessments, not proof
+established by schema validation.
 
 Read differences in **percentage points**: 1/5 (20%) → 2/5 (40%) is **+20
 pp**, not +20%. Missing, skipped and non-applicable verdicts are not failures.
@@ -678,8 +685,10 @@ export const questionStepHandler: DeterministicHandler<
         : [];
     });
     return occurrences.length
-      ? { state: "completed", observed: true, occurrences }
-      : { state: "completed", observed: false };
+      ? { state: "completed", observed: true, occurrences,
+          reason: `${occurrences.length} recorded agent messages satisfy the configured question rule; each occurrence cites its matching step.` }
+      : { state: "completed", observed: false,
+          reason: "No recorded agent message in this supplied trajectory satisfies the configured question rule." };
   },
 };
 
@@ -818,6 +827,7 @@ describe("new question-step taxonomy", () => {
     if (result.status !== "succeeded") throw new Error(result.error.message);
     expect(result.result).toEqual({
       state: "completed", observed: true,
+      reason: "2 recorded agent messages satisfy the configured question rule; each occurrence cites its matching step.",
       occurrences: [1, 3].map(index => ({
         evidence: [{ role: "question", path: `$.steps[${index}]` }],
       })),

@@ -337,7 +337,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       (path as SVGPathElement & { __data__: { datum: { run_id: string } } }).__data__.datum.run_id);
     await firstDot.click();
     await page.waitForSelector("#methodology");
-    expect(await page.locator("#evidence h3").innerText()).toContain(selectedRun);
+    expect(await page.locator("#evidence .finding-attempt").innerText()).toContain(selectedRun);
     expect(await page.locator("#metrics .distribution .mark-symbol path").count()).toBe(10);
     await page.getByLabel("Profile", { exact: true }).selectOption("");
     await page.waitForSelector("#methodology");
@@ -365,8 +365,9 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await page.getByLabel("Behavior", { exact: true }).selectOption({ index: 1 });
     await expect.poll(() => page.locator("#coverage").innerText()).toContain("5 taxonomy evaluation slots are missing");
     const evidence = page.getByLabel("Evidence trajectory");
-    expect(await evidence.locator("option").count()).toBe(5);
-    await evidence.selectOption({ index: 4 });
+    expect(await evidence.locator("option").count()).toBe(6);
+    await evidence.selectOption({ index: 5 });
+    await page.locator("#evidence").getByText(/^Full trajectory context ·/).click();
     expect(await page.locator("#evidence").innerText()).toContain("Step 1");
     expect(await page.locator("#evidence").innerText()).toContain("Imported legacy criteria and gates");
     expect(await page.locator("#evidence pre").first().getAttribute("tabindex")).toBe("0");
@@ -432,7 +433,9 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
           implementation: { type: "prompt", attempts: [{ attempt: 1, kind: "initial", outcome: "succeeded" }] },
           status: "succeeded",
           result: index ? { state: "completed", observed: false } : {
-            state: "completed", observed: true, occurrences: [{ evidence: [
+            state: "completed", observed: true,
+            reason: "The cited call and its recorded validation issue establish malformed invocation in this trajectory.\n\n- <script>inert evaluator text</script>",
+            occurrences: [{ evidence: [
               { role: "call", path: "$.steps[1].tool_calls[0]" },
               { role: "issue", path: "$.steps[1].tool_calls[0].extra.scope.input_validation.issues[0]" },
             ] }],
@@ -493,7 +496,12 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await automatic.getByText("Model, harness & instructions", { exact: true }).first().click();
     expect(await automatic.locator(".variant-context pre").first().innerText()).toContain('"model": "model-0"');
     expect(await automatic.locator(".variant-context pre").first().innerText()).toContain('"instructions": "instructions 0"');
-    expect(await page.locator("#evidence").innerText()).toContain("Occurrence 1 · call · $.steps[1].tool_calls[0]");
+    expect(await page.locator("#evidence .evaluation").count()).toBe(1);
+    expect(await page.locator("#evidence .finding-explanation").innerText())
+      .toBe("The cited call and its recorded validation issue establish malformed invocation in this trajectory.\n\n- <script>inert evaluator text</script>");
+    expect(await page.locator("#evidence .finding-explanation script").count()).toBe(0);
+    await page.locator("#evidence .evaluation").getByText("Citation and nearby trajectory context", { exact: true }).first().click();
+    expect(await page.locator("#evidence .evaluation").innerText()).toContain("call · $.steps[1].tool_calls[0]");
     expect(await page.locator("#evidence").innerText()).toContain("Tool: account/query");
     expect(await page.locator("#evidence .finding-state").first().innerText()).toContain("Observed");
     expect((await page.locator("#evidence details > summary").allTextContents()).join(" "))
@@ -501,19 +509,27 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     const citedStep = page.locator("#evidence .evaluation").first().getByRole("button", { name: /^Step 2 ·/ }).first();
     await citedStep.click();
     expect(await page.locator("#evidence .trajectory-step").nth(1).getAttribute("open")).not.toBeNull();
-    expect(await page.locator("#evidence .trajectory-step").nth(1).innerText()).toContain("Tool: account/query");
+    await expect.poll(() => page.locator("#evidence .trajectory-step").nth(1).innerText()).toContain("Tool: account/query");
+    // Verdict/search selection never rewrites legacy assessments or creates explanations.
+    await page.getByLabel("Finding verdict", { exact: true }).selectOption("Not observed");
+    expect(await page.locator("#evidence .evaluation").count()).toBe(1);
+    expect(await page.locator("#evidence .finding-explanation").innerText()).toContain("Explanation not recorded");
+    await page.getByLabel("Search findings", { exact: true }).fill("no matching finding");
+    expect(await page.locator("#evidence .finding-select").count()).toBe(0);
+    await page.getByLabel("Search findings", { exact: true }).fill("");
+    await page.getByLabel("Finding verdict", { exact: true }).selectOption("");
     await page.locator("#sources svg .mark-rect path").first().click();
     await expect.poll(() => page.getByLabel("Profile", { exact: true }).inputValue()).toBe("base");
     expect(await page.getByLabel("Behavior", { exact: true }).inputValue()).toBe("malformed");
     await page.waitForSelector("#methodology");
-    expect(await page.getByLabel("Evidence trajectory").locator("option").count()).toBe(1);
+    expect(await page.getByLabel("Evidence trajectory").locator("option").count()).toBe(2);
     await page.getByLabel("Profile", { exact: true }).selectOption("");
     await page.getByLabel("Scenario", { exact: true }).selectOption("other");
     await page.waitForSelector("#methodology");
     expect(await page.locator("#comparison").innerText()).toContain("Not comparable");
     expect(await page.locator("#comparison .effect-indicator").count()).toBe(0);
     expect(await page.locator("#comparison .vega-chart svg").count()).toBe(0);
-    expect(await page.getByLabel("Evidence trajectory").locator("option").count()).toBe(1);
+    expect(await page.getByLabel("Evidence trajectory").locator("option").count()).toBe(2);
     expect(external).toEqual([]);
     expect(errors).toEqual([]);
 
@@ -662,7 +678,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       expect(await page.locator("#coverage").innerText()).toContain("2 pooled groups from 3 original profile revisions");
       expect(await page.getByLabel("Profile", { exact: true }).locator("option").count()).toBe(3);
       expect(await picker.locator("optgroup").count()).toBe(2);
-      expect(await picker.locator("option").count()).toBe(9);
+      expect(await picker.locator("option").count()).toBe(10);
       expect(await picker.inputValue()).toBe(selectedMember);
       expect(await page.locator(".evidence-profile").innerText()).toContain("github-simulator@r2");
       expect(await page.locator(".evidence-profile").getAttribute("data-profile-id")).toBe("variant-alt");
@@ -714,7 +730,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       await page.getByLabel("Profile", { exact: true }).selectOption(pooledId);
       await page.waitForSelector("#methodology");
       expect(await picker.inputValue()).toBe(selectedMember);
-      expect(await picker.locator("option").count()).toBe(6);
+      expect(await picker.locator("option").count()).toBe(7);
       expect(await page.locator("#metrics .distribution .mark-symbol path").count()).toBe(12);
       expect((await samplePoints()).every(item => item.profile === pooledId)).toBe(true);
       expect(await page.locator(".group-overview .inline-distribution").count()).toBe(2);
@@ -726,7 +742,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       await page.waitForSelector("#methodology");
       await page.getByLabel("Scenario", { exact: true }).selectOption("other");
       await page.waitForSelector("#methodology");
-      expect(await picker.locator("option").count()).toBe(3);
+      expect(await picker.locator("option").count()).toBe(4);
       expect(await picker.locator("optgroup").count()).toBe(1);
       expect((await samplePoints()).every(item => item.profile === pooledId)).toBe(true);
       await page.getByLabel("Scenario", { exact: true }).selectOption("s");

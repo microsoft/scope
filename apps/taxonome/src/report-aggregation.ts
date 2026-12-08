@@ -11,6 +11,7 @@ export * from "./report-balance.js";
 export * from "./report-completion.js";
 export * from "./report-output-turns.js";
 export * from "./report-output-steps.js";
+export * from "./report-evidence.js";
 
 type Comparison = InteractiveReport["comparisons"][number];
 type Sample = InteractiveReport["run_metrics"]["samples"][number];

@@ -118,3 +118,87 @@ summary { cursor: pointer; font-weight: 600; }
   .section-nav { gap: 12px; }
 }
 @media (max-width: 420px) { .filters { grid-template-columns: 1fr; } }
+
+/* One editorial rhythm for the overview, measurements and source reader. */
+.taxonome-report { min-width: 0; font-variant-numeric: tabular-nums; }
+.report-header { display: grid; grid-template-columns: minmax(0,1fr) 320px; column-gap: 48px; padding: 32px 0 16px; }
+.report-header > :not(.baseline-box) { grid-column: 1; }
+.report-header h1 { font-size: clamp(36px,4.4vw,60px); line-height: 1.06; max-width: 22ch; margin: 16px 0; }
+.report-header .subtitle { color: hsl(var(--foreground)); font-size: 24px; letter-spacing: -0.02em; margin: 0 0 12px; }
+.report-deck { max-width: 65ch; color: hsl(var(--muted-foreground)); margin: 0; }
+.report-header .baseline-box { grid-column: 2; grid-row: 2 / span 5; align-self: end; display: grid; gap: 12px; padding: 24px; border-radius: 16px; }
+.baseline-box code { overflow-wrap: anywhere; }
+.report-inventory { display: flex; flex-wrap: wrap; gap: 12px 28px; margin-top: 28px; font-size: 13px; color: hsl(var(--muted-foreground)); }
+.report-inventory strong { color: hsl(var(--foreground)); font-size: 20px; font-weight: 650; margin-right: 4px; }
+.section-nav { position: sticky; top: 0; z-index: 4; flex-wrap: nowrap; overflow-x: auto; gap: 28px; padding: 8px 0; background: hsl(var(--background)); }
+.section-nav a { white-space: nowrap; display: block; padding: 8px 0; }
+.filters { padding: 20px; border: 1px solid hsl(var(--border)); border-radius: 10px; background: hsl(var(--card)); }
+section { padding: 44px 0; scroll-margin-top: 76px; }
+section h2 { font-size: 28px; line-height: 1.2; margin-bottom: 12px; }
+.section-description { max-width: 78ch; font-size: 15px; line-height: 1.65; }
+.completion-curve, .output-turns, .distribution { padding: 24px 0; }
+.completion-curve + .output-turns, .output-turns + .output-turns, .distribution + .distribution { border-top: 1px solid hsl(var(--border)); }
+.completion-curve h3, .output-turns h3, .distribution h3 { font-size: 22px; letter-spacing: -0.02em; }
+.completion-legend { display: flex; flex-wrap: wrap; gap: 4px 28px; margin: 12px 0 24px; }
+.completion-legend li { max-width: 50ch; }
+.table-scroll { border-radius: 10px; }
+caption { padding: 16px; font-size: 12px; }
+th, td { padding: 12px 16px; line-height: 1.6; }
+.notice, .empty-state { font-size: 14px; line-height: 1.6; }
+.findings-workspace { display: grid; grid-template-columns: 300px minmax(0,1fr); align-items: start; gap: 28px; margin-top: 28px; }
+.findings-index { min-width: 0; position: sticky; top: 80px; }
+.finding-filters { display: grid; gap: 12px; }
+.finding-filters label { font-size: 12px; font-weight: 600; color: hsl(var(--muted-foreground)); }
+.finding-filters input, .finding-filters select { font-size: 13px; margin-top: 4px; background: hsl(var(--card)); }
+.finding-count { font-size: 12px; line-height: 1.6; margin: 16px 0; }
+.finding-list { max-height: 56vh; overflow-y: auto; border-block: 1px solid hsl(var(--border)); padding: 4px; }
+.finding-select { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 6px 12px; width: 100%; margin: 4px 0; padding: 14px 12px; border: 1px solid transparent; border-radius: 8px; text-align: left; color: hsl(var(--foreground)); font-size: 13px; }
+.finding-select[aria-pressed="true"] { border-color: hsl(var(--primary)); background: hsl(var(--accent)); }
+.finding-select small { grid-column: 1 / -1; overflow-wrap: anywhere; line-height: 1.5; }
+.finding-list-verdict { font-size: 11px; color: hsl(var(--muted-foreground)); }
+.finding-reader { min-width: 0; padding: 28px; background: hsl(var(--card)); border: 1px solid hsl(var(--border)); border-radius: 16px; }
+.finding-reader .evidence-profile { font-size: 12px; margin: 0 0 6px; }
+.finding-attempt { font: 11px/1.6 var(--font-mono); overflow-wrap: anywhere; margin: 0 0 24px; }
+.finding-reader .evaluation { border: 0; padding: 0 0 20px; scroll-margin-top: 88px; }
+.finding-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 16px; }
+.finding-heading h3 { font-size: 30px; letter-spacing: -0.03em; margin: 0; }
+.finding-state { font-size: 12px; font-weight: 600; border: 1px solid hsl(var(--border)); border-radius: 6px; padding: 4px 8px; }
+.behavior-definition { max-width: 72ch; font-size: 14px; margin: 0 0 28px; }
+.finding-reader h4 { font-size: 14px; font-weight: 650; margin: 24px 0 12px; }
+.finding-explanation { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 75ch; font-size: 16px; line-height: 1.75; padding: 20px; margin: 0 0 24px; border-left: 3px solid hsl(var(--primary)); background: hsl(var(--muted)); border-radius: 0 8px 8px 0; }
+.explanation-missing { color: hsl(var(--muted-foreground)); border-left-color: hsl(var(--border)); font-size: 14px; }
+.evidence-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 20px; }
+.evidence-citation { min-width: 0; border-top: 2px solid hsl(var(--border)); padding-top: 16px; }
+.evidence-citation h5 { font-size: 15px; line-height: 1.4; margin: 0 0 12px; overflow-wrap: anywhere; }
+.evidence-citation > .muted { font-size: 12px; }
+.source-content { min-width: 0; }
+.source-content h6 { font-size: 11px; font-weight: 600; color: hsl(var(--muted-foreground)); margin: 12px 0 8px; text-transform: capitalize; }
+.source-excerpt .source-text { background: transparent; padding: 0; border-radius: 0; font: 14px/1.7 var(--font-sans); max-height: 360px; }
+.source-excerpt small { display: block; font-size: 11px; line-height: 1.6; }
+.source-raw { font-size: 11px; color: hsl(var(--muted-foreground)); }
+.source-item + .source-item { border-top: 1px solid hsl(var(--border)); margin-top: 16px; padding-top: 4px; }
+.finding-reader details { font-size: 12px; }
+.finding-reader details code { display: block; overflow-wrap: anywhere; margin: 8px 0; }
+.finding-reader .evaluation > a { display: inline-block; font-size: 12px; margin-top: 16px; }
+.finding-reader .table-scroll { margin-bottom: 0; }
+@media (max-width: 1050px) {
+  .report-header { display: block; }
+  .report-header .baseline-box { margin-top: 24px; }
+  .findings-workspace { grid-template-columns: 260px minmax(0,1fr); gap: 20px; }
+  .evidence-pair { grid-template-columns: 1fr; }
+}
+@media (max-width: 700px) {
+  .report-header { padding-top: 12px; }
+  .report-header h1 { font-size: 38px; }
+  .report-header .subtitle { font-size: 22px; }
+  .report-inventory { gap: 12px 20px; }
+  .filters { padding: 16px; }
+  section { padding: 32px 0; }
+  section h2 { font-size: 24px; }
+  .findings-workspace { grid-template-columns: 1fr; }
+  .findings-index { position: static; }
+  .finding-list { max-height: 260px; }
+  .finding-reader { padding: 20px 16px; border-radius: 10px; }
+  .finding-heading h3 { font-size: 26px; }
+  .finding-explanation { padding: 16px; font-size: 15px; }
+}

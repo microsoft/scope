@@ -359,6 +359,9 @@ export function buildInteractiveReport(options: {
       id: taxonomy.id, version: taxonomy.version, digest: taxonomy.digest,
       elements: taxonomy.elements.map(element => ({
         id: element.id, label: element.label, category_id: element.category_id,
+        ...(element.description ? { description: element.description } : {}),
+        evidence_roles: Object.fromEntries(Object.entries(element.output.evidence_roles).map(([role, contract]) =>
+          [role, { description: contract.description }])),
         direction: options.directions?.[element.id] ?? "undirected",
       })),
     },
