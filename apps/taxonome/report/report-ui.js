@@ -111,11 +111,7 @@ function richTooltip(trigger, contents, className = "") {
   };
   trigger.addEventListener("mouseenter", show);
   trigger.addEventListener("focus", show);
-  trigger.addEventListener("click", event => {
-    const control = event.target instanceof Element ? event.target.closest("button, summary, a, input, select") : null;
-    if (control && control !== trigger) { hide(); return; }
-    show();
-  });
+  trigger.addEventListener("click", show);
   trigger.addEventListener("blur", hide);
   trigger.addEventListener("mouseleave", event => {
     if (!tooltip.contains(event.relatedTarget) && trigger !== document.activeElement) scheduleHide();
@@ -126,21 +122,6 @@ function richTooltip(trigger, contents, className = "") {
   });
   trigger.addEventListener("keydown", event => { if (event.key === "Escape") hide(); });
   return tooltip;
-}
-
-/** Reuse column help at the cell, retaining exact plot statistics without a competing native title. */
-function explainTableCell(cell, header) {
-  if (!header?.tooltip || cell.querySelector(".completion-lift-tooltip")) return;
-  const contents = header.tooltip();
-  const metric = cell.querySelector(".inline-distribution");
-  if (metric?.title) {
-    contents.splice(1, 0, node("p", metric.title));
-    metric.removeAttribute("title");
-    metric.querySelector("svg > title")?.remove();
-  }
-  cell.tabIndex = 0;
-  cell.classList.add("comparison-cell-help");
-  cell.append(richTooltip(cell, contents, "comparison-cell-tooltip"));
 }
 
 /** Accessible equivalents remain usable without chart interactions or color perception. */
@@ -190,7 +171,6 @@ function table(headers, rows, caption, profiles = [], rowHeaders = false) {
       const td = node(rowHeaders && column === 0 ? "th" : "td");
       if (rowHeaders && column === 0) td.scope = "row";
       td.append(value instanceof Node ? value : document.createTextNode(String(value ?? "—")));
-      explainTableCell(td, headers[column]);
       tr.append(td);
     }
     body.append(tr);
@@ -556,11 +536,7 @@ function inlineMetricCell(model, profileId, definition) {
     const description = `${definition.label}, ${definition.unit}; n=${summary.n}/${summary.population}. Minimum ${summary.min}; Q1 ${summary.q1}; median ${summary.median}; Q3 ${summary.q3}; maximum ${summary.max}. Observed 1.5-IQR whiskers ${summary.whisker_low} to ${summary.whisker_high}; ${summary.outlier_sample_ids.length} tail samples. Shared full-range linear scale ${model.domain[0]} to ${model.domain[1]}. ${mode === "constant" ? "All recorded values are equal." : summary.n < 3 ? "Actual observations, not an IQR box." : "Box is Q1 to Q3; vertical stroke is the median."}${summary.partial ? ` ${summary.partial} partial attempts excluded from this complete-token distribution.` : ""}`;
     const accessibleDescription = description + (definition.unit === "iterations"
       ? " Observed completions only. Nonpassing attempts have no completion turn and are excluded, not assigned zero or their stopping turn." : "");
-    cell.title = accessibleDescription;
     const svg = svgNode("svg", { viewBox: "0 0 144 24", width: 144, height: 24, role: "img", "aria-label": accessibleDescription });
-    const title = svgNode("title", {});
-    title.textContent = accessibleDescription;
-    svg.append(title);
     if (mode === "box") {
       svg.append(svgNode("line", { x1: positions.low, x2: positions.high, y1: 12, y2: 12, class: "inline-whisker" }),
         ...[positions.low, positions.high].map(x => svgNode("line", { x1: x, x2: x, y1: 8, y2: 16, class: "inline-whisker" })),
@@ -574,9 +550,6 @@ function inlineMetricCell(model, profileId, definition) {
     for (const point of dots) {
       const circle = svgNode("circle", { cx: point.x, cy: point.y, r: point.radius,
         class: mode === "box" ? "inline-dot inline-tail" : "inline-dot", "data-sample-id": point.id });
-      const tooltip = svgNode("title", {});
-      tooltip.textContent = `${point.value} ${definition.unit} · ${point.id}`;
-      circle.append(tooltip);
       svg.append(circle);
     }
     cell.append(svg);
@@ -587,7 +560,6 @@ function inlineMetricCell(model, profileId, definition) {
   if (incomplete) {
     const coverage = node("details", undefined, "measurement-coverage");
     const summaryLabel = node("summary", incomplete.label);
-    summaryLabel.title = incomplete.explanation;
     summaryLabel.setAttribute("aria-label", incomplete.explanation);
     coverage.append(summaryLabel, node("span", incomplete.explanation, "coverage-explanation"));
     label.append(coverage);
@@ -1013,7 +985,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     const durationMetric = ["coding_seconds", "elapsed_seconds"].find(id => report.run_metrics?.summaries.some(item =>
       item.metric_id === id && item.scenario_id === scenario.value && item.n > 0)) ?? "coding_seconds";
     const headerLabels = [aggregation.enabled ? "Aggregated component-version group / originals" : "Surface combination / variants", "Outcome rate",
-      `Multi-Turn lift${scenarioCurve.horizon ? ` · ${scenarioCurve.horizon} turns` : ""}`, "Assessed / population",
+      `Multi-Turn lift${scenarioCurve.horizon ? ` · ${scenarioCurve.horizon} turns` : ""}`, "Behavior assessments",
       "Turn distribution", durationMetric === "elapsed_seconds" ? "Elapsed distribution (s)" : "Coding distribution (s)", "Token distribution"];
     const plotExplanation = "Box: Q1–Q3. Stroke: median. Whiskers: observed values within 1.5 IQR. Dots retain tails; fewer than three samples show actual observations, and constants share one position. Each metric uses a shared full-range scale across visible profiles; n counts usable measurements, not trajectory slots.";
     const headerExplanations = [
@@ -1027,10 +999,10 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       () => [node("strong", "Integrated Completion Lift"), completionLiftFormula(), ...completionShareDefinition(),
         node("p", `B is the common supported scenario horizon${scenarioCurve.horizon ? ` (${scenarioCurve.horizon} turns here)` : " (unavailable here)"}. The result is an absolute difference in percentage points.`),
         node("p", "Earlier completion earns credit at more budgets. Positive is Lift; negative is Drag. Incompatible comparison contexts make the lift unavailable. At B = 1, this reduces to ordinary absolute success-rate lift.")],
-      () => [node("strong", "Assessed / population"),
-        node("p", "Assessed is the number of usable verdicts for the selected comparison measurement; population is all selected records for this row's profile. The baseline's counts appear only in its own row."),
-        node("p", "Imported outcomes count distinct attempts/runs; taxonomy outcomes count trajectory slots. Missing, skipped, indeterminate or inapplicable verdicts can reduce the assessed count. A record being assessed does not mean it passed."),
-        node("p", "These counts concern outcome coverage, not token/duration coverage or the gate histories required for Multi-Turn lift. Incomplete outcome coverage is not treated as failure or favorable lift.", "muted")],
+      () => [node("strong", "Behavior assessments"),
+        node("p", "Recorded behavioral assessment results / expected assessments for this row's profile. Each trajectory × behavior pair counts once, across all behaviors or the selected Behavior filter."),
+        node("p", "Observed, negative, indeterminate and inapplicable results count as assessed. Failed evaluations, missing assessments and trajectories that could not be evaluated remain in the total but not the assessed count."),
+        node("p", "This is behavioral-assessment coverage, not task-outcome coverage, a behavior's prevalence, or a task-completion rate. The outcome rate and Multi-Turn lift are unchanged by this count.", "muted")],
       () => [node("strong", "Turn distribution"),
         node("p", "Coding/evaluation iterations to the first recorded overall primary-gate pass. The median and mini-plot describe observed completions only, not ATIF steps, messages or tool calls."),
         node("p", "Noncompleters are not assigned zero, the stopping turn or the maximum budget. Incomplete n=x/y coverage explains not-reached, missing and invalid histories. Multi-Turn lift, unlike this distribution, retains known noncompleters in its denominator."),
@@ -1058,6 +1030,13 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       const definition = displayMetrics.definitions.find(item => item.id === metricId);
       return definition ? inlineMetricCell(distributions.get(metricId), profileId, definition) : "No recorded metric summary";
     };
+    // Count original trajectory × behavior slots, including valid non-binary assessment results.
+    const behaviorAssessmentCoverage = profileId => {
+      const slots = members.filter(member => member.run.profile.id === profileId)
+        .flatMap(member => member.coverage.filter(entry => !behavior.value || entry.element_id === behavior.value));
+      const assessed = slots.filter(entry => ["observed", "negative", "indeterminate", "inapplicable"].includes(entry.state));
+      return `${assessed.length}/${slots.length}`;
+    };
     const completionCell = profileId => {
       const item = completionEffects.get(profileId);
       const cell = node("div", undefined, "integrated-completion-lift");
@@ -1066,8 +1045,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       cell.dataset.deltaPp = item?.delta_pp == null ? "" : String(item.delta_pp);
       const reason = item?.not_comparable_reason ?? "No overall gate histories are available for this profile.";
       const verdict = item?.verdict ?? "Not comparable";
-      const value = node("button", undefined, `completion-lift-value compact-effect ${verdict.toLowerCase().replaceAll(" ", "-")}`);
-      value.type = "button";
+      const value = node("div", undefined, `completion-lift-value compact-effect ${verdict.toLowerCase().replaceAll(" ", "-")}`);
       if (verdict === "Lift" || verdict === "Drag") {
         const indicator = node("span", verdict === "Lift" ? "↑" : "↓", "effect-indicator");
         indicator.setAttribute("aria-hidden", "true");
@@ -1076,12 +1054,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       if (item?.delta_pp == null) value.append(node("strong", "Not comparable", "effect-delta"));
       else value.append(node("strong", `${item.delta_pp > 0 ? "+" : ""}${item.delta_pp.toFixed(1)} pp`, "effect-delta"),
         node("span", `· ${profileId === report.baseline_profile_id ? "Reference" : verdict}`, "effect-verdict"));
-      const tooltip = richTooltip(value, [node("strong", "Integrated Completion Lift"), completionLiftFormula(), ...completionShareDefinition(),
-        node("p", "B is the common supported turn budget. The result is in percentage points."),
-        node("p", item?.delta_pp == null ? reason
-          : `B = ${item.horizon} · Profile score: ${(100 * item.score).toFixed(2)}% · Baseline score: ${(100 * item.baseline_score).toFixed(2)}%`),
-        node("p", "Earlier completion earns credit at more budgets. At B = 1, this is absolute success-rate lift. Full assumptions and examples are below the table.", "muted")], "completion-lift-tooltip");
-      cell.append(value, tooltip);
+      cell.append(value);
       cell.append(node("small", `${item?.known ?? 0}/${item?.population ?? 0} histories`, "muted"));
       if (item?.delta_pp == null) cell.append(node("small", reason, "muted"));
       return cell;
@@ -1089,7 +1062,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     const values = item => {
       return [
         rate(item), completionCell(item.profile_id),
-        `${item.denominator}/${item.population}`,
+        behaviorAssessmentCoverage(item.profile_id),
         metricSummary(item.profile_id, turns.definition.id), metricSummary(item.profile_id, durationMetric), metricSummary(item.profile_id, "total_tokens"),
       ];
     };
@@ -1108,7 +1081,6 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       const expand = node("button", `+ ${group.variants.length}`);
       expand.type = "button";
       expand.setAttribute("aria-label", `Show variants for ${group.label}`);
-      expand.title = `${group.variants.length} variant${group.variants.length === 1 ? "" : "s"} · expand`;
       expand.setAttribute("aria-controls", `surface-variants-${index}`);
       expand.setAttribute("aria-expanded", String(expandedGroups.has(group.key)));
       name.append(expand);
@@ -1116,10 +1088,9 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       const overviewValues = group.variants.length === 1 ? values(group.variants[0].comparison)
         : ["Per-variant values below", "Per-variant values below", `${group.variants.length} separate variants`,
           "Not pooled · expand", "Not pooled · expand", "Not pooled · expand"];
-      for (const [column, value] of overviewValues.entries()) {
+      for (const value of overviewValues) {
         const cell = node("td");
         cell.append(value instanceof Node ? value : document.createTextNode(String(value)));
-        explainTableCell(cell, headers[column + 1]);
         overview.append(cell);
       }
       const detailRow = node("tr", undefined, "group-variants");
@@ -1151,6 +1122,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
               item.scenario_id === scenario.value && item.metric_id === metricId);
             if (!item?.n) return `No complete samples (n=0/${item?.population ?? 0})`;
             const label = metricValue(item.median, metricId === "total_tokens" ? "tokens" : "seconds");
+            label.removeAttribute("title");
             label.append(` (n=${item.n}/${item.population})${item.partial ? `; ${item.partial} partial excluded` : ""}`);
             return label;
           };

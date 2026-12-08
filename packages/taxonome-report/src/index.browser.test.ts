@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { chromium } from "playwright";
 import { expect, it } from "vitest";
-import { buildInteractiveReport, createHandlerRegistry, createInputIdentity, ingestAtifJson, loadTaxonomy } from "../../taxonomy-engine/src/index.js";
+import { buildInteractiveReport, createHandlerRegistry, createInputIdentity, ingestAtifJson, loadTaxonomy,
+  type Assessment, type Evaluation } from "../../taxonomy-engine/src/index.js";
 import type { TaxonomeReportView } from "./index.js";
 
 declare global {
@@ -57,11 +58,30 @@ async function completionFixture() {
     [{ iteration: 1, passed: false }],
     [{ iteration: 1, passed: true }],
   ];
+  // Coverage includes non-binary results, but excludes failed and absent evaluations.
+  const evaluationBase = (runId: string, elementId: string) => ({
+    schema_version: "scope/taxonomy-evaluation/v1" as const,
+    taxonomy: { id: taxonomy.id, version: taxonomy.version, digest: taxonomy.digest },
+    element: { id: elementId, label: taxonomy.elementById.get(elementId)!.label },
+    implementation: { type: "prompt" as const, attempts: [{ attempt: 1, kind: "initial" as const, outcome: "succeeded" as const }] },
+    input: createInputIdentity(atif, { runId }),
+  });
+  const assessed = (runId: string, elementId: string, result: Assessment): Evaluation =>
+    ({ ...evaluationBase(runId, elementId), status: "succeeded", result });
   const report = buildInteractiveReport({
     title: "Synthetic completion fixture", taxonomy, baselineProfileId: "baseline",
-    results: [],
+    results: [
+      { run: runs[1]!, results: [
+        assessed("fast", "malformed", { state: "completed", observed: false }),
+        assessed("fast", "content", { state: "indeterminate", reason: "Insufficient evidence" }),
+      ] },
+      { run: runs[2]!, results: [
+        assessed("failed", "malformed", { state: "inapplicable", reason: "Not applicable" }),
+        { ...evaluationBase("failed", "content"), status: "failed", error: { code: "execution_failed", message: "Fixture failure" } },
+      ] },
+    ],
     profiles: [runs[0]!.profile, runs[1]!.profile, runs[3]!.profile],
-    members: runs.map(run => ({ id: run.id, run, input: { atif, source: "fixture" } })),
+    members: runs.map(run => ({ id: run.id, run, input: { atif, source: "fixture", context: { runId: run.id } } })),
     headlineMetric: { kind: "imported-gate", metric_key: "select" }, importedResultKind: "scope-attempts",
     importedRuns: runs.map((run, index) => ({
       id: run.id, profileId: run.profile.id, scenarioId: "scenario", status: index === 2 ? "failed" : "succeeded",
@@ -145,6 +165,8 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     await page.evaluate(() => window.reportViews.one!.navigateToFinding("evaluation-1"));
     await expect.poll(() => one.locator("#evaluation-1").count()).toBe(1);
     expect(await two.getByLabel("Behavior", { exact: true }).inputValue()).toBe("");
+    expect(await two.locator(".group-overview > td").nth(3).innerText()).toBe("1/3");
+    expect(await one.locator(".group-overview > td").nth(3).innerText()).toBe("1/1");
 
     // Portal chrome can constrain a report even while the document viewport stays wide.
     await one.evaluate(element => { element.style.width = "550px"; });
@@ -195,39 +217,27 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
         expect(await help.textContent()).not.toMatch(/N_g|T_g,i|F_g\(k\)/);
         expect(await help.textContent()).toContain("is its number of original attempts");
       }
-      if (index === 3) expect(await help.innerText()).toContain("being assessed does not mean it passed");
+      if (index === 3) expect(await help.innerText()).toContain("trajectory × behavior pair");
       if (index === 4) expect(await help.innerText()).toContain("observed completions only");
       await page.keyboard.press("Escape");
       expect(await help.evaluate(element => element.matches(":popover-open"))).toBe(false);
     }
-    // Cells explain the row's own values without repeating the baseline's rates or counts.
+    // Hovering data cells must never open help or compete with table navigation.
     const variantCells = one.locator('.group-overview:has(.integrated-completion-lift[data-profile-id="variant"])')
       .locator(":scope > td");
     expect(await columnHeaders.nth(1).getAttribute("aria-label")).toBe("Outcome rate");
     expect(await variantCells.nth(1).innerText()).toBe("1/2 (50%)");
-    expect(await variantCells.nth(3).innerText()).toBe("2/2");
-    expect(await variantCells.first().getAttribute("aria-describedby")).toBeNull();
+    expect(await columnHeaders.nth(3).getAttribute("aria-label")).toBe("Behavior assessments");
+    expect(await variantCells.nth(3).innerText()).toBe("3/6");
+    expect(await variantCells.locator("[role=tooltip], [popover], [title]").count()).toBe(0);
     for (let index = 1; index < 7; index++) {
       const cell = variantCells.nth(index);
-      const trigger = index === 2 ? cell.locator(".completion-lift-value") : cell;
-      await trigger.focus();
-      const help = one.locator(`#${await trigger.getAttribute("aria-describedby")}`);
-      expect(await help.evaluate(element => element.matches(":popover-open"))).toBe(true);
-      expect(await help.getAttribute("role")).toBe("tooltip");
-      const plot = cell.locator(".inline-distribution");
-      if (await plot.locator("svg").count()) {
-        expect(await help.textContent()).toContain(await plot.locator("svg").getAttribute("aria-label"));
-        expect(await plot.getAttribute("title")).toBeNull();
-      }
-      await page.keyboard.press("Escape");
-      expect(await help.evaluate(element => element.matches(":popover-open"))).toBe(false);
+      expect(await cell.getAttribute("aria-describedby")).toBeNull();
+      expect(await cell.getAttribute("tabindex")).toBeNull();
+      await cell.hover();
+      expect(await one.locator(".report-tooltip:popover-open").count()).toBe(0);
     }
-    const outcomeCell = variantCells.nth(1);
-    await outcomeCell.hover();
-    const outcomeHelp = one.locator(`#${await outcomeCell.getAttribute("aria-describedby")}`);
-    expect(await outcomeHelp.evaluate(element => element.matches(":popover-open"))).toBe(true);
     await page.mouse.move(0, 0);
-    await expect.poll(() => outcomeHelp.evaluate(element => element.matches(":popover-open"))).toBe(false);
     // Expanded headers need fresh help nodes; constructing them must not move the overview's.
     await one.locator(".group-overview").first().getByRole("button", { name: /^Show variants/ }).click();
     const expandedHeader = one.locator(".surface-comparison > table > tbody > .group-variants").first()
@@ -241,17 +251,17 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     expect(expandedId).not.toBe(await columnHeaders.nth(1).getByRole("button").getAttribute("aria-describedby"));
     await page.keyboard.press("Escape");
     const expandedOutcomeCell = expandedHeader.locator("..").locator(":scope > tbody > tr > td:nth-child(2)").first();
-    await expandedOutcomeCell.focus();
-    const expandedOutcomeId = await expandedOutcomeCell.getAttribute("aria-describedby");
-    expect(await one.locator(`#${expandedOutcomeId}`).evaluate(element => element.matches(":popover-open"))).toBe(true);
-    await page.keyboard.press("Escape");
+    expect(await expandedOutcomeCell.getAttribute("aria-describedby")).toBeNull();
+    expect(await expandedOutcomeCell.locator("[role=tooltip]").count()).toBe(0);
+    expect(await expandedHeader.locator("..").locator(":scope > tbody > tr > td:nth-child(4)").first().innerText()).toBe("0/3");
     const lift = one.locator('.group-overview .integrated-completion-lift[data-profile-id="variant"]');
     expect(await lift.getAttribute("data-horizon")).toBe("3");
     expect(Number(await lift.getAttribute("data-delta-pp"))).toBeCloseTo(-100 / 3);
     expect(await lift.innerText()).toMatch(/-33\.3 pp\s*· Drag/);
     expect(await lift.locator("small").first().innerText()).toBe("2/2 histories");
-    const trigger = lift.locator(".completion-lift-value");
-    const tooltip = lift.locator(".completion-lift-tooltip");
+    expect(await lift.getByRole("button").count()).toBe(0);
+    const trigger = columnHeaders.nth(2).getByRole("button");
+    const tooltip = one.locator(`#${await trigger.getAttribute("aria-describedby")}`);
     await trigger.focus();
     expect(await tooltip.evaluate(element => element.matches(":popover-open"))).toBe(true);
     expect(await tooltip.locator("math").first().getAttribute("aria-label")).toContain("Integrated Completion Lift in percentage points");
@@ -260,7 +270,6 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     expect(await tooltip.locator(".completion-share-formula").textContent()).toContain("𝟙[Tg,i≤k]");
     expect(await tooltip.textContent()).toContain("1 if that first pass is by budget k and 0 otherwise");
     expect(await tooltip.textContent()).toContain("Known noncompleters remain in");
-    expect(await tooltip.textContent()).toContain("Baseline score: 66.67%");
     expect(await tooltip.locator("p math msub").count()).toBeGreaterThanOrEqual(4);
     expect(await tooltip.textContent()).not.toMatch(/N_g|T_g,i|F_g\(k\)/);
     expect(await tooltip.getAttribute("id")).toBe(await trigger.getAttribute("aria-describedby"));
@@ -308,6 +317,17 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     expect(await liftArrow.innerText()).toBe("↑");
     expect(await liftArrow.evaluate(element => getComputedStyle(element).color)).not.toBe(arrowColor);
     expect(await one.locator('.group-overview .integrated-completion-lift[data-profile-id="baseline"] .effect-indicator').count()).toBe(0);
+
+    // Behavioral coverage follows the behavior filter, independently of task-outcome verdicts.
+    await one.getByLabel("Behavior", { exact: true }).selectOption("malformed");
+    expect(await variantCells.nth(3).innerText()).toBe("2/2");
+    await one.getByLabel("Behavior", { exact: true }).selectOption("content");
+    expect(await variantCells.nth(3).innerText()).toBe("1/2");
+    await one.getByLabel("Behavior", { exact: true }).selectOption("owned");
+    expect(await variantCells.nth(3).innerText()).toBe("0/2");
+    await one.getByLabel("Behavior", { exact: true }).selectOption("");
+    expect(await variantCells.nth(3).innerText()).toBe("3/6");
+    expect(await variantCells.nth(1).innerText()).toBe("1/2 (50%)");
 
     // Hiding the baseline must not change its reference, score or the scenario horizon.
     await one.getByLabel("Profile", { exact: true }).selectOption("variant");

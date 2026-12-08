@@ -110,8 +110,8 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await page.locator(".group-overview").first().innerText()).toContain("255 s");
     expect(await page.locator(".group-overview").first().innerText()).toContain("941K");
     expect(await page.locator('.group-overview [data-inline-metric="total_tokens"] .inline-metric-label').first().innerText()).not.toContain("n=");
-    expect(await page.locator('.group-overview td:has(.inline-distribution[data-inline-metric="total_tokens"]) .comparison-cell-tooltip').first()
-      .textContent()).toContain("median 940665");
+    expect(await page.locator('.group-overview .inline-distribution[data-inline-metric="total_tokens"] svg').first()
+      .getAttribute("aria-label")).toContain("median 940665");
 
     // Native mini plots use the same full-range domain and retained statistics in every row.
     const packaged: InteractiveReport = JSON.parse(await readFile(join(root, "source/report.json"), "utf8"));
@@ -783,7 +783,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await incomplete.innerText()).toContain("(n=2/3)");
     expect(await incomplete.locator(":scope > small").count()).toBe(0);
     const explanation = incomplete.locator(".measurement-coverage summary");
-    expect(await explanation.getAttribute("title")).toContain("1 partial");
+    expect(await explanation.getAttribute("aria-label")).toContain("1 partial");
     expect(await explanation.getAttribute("aria-label")).toContain("not a success rate");
     await explanation.focus();
     await page.keyboard.press("Enter");
