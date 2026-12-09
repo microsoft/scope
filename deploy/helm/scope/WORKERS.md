@@ -1,5 +1,12 @@
 # Workers
 
+For **local Kind**, do not run the Azure bootstrap command below. Build
+and load worker images with Docker/Podman and reuse the local release's
+values as described in the
+[Kind guide](../../../website/src/content/docs/getting-started/local-kind.md#optional-coding-agent-workers).
+The same processor/executor and missing-sidecar limitations documented
+here still apply; local mode is not a security sandbox.
+
 The ACP coding-agent workers (`coder-acp-copilot`, `coder-acp-claude-code`)
 are disabled by default in this chart. Each gets an MCPJungle MCP-gateway
 sidecar (`workers.<name>.mcpGateway`, enabled by default — see "MCP-gateway

@@ -3,6 +3,39 @@
 Deploys the Scope application onto the AKS cluster that
 [`deploy/azure/`](../azure/README.md) provisions.
 
+## Local Kind
+
+For **local Kubernetes without Azure**, use the opt-in
+[`values-kind.yaml`](./values-kind.yaml) profile and
+[`scripts/kind-up.sh`](../../../scripts/kind-up.sh). The helper builds and
+loads native-architecture images into a **new, explicitly named** Kind
+cluster, uses an isolated kubeconfig, and installs the core services plus
+MongoDB, Redis, Azurite and Lowkey Vault. It never imports `.env`, provider
+credentials or Azure credentials, changes engine defaults, or reuses an
+existing cluster.
+
+```bash
+# From the repository root, with a running local Docker engine.
+CLUSTER="scope-local-$(date +%s)"
+./scripts/kind-up.sh --name "$CLUSTER" \
+  --kubeconfig "$PWD/.kind/$CLUSTER.kubeconfig"
+```
+
+For Podman, pass `--provider podman`; select a local machine connection
+per-command with `CONTAINER_CONNECTION` if needed. Reserve sufficient VM
+disk space for builds and duplicate image storage inside Kind. No
+subscription, `az login`, ACR, CSI driver, or cloud secrets are needed.
+Core startup needs no model credentials; actual AI tasks need your own.
+
+See the [local Kind guide](../../../website/src/content/docs/getting-started/local-kind.md)
+for prerequisites, loopback access, verification, worker images,
+upgrades, persistence and safe cleanup. Local mode is unauthenticated,
+uses public emulator credentials, and must not be exposed or enabled on
+an existing Azure release. All sections below describe the unchanged
+**Azure** deployment.
+
+## Azure deployment
+
 | Phase | What it does | Tooling |
 |---|---|---|
 | 1. Infrastructure | AKS, Cosmos DB, Key Vault, Redis, Storage, ACR, networking | `deploy/azure/` (Bicep) |
@@ -127,13 +160,14 @@ Then try an end-to-end run — see [Run a sample scenario](./SAMPLE-SCENARIO.md)
 With Helm 3 and `jq` on `PATH`, run:
 
 ```bash
-pnpm exec vitest run scripts/helm-scope.test.ts scripts/generate-values-from-bicep.test.ts
+pnpm exec vitest run scripts/helm-scope.test.ts scripts/kind-up.test.ts scripts/generate-values-from-bicep.test.ts scripts/bootstrap-workers.test.ts
 ```
 
-These render the actual chart and run the generator against mocked Azure
-outputs, including custom and mismatched namespaces. No cluster or Azure
-credentials are used. The rendering suite is explicitly skipped when
-Helm is not installed.
+These render both Azure and local profiles, check emulator/Secret/migration
+wiring and token-manager-only TLS settings, exercise the Kind helper with
+mocked tools, and cover the existing Azure generator and worker-bootstrap
+behavior. No cluster or Azure credentials are used. The rendering suite
+is explicitly skipped when Helm is not installed.
 
 ## Learn more
 

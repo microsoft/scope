@@ -149,6 +149,27 @@ composition, commands, limitations, and maintenance rules.
 
 ## Infrastructure Layers
 
+### Local Kubernetes
+
+The [Scope Helm chart](../../deploy/helm/scope/README.md#local-kind)
+also supports an opt-in `values-kind.yaml` profile. It runs the existing
+core services with namespace-local MongoDB, Redis, Azurite Blob/Queue and
+Lowkey Vault instead of Azure resources. An ordinary local Secret supplies
+one database/connection configuration to all backends and the migration
+Job; workload identity and CSI resources/mounts are not rendered. Only the
+local token-manager receives the emulator's mock identity and self-signed
+TLS settings. Azure remains the chart default.
+
+[`scripts/kind-up.sh`](../../scripts/kind-up.sh) creates a new named
+cluster using an explicit kubeconfig and Docker/Podman provider, builds
+images for the node architecture and loads them without a registry push.
+It does not provision Azure, copy account credentials, change the global
+Kubernetes context, or modify existing clusters. This profile is
+unauthenticated local development, not an untrusted-agent sandbox.
+See the [Kind user guide](../../website/src/content/docs/getting-started/local-kind.md).
+
+### Azure
+
 | Layer | Location | Managed By | What |
 |-------|----------|------------|------|
 | **Azure Resources** | `scope-mt-infra/infra/bicep/` | `azd up` | AKS, VNet, Key Vault, CosmosDB, Redis, Storage, Private Endpoints, Managed Identities |

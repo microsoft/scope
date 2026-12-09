@@ -3,6 +3,35 @@
 Details on values.yaml conventions, ports, and image registries. For the
 install steps, see the [README](./README.md).
 
+## Local profile
+
+Layer `-f deploy/helm/scope/values-kind.yaml` to opt into `local.enabled`.
+This replaces Azure secret syncing with an ordinary Kubernetes Secret,
+removes workload identity/CSI mounts, and deploys namespace-local
+MongoDB, Redis, Azurite Blob/Queue and Lowkey Vault. No `azure.*` value is
+required in this mode. Azure defaults are unchanged when it is off.
+
+- `local.database` selects the **same database for every backend and the
+  migration Job** through the common Secret. Changing it rolls every
+  backend (so their environment is refreshed) and creates a new migration
+  Job, as does changing the migration image.
+- `local.mongodb`, `local.redis`, `local.azurite` and `local.lowkeyVault`
+  provide emulator images and resources; persistent services also have
+  `storage` sizes. `local.storageClass` uses the cluster default when
+  empty. MongoDB, Azurite and Lowkey use PVCs; Redis remains ephemeral.
+- `secrets.k8sSecretName` names the generated local connection Secret.
+  It contains no GitHub/Anthropic credentials. Register provider keys
+  yourself through token-manager if needed.
+- Only the **local token-manager container** receives Lowkey's mock
+  identity endpoints and `NODE_TLS_REJECT_UNAUTHORIZED=0` for its
+  self-signed certificate. No other service or Azure deployment receives
+  that relaxation. Do not expose this unauthenticated local environment.
+
+Use a new local cluster/release, not an in-place conversion of an Azure
+release. See the [Kind guide](../../../website/src/content/docs/getting-started/local-kind.md)
+for local image building/loading, explicit kubeconfig commands and cleanup.
+The remaining configuration examples in this document target Azure.
+
 ## Bring your own secrets
 
 Port-forward the Portal if it isn't already running (see README "Verify"):
