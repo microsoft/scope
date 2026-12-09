@@ -235,10 +235,12 @@ function extractToolCallsFromBody(
       if (!Array.isArray(choices)) continue;
 
       for (const choice of choices) {
+        if (!choice || typeof choice !== "object") continue;
         const delta = choice.delta;
-        if (!delta?.tool_calls) continue;
+        if (!Array.isArray(delta?.tool_calls)) continue;
 
         for (const tc of delta.tool_calls) {
+          if (!tc || typeof tc !== "object") continue;
           if (tc.id) {
             // New tool call chunk with id — register both maps
             partialCalls.set(tc.id, {
@@ -307,6 +309,7 @@ function processChoices(
     if (!Array.isArray(tcArray)) continue;
 
     for (const tc of tcArray) {
+      if (!tc || typeof tc !== "object") continue;
       const tcObj = tc as Record<string, unknown>;
       const id = tcObj.id as string;
       if (!id || toolCalls.has(id)) continue;

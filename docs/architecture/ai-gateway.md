@@ -541,3 +541,17 @@ Migrating the Linux Copilot worker is what makes gpt-5.x tool calls visible to t
 judge: DevProxy's HAR generator records HTTP only, but Copilot CLI ≥ 1.0.65 carries its
 `/responses` traffic over a **WebSocket**, which the gateway records into
 `_webSocketMessages` (see [`gateway-websocket.md`](./gateway-websocket.md)).
+
+
+### HAR metadata collection failures
+
+The shared HAR parser skips non-object Chat Completions choices and tool-call
+entries while retaining valid calls from the same JSON response or SSE event.
+Malformed entries do not discard neighboring calls or interrupt incremental
+argument assembly. Existing invalid-JSON arguments still use the `_raw` fallback.
+
+Gateway and DevProxy collection adapters await metadata extraction inside their
+error handlers. If extraction fails, collection logs a warning and returns
+`{ harFilePath: null }`; gateway session cleanup remains best effort. This keeps a
+secondary collection failure from replacing the worker's primary result. Structured
+rejected-entry diagnostics remain tracked separately in #1681.
