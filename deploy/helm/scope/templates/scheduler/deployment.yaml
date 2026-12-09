@@ -14,9 +14,15 @@ spec:
       {{- include "scope.selectorLabels" (dict "component" "scheduler" "context" .) | nindent 6 }}
   template:
     metadata:
+      {{- if .Values.local.enabled }}
+      annotations:
+        checksum/local-database: {{ .Values.local.database | sha256sum | quote }}
+      {{- end }}
       labels:
         {{- include "scope.selectorLabels" (dict "component" "scheduler" "context" .) | nindent 8 }}
+        {{- if not .Values.local.enabled }}
         azure.workload.identity/use: "true"
+        {{- end }}
     spec:
       serviceAccountName: {{ include "scope.serviceAccountName" . }}
       {{- with .Values.global.imagePullSecrets }}
@@ -42,10 +48,12 @@ spec:
               value: "2"
             - name: SCHEDULER_POLL_INTERVAL_MS
               value: "2000"
+          {{- if not .Values.local.enabled }}
           volumeMounts:
             - name: kv-secrets
               mountPath: /mnt/secrets
               readOnly: true
+          {{- end }}
           # The scheduler's health server returns 200 on every path (no
           # dedicated /health route) — see apps/scheduler/src/index.ts.
           readinessProbe:
@@ -58,6 +66,7 @@ spec:
             periodSeconds: 20
           resources:
             {{- toYaml .Values.scheduler.resources | nindent 12 }}
+      {{- if not .Values.local.enabled }}
       volumes:
         - name: kv-secrets
           csi:
@@ -65,4 +74,5 @@ spec:
             readOnly: true
             volumeAttributes:
               secretProviderClass: {{ include "scope.componentName" (dict "component" "azure-kv" "context" .) }}
+      {{- end }}
 {{- end -}}

@@ -23,6 +23,7 @@ interface Container {
   restartPolicy?: string;
   ports?: { name: string; containerPort: number }[];
   env?: { name: string; value: string }[];
+  envFrom?: { secretRef?: { name: string }; configMapRef?: { name: string } }[];
   volumeMounts?: { name: string; mountPath: string }[];
   startupProbe?: Probe;
   readinessProbe?: Probe;
@@ -33,7 +34,7 @@ interface PodSpec {
   serviceAccountName: string;
   initContainers?: Container[];
   containers: Container[];
-  volumes?: { name: string; emptyDir?: object; csi?: object }[];
+  volumes?: { name: string; emptyDir?: object; csi?: object; persistentVolumeClaim?: { claimName: string } }[];
 }
 
 /** An Ingress path's backend: a Service and one of its ports. */
@@ -43,12 +44,14 @@ interface IngressBackend {
 
 interface Manifest {
   kind: string;
-  metadata: { name: string; namespace: string; annotations?: Record<string, string> };
+  metadata: { name: string; namespace: string; annotations?: Record<string, string>; labels?: Record<string, string> };
+  automountServiceAccountToken?: boolean;
   /** ConfigMap entries. */
   data?: Record<string, string>;
+  stringData?: Record<string, string>;
   spec?: {
     strategy?: { rollingUpdate?: { maxUnavailable?: number | string } };
-    template?: { spec: PodSpec };
+    template?: { metadata?: { annotations?: Record<string, string> }; spec: PodSpec };
     /** Service ports; `targetPort` names a container port. */
     ports?: { name: string; port: number; targetPort: string | number }[];
     /** Ingress rules. */
@@ -89,7 +92,7 @@ function render(...overrides: string[]): Manifest[] {
  * @param overrides Extra `helm template` arguments, e.g. `--set` pairs.
  */
 function renderRelease(release: string, ...overrides: string[]): Manifest[] {
-  const result = spawnSync("helm", [
+  return template([
     "template", release, "deploy/helm/scope", "--namespace", "scope-benchmarks",
     "--set", "global.namespace=scope-benchmarks",
     "--set", "global.imageTag=app-revision",
@@ -102,7 +105,20 @@ function renderRelease(release: string, ...overrides: string[]): Manifest[] {
     "--set", "workers.coderAcpCopilot.enabled=true",
     "--set", "workers.coderAcpClaudeCode.enabled=true",
     ...overrides,
-  ], { encoding: "utf8" });
+  ]);
+}
+
+/** Renders without any Azure values, proving the local profile is self-contained. */
+function renderLocal(release = "scope", ...overrides: string[]): Manifest[] {
+  return template([
+    "template", release, "deploy/helm/scope", "--namespace", "scope-local",
+    "-f", "deploy/helm/scope/values-kind.yaml", ...overrides,
+  ]);
+}
+
+/** Executes Helm and decodes each rendered Kubernetes resource. */
+function template(args: string[]): Manifest[] {
+  const result = spawnSync("helm", args, { encoding: "utf8" });
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr).toBe(0);
   return parseAllDocuments(result.stdout).map((document) => document.toJSON());
@@ -306,6 +322,125 @@ describe.skipIf(helmMissing)("Scope Helm port overrides (requires helm on PATH)"
       { name: "http", port: 8081, targetPort: "http" },
     ]);
     expect(ingressBackend(manifests, "scope-portal")).toEqual({ name: "scope-portal", port: { number: 8081 } });
+  });
+
+  describe.skipIf(helmMissing)("Scope Helm local Kind profile (requires helm on PATH)", () => {
+    it("starts all default core services and four emulators without Azure configuration", () => {
+      const manifests = renderLocal();
+      expect(manifests.filter(({ kind }) => kind === "Deployment").map(({ metadata }) => metadata.name).sort()).toEqual([
+        "scope-api", "scope-azurite", "scope-judge", "scope-lowkey-vault", "scope-mongodb",
+        "scope-portal", "scope-redis", "scope-report-generator", "scope-scheduler", "scope-token-manager",
+      ]);
+      expect(manifests.every(({ metadata }) => metadata.namespace === "scope-local")).toBe(true);
+      expect(manifests.some(({ kind }) => kind === "SecretProviderClass")).toBe(false);
+      expect(JSON.stringify(manifests)).not.toMatch(/azure\.workload\.identity|secrets-store\.csi|vault\.azure\.net|azurecr\.io/);
+      expect(pod(manifests, "api").containers[0].readinessProbe?.httpGet?.path).toBe("/ready");
+      expect(migrationJob(manifests).spec?.template?.spec?.containers[0].image).toBe("localhost/scope/scope-api:builder-kind-dev");
+    });
+
+    it("shares one local DB/credential Secret across migrations and every backend, including opt-in workers", () => {
+      const manifests = renderLocal("scope",
+        "--set", "workers.coderAcpCopilot.enabled=true", "--set", "workers.coderAcpClaudeCode.enabled=true",
+        "--set", "local.database=isolated-db", "--set", "secrets.k8sSecretName=local-connections",
+      );
+      const secret = resource(manifests, "Secret", "local-connections").stringData;
+      expect(secret).toMatchObject({
+        MONGO_CONNECTION_STRING: "mongodb://scope-mongodb:27017",
+        MONGO_DATABASE: "isolated-db", REDIS_PASSWORD: "",
+      });
+      expect(secret?.STORAGE_CONNECTION_STRING).toContain("QueueEndpoint=http://scope-azurite:10001/devstoreaccount1;");
+      expect(secret?.STORAGE_CONNECTION_STRING).toContain("BlobEndpoint=http://scope-azurite:10000/devstoreaccount1;");
+      expect(secret).not.toHaveProperty("GITHUB_TOKEN");
+      expect(secret).not.toHaveProperty("ANTHROPIC_API_KEY");
+
+      for (const component of ["api", "judge", "scheduler", "token-manager", "report-generator", "coder-acp-copilot", "coder-acp-claude-code"]) {
+        const spec = pod(manifests, component);
+        expect(spec.containers[0].envFrom).toContainEqual({ secretRef: { name: "local-connections" } });
+        expect(spec.containers[0].envFrom).toContainEqual({ configMapRef: { name: "scope-common-env" } });
+        expect(spec.volumes?.some((volume) => volume.csi)).not.toBe(true);
+        expect(spec.serviceAccountName).toBe(component.startsWith("coder-") ? "scope-local-worker" : "scope-local");
+      }
+      expect(migrationJob(manifests).spec?.template?.spec?.containers[0].envFrom).toEqual([
+        { secretRef: { name: "local-connections" } },
+      ]);
+      for (const account of manifests.filter(({ kind }) => kind === "ServiceAccount")) {
+        expect(account.automountServiceAccountToken).toBe(false);
+        expect(account.metadata.annotations).toBeUndefined();
+      }
+      expect(resource(manifests, "ConfigMap", "scope-common-env").data).toMatchObject({
+        REDIS_HOST: "scope-redis", REDIS_PORT: "6379", REDIS_TLS: "false",
+        AZURE_STORAGE_ACCOUNT_NAME: "devstoreaccount1",
+        TOKEN_MANAGER_URL: "http://scope-token-manager:80",
+        JUDGE_SERVICE_URL: "http://scope-judge:80", SCOPE_MT_API_URL: "http://api:80",
+      });
+    });
+
+    it("confines mock identity and TLS relaxation to token-manager and matches Lowkey's seeded vault", () => {
+      const manifests = renderLocal();
+      const common = resource(manifests, "ConfigMap", "scope-common-env").data;
+      expect(common).not.toHaveProperty("AZURE_KEYVAULT_URI");
+      expect(common).not.toHaveProperty("NODE_TLS_REJECT_UNAUTHORIZED");
+      expect(common).not.toHaveProperty("IDENTITY_ENDPOINT");
+      const tokenEnv = pod(manifests, "token-manager").containers[0].env;
+      expect(tokenEnv).toEqual(expect.arrayContaining([
+        { name: "AZURE_KEYVAULT_URI", value: "https://scope-lowkey-vault:8443" },
+        { name: "NODE_TLS_REJECT_UNAUTHORIZED", value: "0" },
+        { name: "IDENTITY_ENDPOINT", value: "http://scope-lowkey-vault:8080/metadata/identity/oauth2/token" },
+        { name: "IDENTITY_HEADER", value: "header" },
+        { name: "AZURE_POD_IDENTITY_AUTHORITY_HOST", value: "http://scope-lowkey-vault:8080" },
+      ]));
+      const seedJson = pod(manifests, "lowkey-vault").containers[0].args?.[0].match(/\{"vaults":.*\}/)?.[0];
+      if (!seedJson) throw new Error("Missing Lowkey vault seed");
+      const seed: { vaults: { attributes: { baseUri: string } }[] } = JSON.parse(seedJson);
+      expect(tokenEnv).toContainEqual({ name: "AZURE_KEYVAULT_URI", value: seed.vaults[0].attributes.baseUri });
+      for (const manifest of manifests.filter(({ kind }) => kind === "Deployment")) {
+        if (manifest.metadata.name !== "scope-token-manager") {
+          expect(manifest.spec?.template?.spec.containers[0].env?.some(({ name }) => name === "NODE_TLS_REJECT_UNAUTHORIZED")).not.toBe(true);
+        }
+      }
+    });
+
+    it("persists Mongo, Azurite and Lowkey state and keeps release-prefixed endpoints consistent", () => {
+      const manifests = renderLocal("another");
+      const claims = manifests.filter(({ kind }) => kind === "PersistentVolumeClaim").map(({ metadata }) => metadata.name).sort();
+      expect(claims).toEqual(["another-azurite", "another-lowkey-vault", "another-mongodb"]);
+      for (const component of ["mongodb", "azurite", "lowkey-vault"]) {
+        const backing = resource(manifests, "Deployment", `another-${component}`).spec?.template?.spec;
+        expect(backing?.volumes).toEqual([{ name: "data", persistentVolumeClaim: { claimName: `another-${component}` } }]);
+        expect(resource(manifests, "Service", `another-${component}`)).toBeDefined();
+      }
+      expect(resource(manifests, "Secret", "scope-local-secrets").stringData?.MONGO_CONNECTION_STRING).toBe("mongodb://another-mongodb:27017");
+      expect(resource(manifests, "ConfigMap", "another-common-env").data?.REDIS_HOST).toBe("another-redis");
+      expect(resource(manifests, "Deployment", "another-lowkey-vault").spec?.template?.spec.containers[0].args?.[0]).toContain('"baseUri":"https://another-lowkey-vault:8443"');
+    });
+
+    it("rolls every backend and reruns migrations when the local database changes", () => {
+      const workerFlags = ["--set", "workers.coderAcpCopilot.enabled=true", "--set", "workers.coderAcpClaudeCode.enabled=true"];
+      const original = renderLocal("scope", ...workerFlags);
+      const changed = renderLocal("scope", ...workerFlags, "--set", "local.database=another-db");
+      expect(migrationJob(changed).metadata.name).not.toBe(migrationJob(original).metadata.name);
+      for (const component of ["api", "judge", "scheduler", "token-manager", "report-generator", "coder-acp-copilot", "coder-acp-claude-code"]) {
+        expect(resource(changed, "Deployment", `scope-${component}`).spec?.template?.metadata?.annotations).not.toEqual(
+          resource(original, "Deployment", `scope-${component}`).spec?.template?.metadata?.annotations,
+        );
+      }
+      expect(migrationJob(renderLocal("scope", ...workerFlags, "--set", "api.replicas=2")).metadata.name).toBe(migrationJob(original).metadata.name);
+    });
+
+    it("leaves Azure identities, secret syncing and connection defaults intact when local mode is off", () => {
+      const manifests = render();
+      expect(manifests.filter(({ kind }) => kind === "Secret")).toEqual([]);
+      expect(manifests.filter(({ kind }) => kind === "PersistentVolumeClaim")).toEqual([]);
+      expect(resource(manifests, "SecretProviderClass", "scope-azure-kv")).toBeDefined();
+      expect(resource(manifests, "ServiceAccount", "scope-workload-identity").metadata.annotations).toEqual({
+        "azure.workload.identity/client-id": "test-backend",
+      });
+      expect(resource(manifests, "ConfigMap", "scope-common-env").data).toMatchObject({
+        AZURE_KEYVAULT_URI: "https://test-vault.vault.azure.net/",
+        REDIS_HOST: "redis.example.test", REDIS_PORT: "10000", REDIS_TLS: "true",
+      });
+      expect(pod(manifests, "token-manager").containers[0].env?.some(({ name }) => name === "NODE_TLS_REJECT_UNAUTHORIZED")).toBe(false);
+    });
   });
 
   it("runs the API on api.port behind the Service address the portal's nginx proxies to", () => {

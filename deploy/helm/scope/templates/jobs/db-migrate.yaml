@@ -21,9 +21,15 @@ unchanged retry waits for the same Job.
 backoffLimit: 3
 template:
   metadata:
+    {{- if .Values.local.enabled }}
+    annotations:
+      checksum/local-database: {{ .Values.local.database | sha256sum | quote }}
+    {{- end }}
     labels:
       {{- include "scope.selectorLabels" (dict "component" "db-migrate" "context" .) | nindent 6 }}
+      {{- if not .Values.local.enabled }}
       azure.workload.identity/use: "true"
+      {{- end }}
   spec:
     restartPolicy: Never
     serviceAccountName: {{ include "scope.serviceAccountName" . }}
@@ -46,6 +52,7 @@ template:
         envFrom:
           - secretRef:
               name: {{ .Values.secrets.k8sSecretName }}
+        {{- if not .Values.local.enabled }}
         volumeMounts:
           # Not read directly by migrate:up — mounting the CSI volume is
           # what makes the Secrets Store CSI driver sync the Key Vault
@@ -54,6 +61,8 @@ template:
           - name: kv-secrets
             mountPath: /mnt/secrets
             readOnly: true
+        {{- end }}
+    {{- if not .Values.local.enabled }}
     volumes:
       - name: kv-secrets
         csi:
@@ -61,6 +70,7 @@ template:
           readOnly: true
           volumeAttributes:
             secretProviderClass: {{ include "scope.componentName" (dict "component" "azure-kv" "context" .) }}
+    {{- end }}
 {{- end -}}
 {{- if .Values.jobs.dbMigrate.enabled -}}
 apiVersion: batch/v1

@@ -1,0 +1,47 @@
+{{- if .Values.local.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "scope.componentName" (dict "component" "redis" "context" .) }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "scope.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "scope.selectorLabels" (dict "component" "redis" "context" .) | nindent 4 }}
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "scope.componentName" (dict "component" "redis" "context" .) }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "scope.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "scope.selectorLabels" (dict "component" "redis" "context" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "scope.selectorLabels" (dict "component" "redis" "context" .) | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: redis
+          image: {{ .Values.local.redis.image | quote }}
+          ports:
+            - name: redis
+              containerPort: 6379
+          readinessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+          resources:
+            {{- toYaml .Values.local.redis.resources | nindent 12 }}
+{{- end }}

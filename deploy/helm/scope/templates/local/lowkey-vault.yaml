@@ -1,0 +1,80 @@
+{{- if .Values.local.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "scope.componentName" (dict "component" "lowkey-vault" "context" .) }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "scope.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "scope.selectorLabels" (dict "component" "lowkey-vault" "context" .) | nindent 4 }}
+  ports:
+    - name: https
+      port: 8443
+      targetPort: https
+    - name: identity
+      port: 8080
+      targetPort: identity
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "scope.componentName" (dict "component" "lowkey-vault" "context" .) }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "scope.labels" . | nindent 4 }}
+    app.kubernetes.io/component: lowkey-vault
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "scope.selectorLabels" (dict "component" "lowkey-vault" "context" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "scope.selectorLabels" (dict "component" "lowkey-vault" "context" .) | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: lowkey-vault
+          image: {{ .Values.local.lowkeyVault.image | quote }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              if [ ! -f /import/export.json ]; then
+                printf '%s\n' '{"vaults":[{"attributes":{"baseUri":"{{ include "scope.localVaultUrl" . }}","recoveryLevel":"Recoverable+Purgeable","recoverableDays":90,"created":0,"deleted":null},"keys":{},"secrets":{},"certificates":{}}]}' > /import/export.json
+              fi
+              exec java -jar /lowkey-vault.jar \
+                --server.port=8443 \
+                --spring.main.banner-mode=off \
+                --LOWKEY_DEBUG_REQUEST_LOG=false \
+                --LOWKEY_VAULT_NAMES=- \
+                --LOWKEY_IMPORT_LOCATION=/import/export.json \
+                --LOWKEY_EXPORT_LOCATION=/import/export.json
+          env:
+            - name: JAVA_TOOL_OPTIONS
+              value: "-XX:MaxRAMPercentage=60"
+          ports:
+            - name: https
+              containerPort: 8443
+            - name: identity
+              containerPort: 8080
+          volumeMounts:
+            - name: data
+              mountPath: /import
+          startupProbe:
+            httpGet: { path: /ping, port: https, scheme: HTTPS }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /ping, port: https, scheme: HTTPS }
+          resources:
+            {{- toYaml .Values.local.lowkeyVault.resources | nindent 12 }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "scope.componentName" (dict "component" "lowkey-vault" "context" .) }}
+{{- end }}

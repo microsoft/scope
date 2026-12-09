@@ -14,9 +14,15 @@ spec:
       {{- include "scope.selectorLabels" (dict "component" "coder-acp-claude-code" "context" .) | nindent 6 }}
   template:
     metadata:
+      {{- if .Values.local.enabled }}
+      annotations:
+        checksum/local-database: {{ .Values.local.database | sha256sum | quote }}
+      {{- end }}
       labels:
         {{- include "scope.selectorLabels" (dict "component" "coder-acp-claude-code" "context" .) | nindent 8 }}
+        {{- if not .Values.local.enabled }}
         azure.workload.identity/use: "true"
+        {{- end }}
     spec:
       # Worker-scoped identity (Storage Blob/Queue only — no Key Vault
       # access), not the shared backend ServiceAccount: this pod runs

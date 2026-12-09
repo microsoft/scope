@@ -20,9 +20,15 @@ spec:
       {{- include "scope.selectorLabels" (dict "component" "api" "context" .) | nindent 6 }}
   template:
     metadata:
+      {{- if .Values.local.enabled }}
+      annotations:
+        checksum/local-database: {{ .Values.local.database | sha256sum | quote }}
+      {{- end }}
       labels:
         {{- include "scope.selectorLabels" (dict "component" "api" "context" .) | nindent 8 }}
+        {{- if not .Values.local.enabled }}
         azure.workload.identity/use: "true"
+        {{- end }}
     spec:
       serviceAccountName: {{ include "scope.serviceAccountName" . }}
       {{- with .Values.global.imagePullSecrets }}
@@ -44,10 +50,12 @@ spec:
           env:
             - name: PORT
               value: {{ .Values.api.port | quote }}
+          {{- if not .Values.local.enabled }}
           volumeMounts:
             - name: kv-secrets
               mountPath: /mnt/secrets
               readOnly: true
+          {{- end }}
           # /ready returns 503 until every REQUIRED_MIGRATIONS entry is applied
           # (apps/api/src/routes/system.ts), so new pods get no traffic until
           # the db-migrate Job finishes and stay unready if it fails. It reads
@@ -66,6 +74,7 @@ spec:
             periodSeconds: 20
           resources:
             {{- toYaml .Values.api.resources | nindent 12 }}
+      {{- if not .Values.local.enabled }}
       volumes:
         - name: kv-secrets
           csi:
@@ -73,4 +82,5 @@ spec:
             readOnly: true
             volumeAttributes:
               secretProviderClass: {{ include "scope.componentName" (dict "component" "azure-kv" "context" .) }}
+      {{- end }}
 {{- end -}}

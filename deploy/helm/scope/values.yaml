@@ -29,9 +29,8 @@
 # only) than the shared one above, so untrusted benchmark agent code running
 # in the worker pods never gets the backend's Key Vault access.
 #
-# This repo ships ONE values.yaml with sane open-source defaults. There are no
-# per-environment overlay files in-repo — layer your own `-f my-values.yaml`
-# (or `--set`) on top for environment-specific overrides.
+# Azure remains the default. For an isolated, Azure-free Kind deployment,
+# use the opt-in values-kind.yaml profile (see README.md "Local Kind").
 # -----------------------------------------------------------------------------
 
 global:
@@ -57,6 +56,37 @@ global:
   imagePullSecrets: []
 
   imageTag: "latest"
+
+# Local-only emulators. Never enable this on a production/shared cluster:
+# MongoDB/Redis are unauthenticated and Azurite uses its public emulator key.
+local:
+  enabled: false
+  database: requests-db
+  # Empty uses the cluster's default StorageClass (Kind supplies local-path).
+  storageClass: ""
+  mongodb:
+    image: docker.io/library/mongo:7.0
+    storage: 1Gi
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { cpu: "1", memory: 512Mi }
+  redis:
+    image: docker.io/library/redis:7.4.2-alpine
+    resources:
+      requests: { cpu: 50m, memory: 32Mi }
+      limits: { cpu: 200m, memory: 128Mi }
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:3.29.0
+    storage: 1Gi
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: "1", memory: 512Mi }
+  lowkeyVault:
+    image: docker.io/nagyesta/lowkey-vault:7.2.0-ubi10-minimal
+    storage: 1Gi
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { cpu: "1", memory: 768Mi }
 
 # -----------------------------------------------------------------------------
 # Azure integration: Key Vault (via Secrets Store CSI driver) + workload

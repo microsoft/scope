@@ -136,7 +136,11 @@ Name of the shared workload-identity ServiceAccount. Must match the Bicep
 template's federated subject.
 */}}
 {{- define "scope.serviceAccountName" -}}
+{{- if .Values.local.enabled -}}
+{{- include "scope.componentName" (dict "component" "local" "context" .) -}}
+{{- else -}}
 {{- .Values.azure.serviceAccountName -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
@@ -145,5 +149,19 @@ only). Narrower identity than scope.serviceAccountName — see WORKERS.md
 "Worker identity isolation".
 */}}
 {{- define "scope.workerServiceAccountName" -}}
+{{- if .Values.local.enabled -}}
+{{- include "scope.componentName" (dict "component" "local-worker" "context" .) -}}
+{{- else -}}
 {{- .Values.azure.workerServiceAccountName -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Local emulator URLs must match the release-prefixed Services and vault seed. */}}
+{{- define "scope.localVaultUrl" -}}
+{{- printf "https://%s:8443" (include "scope.componentName" (dict "component" "lowkey-vault" "context" .)) -}}
+{{- end -}}
+
+{{- define "scope.localStorageConnectionString" -}}
+{{- $host := include "scope.componentName" (dict "component" "azurite" "context" .) -}}
+{{- printf "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;QueueEndpoint=http://%s:10001/devstoreaccount1;BlobEndpoint=http://%s:10000/devstoreaccount1;" $host $host -}}
 {{- end -}}
