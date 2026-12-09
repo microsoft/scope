@@ -65,3 +65,19 @@ const shadowStyles = css.outputFiles[0].text
   .replaceAll("#observablehq-center", ".taxonome-embedded-root");
 await writeFile(new URL("styles.js", output),
   `export default ${JSON.stringify(`:host { display:block; min-width:0; }\n${shadowStyles}`)};\n`);
+
+// The API/CLI exporter embeds this build-time bundle; no compiler or CDN is needed at runtime.
+await build({
+  entryPoints: [fileURLToPath(new URL("../src/offline-browser.ts", import.meta.url))],
+  outfile: fileURLToPath(new URL("offline-bundle.js", output)),
+  bundle: true, platform: "browser", format: "iife", minify: true, target: ["es2022"],
+  plugins: [{
+    name: "compiled-report-modules",
+    setup(builder) {
+      builder.onResolve({ filter: /^\.\/(template|renderer|styles)\.js$/ }, args => {
+        if (!args.importer.endsWith("/src/index.ts")) return;
+        return { path: fileURLToPath(new URL(args.path, output)) };
+      });
+    },
+  }],
+});

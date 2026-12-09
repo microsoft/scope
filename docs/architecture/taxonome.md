@@ -115,13 +115,43 @@ stale claims, and historical attempts therefore cannot overwrite one another.
 
 An existing retained report can also be associated with an exact project,
 Experiment and execution through an ordinary completed `ReportDocument`. Its
-stored Markdown renders in the normal Experiment Reports panel; its
-`structuredArtifact` references the unchanged complete JSON. This association
+`structuredArtifact` references the unchanged complete JSON. The standalone
+report page and Experiment Reports panel use the shared trusted interactive
+Taxonome renderer when recorded integrity metadata is available; stored Markdown
+remains downloadable. This association
 does not create a taxonomy pin, assert merged-run evaluation compatibility, or
 run a model. Retained provenance and original assessment coverage must remain
 explicit in the report. `GET /api/v1/reports/:id/markdown` downloads the stored
 Markdown verbatim without regeneration; the existing structured download
 proxies the original JSON bytes.
+The report detail page uses the immutable report-ID download route, just like
+its detail fetch, so direct links render and download correctly even when no
+project (or a different project) is selected in the Portal.
+
+Completed Taxonome report attachments also expose **Download HTML** in both
+views. `GET /api/v1/reports/:id/html` resolves the immutable report UUID, loads
+the stored JSON through the existing blob client, checks recorded size/SHA-256
+when supplied, validates the canonical complete-report schema, and preserves
+the original bytes and optional `structuredArtifact.presentation` settings.
+It calls `taxonome-report/export`, not a model or a new aggregation pipeline.
+The package's `exportTaxonomeHtml()` and memory-bounded
+`exportTaxonomeHtmlInWorker()` are reusable by Node consumers without a running
+Scope instance. A build-time bundle of the existing trusted renderer, Vega and
+styles is embedded alongside inert base64 JSON/presentation data.
+
+The attachment opens directly via `file://` in a JavaScript-enabled modern
+browser, with charts, filters, evidence and a byte-identical original-JSON
+download available offline. External original-source links still require
+network access when followed. It contains the full retained evidence: review
+the data before sharing. API responses force an HTML attachment with a safe
+filename, `nosniff`, sandbox CSP and private/no-store caching; downloaded HTML
+also blocks network connections through its own CSP. Exports admit one request
+per API process (otherwise `429` with `Retry-After`), bound original input at
+32 MiB for this single-file export (independent of the larger interactive-loader
+boundary), and isolate validation/render packaging in a 256 MiB worker heap.
+Unsupported sizes/working sets return actionable `413` responses; invalid
+source data/integrity returns `422`. Disconnects cancel work. No compiler,
+Scope login, CDN, AI call, or background processing is needed after download.
 
 The CLI and Scope use `taxonomy-engine.generateTaxonomyReport()` for one
 loading/validation/aggregation/JSON/Markdown pipeline. Scope only selects exact

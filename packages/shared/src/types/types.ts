@@ -832,6 +832,12 @@ export interface StructuredReportArtifact {
   schemaVersion: string;
   contentType: "application/json";
   url: string;
+  /** Optional integrity and non-executable presentation for retained complete reports. */
+  contentIntegrity?: { sizeBytes: number; sha256: string };
+  presentation?: {
+    schema_version: "taxonome/report-presentation/v1";
+    primary_outcome?: { kind: "taxonomy" | "imported-criterion" | "imported-gate"; metric_key: string; label: string };
+  };
 }
 
 /** Report document stored in MongoDB */

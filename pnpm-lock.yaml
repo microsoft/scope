@@ -140,6 +140,9 @@ importers:
       tarn:
         specifier: 3.0.2
         version: 3.0.2
+      taxonome-report:
+        specifier: workspace:*
+        version: link:../../packages/taxonome-report
       taxonomy-engine:
         specifier: workspace:*
         version: link:../../packages/taxonomy-engine
@@ -1114,6 +1117,12 @@ importers:
       '@observablehq/runtime':
         specifier: 6.1.0
         version: 6.1.0
+      taxonomy-engine:
+        specifier: workspace:*
+        version: link:../taxonomy-engine
+      zod:
+        specifier: ^4.3.6
+        version: 4.6.6
     devDependencies:
       '@observablehq/framework':
         specifier: 1.13.3
@@ -1127,9 +1136,6 @@ importers:
       playwright:
         specifier: 1.58.2
         version: 1.58.2
-      taxonomy-engine:
-        specifier: workspace:*
-        version: link:../taxonomy-engine
       typescript:
         specifier: ^5.6.2
         version: 5.9.3

@@ -8,6 +8,10 @@
       "source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./export": {
+      "types": "./dist/export.d.ts",
+      "import": "./dist/export.js"
     }
   },
   "scripts": {
@@ -15,14 +19,15 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "@observablehq/runtime": "6.1.0"
+    "@observablehq/runtime": "6.1.0",
+    "taxonomy-engine": "workspace:*",
+    "zod": "^4.3.6"
   },
   "devDependencies": {
     "@observablehq/framework": "1.13.3",
     "@types/node": "^22.7.0",
     "esbuild": "0.28.1",
     "playwright": "1.58.2",
-    "taxonomy-engine": "workspace:*",
     "typescript": "^5.6.2",
     "vega": "6.2.0"
   }

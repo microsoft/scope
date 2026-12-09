@@ -106,6 +106,21 @@ function expectStableShell(container: HTMLElement) {
 afterEach(() => cleanup());
 
 describe("ExperimentReportCard", () => {
+  it("offers a report-ID HTML attachment only for the selected supported Taxonome report", () => {
+    const report: Report = {
+      ...completedReport,
+      structuredArtifact: {
+        schemaId: "taxonome/interactive-report", schemaVersion: "1",
+        contentType: "application/json", url: "stored-report.json",
+      },
+    };
+    const { rerender } = renderCard(reportProps(report));
+    expect(screen.getByRole("link", { name: "Download HTML" }).getAttribute("href"))
+      .toBe("/api/v1/reports/report-completed/html");
+    rerender(<MemoryRouter><ExperimentReportCard {...reportProps(completedReport)} /></MemoryRouter>);
+    expect(screen.queryByRole("link", { name: "Download HTML" })).toBeNull();
+  });
+
   it.each([
     ["completed", reportProps(completedReport)],
     ["failed", reportProps(failedReport)],

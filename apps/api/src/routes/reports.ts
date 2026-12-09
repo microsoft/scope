@@ -28,6 +28,7 @@ import type { SSEClient } from "../utils/sse.js";
 import { getQueryProjectId } from "../utils/project-scope.js";
 import { publishRunReport, createVersionedRunReport, ReportTriggerError, triggerReports } from "./report-trigger.js";
 import { sendStructuredReport } from "./structured-report.js";
+import { sendTaxonomeHtml } from "./taxonome-html.js";
 
 export function registerReportsRoutes(ctx: RouteContext): void {
 
@@ -230,6 +231,39 @@ apiRoute(ctx.app, ctx.registry, {
         reports: created,
         notFound,
       });
+    } catch (error) {
+      next(error);
+    }
+  },
+});
+
+apiRoute(ctx.app, ctx.registry, {
+  method: "get",
+  path: "/api/v1/reports/:id/html",
+  tags: ["Reports"],
+  summary: "Download a self-contained offline interactive Taxonome report",
+  params: z.object({ id: z.string().min(1) }),
+  response: z.unknown(),
+  rawResponse: true,
+  errorResponses: {
+    404: { description: "Completed Taxonome report not found" },
+    413: { description: "Report exceeds the offline export resource boundary" },
+    422: { description: "Stored report failed validation or integrity checks" },
+    429: { description: "Another offline report export is in progress; retry shortly" },
+  },
+  handler: async (req, res, next) => {
+    try {
+      const report = await ctx.reportCollection.findOne({
+        _id: req.params.id, deletedAt: { $exists: false },
+      }, { projection: { structuredArtifact: 1, status: 1 } });
+      if (report?.status !== "completed" ||
+          report.structuredArtifact?.schemaId !== "taxonome/interactive-report" ||
+          report.structuredArtifact.schemaVersion !== "1" ||
+          report.structuredArtifact.contentType !== "application/json") {
+        res.status(404).json({ error: "Completed Taxonome report not found" });
+        return;
+      }
+      await sendTaxonomeHtml(res, ctx.blobStorage, req.params.id, report.structuredArtifact);
     } catch (error) {
       next(error);
     }

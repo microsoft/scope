@@ -117,6 +117,27 @@ function assertCompleteReport(value: unknown): asserts value is InteractiveRepor
   reportShape.parse(value);
 }
 
+/** Retained attachments keep their original provenance/granularity, not a fabricated live execution pin. */
+export async function loadRetainedTaxonomyInteractiveReport(options: {
+  reportId: string; contentIntegrity: { sizeBytes: number; sha256: string }; signal: AbortSignal;
+}): Promise<InteractiveReport> {
+  options.signal.throwIfAborted();
+  const integrity = integritySchema.parse(options.contentIntegrity);
+  const content = await bytes(`/api/v1/reports/${encodeURIComponent(options.reportId)}/structured`, integrity.sizeBytes, options.signal);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(content).buffer));
+  const hash = [...digest].map(value => value.toString(16).padStart(2, "0")).join("");
+  if (content.byteLength !== integrity.sizeBytes || hash !== integrity.sha256) {
+    throw new Error("Retained report size or SHA-256 mismatch");
+  }
+  const parsed = parseJson(content);
+  assertRetainedCompleteReport(parsed);
+  return parsed;
+}
+
+function assertRetainedCompleteReport(value: unknown): asserts value is InteractiveReport {
+  retainedReportShape.parse(value);
+}
+
 // Integrity authenticates the engine-generated document; this guard rejects wrong/versioned payloads
 // before trusted rendering. Domain evaluation and aggregation remain server/engine-owned.
 const id = z.string().min(1);
@@ -183,3 +204,12 @@ const reportShape = z.object({
   provenance: z.object({ projectId: z.string(), experimentId: z.string(), experimentExecutionId: z.string(),
     taxonomyRevisionId: z.string() }).passthrough(),
 }).strict();
+
+// Keep native-generation identity validation above unchanged. Historical sources
+// retain their own provenance and explicitly typed imported classic verdicts.
+const retainedReportShape = reportShape.extend({
+  imported_results: reportShape.shape.imported_results.extend({
+    kind: z.enum(["scope-attempts", "legacy-criteria-gates"]),
+  }),
+  provenance: z.unknown().optional(),
+});

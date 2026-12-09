@@ -473,6 +473,11 @@ export interface Report {
     schemaVersion: string;
     contentType: "application/json";
     url: string;
+    contentIntegrity?: { sizeBytes: number; sha256: string };
+    presentation?: {
+      schema_version: "taxonome/report-presentation/v1";
+      primary_outcome?: { kind: "taxonomy" | "imported-criterion" | "imported-gate"; metric_key: string; label: string };
+    };
   };
   status: ReportStatus;
   error?: string;
