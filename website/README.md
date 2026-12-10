@@ -157,6 +157,12 @@ and production builds use `SITE=https://microsoft.github.io` and
 hostname and base path are not used to generate URLs: it can report an
 isolated Pages hostname instead of the public project URL.
 
+On `main`, the workflow packages `dist/` as `artifact.tar` and uploads it
+with a SHA-pinned `actions/upload-artifact`. This preserves the Pages
+artifact format without `actions/upload-pages-artifact`'s unpinned nested
+action, which is rejected by the repository's action-pinning policy.
+Pull requests build and test the site without uploading or deploying it.
+
 Local development defaults to the site root (`/`). To reproduce the
 public deployment locally, run these commands from `website/`:
 

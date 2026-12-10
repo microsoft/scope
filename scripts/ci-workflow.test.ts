@@ -180,11 +180,35 @@ describe("Integration branch CI", () => {
   it("builds the site on integration branches without uploading or deploying Pages", () => {
     const { jobs } = parse(readFileSync(".github/workflows/static.yml", "utf8")) as { jobs: Record<string, Job> };
     expect(jobs.build.if).toBeUndefined();
-    for (const action of ["actions/configure-pages", "actions/upload-pages-artifact"]) {
+    for (const action of ["actions/configure-pages", "actions/upload-artifact"]) {
       const step = jobs.build.steps.find(({ uses }) => uses?.startsWith(`${action}@`));
       expect(step?.if, action).toBe("github.ref == 'refs/heads/main'");
     }
+    expect(jobs.build.steps.find(({ name }) => name === "Archive Pages artifact")?.if)
+      .toBe("github.ref == 'refs/heads/main'");
     expect(jobs.deploy.if).toBe("github.ref == 'refs/heads/main'");
+  });
+
+  it("packages a deployable Pages archive without an unpinned composite dependency", () => {
+    const { jobs } = parse(readFileSync(".github/workflows/static.yml", "utf8")) as { jobs: Record<string, Job> };
+    const archive = jobs.build.steps.find(({ name }) => name === "Archive Pages artifact");
+    const upload = jobs.build.steps.find(({ uses }) => uses?.startsWith("actions/upload-artifact@"));
+
+    // Pages requires a tar archive with dereferenced links, not a zip of dist.
+    expect(archive?.run).toContain("--dereference --hard-dereference");
+    expect(archive?.run).toContain("--directory dist");
+    expect(archive?.run).toContain('-cf "$RUNNER_TEMP/artifact.tar"');
+    expect(spawnSync("bash", ["-n"], { input: archive?.run }).status).toBe(0);
+    expect(upload?.with).toEqual({
+      name: "github-pages",
+      path: "${{ runner.temp }}/artifact.tar",
+      "retention-days": 1,
+      "if-no-files-found": "error",
+    });
+
+    // GitHub resolves nested actions even when the upload step is skipped on PRs.
+    expect(jobs.build.steps.some(({ uses }) => uses?.startsWith("actions/upload-pages-artifact@"))).toBe(false);
+    expect(jobs.build.steps.indexOf(archive!)).toBeLessThan(jobs.build.steps.indexOf(upload!));
   });
 });
 
