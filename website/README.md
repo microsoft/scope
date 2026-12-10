@@ -134,7 +134,11 @@ from the root pnpm workspace.
 
 - To list a new article or talk on the Community page, add one YAML
   file under `src/content/articles/` or `src/content/talks/`. See
-  "Articles & talks" in [AGENTS.md](AGENTS.md) for the fields.
+  "Articles & talks" in [AGENTS.md](AGENTS.md) for the fields. Articles
+  and Talks have separate pages and sidebar entries; the former combined
+  page redirects to Articles. For a published talk, download its thumbnail
+  into `src/assets/talks/` and set `thumbnail` to its relative path in the
+  YAML. Astro serves optimized thumbnails from the documentation site.
 
 See [AGENTS.md](AGENTS.md) for conventions, the source-of-truth
 policy (everything factual must be grounded in this checkout's source),
@@ -152,6 +156,12 @@ and production builds use `SITE=https://microsoft.github.io` and
 `actions/configure-pages` still configures deployment, but its reported
 hostname and base path are not used to generate URLs: it can report an
 isolated Pages hostname instead of the public project URL.
+
+On `main`, the workflow packages `dist/` as `artifact.tar` and uploads it
+with a SHA-pinned `actions/upload-artifact`. This preserves the Pages
+artifact format without `actions/upload-pages-artifact`'s unpinned nested
+action, which is rejected by the repository's action-pinning policy.
+Pull requests build and test the site without uploading or deploying it.
 
 Local development defaults to the site root (`/`). To reproduce the
 public deployment locally, run these commands from `website/`:
@@ -261,11 +271,12 @@ The site-wide footer includes Microsoft's **Privacy & Cookies**,
 and generated API pages. Privacy choices are always visible; the static
 site does not infer a visitor's location.
 
-Community videos use labeled **Watch on YouTube** links instead of
-embedded players. No YouTube player, thumbnail, or YouTube script
-loads on page visit. Opening a video is an explicit navigation to
-YouTube, with a new-tab hint for screen readers. Inline event links
-remain underlined so they are not identified by color alone.
+Community videos use locally served thumbnails with labeled
+**Watch on YouTube** links instead of embedded players. No YouTube-hosted
+player, thumbnail, or script loads on page visit. Opening a video is an
+explicit navigation to YouTube, with a new-tab hint for screen readers.
+Inline event links remain underlined so they are not identified by color
+alone.
 
 #### Website analytics and consent
 

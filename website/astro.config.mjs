@@ -56,6 +56,9 @@ export default defineConfig({
 	site: process.env.SITE || `http://localhost:${docPort}`,
 	base,
 	output: 'static',
+	redirects: {
+		'/community/articles-and-talks/': `${base.replace(/\/$/, '')}/community/articles/`,
+	},
 	server: { port: docPort },
 	markdown: {
 		// remarkGfm is listed explicitly because Astro applies its built-in GFM
@@ -107,7 +110,8 @@ export default defineConfig({
 				{
 					label: 'Community',
 					items: [
-						{ label: 'Articles & talks', slug: 'community/articles-and-talks' },
+						{ label: 'Articles', slug: 'community/articles' },
+						{ label: 'Talks', slug: 'community/talks' },
 						{ label: 'Contributors', slug: 'community/contribute' },
 					],
 				},

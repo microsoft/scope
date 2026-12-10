@@ -8,7 +8,7 @@ import { getTalks } from './community';
 
 const talks = await getTalks();
 const featured = talks.find((t) => t.data.youtubeId) ?? talks[0];
-const allHref = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/community/articles-and-talks/`;
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 ---
 
 <section class="scope-section scope-community" aria-labelledby="community-heading">
@@ -21,16 +21,16 @@ const allHref = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/community/articl
 		<div class="scope-community__col">
 			<h3 class="scope-community__label">Latest articles</h3>
 			<ArticleList limit={3} />
+			<a class="scope-text-link scope-community__all" href={`${base}/community/articles/`}>See all articles <span aria-hidden="true">&rarr;</span></a>
 		</div>
 		{
 			featured && (
 				<div class="scope-community__col">
 					<h3 class="scope-community__label">Featured talk</h3>
 					<TalkCard talk={featured} />
+					<a class="scope-text-link scope-community__all" href={`${base}/community/talks/`}>See all talks <span aria-hidden="true">&rarr;</span></a>
 				</div>
 			)
 		}
 	</div>
-
-	<a class="scope-text-link scope-community__all" href={allHref}>See all articles &amp; talks <span aria-hidden="true">&rarr;</span></a>
 </section>
