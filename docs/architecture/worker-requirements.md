@@ -253,6 +253,14 @@ The queue processor uses `getAgentVersion()` to build the `workerVersion` field 
 
 **Naming convention:** Agent version is `{agent}-{semver}` (e.g., `copilot-0.0.415`, `claude-agent-acp-0.1.2-sdk-1.0.0`).
 
+The Linux and Windows Copilot workers share the stable CLI pin in
+[`apps/workers/coder-acp-copilot/versions.env`](../../apps/workers/coder-acp-copilot/versions.env),
+currently `1.0.124`. Rebuild and register each platform's versioned worker image
+to deploy an upgrade; changing the pin does not replace existing registered
+versions. This upgrade preserves the ACP SDK and explicit model/reasoning-effort
+configuration. New CLI routing features are not enabled in Scope by the version
+pin alone.
+
 **Source:** [`packages/shared/src/types/types.ts`](../../packages/shared/src/types/types.ts) — `getAgentVersion()`, `getComponentVersions()`.
 
 ---
