@@ -35,7 +35,7 @@ const articles = defineCollection({
 // src/content/talks/, named <yyyy-mm-dd>-<event-slug>.yaml.
 const talks = defineCollection({
 	loader: glob({ pattern: '**/*.yaml', base: './src/content/talks' }),
-	schema: z.object({
+	schema: ({ image }) => z.object({
 		title: z.string(),
 		// Speakers in the order the event lists them.
 		speakers: z.array(person).min(1),
@@ -49,6 +49,11 @@ const talks = defineCollection({
 			.string()
 			.regex(/^[\w-]{11}$/)
 			.optional(),
+		// Local thumbnail, served by the site rather than YouTube on page visits.
+		thumbnail: image().optional(),
+	}).refine((talk) => !talk.youtubeId || talk.thumbnail !== undefined, {
+		path: ['thumbnail'],
+		message: 'Published talks must include a local thumbnail.',
 	}),
 });
 
