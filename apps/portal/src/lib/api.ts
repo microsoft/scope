@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import type { Run, RunState, CriteriaDocument, CriteriaGraphData, GeneratePromptResponse, AnalysisResponse, PromptFeatureDocument, Report, BulkReportStatus, BulkReportSummary, ReportTemplate, ReportTemplateVersion, ReportTrigger, ReportTemplateSystemPrompt, KeyDocument, KeyValidationResult, CreateKeyRequest, UpdateKeyRequest, CodingAgent, AgentVersion, McpServerDocument, CreateMcpServerRequest, UpdateMcpServerRequest, BulkResubmitOverrides, Insight, InsightWithReference, TaskPrompt, TaskPromptFeatureExtractionResult, Model, FeatureFlag, SkillDocument, SkillSearchResult, SkillDiscoveryResult, SkillRevisionDocument, CodebaseDocument, CodebaseRevisionDocument, CodebaseSourceType, ResourceDocument, ResourceRevisionDocument, ResourceBindingSpec, CreateResourceBody, CreateResourceRevisionBody, ExtensionDocument, ExtensionSearchResult, ExtensionVersionInfo, MdpResponse, AccountDocument, CreateAccountRequest, UpdateAccountRequest, ProfileWithVersion, ProfileVersionDocument, ProfileDocument, RunGroup, RunFacetsResponse, CursorPaginatedResponse, IterationOp, GateConfig, GateId, PromptType, RunSortField, RunSortDir, TaxonomyDocument, TaxonomyListItem, TaxonomyDetailDocument, TaxonomyRevisionDocument, TaxonomyElementDocument, TaxonomyElementRevisionDocument } from "@/types";
+import type { Run, RunState, CriteriaDocument, CriteriaGraphData, GeneratePromptResponse, AnalysisResponse, PromptFeatureDocument, Report, BulkReportStatus, BulkReportSummary, ReportTemplate, ReportTemplateVersion, ReportTrigger, ReportTemplateSystemPrompt, KeyDocument, KeyValidationResult, CreateKeyRequest, UpdateKeyRequest, CodingAgent, AgentVersion, McpServerDocument, CreateMcpServerRequest, UpdateMcpServerRequest, BulkResubmitOverrides, Insight, InsightWithReference, TaskPrompt, TaskPromptFeatureExtractionResult, Model, FeatureFlag, SkillDocument, SkillSearchResult, SkillDiscoveryResult, SkillRevisionDocument, CodebaseDocument, CodebaseRevisionDocument, CodebaseSourceType, ResourceDocument, ResourceRevisionDocument, ResourceBindingSpec, CreateResourceBody, CreateResourceRevisionBody, ExtensionDocument, ExtensionSearchResult, ExtensionVersionInfo, MdpResponse, AccountDocument, CreateAccountRequest, UpdateAccountRequest, ProfileWithVersion, ProfileVersionDocument, ProfileDocument, RunGroup, RunFacetsResponse, CursorPaginatedResponse, IterationOp, GateConfig, GateId, PromptType, RunSortField, RunSortDir, TaxonomyDocument, TaxonomyListItem, TaxonomyDetailDocument, TaxonomyRevisionDocument, TaxonomyElementDocument, TaxonomyElementRevisionDocument, ModelRouting } from "@/types";
 
 import type { Project, CreateProjectRequest, UpdateProjectRequest, GroupByKey } from "@/types";
 import { qs } from "./url";
@@ -109,6 +109,8 @@ export interface RunFilterParams {
   status?: string | string[];
   outcome?: string | string[];
   model?: string | string[];
+  routingEngine?: string | string[];
+  routingTier?: string | string[];
   os?: string | string[];
   priority?: string | string[];
   agentVersion?: string | string[];
@@ -133,6 +135,8 @@ function runFilterQs(f: RunFilterParams): Record<string, string | string[] | und
     status: f.status,
     outcome: f.outcome,
     model: f.model,
+    routingEngine: f.routingEngine,
+    routingTier: f.routingTier,
     os: f.os,
     priority: f.priority,
     agentVersion: f.agentVersion,
@@ -194,6 +198,7 @@ export interface RunCreateInput {
   scenario: { task: string; criteria: string[]; version?: "v1" | "v2" };
   worker?: string;
   model?: string;
+  modelRouting?: ModelRouting;
   reasoningEffort?: string;
   maxIterations?: number;
   personaInstructions?: string;
@@ -482,12 +487,21 @@ export const api = {
   getExperimentExecution: async (
     id: string,
     experimentExecutionId: string,
-    opts?: { requestOffset?: number; requestLimit?: number; includeDeleted?: boolean },
+    opts?: {
+      requestOffset?: number;
+      requestLimit?: number;
+      includeDeleted?: boolean;
+      routingEngine?: string[];
+      routingTier?: string[];
+    },
   ): Promise<ExperimentExecutionView> => {
     const value = await request<unknown>(
       `/experiments/${encodeURIComponent(id)}/executions/${encodeURIComponent(experimentExecutionId)}${qs({
         includeDeleted: opts?.includeDeleted ? "true" : undefined,
-        requestOffset: opts?.requestOffset?.toString(), requestLimit: opts?.requestLimit?.toString(),
+        requestOffset: opts?.requestOffset?.toString(),
+        requestLimit: opts?.requestLimit?.toString(),
+        routingEngine: opts?.routingEngine,
+        routingTier: opts?.routingTier,
       })}`,
       undefined,
       { scoped: true },
@@ -1814,7 +1828,8 @@ export const api = {
     name: string;
     description?: string;
     workerType: string;
-    model: string;
+    model?: string;
+    modelRouting?: ModelRouting;
     reasoningEffort?: string;
     agentVersion?: string;
     mcpServers?: string[];
@@ -1831,7 +1846,8 @@ export const api = {
   /** Create a new version of an existing profile */
   createProfileVersion: (profileId: string, body: {
     workerType: string;
-    model: string;
+    model?: string;
+    modelRouting?: ModelRouting;
     reasoningEffort?: string;
     agentVersion?: string;
     mcpServers?: string[];

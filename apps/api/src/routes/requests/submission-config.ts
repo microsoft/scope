@@ -3,7 +3,8 @@
 
 import { randomUUID } from "node:crypto";
 import {
-  CreateRequestInputSchema, ExtensionClient, parseExtensionSpec,
+  CreateRequestInputBaseSchema, ExtensionClient, parseExtensionSpec,
+  validateRequestModelSelection,
   type CodingAgentDocument,
 } from "shared";
 import { z } from "zod";
@@ -15,11 +16,14 @@ import { normalizeResourceBindingSpecs, resolveResourceBindings } from "./submis
 import { resolveSubmissionProfile, SubmissionError } from "./submission-profile.js";
 
 /** Submission aliases and agent pin accepted by both public creation surfaces. */
-export const SubmissionInputSchema = CreateRequestInputSchema.extend({
+export const SubmissionInputBaseSchema = CreateRequestInputBaseSchema.extend({
   skills: z.array(z.string()).optional(),
   codebase: z.string().optional(),
   agentVersion: z.string().optional(),
 });
+export const SubmissionInputSchema = SubmissionInputBaseSchema.superRefine(
+  validateRequestModelSelection
+);
 export type SubmissionInput = z.infer<typeof SubmissionInputSchema>;
 
 /**
@@ -50,7 +54,15 @@ export async function resolveSubmissionConfig(
   if (profile) {
     const conflicts = resourceResult.conflicts;
     if (worker && worker !== profile.workerType) conflicts.push(`worker: sent "${worker}", profile requires "${profile.workerType}"`);
-    if (input.model && input.model !== profile.model) conflicts.push(`model: sent "${input.model}", profile requires "${profile.model}"`);
+    if (input.model && input.model !== profile.model) conflicts.push(`model: sent "${input.model}", profile requires "${profile.model ?? "automatic routing"}"`);
+    if (
+      input.modelRouting &&
+      JSON.stringify(input.modelRouting) !== JSON.stringify(profile.modelRouting)
+    ) {
+      conflicts.push(
+        `modelRouting: sent ${JSON.stringify(input.modelRouting)}, profile requires ${JSON.stringify(profile.modelRouting)}`,
+      );
+    }
     for (const [field, supplied, configured] of [
       ["mcpServers", input.mcpServers, profile.mcpServers],
       ["skills", requestedSkills, profile.skillRevisions],
@@ -66,6 +78,7 @@ export async function resolveSubmissionConfig(
   }
 
   const reasoningEffort = profile?.reasoningEffort ?? input.reasoningEffort;
+  const modelRouting = profile?.modelRouting ?? input.modelRouting;
   const mcpServers = profile ? profile.mcpServers : input.mcpServers;
   const skills = profile ? profile.skillRevisions : requestedSkills;
   const extensions = profile ? profile.extensions : input.extensions;
@@ -74,6 +87,7 @@ export async function resolveSubmissionConfig(
     workerType,
     requestedVersion: profile?.agentVersion ?? input.agentVersion,
     model: profile?.model ?? input.model,
+    modelRouting,
     requireModel,
     requirements: requestedAgentCapabilities({ reasoningEffort, mcpServers, skillRevisions: skills, extensions, resources }),
     strictCapabilities: ctx.strictAgentCapabilities,
@@ -103,6 +117,7 @@ export async function resolveSubmissionConfig(
       workerType,
       agentVersion: target.agentVersion,
       ...(target.model ? { model: target.model } : {}),
+      ...(target.modelRouting ? { modelRouting: target.modelRouting } : {}),
       ...(reasoningEffort ? { reasoningEffort } : {}),
       ...(mcpServers?.length ? { mcpServers } : {}),
       ...(revisions?.refs ? { skillRevisions: revisions.refs } : {}),

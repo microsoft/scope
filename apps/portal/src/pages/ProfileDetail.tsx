@@ -5,7 +5,7 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, useNavigate } from "react-router-dom";
 import { api } from "@/lib/api";
-import type { ProfileVersionDocument } from "@/types";
+import { formatModelRouting, type ProfileVersionDocument } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -156,6 +156,12 @@ export function ProfileDetail() {
                     if (displayVersion.model) {
                       parts.push(displayVersion.model);
                       descParts.push(`model: ${displayVersion.model}`);
+                    } else if (displayVersion.modelRouting) {
+                      const routing = formatModelRouting(
+                        displayVersion.modelRouting
+                      );
+                      parts.push(routing);
+                      descParts.push(`routing: ${routing}`);
                     }
                     if (displayVersion.mcpServers?.length) {
                       parts.push(displayVersion.mcpServers.join(", "));
@@ -311,8 +317,12 @@ export function ProfileDetail() {
                     </p>
                   </div>
                   <div>
-                    <FieldLabel>Model</FieldLabel>
-                    <p className="font-mono text-sm">{displayVersion.model}</p>
+                    <FieldLabel>Requested model</FieldLabel>
+                    <p className="font-mono text-sm">
+                      {displayVersion.modelRouting
+                        ? formatModelRouting(displayVersion.modelRouting)
+                        : displayVersion.model}
+                    </p>
                   </div>
                   {displayVersion.reasoningEffort && (
                     <div>

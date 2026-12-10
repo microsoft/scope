@@ -31,6 +31,17 @@ describe("reconcileModels", () => {
         },
       ],
       scannedAt: new Date("2026-02-23T10:00:00Z"),
+      modelRoutingCatalog: {
+        engine: "fusion",
+        status: "available",
+        tiers: [
+          { tier: "standard", enabled: true, pickerVisible: true },
+          { tier: "high", enabled: true, pickerVisible: true },
+          { tier: "max", enabled: false, pickerVisible: true, reason: "license" },
+        ],
+        defaultTier: "standard",
+        discoveredAt: new Date("2026-02-23T09:59:00Z"),
+      },
     };
 
     const report = await reconcileModels(
@@ -56,6 +67,17 @@ describe("reconcileModels", () => {
     expect(body.models[1].providerAvailableFrom).toBeDefined();
     expect(body.models[1].metadata).toEqual({ family: "claude" });
     expect(body.scannedAt).toBe("2026-02-23T10:00:00.000Z");
+    expect(body.modelRoutingCatalog).toEqual({
+      engine: "fusion",
+      status: "available",
+      tiers: [
+        { tier: "standard", enabled: true, pickerVisible: true },
+        { tier: "high", enabled: true, pickerVisible: true },
+        { tier: "max", enabled: false, pickerVisible: true, reason: "license" },
+      ],
+      defaultTier: "standard",
+      discoveredAt: "2026-02-23T09:59:00.000Z",
+    });
   });
 
   it("should strip trailing slashes from API URL", async () => {

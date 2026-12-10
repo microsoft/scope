@@ -15,6 +15,7 @@ import { AgentBadge, agentDisplayName, useAgentCatalog } from "@/components/Agen
 import { GATE_METADATA } from "@/lib/gates";
 import { formatDate, formatId, formatDuration, truncate } from "@/lib/utils";
 import type { RunNavigationState } from "@/lib/run-navigation";
+import { formatModelRouting } from "@/types";
 
 export function RunPreviewPanel({
   requestId,
@@ -234,12 +235,22 @@ export function RunPreviewPanel({
                   <AgentBadge agentId={run.workerType} version={run.agentVersion} />
                 </dd>
               </div>
-              {run.model && (
+              {(run.model || run.modelRouting) && (
                 <div>
-                  <dt className="text-xs text-muted-foreground">Model</dt>
-                  <dd className="mt-0.5 font-mono text-xs break-all">{run.model}</dd>
+                  <dt className="text-xs text-muted-foreground">Requested model</dt>
+                  <dd className="mt-0.5 font-mono text-xs break-all">
+                    {run.modelRouting
+                      ? formatModelRouting(run.modelRouting)
+                      : run.model}
+                  </dd>
                 </div>
               )}
+              <div>
+                <dt className="text-xs text-muted-foreground">Observed models</dt>
+                <dd className="mt-0.5 font-mono text-xs break-all">
+                  {run.run?.observedModels?.join(", ") ?? "Unknown"}
+                </dd>
+              </div>
               {run.agentVersion && (
                 <div>
                   <dt className="text-xs text-muted-foreground">Version</dt>

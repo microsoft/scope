@@ -4,6 +4,7 @@
 import { CodingAgentQueueProcessor, WorkerProcessor, WorkerProcessorOptions, WorkerResult, QueueProcessorConfig, LogEvent, WorkerLogFn, TokenManagerClient, createProxyClient, isProxyEnabled, type ProxyClient, McpGatewayClient, McpServerConfig, KubedockClient, createFreshWorkspace, cleanupWorkspaces, type ResourceConfig, type ResourceRunOutcome, runResourceSetups, runResourceTeardowns, createConcealedStore, interpolateMcpServerConfigs, referencedPlaceholders } from "shared";
 import { initTelemetry, trackMetric, trackTrace, trackEvent } from "telemetry";
 import { runACPSession } from "./acp-client.js";
+import { buildCopilotCliArgs } from "./cli-args.js";
 import { access, constants as fsConstants } from "node:fs/promises";
 import dotenv from "dotenv";
 import { assertNoPublishChannelCollision } from "shared";
@@ -422,6 +423,7 @@ class CopilotProcessor implements WorkerProcessor {
     await log("info", "Starting Copilot ACP processor", {
       inputLength: message.length,
       model: options?.model,
+      modelRouting: options?.modelRouting,
       reasoningEffort: options?.reasoningEffort,
       mcpServerCount: this.mcpConfigs.length,
       mcpServers: this.mcpConfigs.map((s) => ({ name: s.name, type: s.type, url: s.url })),
@@ -431,7 +433,15 @@ class CopilotProcessor implements WorkerProcessor {
 
     trackEvent({
       name: "worker.run_started",
-      properties: { runId, workerType, model: options?.model || "default" },
+      properties: {
+        runId,
+        workerType,
+        model:
+          options?.model ??
+          (options?.modelRouting
+            ? `${options.modelRouting.engine}:${options.modelRouting.tier}`
+            : "default"),
+      },
     });
 
     // Proxy integration — start recording if enabled
@@ -472,22 +482,16 @@ class CopilotProcessor implements WorkerProcessor {
 
       // Run ACP session with GitHub Copilot
       // --no-auto-update prevents the CLI from self-updating mid-session (see #1179).
-      const args = ["--acp", "--yolo", "--no-auto-update"];
-      if (options?.model) {
-        args.push("--model", options.model);
-      }
-      if (options?.reasoningEffort) {
-        args.push("--reasoning-effort", options.reasoningEffort);
-      }
+      let additionalMcpConfig: string | undefined;
       // The Copilot CLI does not support MCP servers via ACP newSession.mcpServers
       // (agentCapabilities.mcpCapabilities is undefined). Instead, pass the gateway
       // endpoint via --additional-mcp-config so the CLI initializes it at startup.
       if (this.gateway && this.mcpConfigs.length > 0) {
-        const mcpConfigJson = JSON.stringify({
+        additionalMcpConfig = JSON.stringify({
           mcpServers: { "mcp-gateway": { type: "http", url: this.gateway.mcpEndpoint } },
         });
-        args.push("--additional-mcp-config", mcpConfigJson);
       }
+      const args = buildCopilotCliArgs(options, additionalMcpConfig);
       const result = await runACPSession(message, {
         command: "copilot",
         args,
@@ -516,8 +520,8 @@ class CopilotProcessor implements WorkerProcessor {
         },
         mcpServers: [],
         sessionTimeoutMs: process.env.ACP_SESSION_TIMEOUT_MS ? Number(process.env.ACP_SESSION_TIMEOUT_MS) : undefined,
-        model: options?.model,
-        reasoningEffort: options?.reasoningEffort,
+        model: options?.modelRouting ? undefined : options?.model,
+        reasoningEffort: options?.modelRouting ? undefined : options?.reasoningEffort,
       });
 
       await log("info", "Copilot processing complete", { 
@@ -556,7 +560,15 @@ class CopilotProcessor implements WorkerProcessor {
       const { harFilePath, tokenUsage, aiCallCount } = devProxy
         ? await devProxy.stopAndCollectHar(log)
         : { harFilePath: null, tokenUsage: undefined, aiCallCount: undefined };
-      return { response, ...(harFilePath && { harFilePath }), ...(tokenUsage && { tokenUsage }), ...(aiCallCount !== undefined && { aiCallCount }) };
+      const observedModel =
+        !options?.modelRouting && (result.confirmedModel ?? result.initialModel);
+      return {
+        response,
+        ...(harFilePath && { harFilePath }),
+        ...(tokenUsage && { tokenUsage }),
+        ...(aiCallCount !== undefined && { aiCallCount }),
+        ...(observedModel ? { observedModels: [observedModel] } : {}),
+      };
     } catch (error) {
       clearInterval(idleMonitor);
       if (devProxy) {

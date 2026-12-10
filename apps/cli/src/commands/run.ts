@@ -21,6 +21,7 @@ import { requireProjectId } from "../utils/config.js";
 import { apiFetch, getApiBasePath } from "../utils/api-client.js";
 import { parseGatesOption } from "../utils/gates.js";
 import { buildResourceBindingSpecs, collectRepeatable } from "../utils/resources.js";
+import { formatModelRouting, type ModelRouting } from "shared";
 
 const LEGACY_REQUEST_COMPOSITION_DEPRECATION =
   "legacy-request-composition" as const;
@@ -83,6 +84,12 @@ run
   .option("-c, --criteria <criteria...>", "Evaluation criteria (overrides scenario criteria)")
   .option("--max-iterations <number>", "Max judge iterations for multi-turn mode", parseInt)
   .option("--model <model>", "Model to use for the coding agent")
+  .addOption(
+    new Option(
+      "--routing-tier <tier>",
+      "Use Copilot Fusion automatic routing at the selected public tier"
+    ).choices(["standard", "high", "max"])
+  )
   .option("--reasoning-effort <level>", "Reasoning effort level (e.g. low, medium, high)")
   .option("--mcp-servers <slugs...>", "MCP server slugs to use for this run")
   .option("--skills <slugs...>", "Skill slugs to use for this run (e.g. vercel-labs/agent-skills/my-skill)")
@@ -101,7 +108,7 @@ run
   .option("--count <number>", "Submit this run N times (1-10). With --profile-variations-file, N runs per profile — repetition is how you separate a real difference between profiles from model variance", (v: string) => Number.parseInt(v, 10))
   .option("--no-stream", "Don't stream logs, just submit")
   .action(async (options, command) => {
-    const { scenario, persona, traits, worker, url, stream, count, maxIterations, model, reasoningEffort, mcpServers: mcpServerSlugs, skills: skillSlugs, codebase: codebaseRef, resources: resourceSpecs, resourceParam: resourceParamOverrides, extensions: extensionIds, agentVersion, profile, baseProfile, profileVariationsFile, gates: gatesOption, agentsMd: agentsMdInput } = options;
+    const { scenario, persona, traits, worker, url, stream, count, maxIterations, model, routingTier, reasoningEffort, mcpServers: mcpServerSlugs, skills: skillSlugs, codebase: codebaseRef, resources: resourceSpecs, resourceParam: resourceParamOverrides, extensions: extensionIds, agentVersion, profile, baseProfile, profileVariationsFile, gates: gatesOption, agentsMd: agentsMdInput } = options;
     // `--profile` is the documented flag; `--base-profile` is kept as a hidden
     // back-compat alias. Both resolve to the same request `profileId`.
     const profileId = profile ?? baseProfile;
@@ -134,6 +141,20 @@ run
         console.error(errorText("Error: --message or --scenario is required"));
         process.exit(1);
       }
+      if (model && routingTier) {
+        console.error(
+          errorText("Error: --model and --routing-tier are mutually exclusive")
+        );
+        process.exit(1);
+      }
+      if (routingTier && reasoningEffort) {
+        console.error(
+          errorText(
+            "Error: --reasoning-effort cannot be used with --routing-tier"
+          )
+        );
+        process.exit(1);
+      }
 
       // Build request body — scenario is the source of truth
       const body: Record<string, unknown> = {
@@ -154,6 +175,9 @@ run
       }
       if (model) {
         body.model = model;
+      }
+      if (routingTier) {
+        body.modelRouting = { engine: "fusion", tier: routingTier };
       }
       if (reasoningEffort) {
         body.reasoningEffort = reasoningEffort;
@@ -237,6 +261,7 @@ run
         const incompatibleOptions = [
           command.getOptionValueSource("worker") === "cli" ? "--worker" : undefined,
           model !== undefined ? "--model" : undefined,
+          routingTier !== undefined ? "--routing-tier" : undefined,
           reasoningEffort !== undefined ? "--reasoning-effort" : undefined,
           mcpServerSlugs !== undefined ? "--mcp-servers" : undefined,
           skillSlugs !== undefined ? "--skills" : undefined,
@@ -310,6 +335,13 @@ run
       if (result.experimentId) console.log(`${label('Experiment:')} ${value(result.experimentId)}`);
       console.log(`${label('Worker:')} ${value(result.workerType)}`);
       if (result.model) console.log(`${label('Model:')} ${value(result.model)}`);
+      if (result.modelRouting) {
+        console.log(
+          `${label("Routing:")} ${value(
+            formatModelRouting(result.modelRouting as ModelRouting)
+          )}`
+        );
+      }
       if (result.reasoningEffort) console.log(`${label('Reasoning Effort:')} ${value(result.reasoningEffort)}`);
       console.log(`${label('Mode:')} ${value(result.mode || 'one-shot')}`);
       if (Array.isArray(body.gates)) console.log(`${label('Gates:')} ${value(String(body.gates.length))}`);
@@ -537,6 +569,8 @@ run
   .option("--profile <id...>", "Filter by profile ID (repeatable; '__empty__' = unknown)")
   .option("--criteria <id>", "Filter by criteria ID")
   .option("--model <model...>", "Filter by model (repeatable; '__empty__' = unknown)")
+  .option("--routing-engine <engine...>", "Filter by requested routing engine (repeatable)")
+  .option("--routing-tier <tier...>", "Filter by requested routing tier (repeatable)")
   .option("--os <platform...>", "Filter by OS platform (repeatable; '__empty__' = unknown)")
   .option("--priority <priority...>", "Filter by priority (repeatable; '__empty__' = unknown)")
   .option("--agent-version <version...>", "Filter by agent version (repeatable; '__empty__' = unknown)")
@@ -567,6 +601,8 @@ run
       appendMulti("outcome", options.outcome);
       appendMulti("profileId", options.profile);
       appendMulti("model", options.model);
+      appendMulti("routingEngine", options.routingEngine);
+      appendMulti("routingTier", options.routingTier);
       appendMulti("os", options.os);
       appendMulti("priority", options.priority);
       appendMulti("agentVersion", options.agentVersion);
@@ -650,6 +686,14 @@ run
         },
         { key: 'workerType', label: 'Worker',
           formatter: (req: any) => req.workerType ?? 'unknown',
+        },
+        { key: 'model', label: 'Requested model',
+          formatter: (req: any) => req.modelRouting
+            ? formatModelRouting(req.modelRouting as ModelRouting)
+            : req.model ?? 'unknown',
+        },
+        { key: 'observedModels', label: 'Observed models',
+          formatter: (req: any) => req.run?.observedModels?.join(', ') || 'unknown',
         },
         { key: 'status', label: 'Status',
           formatter: (req: any) => req.run?.status ?? 'unknown',

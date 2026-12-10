@@ -3,6 +3,7 @@
 
 import { z } from "zod";
 import { extendZodWithOpenApi } from "@asteasolutions/zod-to-openapi";
+import { ModelRoutingCatalogSchema } from "../model-routing.js";
 
 extendZodWithOpenApi(z);
 
@@ -40,6 +41,7 @@ export const CreateAgentInputSchema = z
     defaultModel: z.string().optional(),
     available: z.boolean().optional(),
     capabilities: AgentCapabilitiesSchema.optional(),
+    modelRoutingCatalog: ModelRoutingCatalogSchema.optional(),
   })
   .openapi("CreateAgentInput");
 
@@ -52,6 +54,7 @@ export const UpdateAgentInputSchema = z
     defaultModel: z.string().optional(),
     available: z.boolean().optional(),
     capabilities: AgentCapabilitiesSchema.optional(),
+    modelRoutingCatalog: ModelRoutingCatalogSchema.optional(),
   })
   .openapi("UpdateAgentInput");
 
@@ -65,6 +68,7 @@ export const AgentResponseSchema = z
     defaultModel: z.string().optional(),
     available: z.boolean().optional(),
     capabilities: AgentCapabilitiesSchema.optional(),
+    modelRoutingCatalog: ModelRoutingCatalogSchema.optional(),
     versions: z.array(AgentVersionSchema).optional(),
     createdAt: z.coerce.date(),
     updatedAt: z.coerce.date().optional(),
