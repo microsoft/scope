@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import type { ResourceBindingSpec } from "./resource.js";
+import type { ModelRouting } from "../model-routing.js";
 
 // --- Profile types ---
 
@@ -57,7 +58,8 @@ export interface ProfileVersionDocument {
   projectId: string;              // FK → ProjectDocument._id (denormalized from profile)
   version: number;                // Auto-incrementing per profileId (1, 2, 3, …)
   workerType: string;             // FK → CodingAgentDocument._id
-  model: string;                  // Model identifier (required)
+  model?: string;                   // Fixed model identifier; exactly one of model/modelRouting is required
+  modelRouting?: ModelRouting;      // Automatic routing intent; exactly one of model/modelRouting is required
   reasoningEffort?: string;       // Reasoning effort level (e.g. "low", "medium", "high")
   agentVersion?: string;          // Agent version string
   mcpServers?: string[];          // MCP server slugs

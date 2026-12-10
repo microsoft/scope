@@ -10,11 +10,11 @@ import { ExtensionPicker } from "@/components/ExtensionPicker";
 import { ResourcePicker } from "@/components/ResourcePicker";
 import { SkillPicker } from "@/components/SkillPicker";
 import {
-  ModelSelectItems,
   ReasoningEffortSelect,
   useModelCapabilities,
   useReasoningEffort,
 } from "@/components/ReasoningEffortSelect";
+import { ModelRoutingSelect } from "@/components/ModelRoutingSelect";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -30,8 +30,10 @@ import {
   isAgentAvailable,
   type CodingAgent,
   type McpServerDocument,
+  type ModelRouting,
   type ProfileWithVersion,
   type ResourceBindingSpec,
+  formatModelRouting,
 } from "@/types";
 
 interface ProfileCreateFormProps {
@@ -53,6 +55,7 @@ export function ProfileCreateForm({
   const [description, setDescription] = useState("");
   const [worker, setWorker] = useState("");
   const [model, setModel] = useState("");
+  const [modelRouting, setModelRouting] = useState<ModelRouting>();
   const [reasoningEffort, setReasoningEffort] = useState("");
   const [selectedAgentVersion, setSelectedAgentVersion] = useState("");
   const [selectedMcpServers, setSelectedMcpServers] = useState<string[]>([]);
@@ -121,8 +124,9 @@ export function ProfileCreateForm({
         name,
         ...(description ? { description } : {}),
         workerType: worker,
-        model,
-        ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(model ? { model } : {}),
+        ...(modelRouting ? { modelRouting } : {}),
+        ...(!modelRouting && reasoningEffort ? { reasoningEffort } : {}),
         ...(selectedAgentVersion ? { agentVersion: selectedAgentVersion } : {}),
         ...(selectedMcpServers.length > 0 ? { mcpServers: selectedMcpServers } : {}),
         ...(selectedSkills.length > 0 ? { skillRevisions: selectedSkills } : {}),
@@ -152,6 +156,10 @@ export function ProfileCreateForm({
       const modelLabel = reasoningEffort ? `${model} (${reasoningEffort})` : model;
       parts.push(modelLabel);
       descParts.push(`model: ${modelLabel}`);
+    } else if (modelRouting) {
+      const routingLabel = formatModelRouting(modelRouting);
+      parts.push(routingLabel);
+      descParts.push(`routing: ${routingLabel}`);
     }
     if (selectedMcpServers.length > 0) {
       parts.push(selectedMcpServers.join(", "));
@@ -176,7 +184,12 @@ export function ProfileCreateForm({
     setDescription(descParts.join(". ").slice(0, 512));
   };
 
-  const canSubmit = name.trim() && name.length <= 128 && description.length <= 512 && worker && model;
+  const canSubmit =
+    name.trim() &&
+    name.length <= 128 &&
+    description.length <= 512 &&
+    worker &&
+    Boolean(model || modelRouting?.tier);
 
   return (
     <div className={className ? `space-y-6 ${className}` : "space-y-6"}>
@@ -247,6 +260,7 @@ export function ProfileCreateForm({
             <Select value={worker} onValueChange={(value) => {
               setWorker(value);
               setModel("");
+              setModelRouting(undefined);
               setReasoningEffort("");
               setSelectedAgentVersion("");
             }}>
@@ -268,28 +282,27 @@ export function ProfileCreateForm({
             )}
           </div>
 
-          {supportedModels.length > 0 && (
-            <div className="space-y-2">
-              <Label htmlFor="model">Model *</Label>
-              <Select value={model} onValueChange={setModel}>
-                <SelectTrigger id="model">
-                  <SelectValue placeholder="Select a model" />
-                </SelectTrigger>
-                <SelectContent>
-                  <ModelSelectItems
-                    models={supportedModels}
-                    capabilitiesMap={capabilitiesMap}
-                  />
-                </SelectContent>
-              </Select>
-            </div>
-          )}
-
-          <ReasoningEffortSelect
-            supportedEfforts={supportedEfforts}
-            value={reasoningEffort}
-            onChange={onEffortChange}
+          <ModelRoutingSelect
+            agent={selectedAgent}
+            selectedAgentVersion={selectedAgentVersion}
+            models={supportedModels}
+            capabilitiesMap={capabilitiesMap}
+            model={model}
+            modelRouting={modelRouting}
+            onModelChange={setModel}
+            onModelRoutingChange={(routing) => {
+              setModelRouting(routing);
+              if (routing) setReasoningEffort("");
+            }}
           />
+
+          {!modelRouting && (
+            <ReasoningEffortSelect
+              supportedEfforts={supportedEfforts}
+              value={reasoningEffort}
+              onChange={onEffortChange}
+            />
+          )}
 
           {sortedVersions.length > 0 && (
             <div className="space-y-2">

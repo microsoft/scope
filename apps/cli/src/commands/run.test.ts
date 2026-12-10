@@ -96,6 +96,26 @@ describe("run list", () => {
     expect(lastRequest?.url).toContain("projectId=proj-test");
   });
 
+  it("forwards requested routing filters independently from model filters", async () => {
+    mockFetchWith({
+      data: [],
+      pageInfo: { hasNextPage: false, hasPreviousPage: false },
+    });
+
+    await runListAndCaptureOutput([
+      "--routing-engine",
+      "fusion",
+      "--routing-tier",
+      "high",
+      "max",
+    ]);
+
+    const url = new URL(lastRequest!.url);
+    expect(url.searchParams.getAll("routingEngine")).toEqual(["fusion"]);
+    expect(url.searchParams.getAll("routingTier")).toEqual(["high", "max"]);
+    expect(url.searchParams.has("model")).toBe(false);
+  });
+
   it("renders table output for legacy array API response", async () => {
     mockFetchWith([
       {
@@ -153,7 +173,9 @@ describe("run list", () => {
     });
 
     const output = await runListAndCaptureOutput(["-o", "tsv", "--experiment-id", "experime", "--submission-id", "batch-id"]);
-    expect(output).toContain("req-tsv-1\tcoder-acp-copilot\tdone\texperime\tbatch-id");
+    expect(output).toContain(
+      "req-tsv-1\tcoder-acp-copilot\tunknown\tunknown\tdone\texperime\tbatch-id"
+    );
     expect(lastRequest?.url).toContain("experimentId=experime");
     expect(lastRequest?.url).toContain("submissionId=batch-id");
     expect(output).not.toContain("Found 1 request(s):");
@@ -244,6 +266,39 @@ describe("run submit", () => {
     expect(url).toContain("/api/v1/requests?worker=dynamic-worker");
     expect(url).toContain("projectId=proj-test");
     expect(body.agentsMd).toBe("# Be helpful");
+  });
+
+  it("submits a dedicated Fusion routing object", async () => {
+    mockFetchWith({
+      id: "req-routing",
+      workerType: "coder-acp-copilot",
+      status: "queued",
+    });
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    await makeProgram().parseAsync(
+      [
+        "run",
+        "submit",
+        "-m",
+        "route this task",
+        "--worker",
+        "coder-acp-copilot",
+        "--routing-tier",
+        "max",
+        "--no-stream",
+        "-u",
+        "http://localhost:3100",
+        "--project",
+        "proj-test",
+      ],
+      { from: "user" }
+    );
+
+    expect(JSON.parse(lastRequest!.body)).toMatchObject({
+      modelRouting: { engine: "fusion", tier: "max" },
+    });
+    expect(JSON.parse(lastRequest!.body)).not.toHaveProperty("model");
   });
 
   it("omits agentsMd when not provided", async () => {

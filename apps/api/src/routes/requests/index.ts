@@ -108,6 +108,8 @@ const RUN_FACET_DIMS = [
   { key: "status", field: "run.status" },
   { key: "outcome", field: "run.outcome" },
   { key: "model", field: "model" },
+  { key: "routingEngine", field: "modelRouting.engine" },
+  { key: "routingTier", field: "modelRouting.tier" },
   { key: "os", field: "run.os.platform" },
   { key: "priority", field: "priority" },
   { key: "agentVersion", field: "agentVersion" },
@@ -140,7 +142,16 @@ async function computeRunFacets(col: RequestCollection, projectId: string): Prom
   );
 
   const facets = {
-    workerType: [], status: [], outcome: [], model: [], os: [], priority: [], agentVersion: [], profileId: [],
+    workerType: [],
+    status: [],
+    outcome: [],
+    model: [],
+    routingEngine: [],
+    routingTier: [],
+    os: [],
+    priority: [],
+    agentVersion: [],
+    profileId: [],
   } as Record<RunFacetKey, { value: string; count: number }[]>;
   RUN_FACET_DIMS.forEach((d, i) => {
     facets[d.key] = dimResults[i]
@@ -311,6 +322,7 @@ const validatePersistedRequestTarget = (request: RequestDocument) =>
     workerType: request.workerType,
     requestedVersion: request.agentVersion,
     model: request.model,
+    modelRouting: request.modelRouting,
     requirements: requestedAgentCapabilities({
       reasoningEffort: request.reasoningEffort,
       mcpServers: request.mcpServers,
@@ -635,6 +647,8 @@ apiRoute(ctx.app, ctx.registry, {
     const outcomeValues = parseMulti(req.query.outcome);
     const profileIdValues = parseMulti(req.query.profileId);
     const modelValues = parseMulti(req.query.model);
+    const routingEngineValues = parseMulti(req.query.routingEngine);
+    const routingTierValues = parseMulti(req.query.routingTier);
     const osValues = parseMulti(req.query.os);
     const priorityValues = parseMulti(req.query.priority);
     const agentVersionValues = parseMulti(req.query.agentVersion);
@@ -685,6 +699,8 @@ apiRoute(ctx.app, ctx.registry, {
     pushClause(buildMultiClause("run.outcome", outcomeValues));
     pushClause(buildMultiClause("profileId", profileIdValues));
     pushClause(buildMultiClause("model", modelValues));
+    pushClause(buildMultiClause("modelRouting.engine", routingEngineValues));
+    pushClause(buildMultiClause("modelRouting.tier", routingTierValues));
     pushClause(buildMultiClause("run.os.platform", osValues));
     pushClause(buildMultiClause("priority", priorityValues, { coerceNumber: true }));
     pushClause(buildMultiClause("agentVersion", agentVersionValues));
@@ -1311,6 +1327,11 @@ apiRoute(ctx.app, ctx.registry, {
         let effectiveModel = activeProfileVersion
           ? activeProfileVersion.model
           : (overrides?.model !== undefined ? overrides.model : original.model);
+        const effectiveModelRouting = activeProfileVersion
+          ? activeProfileVersion.modelRouting
+          : overrides?.model !== undefined
+            ? undefined
+            : original.modelRouting;
         const effectiveReasoningEffort = activeProfileVersion?.reasoningEffort
           ? activeProfileVersion.reasoningEffort
           : (overrides?.reasoningEffort !== undefined ? overrides.reasoningEffort : original.reasoningEffort);
@@ -1364,6 +1385,7 @@ apiRoute(ctx.app, ctx.registry, {
             activeProfileVersion?.agentVersion ??
             overrides?.agentVersion,
           model: effectiveModel ?? undefined,
+          modelRouting: effectiveModelRouting,
           requirements: requestedAgentCapabilities({
             reasoningEffort: effectiveReasoningEffort,
             mcpServers: effectiveMcpServers,
@@ -1395,6 +1417,7 @@ apiRoute(ctx.app, ctx.registry, {
           ...(original.personaInstructions ? { personaInstructions: original.personaInstructions } : {}),
           ...(original.persona ? { persona: original.persona } : {}),
           ...(effectiveModel ? { model: effectiveModel } : {}),
+          ...(targetCheck.modelRouting ? { modelRouting: targetCheck.modelRouting } : {}),
           ...(effectiveReasoningEffort ? { reasoningEffort: effectiveReasoningEffort } : {}),
           ...(effectiveMcpServers && effectiveMcpServers.length > 0 ? { mcpServers: effectiveMcpServers } : {}),
           ...(resolvedSkillRevisions && resolvedSkillRevisions.length > 0 ? { skillRevisions: resolvedSkillRevisions } : {}),

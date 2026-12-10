@@ -5,6 +5,33 @@
 
 export type RunStatus = "pending" | "queued" | "processing" | "paused" | "done";
 export type RunOutcome = "succeeded" | "failed" | "finished";
+export type FusionTier = "standard" | "high" | "max";
+
+export interface ModelRouting {
+  engine: "fusion";
+  tier: FusionTier;
+}
+
+export interface ModelRoutingCatalog {
+  engine: "fusion";
+  status: "available" | "unavailable";
+  tiers: Array<{
+    tier: FusionTier;
+    enabled: boolean;
+    pickerVisible: boolean;
+    reason?: string;
+    message?: string;
+  }>;
+  discoveredAt: string;
+  defaultTier?: FusionTier;
+  error?: string;
+}
+
+export function formatModelRouting(modelRouting: ModelRouting): string {
+  return `Fusion · ${
+    modelRouting.tier[0].toUpperCase() + modelRouting.tier.slice(1)
+  }`;
+}
 export type TaxonomyStatusValue =
   | "pending"
   | "queued"
@@ -63,6 +90,7 @@ export interface ConversationTurn {
    *  without fetching the JSONL blob. */
   toolCallCount?: number;
   aiCallCount?: number;
+  observedModels?: string[];
   atifUrl?: string;
 }
 
@@ -130,6 +158,7 @@ export interface RunState {
   aiCallCount?: number;
   rawChatUrl?: string;
   rawChatFormat?: string;
+  observedModels?: string[];
   startedAt?: string;
   finishedAt?: string;
   updatedAt?: string;
@@ -157,6 +186,7 @@ export interface Run {
   scenario?: Scenario;
   workerType: string;
   model?: string;
+  modelRouting?: ModelRouting;
   reasoningEffort?: string;
   agentVersion?: string;
   /** Per-attempt mutable state for the current attempt. */
@@ -453,7 +483,8 @@ export interface Reporter {
   id: string;
   name: string;
   gitHash: string;
-  model: string;
+  model?: string;
+  modelRouting?: ModelRouting;
   agentId: string;
   agentVersion: string;
 }
@@ -767,6 +798,7 @@ export interface CodingAgent {
   modelProvider?: string;
   supportedModels: string[];
   defaultModel?: string;
+  modelRoutingCatalog?: ModelRoutingCatalog;
   available?: boolean;
   capabilities?: AgentCapabilities;
   versions?: AgentVersion[];
@@ -1278,7 +1310,8 @@ export interface ProfileVersionDocument {
   profileId: string;
   version: number;
   workerType: string;
-  model: string;
+  model?: string;
+  modelRouting?: ModelRouting;
   reasoningEffort?: string;
   agentVersion?: string;
   mcpServers?: string[];
@@ -1352,6 +1385,8 @@ export interface RunFacetsResponse {
     status: RunFacetBucket[];
     outcome: RunFacetBucket[];
     model: RunFacetBucket[];
+    routingEngine: RunFacetBucket[];
+    routingTier: RunFacetBucket[];
     os: RunFacetBucket[];
     priority: RunFacetBucket[];
     agentVersion: RunFacetBucket[];

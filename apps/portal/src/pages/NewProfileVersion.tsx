@@ -12,6 +12,7 @@ import {
   isAgentAvailable,
   type CodingAgent,
   type McpServerDocument,
+  type ModelRouting,
 } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -21,7 +22,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { SkillPicker } from "@/components/SkillPicker";
 import { ExtensionPicker } from "@/components/ExtensionPicker";
 import { ResourcePicker } from "@/components/ResourcePicker";
-import { useModelCapabilities, useReasoningEffort, ReasoningEffortSelect, ModelSelectItems } from "@/components/ReasoningEffortSelect";
+import { useModelCapabilities, useReasoningEffort, ReasoningEffortSelect } from "@/components/ReasoningEffortSelect";
+import { ModelRoutingSelect } from "@/components/ModelRoutingSelect";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ArrowLeft, Loader2, Save } from "lucide-react";
 import { toast } from "sonner";
@@ -35,6 +37,7 @@ export function NewProfileVersion() {
   // Configuration fields
   const [worker, setWorker] = useState("");
   const [model, setModel] = useState("");
+  const [modelRouting, setModelRouting] = useState<ModelRouting>();
   const [reasoningEffort, setReasoningEffort] = useState("");
   const [selectedAgentVersion, setSelectedAgentVersion] = useState("");
   const [selectedMcpServers, setSelectedMcpServers] = useState<string[]>([]);
@@ -65,7 +68,8 @@ export function NewProfileVersion() {
   useEffect(() => {
     if (profile?.version) {
       setWorker(profile.version.workerType);
-      setModel(profile.version.model);
+      setModel(profile.version.model ?? "");
+      setModelRouting(profile.version.modelRouting);
       setReasoningEffort(profile.version.reasoningEffort ?? "");
       setSelectedAgentVersion(profile.version.agentVersion ?? "");
       setSelectedMcpServers(profile.version.mcpServers ?? []);
@@ -134,8 +138,9 @@ export function NewProfileVersion() {
   const createVersionMutation = useMutation({
     mutationFn: () => api.createProfileVersion(profileId!, {
       workerType: worker,
-      model,
-      ...(reasoningEffort ? { reasoningEffort } : {}),
+      ...(model ? { model } : {}),
+      ...(modelRouting ? { modelRouting } : {}),
+      ...(!modelRouting && reasoningEffort ? { reasoningEffort } : {}),
       ...(selectedAgentVersion ? { agentVersion: selectedAgentVersion } : {}),
       ...(selectedMcpServers.length > 0 ? { mcpServers: selectedMcpServers } : {}),
       ...(selectedSkills.length > 0 ? { skillRevisions: selectedSkills } : {}),
@@ -174,7 +179,8 @@ export function NewProfileVersion() {
   const ev = profile?.version;
   const hasChanges = !!ev && (
     worker !== ev.workerType ||
-    model !== ev.model ||
+    model !== (ev.model ?? "") ||
+    JSON.stringify(modelRouting) !== JSON.stringify(ev.modelRouting) ||
     (reasoningEffort || "") !== (ev.reasoningEffort || "") ||
     (selectedAgentVersion || "") !== (ev.agentVersion || "") ||
     JSON.stringify([...selectedMcpServers].sort()) !== JSON.stringify([...(ev.mcpServers ?? [])].sort()) ||
@@ -183,7 +189,12 @@ export function NewProfileVersion() {
     JSON.stringify([...selectedExtensions].sort()) !== JSON.stringify([...(ev.extensions ?? [])].sort())
   );
 
-  const canSubmit = worker && model && selectedAgentIsEligible && !selectedVersionIsHistorical && hasChanges;
+  const canSubmit =
+    worker &&
+    Boolean(model || modelRouting?.tier) &&
+    selectedAgentIsEligible &&
+    !selectedVersionIsHistorical &&
+    hasChanges;
 
   return (
     <div className="space-y-6 max-w-3xl">
@@ -212,6 +223,7 @@ export function NewProfileVersion() {
             <Select value={worker} onValueChange={(v) => {
               setWorker(v);
               setModel("");
+              setModelRouting(undefined);
               setReasoningEffort("");
               setSelectedAgentVersion("");
             }}>
@@ -240,29 +252,28 @@ export function NewProfileVersion() {
             </Select>
           </div>
 
-          {supportedModels.length > 0 && (
-            <div className="space-y-2">
-              <Label htmlFor="model">Model *</Label>
-              <Select value={model} onValueChange={setModel}>
-                <SelectTrigger id="model">
-                  <SelectValue placeholder="Select a model" />
-                </SelectTrigger>
-                <SelectContent>
-                  <ModelSelectItems
-                    models={supportedModels}
-                    capabilitiesMap={capabilitiesMap}
-                  />
-                </SelectContent>
-              </Select>
-            </div>
-          )}
-
-          <ReasoningEffortSelect
-            supportedEfforts={supportedEfforts}
-            value={reasoningEffort}
-            onChange={onEffortChange}
-            workerEffortWarning={workerEffortWarning}
+          <ModelRoutingSelect
+            agent={selectedAgent}
+            selectedAgentVersion={selectedAgentVersion}
+            models={supportedModels}
+            capabilitiesMap={capabilitiesMap}
+            model={model}
+            modelRouting={modelRouting}
+            onModelChange={setModel}
+            onModelRoutingChange={(routing) => {
+              setModelRouting(routing);
+              if (routing) setReasoningEffort("");
+            }}
           />
+
+          {!modelRouting && (
+            <ReasoningEffortSelect
+              supportedEfforts={supportedEfforts}
+              value={reasoningEffort}
+              onChange={onEffortChange}
+              workerEffortWarning={workerEffortWarning}
+            />
+          )}
 
           {(sortedVersions.length > 0 || selectedVersionIsHistorical) && (
             <div className="space-y-2">

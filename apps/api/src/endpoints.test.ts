@@ -948,6 +948,21 @@ describe("API Endpoints", () => {
       );
     });
 
+    it("filters requested routing independently from fixed models", async () => {
+      mockFindChain();
+      await request(testServer()).get(
+        `/api/v1/requests?routingEngine=fusion&routingTier=high&routingTier=max&projectId=${TEST_PROJECT_ID}`,
+      );
+      expect(mocks.collection.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          "modelRouting.engine": "fusion",
+          "modelRouting.tier": { $in: ["high", "max"] },
+        }),
+      );
+      const filter = (mocks.collection.find as any).mock.calls.at(-1)[0];
+      expect(filter).not.toHaveProperty("model");
+    });
+
     it("coerces a priority filter to a number", async () => {
       mockFindChain();
       await request(testServer()).get(`/api/v1/requests?priority=3&projectId=${TEST_PROJECT_ID}`);
@@ -1049,6 +1064,8 @@ describe("API Endpoints", () => {
       expect(res.body.facets).toHaveProperty("status");
       expect(res.body.facets).toHaveProperty("outcome");
       expect(res.body.facets).toHaveProperty("model");
+      expect(res.body.facets).toHaveProperty("routingEngine");
+      expect(res.body.facets).toHaveProperty("routingTier");
       expect(res.body.facets).toHaveProperty("os");
       expect(res.body.facets).toHaveProperty("priority");
       expect(res.body.facets).toHaveProperty("agentVersion");
@@ -1066,8 +1083,8 @@ describe("API Endpoints", () => {
       });
 
       await request(testServer()).get(`/api/v1/requests/facets?projectId=${TEST_PROJECT_ID}`);
-      // 8 categorical dimensions → 8 parallel aggregations (no $facet).
-      expect((mocks.collection.aggregate as any).mock.calls.length).toBe(8);
+      // 10 categorical dimensions → 10 parallel aggregations (no $facet).
+      expect((mocks.collection.aggregate as any).mock.calls.length).toBe(10);
     });
 
     it("ignores search, date, iteration, and categorical query params (absolute counts)", async () => {
@@ -1081,7 +1098,7 @@ describe("API Endpoints", () => {
       // Every aggregation matches only the constant non-deleted predicate; no
       // search regex / date / numeric / categorical clause leaks into $match.
       const calls = (mocks.collection.aggregate as any).mock.calls;
-      expect(calls.length).toBe(8);
+      expect(calls.length).toBe(10);
       for (const [pipeline] of calls) {
         expect(pipeline[0]).toEqual({
           $match: { deletedAt: { $exists: false }, projectId: TEST_PROJECT_ID },
@@ -1099,7 +1116,7 @@ describe("API Endpoints", () => {
       expect(first.status).toBe(200);
       expect(second.body).toEqual(first.body);
       // Second call hits the in-memory cache → no additional aggregations.
-      expect((mocks.collection.aggregate as any).mock.calls.length).toBe(8);
+      expect((mocks.collection.aggregate as any).mock.calls.length).toBe(10);
     });
   });
 
