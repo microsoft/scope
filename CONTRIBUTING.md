@@ -358,6 +358,10 @@ MongoDB is CosmosDB-compatible — avoid MongoDB features that CosmosDB's MongoD
 6. Open the PR and complete the CLA check if the bot asks you to. Address review feedback and keep the
    branch up to date with `main`.
 
+Reviewers (human or AI-assisted) can follow the `scope-pr-review` skill
+(`.agents/skills/scope-pr-review/SKILL.md`). It covers the review checklist, the severity scale, the
+local report format, and how review comments are written and published.
+
 See [Reviewing and merging community contributions](#reviewing-and-merging-community-contributions)
 for what to expect, including our acknowledgement target and follow-up on PRs waiting for a response.
 
