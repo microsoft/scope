@@ -130,7 +130,7 @@ test('infrastructure feature tiles align their graphics and copy', async ({ page
 	}
 });
 
-for (const path of ['/', '/introduction/what-is-scope/', '/community/articles-and-talks/', '/community/contribute/', '/reference/api/']) {
+for (const path of ['/', '/introduction/what-is-scope/', '/community/articles/', '/community/talks/', '/community/contribute/', '/reference/api/']) {
 	test(`privacy links and landmarks on ${path}`, async ({ page }) => {
 		const externalRequests: string[] = [];
 		page.on('request', (request) => {
@@ -166,6 +166,51 @@ for (const path of ['/', '/introduction/what-is-scope/', '/community/articles-an
 		expect(externalRequests).toEqual([]);
 	});
 }
+
+test('articles and talks have separate, connected pages', async ({ page }) => {
+	await page.goto('/scope/community/articles/');
+	const main = page.getByRole('main');
+	await expect(main.getByRole('heading', { level: 1, name: 'Articles', exact: true })).toBeVisible();
+	await expect(main.locator('.community-article').first()).toBeVisible();
+	await expect(main.locator('.community-talk')).toHaveCount(0);
+
+	await main.getByRole('link', { name: 'Watch talks from the community', exact: true }).click();
+	await expect(page).toHaveURL(/\/scope\/community\/talks\/$/);
+	await expect(main.getByRole('heading', { level: 1, name: 'Talks', exact: true })).toBeVisible();
+	await expect(main.locator('.community-talk').first()).toBeVisible();
+	await expect(main.locator('.community-article')).toHaveCount(0);
+
+	await main.getByRole('link', { name: 'Read articles from the community', exact: true }).click();
+	await expect(page).toHaveURL(/\/scope\/community\/articles\/$/);
+});
+
+test('published talks display local thumbnails without embedded players', async ({ page }) => {
+	await page.goto('/scope/community/talks/');
+	const videos = page.locator('.community-talk__watch');
+	expect(await videos.count()).toBeGreaterThan(0);
+
+	// Lazy thumbnails must load from the deployment base, not a YouTube host.
+	for (const video of await videos.all()) {
+		const thumbnail = video.locator('img');
+		await thumbnail.scrollIntoViewIfNeeded();
+		await expect(thumbnail).toBeVisible();
+		await expect(thumbnail).toHaveAttribute('src', /^\/scope\/_astro\//);
+		await expect(thumbnail).toHaveAttribute('alt', '');
+		await expect.poll(() => thumbnail.evaluate(
+			(image: HTMLImageElement) => image.complete && image.naturalWidth > 0,
+		)).toBe(true);
+		await expect(video).toHaveAccessibleName(/^Watch on YouTube: .+ \(opens in a new tab\)$/);
+		await expect(video).toHaveAttribute('target', '_blank');
+		await expect(video).toHaveAttribute('rel', 'noopener noreferrer');
+	}
+	await expect(page.locator('iframe')).toHaveCount(0);
+});
+
+test('the legacy community URL redirects to articles', async ({ page }) => {
+	await page.goto('/scope/community/articles-and-talks/');
+	await expect(page).toHaveURL(/\/scope\/community\/articles\/$/);
+	await expect(page.getByRole('heading', { level: 1, name: 'Articles', exact: true })).toBeVisible();
+});
 
 test('demo steps and disclosures work with the keyboard', async ({ page }) => {
 	await page.goto('/scope/');

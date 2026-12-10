@@ -203,7 +203,7 @@ test('consent UI follows Starlight theme changes', async ({ page }) => {
 	await expect.poll(() => page.evaluate(() => window.scopeAnalyticsTest.appliedThemes)).toEqual([nextTheme, initialTheme]);
 });
 
-for (const path of ['/', '/introduction/what-is-scope/', '/community/articles-and-talks/', '/reference/api/']) {
+for (const path of ['/', '/introduction/what-is-scope/', '/community/articles/', '/community/talks/', '/reference/api/']) {
 	test(`cookie banner stays above the header on ${path}`, async ({ page }) => {
 		await mockPublishedSite(page);
 		await page.goto(`https://microsoft.github.io/scope${path}`);
