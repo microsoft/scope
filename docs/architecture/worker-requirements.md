@@ -253,6 +253,25 @@ The queue processor uses `getAgentVersion()` to build the `workerVersion` field 
 
 **Naming convention:** Agent version is `{agent}-{semver}` (e.g., `copilot-0.0.415`, `claude-agent-acp-0.1.2-sdk-1.0.0`).
 
+The Linux and Windows Copilot workers share the stable CLI pin in
+[`apps/workers/coder-acp-copilot/versions.env`](../../apps/workers/coder-acp-copilot/versions.env),
+currently `1.0.124`. Rebuild and register each platform's versioned worker image
+to deploy an upgrade; changing the pin does not replace existing registered
+versions. This upgrade preserves the ACP SDK and explicit model/reasoning-effort
+configuration. New CLI routing features are not enabled in Scope by the version
+pin alone.
+
+The worker images install the standalone binaries published with the matching
+[`github/copilot-cli`](https://github.com/github/copilot-cli/releases) release.
+Linux builds select the `x64` or `arm64` archive from the image architecture,
+while the Windows Server image uses the `win32-x64` archive. Every build verifies
+the selected archive against the release's `SHA256SUMS.txt` and verifies that the
+installed binary reports the pinned version.
+The Windows dependency installer uses single-quoted PowerShell strings and
+explicit concatenation/formatting: Docker's legacy Windows builder strips
+double-quote delimiters from shell-form `RUN` commands before PowerShell parses
+them, which can corrupt checksum patterns and version comparisons.
+
 **Source:** [`packages/shared/src/types/types.ts`](../../packages/shared/src/types/types.ts) — `getAgentVersion()`, `getComponentVersions()`.
 
 ---

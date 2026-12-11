@@ -6,6 +6,21 @@ FROM ${BASE_IMAGE}
 
 SHELL ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-Command", "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';"]
 
-# Install GitHub Copilot CLI globally to C:\tools so it lands on PATH
+# Install the standalone GitHub release binary to C:\tools\bin so it lands on PATH
 ARG COPILOT_CLI_VERSION
-RUN npm install -g --prefix C:\tools "@github/copilot@${env:COPILOT_CLI_VERSION}"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+RUN $asset = 'copilot-win32-x64.zip'; \
+    $releaseUrl = 'https://github.com/github/copilot-cli/releases/download/v{0}' -f $env:COPILOT_CLI_VERSION; \
+    $archivePath = 'C:\' + $asset; \
+    Invoke-WebRequest -Uri ($releaseUrl + '/' + $asset) -OutFile $archivePath; \
+    Invoke-WebRequest -Uri ($releaseUrl + '/SHA256SUMS.txt') -OutFile C:\SHA256SUMS.txt; \
+    $checksumLines = @(Get-Content C:\SHA256SUMS.txt | Where-Object { $_ -match ('  ' + [regex]::Escape($asset) + '$') }); \
+    if ($checksumLines.Count -ne 1) { throw ('Expected one checksum for ' + $asset) }; \
+    $expectedChecksum = ($checksumLines[0] -split '\s+')[0].ToLowerInvariant(); \
+    $actualChecksum = (Get-FileHash -Algorithm SHA256 $archivePath).Hash.ToLowerInvariant(); \
+    if ($actualChecksum -ne $expectedChecksum) { throw ('Checksum mismatch for ' + $asset) }; \
+    New-Item -ItemType Directory -Force -Path C:\tools\bin | Out-Null; \
+    Expand-Archive -Path $archivePath -DestinationPath C:\tools\bin -Force; \
+    $actualVersion = (& C:\tools\bin\copilot.exe --version | Select-Object -First 1).Trim(); \
+    $expectedVersion = 'GitHub Copilot CLI {0}.' -f $env:COPILOT_CLI_VERSION; \
+    if ($actualVersion -ne $expectedVersion) { throw ('Expected {0}, got {1}' -f $expectedVersion, $actualVersion) }; \
+    Remove-Item $archivePath, C:\SHA256SUMS.txt
