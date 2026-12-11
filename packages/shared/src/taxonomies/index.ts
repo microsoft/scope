@@ -8,3 +8,4 @@ export * from "./taxonomy-artifact.js";
 export * from "./taxonomy-readout-parts.js";
 export * from "./taxonomy-revision-store.js";
 export * from "./taxonomy-member.js";
+export * from "./assessment-history.js";

@@ -121,6 +121,19 @@ retains the normalized ATIF and source map with separate SHA-256 hashes.
 Report generation checks both and needs no mutable trajectory URL to reopen a
 published assessment. Pre-snapshot results still require their matching inputs.
 
+The latest `taxonomy-evaluation` reference, `/json` and `/content` downloads
+read the exact run's `taxonomyEvaluation` pointer without retrieving its history.
+Run history is a separate, read-only view. For current and archived attempts alike,
+`GET /api/v1/requests/:id/runs/:runId/taxonomy-assessments?projectId=…` lists
+published assessments newest first. The default page size is 50 (maximum 100);
+pass `after=<nextCursor>` to continue. Listing never opens a result blob.
+Select `…/taxonomy-assessments/:assessmentId?projectId=…` for the outcome and,
+when present, its verified result. An unknown ID returns 404, never the latest
+assessment. The download routes also accept `assessmentId` to select an earlier
+bundle; a known terminal outcome without a bundle returns 409 on download.
+A pre-history result is readable as `legacy-<contentSha256>` without backfilling
+on GET or inventing a missing taxonomy revision or date.
+
 ### Shared report generation
 
 An existing retained report can also be associated with an exact project,

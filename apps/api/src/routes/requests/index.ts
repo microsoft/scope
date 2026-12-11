@@ -569,7 +569,8 @@ apiRoute(ctx.app, ctx.registry, {
   handler: async (req, res) => {
     const { id } = req.params;
 
-    const resource = await ctx.requestCollection.findOne({ _id: id });
+    const resource = await ctx.requestCollection.findOne({ _id: id },
+      { projection: { "run.taxonomyAssessmentHistory": 0 } });
 
     if (!resource) {
       res.status(404).json({ error: "Request not found" });
@@ -948,7 +949,8 @@ apiRoute(ctx.app, ctx.registry, {
       queryFilter = composeFilter();
     }
 
-    const resources = await ctx.requestCollection.find(queryFilter).sort(sort).limit(limit).toArray();
+    const resources = await ctx.requestCollection.find(queryFilter,
+      { projection: { "run.taxonomyAssessmentHistory": 0 } }).sort(sort).limit(limit).toArray();
 
     if (needsReverse) {
       resources.reverse();
@@ -2406,7 +2408,8 @@ apiRoute(ctx.app, ctx.registry, {
   errorResponses: { 404: { description: "Request not found" } },
   handler: async (req, res) => {
     const { id } = req.params;
-    const request = await ctx.requestCollection.findOne({ _id: id });
+    const request = await ctx.requestCollection.findOne({ _id: id },
+      { projection: { "run.taxonomyAssessmentHistory": 0 } });
     if (!request) {
       res.status(404).json({ error: "Request not found" });
       return;
@@ -2429,7 +2432,8 @@ apiRoute(ctx.app, ctx.registry, {
   errorResponses: { 404: { description: "Request or run not found" } },
   handler: async (req, res) => {
     const { id, runId } = req.params;
-    const request = await ctx.requestCollection.findOne({ _id: id });
+    const request = await ctx.requestCollection.findOne({ _id: id },
+      { projection: { "run.taxonomyAssessmentHistory": 0 } });
     if (!request) {
       res.status(404).json({ error: "Request not found" });
       return;

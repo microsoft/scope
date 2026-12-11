@@ -7,6 +7,7 @@ import type { ExtensionConfig } from './extension.js';
 import type { ResourceBinding, ResourceConfig, ResourceRunOutcome } from './resource.js';
 import type { ToolCall } from '../har/types.js';
 import type { ExperimentTaxonomySelection } from '../experiments/types.js';
+import type { TaxonomyAssessmentHistoryEntry, TaxonomyEvaluationRef } from './taxonomy.js';
 
 // Re-export ToolCall so consumers can import from types
 export type { ToolCall } from '../har/types.js';
@@ -511,14 +512,9 @@ export interface RunState {
   /** A completed ATIF producer with no trajectories has no input to evaluate. */
   taxonomyNotEvaluable?: { taxonomyRevisionId: string; reason: "no-atif" };
   /** Immutable compressed Taxonome SDK result for this exact run attempt. */
-  taxonomyEvaluation?: {
-    /** Absent on legacy artifacts, which cannot satisfy a new pin without reevaluation. */
-    taxonomyRevisionId?: string;
-    url: string;
-    schemaVersion: string;
-    contentSha256: string;
-    sizeBytes: number;
-  };
+  taxonomyEvaluation?: TaxonomyEvaluationRef;
+  /** Append order is publication order. The latest download does not require this array. */
+  taxonomyAssessmentHistory?: TaxonomyAssessmentHistoryEntry[];
   /** Durable DAG-drain intent. Delivery can be retried after the current lease expires. */
   reportTriggerClaim?: { claimId: string; leaseExpiresAt: Date };
   /** Set only after the API confirms publication for all matching templates. */

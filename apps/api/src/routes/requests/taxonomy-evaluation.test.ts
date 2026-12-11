@@ -9,6 +9,7 @@ import supertest from "supertest";
 import { app, _injectTestDependencies } from "../../index.js";
 import { useTestServer } from "../../test-server.js";
 import { createAllMockDependencies } from "../../test-helpers.js";
+import type { TaxonomyAssessmentHistoryEntry } from "shared";
 
 vi.mock("db-migrations/check-migrations", () => ({
   checkMigrations: vi
@@ -80,6 +81,7 @@ describe("taxonomy evaluation JSON endpoint", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks = createAllMockDependencies();
+    mocks.blobStorage.openBlobReadStream = vi.fn().mockRejectedValue(new Error("Unexpected assessment blob read"));
     _injectTestDependencies(mocks);
     (mocks.featureFlagCollection.findOne as ReturnType<typeof vi.fn>)
       .mockResolvedValue({ key: "taxonome", enabled: true });
@@ -99,6 +101,103 @@ describe("taxonomy evaluation JSON endpoint", () => {
   function serve(bytes: Buffer) {
     mocks.blobStorage.openBlobReadStream = vi.fn(async () => ({ body: Readable.from([bytes]) }));
   }
+
+  const attempt = "/api/v1/requests/request-1/runs/run-1";
+  const oldBundle = artifactFor({ ...validResult, metadata: { taxonomyRevisionId: "rev-old" } });
+  const currentBundle = artifactFor({ ...validResult, metadata: { taxonomyRevisionId: "rev-new" } });
+  const older: TaxonomyAssessmentHistoryEntry = {
+    assessmentId: "old", outcome: "completed", taxonomyRevisionId: "rev-old",
+    result: { ...oldBundle.reference, url: "https://storage.example/old.json.gz", taxonomyRevisionId: "rev-old" },
+  };
+  const latest: TaxonomyAssessmentHistoryEntry = {
+    assessmentId: "new", outcome: "completed", taxonomyRevisionId: "rev-new",
+    result: { ...currentBundle.reference, taxonomyRevisionId: "rev-new" },
+  };
+
+  function mockHistory(entries: TaxonomyAssessmentHistoryEntry[]) {
+    vi.mocked(mocks.collection.findOne).mockResolvedValue({
+      _id: "request-1", projectId: "project", run: { _id: "run-1", taxonomyEvaluation: latest.result,
+        taxonomyAssessmentHistory: entries },
+    });
+  }
+
+  it("lists only metadata, without touching blobs, and keeps a cursor stable across a new publication", async () => {
+    mockHistory([older, latest]);
+    const list = `${attempt}/taxonomy-assessments`;
+    const first = await supertest(testServer()).get(list).query({ projectId: "project", limit: 1 }).expect(200);
+    expect(first.body).toEqual({ data: [{ assessmentId: "new", taxonomyRevisionId: "rev-new", outcome: "completed",
+      resultAvailable: true }], nextCursor: "new" });
+
+    // Another writer may publish between page fetches. The original boundary must not move.
+    mockHistory([older, latest, { assessmentId: "failure", outcome: "failed", reason: "Worker failed" }]);
+    const second = await supertest(testServer()).get(list)
+      .query({ projectId: "project", limit: 1, after: first.body.nextCursor }).expect(200);
+    expect(second.body.data.map((item: { assessmentId: string }) => item.assessmentId)).toEqual(["old"]);
+    expect(second.body.nextCursor).toBeUndefined();
+    await supertest(testServer()).get(list).query({ projectId: "project", after: "someone-elses-cursor" }).expect(400);
+    expect(mocks.blobStorage.openBlobReadStream).not.toHaveBeenCalled();
+  });
+
+  it("projects only the latest reference for the default download and never falls back from an invalid selection", async () => {
+    mockHistory([older, latest]);
+    const ref = `${attempt}/taxonomy-evaluation`;
+    const active = await supertest(testServer()).get(ref).expect(200);
+    expect(active.body.contentSha256).toBe(currentBundle.reference.contentSha256);
+    const readOptions = vi.mocked(mocks.collection.findOne).mock.calls[0]?.[1];
+    expect(readOptions?.projection).toEqual({ projectId: 1, "run._id": 1, "run.taxonomyEvaluation": 1 });
+    await supertest(testServer()).get(ref).query({ assessmentId: "absent" }).expect(404);
+    await supertest(testServer()).get(`${attempt}/taxonomy-assessments`).query({ projectId: "wrong" }).expect(404);
+    await supertest(testServer()).get(`${attempt}/taxonomy-assessments`).expect(400);
+    expect(mocks.blobStorage.openBlobReadStream).not.toHaveBeenCalled();
+  });
+
+  it("opens the selected earlier bundle and leaves terminal outcomes without a fabricated result", async () => {
+    mockHistory([older, latest, { assessmentId: "not-evaluable", taxonomyRevisionId: "rev-3",
+      outcome: "not-evaluable", reason: "no-atif" }]);
+    serve(oldBundle.compressed);
+    const detail = await supertest(testServer()).get(`${attempt}/taxonomy-assessments/old`).query({ projectId: "project" }).expect(200);
+    expect(detail.body.result.metadata.taxonomyRevisionId).toBe("rev-old");
+    expect(mocks.blobStorage.openBlobReadStream).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(mocks.blobStorage.openBlobReadStream).mock.calls[0][0]).toBe(older.result.url);
+
+    const unavailable = await supertest(testServer()).get(`${attempt}/taxonomy-assessments/not-evaluable`)
+      .query({ projectId: "project" }).expect(200);
+    expect(unavailable.body).toEqual({ assessment: { assessmentId: "not-evaluable", taxonomyRevisionId: "rev-3",
+      outcome: "not-evaluable", reason: "no-atif", resultAvailable: false } });
+    await supertest(testServer()).get(`${attempt}/taxonomy-evaluation/content`).query({ assessmentId: "not-evaluable" }).expect(409);
+    expect(mocks.blobStorage.openBlobReadStream).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the same historical selection for JSON and the byte-exact gzip download", async () => {
+    mockHistory([older, latest]);
+    serve(oldBundle.compressed);
+    const url = `${attempt}/taxonomy-evaluation`;
+    const json = await supertest(testServer()).get(`${url}/json`).query({ projectId: "project", assessmentId: "old" }).expect(200);
+    expect(json.body.metadata.taxonomyRevisionId).toBe("rev-old");
+    const port = (testServer().address() as { port: number }).port;
+    const response = await fetch(`http://localhost:${port}${url}/content?projectId=project&assessmentId=old`);
+    expect(response.status).toBe(200);
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(oldBundle.compressed);
+    expect(vi.mocked(mocks.blobStorage.openBlobReadStream).mock.calls.map(([url]) => url)).toEqual([older.result.url, older.result.url]);
+  });
+
+  it("exposes a legacy archived bundle without writing history or inventing a revision or timestamp", async () => {
+    vi.mocked(mocks.collection.findOne).mockResolvedValue({
+      _id: "request-1", projectId: "project", run: { _id: "later-attempt" },
+    });
+    vi.mocked(mocks.runsCollection.findOne).mockResolvedValue({ _id: "run-1", taxonomyEvaluation: oldBundle.reference });
+    const id = `legacy-${oldBundle.reference.contentSha256}`;
+    const archived = await supertest(testServer()).get(`${attempt}/taxonomy-assessments`).query({ projectId: "project" }).expect(200);
+    expect(archived.body.data).toEqual([{ assessmentId: id, legacy: true, outcome: "completed", resultAvailable: true }]);
+    expect(mocks.runsCollection.findOne).toHaveBeenCalledWith(
+      { _id: "run-1", requestId: "request-1", projectId: "project" }, expect.anything());
+    const selected = await supertest(testServer()).get(`${attempt}/taxonomy-evaluation`)
+      .query({ projectId: "project", assessmentId: id }).expect(200);
+    expect(selected.body).toEqual(oldBundle.reference);
+    expect(mocks.collection.updateOne).not.toHaveBeenCalled();
+    expect(mocks.runsCollection.updateOne).not.toHaveBeenCalled();
+    expect(mocks.blobStorage.openBlobReadStream).not.toHaveBeenCalled();
+  });
 
   it("downloads the original gzip bytes, not a transparently decoded JSON file", async () => {
     const artifact = artifactFor(validResult);

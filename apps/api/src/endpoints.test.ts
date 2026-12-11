@@ -794,7 +794,7 @@ describe("API Endpoints", () => {
       ).expect(200);
       expect(mocks.collection.find).toHaveBeenCalledWith(expect.objectContaining({
         projectId: TEST_PROJECT_ID, submissionId: null, experimentId: { $regex: "^exp\\.1" },
-      }));
+      }), { projection: { "run.taxonomyAssessmentHistory": 0 } });
     });
 
     it("calls aggregate pipeline when groupBy is provided", async () => {
@@ -834,6 +834,7 @@ describe("API Endpoints", () => {
       await request(testServer()).get(`/api/v1/requests?status=done&projectId=${TEST_PROJECT_ID}`);
       expect(mocks.collection.find).toHaveBeenCalledWith(
         expect.objectContaining({ "run.status": "done" }),
+        expect.any(Object),
       );
     });
 
@@ -849,6 +850,7 @@ describe("API Endpoints", () => {
       await request(testServer()).get(`/api/v1/requests?outcome=succeeded&projectId=${TEST_PROJECT_ID}`);
       expect(mocks.collection.find).toHaveBeenCalledWith(
         expect.objectContaining({ "run.outcome": "succeeded" }),
+        expect.any(Object),
       );
     });
 
@@ -882,6 +884,7 @@ describe("API Endpoints", () => {
           "run.outcome": "succeeded",
           workerType: "coder-acp-copilot",
         }),
+        expect.any(Object),
       );
     });
 
@@ -901,6 +904,7 @@ describe("API Endpoints", () => {
       await request(testServer()).get(`/api/v1/requests?status=done&status=pending&projectId=${TEST_PROJECT_ID}`);
       expect(mocks.collection.find).toHaveBeenCalledWith(
         expect.objectContaining({ "run.status": { $in: ["done", "pending"] } }),
+        expect.any(Object),
       );
     });
 
@@ -909,6 +913,7 @@ describe("API Endpoints", () => {
       await request(testServer()).get(`/api/v1/requests?outcome=succeeded,failed&projectId=${TEST_PROJECT_ID}`);
       expect(mocks.collection.find).toHaveBeenCalledWith(
         expect.objectContaining({ "run.outcome": { $in: ["succeeded", "failed"] } }),
+        expect.any(Object),
       );
     });
 
@@ -945,6 +950,7 @@ describe("API Endpoints", () => {
           "run.os.platform": "linux",
           agentVersion: "copilot-0.0.415",
         }),
+        expect.any(Object),
       );
     });
 
@@ -953,6 +959,7 @@ describe("API Endpoints", () => {
       await request(testServer()).get(`/api/v1/requests?priority=3&projectId=${TEST_PROJECT_ID}`);
       expect(mocks.collection.find).toHaveBeenCalledWith(
         expect.objectContaining({ priority: 3 }),
+        expect.any(Object),
       );
     });
 
