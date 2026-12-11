@@ -1109,7 +1109,8 @@ export function RunDetail() {
 
         {showTaxonomy && (
           <TabsContent value="taxonomy" className="mt-4 space-y-6">
-            {id && activeRun?._id && <AssessmentHistory key={`${id}:${activeRun._id}`} requestId={id} runId={activeRun._id} />}
+            {id && activeRun?._id && run.projectId && <AssessmentHistory key={`${id}:${activeRun._id}`}
+              requestId={id} runId={activeRun._id} projectId={run.projectId} />}
             <section className="space-y-3 rounded-lg border p-4">
               <div>
                 <h3 className="text-lg font-medium">Taxonome evaluation</h3>

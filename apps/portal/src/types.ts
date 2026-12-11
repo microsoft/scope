@@ -153,6 +153,7 @@ export interface RunState {
 
 export interface Run {
   _id: string;
+  projectId?: string;
   id: string;
   scenario?: Scenario;
   workerType: string;

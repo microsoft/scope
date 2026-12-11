@@ -1540,21 +1540,17 @@ export const api = {
     return parseTaxonomyRunResult(value);
   },
 
-  listTaxonomyAssessments: (requestId: string, runId: string, after?: string) =>
+  listTaxonomyAssessments: (requestId: string, runId: string, projectId: string, after?: string) =>
     request<{ data: AssessmentSummary[]; nextCursor?: string }>(
-      `/requests/${encodeURIComponent(requestId)}/runs/${encodeURIComponent(runId)}/taxonomy-assessments${qs({ limit: "10", after })}`,
-      undefined, { scoped: true }),
+      `/requests/${encodeURIComponent(requestId)}/runs/${encodeURIComponent(runId)}/taxonomy-assessments${qs({ projectId, limit: "10", after })}`),
 
-  getTaxonomyAssessment: async (requestId: string, runId: string, assessmentId: string) => {
+  getTaxonomyAssessment: async (requestId: string, runId: string, projectId: string, assessmentId: string) => {
     const detail = await request<{ assessment: AssessmentSummary; result?: unknown }>(
-      `/requests/${encodeURIComponent(requestId)}/runs/${encodeURIComponent(runId)}/taxonomy-assessments/${encodeURIComponent(assessmentId)}`,
-      undefined, { scoped: true });
+      `/requests/${encodeURIComponent(requestId)}/runs/${encodeURIComponent(runId)}/taxonomy-assessments/${encodeURIComponent(assessmentId)}${qs({ projectId })}`);
     return { assessment: detail.assessment, result: detail.result === undefined ? undefined : parseTaxonomyRunResult(detail.result) };
   },
 
-  historicalAssessmentContentUrl: (requestId: string, runId: string, assessmentId: string) => {
-    const projectId = getSelectedProjectId();
-    if (!projectId) throw new ProjectRequiredError();
+  historicalAssessmentContentUrl: (requestId: string, runId: string, projectId: string, assessmentId: string) => {
     return `${BASE}/requests/${encodeURIComponent(requestId)}/runs/${encodeURIComponent(runId)}/taxonomy-evaluation/content${qs({ projectId, assessmentId })}`;
   },
 
