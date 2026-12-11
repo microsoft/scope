@@ -1,8 +1,10 @@
 # Workers
 
 For **local Kind**, do not run the Azure bootstrap command below. Build
-and load worker images with Docker/Podman and reuse the local release's
-values as described in the
+and load worker images with `scripts/kind-up.sh --full` (Docker/Podman),
+which also registers the pinned agent versions and deploys a local
+shared HAR gateway plus post-processing. It preserves the local release's
+values. See the
 [Kind guide](../../../website/src/content/docs/getting-started/local-kind.md#optional-coding-agent-workers).
 The same processor/executor and missing-sidecar limitations documented
 here still apply; local mode is not a security sandbox.
@@ -10,8 +12,8 @@ here still apply; local mode is not a security sandbox.
 The ACP coding-agent workers (`coder-acp-copilot`, `coder-acp-claude-code`)
 are disabled by default in this chart. Each gets an MCPJungle MCP-gateway
 sidecar (`workers.<name>.mcpGateway`, enabled by default — see "MCP-gateway
-sidecar" below); the AI Gateway/DevProxy sidecar and Kubedock are not
-templated yet (see
+sidecar" below). The default Azure profile does not template AI Gateway/
+DevProxy or Kubedock (the local full profile supplies a shared gateway; see
 [`docs/architecture/kubedock.md`](../../docs/architecture/kubedock.md) for
 the intended production pattern). Bring them online with one command:
 
@@ -102,15 +104,17 @@ no Key Vault CSI mount). The script just flips
 `workers.<name>.enabled: true` and sets
 `workers.<name>.image.registry`/`.tag` with `helm upgrade --set`.
 
-These are minimal background Storage Queue consumers, plus an MCPJungle
-MCP-gateway sidecar:
+The default Azure worker pods are minimal background Storage Queue
+consumers, plus an MCPJungle MCP-gateway sidecar:
 
 - No AI Gateway/DevProxy sidecar (HAR capture).
 - No Kubedock (in-task `docker build`/`docker run` support — see
   [`docs/architecture/kubedock.md`](../../docs/architecture/kubedock.md)
   for the intended production pattern).
 
-Scenarios needing those two features aren't supported by this chart yet.
+The opt-in local full profile supplies the shared AI Gateway instead of
+per-worker DevProxy sidecars. Kubedock scenarios remain unsupported.
+The default Azure profile is unchanged.
 
 ## MCP-gateway sidecar
 

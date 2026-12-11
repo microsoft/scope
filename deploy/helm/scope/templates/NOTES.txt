@@ -24,7 +24,14 @@ No Azure login, CSI driver, workload identity or Key Vault is required.
 Use the isolated --kubeconfig and --context from scripts/kind-up.sh with
 every kubectl command above; do not switch your global context.
 
-The local profile is unauthenticated and is not a security sandbox.
+{{- if .Values.local.entra.enabled }}
+Local sign-in:
+  kubectl -n {{ .Values.global.namespace }} port-forward --address 127.0.0.1 svc/entra-local 8443:8443
+Use the seeded fake Alice/Bob accounts, not a Microsoft cloud account.
+{{- else }}
+The core-only local profile is unauthenticated.
+{{- end }}
+This development deployment is not a production security boundary or sandbox.
 Keep port-forwards on 127.0.0.1. Provider credentials are never imported:
 register your own through the Portal only if you intend to run AI tasks.
 See website/src/content/docs/getting-started/local-kind.md for image loading,

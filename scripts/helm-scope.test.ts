@@ -34,7 +34,7 @@ interface PodSpec {
   serviceAccountName: string;
   initContainers?: Container[];
   containers: Container[];
-  volumes?: { name: string; emptyDir?: object; csi?: object; persistentVolumeClaim?: { claimName: string } }[];
+  volumes?: { name: string; emptyDir?: object; csi?: object; configMap?: { name: string }; persistentVolumeClaim?: { claimName: string } }[];
 }
 
 /** An Ingress path's backend: a Service and one of its ports. */
@@ -50,6 +50,7 @@ interface Manifest {
   data?: Record<string, string>;
   stringData?: Record<string, string>;
   spec?: {
+    suspend?: boolean;
     strategy?: { rollingUpdate?: { maxUnavailable?: number | string } };
     template?: { metadata?: { annotations?: Record<string, string> }; spec: PodSpec };
     /** Service ports; `targetPort` names a container port. */
@@ -440,6 +441,55 @@ describe.skipIf(helmMissing)("Scope Helm port overrides (requires helm on PATH)"
         REDIS_HOST: "redis.example.test", REDIS_PORT: "10000", REDIS_TLS: "true",
       });
       expect(pod(manifests, "token-manager").containers[0].env?.some(({ name }) => name === "NODE_TLS_REJECT_UNAUTHORIZED")).toBe(false);
+    });
+
+    it("adds the full Linux pipeline using only local infrastructure", () => {
+      const manifests = renderLocal("scope", "-f", "deploy/helm/scope/values-kind-full.yaml");
+      for (const component of ["coder-acp-copilot", "coder-acp-claude-code", "gateway", "post-processor"]) {
+        expect(pod(manifests, component).serviceAccountName).toMatch(/^scope-local/);
+      }
+      for (const component of ["coder-acp-copilot", "coder-acp-claude-code"]) {
+        expect(pod(manifests, component).containers[0].env).toEqual(expect.arrayContaining([
+          { name: "PROXY_BACKEND", value: "gateway" },
+          { name: "DEV_PROXY_API_URL", value: "http://scope-gateway:18000" },
+        ]));
+      }
+      const gateway = pod(manifests, "gateway");
+      expect(gateway.initContainers?.[0].name).toBe("create-har-container");
+      expect(gateway.containers[0].env).toEqual(expect.arrayContaining([
+        { name: "AZURE_STORAGE_USE_EMULATOR", value: "true" },
+        { name: "BLOB_STORAGE_URL", value: "http://scope-azurite:10000/devstoreaccount1" },
+      ]));
+      const post = pod(manifests, "post-processor");
+      expect(post.initContainers?.[0].command).toEqual(["node", "dist/register-version.js"]);
+      expect(post.initContainers?.[0].envFrom).toEqual([{ secretRef: { name: "scope-local-secrets" } }]);
+      for (const provider of ["copilot", "anthropic"]) {
+        expect(resource(manifests, "CronJob", `scope-model-scanner-${provider}`).spec?.suspend).toBe(true);
+      }
+      expect(JSON.stringify(manifests)).not.toMatch(/azure\.workload\.identity|secrets-store\.csi|vault\.azure\.net|azurecr\.io/);
+    });
+
+    it("uses the existing local Entra emulator with strict TLS and separates its private key from the API", () => {
+      const manifests = renderLocal("scope",
+        "-f", "deploy/helm/scope/values-kind-auth.yaml",
+        "--set", "local.entra.image=localhost/scope/scope-entra-local:local",
+        "--set", "local.entra.certRevision=local-cert",
+      );
+      const api = pod(manifests, "api");
+      expect(api.containers[0].env).toEqual(expect.arrayContaining([
+        { name: "AUTH_PROVIDER", value: "entra" },
+        { name: "AUTH_AUTHORITY", value: "https://localhost:8443/11111111-1111-1111-1111-111111111111" },
+        { name: "AUTH_ISSUER_TEMPLATE", value: "https://localhost:8443/{tenantid}/v2.0" },
+        { name: "AUTH_JWKS_URI", value: "https://entra-local:8443/11111111-1111-1111-1111-111111111111/discovery/v2.0/keys" },
+        { name: "NODE_EXTRA_CA_CERTS", value: "/ca/rootCA.pem" },
+      ]));
+      expect(api.containers[0].env?.some(({ name }) => name === "NODE_TLS_REJECT_UNAUTHORIZED")).toBe(false);
+      expect(api.volumes).toEqual([{ name: "entra-ca", configMap: { name: "scope-entra-ca" } }]);
+      expect(pod(manifests, "entra-local").containers[0].image).toBe("localhost/scope/scope-entra-local:local");
+      expect(pod(manifests, "portal").containers[0].env).toContainEqual({ name: "SCOPE_AUTH_ENABLED", value: "true" });
+      expect(resource(manifests, "Service", "entra-local").spec?.ports?.[0].port).toBe(8443);
+      expect(manifests.filter(({ kind, metadata }) => kind === "Job" && metadata.name.includes("-entra-init-"))).toHaveLength(1);
+      expect(JSON.stringify(manifests)).not.toMatch(/login\.microsoftonline\.com|azure\.workload\.identity|secrets-store\.csi/);
     });
   });
 

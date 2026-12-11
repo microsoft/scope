@@ -1,0 +1,12 @@
+# Layer after values-kind.yaml, or use scripts/kind-up.sh --full.
+local:
+  full: true
+
+workers:
+  coderAcpCopilot:
+    enabled: true
+    resources:
+      requests: { cpu: 500m, memory: 1Gi }
+      limits: { cpu: "1", memory: 2300Mi }
+  coderAcpClaudeCode:
+    enabled: true

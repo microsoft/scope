@@ -9,9 +9,10 @@ No Azure subscription, login, Key Vault, workload identity, CSI driver or
 ACR is required. The chart's default Azure deployment is unchanged.
 
 :::caution[Local development only]
-This profile is unauthenticated, uses public emulator credentials and is
-not a security sandbox for untrusted agents. Keep access on loopback; do
-not expose it through a public ingress. No provider credentials are
+The core-only profile is unauthenticated; `--full` uses the existing local
+Entra emulator and fake development accounts. Neither profile is a
+production security boundary or a sandbox for untrusted agents. Keep
+access on loopback, not a public ingress. No provider credentials are
 imported from your account or environment.
 :::
 
@@ -23,10 +24,13 @@ imported from your account or environment.
 - A running **local** Docker engine, or a local Podman machine with
   cgroup v2. Select the Podman provider explicitly; a Docker-compatible
   shim is not necessarily a real Docker engine.
-- Enough memory and disk in the container VM for image builds and a
-  second image store inside Kind. Allow roughly 8 GiB RAM and 20 GiB
-  free disk as a starting point, with more for worker images. Check VM
-  capacity, not just free space on the host filesystem.
+- Enough memory and disk in the container VM for builds and Kind's
+  second image store. Start with roughly 8 GiB RAM / 25 GiB free disk
+  for the core, or 12 GiB RAM / 60 GiB free disk for `--full`.
+  Check VM capacity, not just the host filesystem.
+- For `--full`, `mkcert` and `openssl` for trusted local Entra HTTPS.
+  The existing certificate helper may ask you to approve installing a
+  development CA in your OS/browser trust store on its first run.
 
 For example, on macOS, install the missing tools with
 `brew install kind helm kubectl`. Start/configure your container runtime
@@ -42,7 +46,7 @@ CLUSTER="scope-local-$(date +%s)"
 KUBECONFIG_FILE="$PWD/.kind/$CLUSTER.kubeconfig"
 TAG="kind-$(date +%s)"
 
-./scripts/kind-up.sh --name "$CLUSTER" \
+./scripts/kind-up.sh --full --name "$CLUSTER" \
   --kubeconfig "$KUBECONFIG_FILE" --image-tag "$TAG"
 ```
 
@@ -52,7 +56,7 @@ usual local machine connection, not a request to change your default:
 
 ```bash
 CONTAINER_CONNECTION=podman-machine-default \
-  ./scripts/kind-up.sh --provider podman --name "$CLUSTER" \
+  ./scripts/kind-up.sh --provider podman --full --name "$CLUSTER" \
   --kubeconfig "$KUBECONFIG_FILE" --image-tag "$TAG"
 ```
 
@@ -64,17 +68,19 @@ the cluster intact on failure for diagnosis. It never runs
 an environment file, logs into Azure, fetches provider tokens or pushes
 an image to a registry.
 
-It builds the six core images and the API's migration **builder** image
-from this checkout, using the Kind node's architecture and the public npm
+It builds the six core images and the API's migration **builder** image,
+plus the full pipeline's additional images when requested, using the
+Kind node's architecture and the public npm
 registry **by default**. Pass `--npm-registry <https-url>` only when your
 local network requires an approved mirror; the override applies to this
 invocation's image builds, not the OSS defaults or global npm settings.
 Images are tagged under `localhost/scope` and loaded directly
 into Kind. `localhost/scope` is an image-name prefix, **not a registry
 server you need to run**. Use `--skip-build --image-tag "$TAG"` only when
-those exact seven native-architecture images have already been built.
+all native-architecture images for that profile have already been built.
 
-The Helm release is `scope` in `scope-local`. API, Portal, Judge,
+Omit `--full` for the smaller core-only profile. The Helm release is
+`scope` in `scope-local`. API, Portal, Judge,
 token-manager, scheduler and report-generator retain their normal enabled
 defaults; coding-agent workers remain opt-in. The migration Job and all
 backends receive the **same** Mongo URI/database from the local Secret.
@@ -142,6 +148,79 @@ The helper stops at the failed build,
 before loading images or installing Helm, rather than reporting a usable
 deployment.
 
+## Complete Linux platform
+
+Add `--full` to either the creation or existing-cluster command to build
+and deploy the coding and background pipeline as well:
+
+```bash
+CONTAINER_CONNECTION=podman-machine-default \
+  ./scripts/kind-up.sh --provider podman --reuse-cluster --full \
+  --name "$CLUSTER" --kubeconfig "$KUBECONFIG_FILE"
+```
+
+This adds local Entra sign-in, both Linux ACP coding workers, their loopback MCP sidecars,
+the shared HAR-capture gateway, post-processing with version
+registration, and model-scanner CronJobs. It registers the agents through
+the normal API with the pinned versions from this checkout, without
+reading account credentials. Gateway and worker images are built
+locally; no ACR or Azure cloud resource is involved. Subsequent helper
+runs preserve an already-enabled full pipeline.
+
+The full profile uses the same local MongoDB, Redis, Azurite and Lowkey
+Vault as the core. It requires more disk and memory than the core-only
+profile. The gateway build limits Cargo parallelism to two jobs locally;
+normal gateway build defaults are unchanged.
+
+### Local Entra sign-in
+
+The full profile reuses `entra-local` **0.1.1**, the seeded tenant/apps
+and `scripts/ensure-dev-certs.sh` already used by Compose. It does not
+contact Entra cloud or require a Microsoft account.
+
+The helper stages a generated **leaf** TLS key/certificate in a local
+Kubernetes Secret and the **public CA only** in a ConfigMap. The API
+mounts only the public CA and verifies the emulator's HTTPS JWKS,
+signature, issuer and audience through the unchanged auth provider.
+The CA private key is never copied. Portal receives the matching public
+MSAL settings at build time and uses a per-tab `sessionStorage` cache,
+so reloads do not depend on encrypted-localStorage cookies in an embedded
+browser. No synthetic-principal bypass or replacement token store is added.
+
+The published emulator image is amd64-only. The local wrapper keeps its
+exact, digest-pinned JavaScript/server/admin assets and uses native Node
+for the Kind architecture. A build-time guard rejects native addons or
+ELF dependencies instead of silently running incompatible code.
+
+After starting the port-forwards below, click **Log in** and select the
+seeded **Alice Example** or **Bob Example** account. These are fake local
+accounts: never enter a real password or provider key into the emulator.
+
+**Provider credentials remain yours to register.** The workers can wait
+for tasks without keys, but they cannot execute AI tasks or discover
+models without appropriate provider access. Model-scanner CronJobs start
+**suspended**, rather than repeatedly failing or inventing a model
+catalog. After adding your keys through the Portal's Secrets page, run:
+
+```bash
+kubectl --kubeconfig "$KUBECONFIG_FILE" --context "kind-$CLUSTER" \
+  -n scope-local create job --from=cronjob/scope-model-scanner-copilot \
+  "scan-copilot-$(date +%s)"
+kubectl --kubeconfig "$KUBECONFIG_FILE" --context "kind-$CLUSTER" \
+  -n scope-local create job --from=cronjob/scope-model-scanner-anthropic \
+  "scan-anthropic-$(date +%s)"
+```
+
+Run only the scanner for the provider you configured. To schedule regular
+scans, explicitly patch that CronJob's `spec.suspend` to `false`.
+The helper resuspends scanners on upgrades by default.
+
+The full profile is a Linux development deployment, not an isolation
+sandbox. Windows workers need Windows hosts, and the chart does not
+provide Kubedock for Docker-inside-agent scenarios. No Azure
+subscription, identity, login or cloud database/storage is needed;
+the Azure-compatible SDKs talk to **local emulators**.
+
 ## Open and verify Scope
 
 Keep the cluster name and kubeconfig path for later terminals. Do not
@@ -158,8 +237,20 @@ kubectl --kubeconfig "$KUBECONFIG_FILE" --context "kind-$CLUSTER" \
   -n scope-local port-forward --address 127.0.0.1 svc/api 3100:80
 ```
 
+For the full profile, keep the local sign-in emulator reachable too:
+
+```bash
+kubectl --kubeconfig "$KUBECONFIG_FILE" --context "kind-$CLUSTER" \
+  -n scope-local port-forward --address 127.0.0.1 svc/entra-local 8443:8443
+```
+
+Port-forwards attach to a pod; restart them if an upgrade replaces that pod.
+
 Open <http://127.0.0.1:5100>. Use another free **left-hand** port if
-either port is already in use. The Portal's nginx proxies API calls
+the Portal/API port is in use. The full helper configures Entra at
+`https://localhost:8443` and registers both localhost/loopback Portal
+origins on port 5100; changing those ports also requires matching IdP
+settings and a Portal rebuild. The Portal's nginx proxies API calls
 through the fixed in-cluster `api:80` Service, independent of `api.port`.
 
 ```bash
@@ -266,9 +357,9 @@ benchmark version identities; use real version manifests and matching
 
 Workers retain their loopback MCP sidecar and separate ServiceAccount,
 but their processor still shares a container with the untrusted agent.
-The chart still does not template Kubedock or AI Gateway/DevProxy
-sidecars, nor add a post-processor deployment. This local profile does
-not solve those limitations or make untrusted tasks safe.
+Use `--full` for the shared HAR gateway and post-processing pipeline.
+The chart still does not template Kubedock for Docker-inside-agent
+scenarios. This local profile does not make untrusted tasks safe.
 
 ## Upgrades and persistence
 

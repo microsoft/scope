@@ -95,6 +95,16 @@ spec:
                 # unless you specifically want the static-env-var fallback.
                 name: {{ .Values.secrets.k8sSecretName }}
           env:
+            {{- if and .Values.local.enabled .Values.local.full }}
+            - name: PROXY_BACKEND
+              value: gateway
+            - name: DEV_PROXY_ENABLED
+              value: "true"
+            - name: DEV_PROXY_API_URL
+              value: "http://{{ include "scope.componentName" (dict "component" "gateway" "context" .) }}:18000"
+            - name: GATEWAY_TOKEN_PLUGIN_ENABLED
+              value: "false"
+            {{- end }}
             - name: WORKER_NAME
               value: coder-acp-copilot
             # Must exactly match the agentVersion registered via

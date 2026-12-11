@@ -25,7 +25,15 @@ required in this mode. Azure defaults are unchanged when it is off.
 - Only the **local token-manager container** receives Lowkey's mock
   identity endpoints and `NODE_TLS_REJECT_UNAUTHORIZED=0` for its
   self-signed certificate. No other service or Azure deployment receives
-  that relaxation. Do not expose this unauthenticated local environment.
+  that relaxation. Do not expose this local development environment.
+- `local.full` adds the Linux coding workers, shared HAR gateway,
+  post-processing/version registration and credential-gated model-scanner
+  CronJobs. `scripts/kind-up.sh --full` also enables `local.entra.enabled`
+  and builds the Portal against the existing local Entra emulator.
+- `local.entra` configures only the local IdP, leaf TLS Secret and public
+  CA ConfigMap. The API mounts no IdP private key and retains strict
+  signature/issuer/audience verification. All public client settings are
+  baked into the local Portal; Azure auth defaults are unchanged.
 
 Use a new local cluster/release, not an in-place conversion of an Azure
 release. See the [Kind guide](../../../website/src/content/docs/getting-started/local-kind.md)

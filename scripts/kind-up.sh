@@ -14,6 +14,8 @@
 #   --skip-build             Load existing images; requires --image-tag
 #   --reuse-cluster          Deploy to an existing named Kind cluster; requires
 #                            its existing kubeconfig, verified before any build
+#   --full                   Include local Entra sign-in, both Linux coding
+#                            workers, HAR gateway, post-processing and scanners
 #   --help                   Show this help
 #
 # Kubeconfigs are never overwritten. On failure the cluster is left intact for
@@ -28,6 +30,8 @@ IMAGE_TAG=""
 SKIP_BUILD=false
 REUSE_CLUSTER=false
 NPM_REGISTRY="https://registry.npmjs.org"
+FULL=false
+AUTH=false
 
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
 usage() { sed -n '2,/^[^#]/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
@@ -46,6 +50,7 @@ while [ "$#" -gt 0 ]; do
       shift 2 ;;
     --skip-build) SKIP_BUILD=true; shift ;;
     --reuse-cluster) REUSE_CLUSTER=true; shift ;;
+    --full) FULL=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1 (see --help)" ;;
   esac
@@ -115,6 +120,30 @@ else
 fi
 ARCH="$("${KUBE[@]}" get nodes -o 'jsonpath={.items[0].status.nodeInfo.architecture}')"
 case "$ARCH" in amd64|arm64) ;; *) die "unsupported Kind node architecture: $ARCH" ;; esac
+PREVIOUS_FULL="$("${KUBE[@]}" -n scope-local get configmap scope-common-env --ignore-not-found \
+  -o 'jsonpath={.data.SCOPE_LOCAL_FULL}')"
+if [ "$PREVIOUS_FULL" = true ] && [ "$FULL" = false ]; then
+  printf '\nPreserving the existing full local pipeline.\n'
+  FULL=true
+fi
+PREVIOUS_AUTH="$("${KUBE[@]}" -n scope-local get configmap scope-common-env --ignore-not-found \
+  -o 'jsonpath={.data.SCOPE_LOCAL_AUTH}')"
+if [ "$FULL" = true ] || [ "$PREVIOUS_AUTH" = true ]; then AUTH=true; fi
+if [ "$AUTH" = true ]; then
+  for bin in mkcert openssl; do
+    command -v "$bin" >/dev/null 2>&1 || die "$bin is required for local Entra sign-in"
+  done
+  CERT_DIR="${DEV_CERT_DIR:-$REPO_ROOT/.certs}"
+  case "$CERT_DIR" in /*) ;; *) die "DEV_CERT_DIR must be absolute" ;; esac
+  DEV_CERT_DIR="$CERT_DIR" "$REPO_ROOT/scripts/ensure-dev-certs.sh"
+  CERT_REVISION="$(openssl x509 -in "$CERT_DIR/entra-local.pem" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':')"
+  "${KUBE[@]}" create namespace scope-local --dry-run=client -o yaml | "${KUBE[@]}" apply -f -
+  "${KUBE[@]}" -n scope-local create secret tls scope-entra-tls \
+    --cert="$CERT_DIR/entra-local.pem" --key="$CERT_DIR/entra-local-key.pem" --dry-run=client -o yaml |
+    "${KUBE[@]}" apply -f -
+  "${KUBE[@]}" -n scope-local create configmap scope-entra-ca \
+    --from-file="rootCA.pem=$CERT_DIR/rootCA.pem" --dry-run=client -o yaml | "${KUBE[@]}" apply -f -
+fi
 printf '\nDeploying Scope to Kind %s with image tag %s (linux/%s)\n' "$NAME" "$IMAGE_TAG" "$ARCH"
 
 REGISTRY="localhost/scope"
@@ -129,17 +158,82 @@ for component in api portal judge token-manager scheduler report-generator; do
   [ "$component" != report-generator ] || directory="apps/workers/report-generator"
   image="$REGISTRY/scope-$component:$IMAGE_TAG"
   if [ "$SKIP_BUILD" = false ]; then
+    args=(--build-arg "NPM_CONFIG_REGISTRY=$NPM_REGISTRY")
+    if [ "$component" = portal ] && [ "$AUTH" = true ]; then
+      args+=(--build-arg VITE_AUTH_CLIENT_ID=cccccccc-0000-0000-0000-000000000001
+        --build-arg VITE_AUTH_AUTHORITY=https://localhost:8443/11111111-1111-1111-1111-111111111111/v2.0
+        --build-arg VITE_AUTH_KNOWN_AUTHORITIES=localhost:8443
+        --build-arg VITE_AUTH_SCOPES=api://cccccccc-0000-0000-0000-000000000005/access_as_user
+        --build-arg VITE_AUTH_PROTOCOL_MODE=OIDC
+        --build-arg VITE_AUTH_CACHE_LOCATION=sessionStorage)
+    fi
     "$PROVIDER" build --platform "linux/$ARCH" \
-      --build-arg "NPM_CONFIG_REGISTRY=$NPM_REGISTRY" \
+      "${args[@]}" \
       -f "$REPO_ROOT/$directory/Dockerfile" -t "$image" "$REPO_ROOT"
   fi
   IMAGES+=("$image")
 done
+HELM_VALUES=(-f "$REPO_ROOT/deploy/helm/scope/values-kind.yaml")
+if [ "$FULL" = true ]; then
+  COPILOT_VERSION="$(sed -n 's/^COPILOT_CLI_VERSION=//p' "$REPO_ROOT/apps/workers/coder-acp-copilot/versions.env")"
+  CLAUDE_ACP="$(sed -n 's/^CLAUDE_CODE_ACP_VERSION=//p' "$REPO_ROOT/apps/workers/coder-acp-claude-code/versions.env")"
+  CLAUDE_SDK="$(sed -n 's/^CLAUDE_AGENT_SDK_VERSION=//p' "$REPO_ROOT/apps/workers/coder-acp-claude-code/versions.env")"
+  for version in "$COPILOT_VERSION" "$CLAUDE_ACP" "$CLAUDE_SDK"; do
+    [[ "$version" =~ ^[0-9][a-zA-Z0-9.+-]*$ ]] || die "worker versions.env must contain pinned versions"
+  done
+  for component in coder-acp-copilot coder-acp-claude-code post-processor model-scanner-copilot model-scanner-anthropic gateway; do
+    image="$REGISTRY/scope-$component:$IMAGE_TAG"
+    if [ "$SKIP_BUILD" = false ]; then
+      context="$REPO_ROOT"
+      args=(--build-arg "NPM_CONFIG_REGISTRY=$NPM_REGISTRY")
+      case "$component" in
+        coder-acp-copilot)
+          directory="apps/workers/$component"
+          args+=(--build-arg "COPILOT_CLI_VERSION=$COPILOT_VERSION") ;;
+        coder-acp-claude-code)
+          directory="apps/workers/$component"
+          args+=(--build-arg "CLAUDE_CODE_ACP_VERSION=$CLAUDE_ACP" --build-arg "CLAUDE_AGENT_SDK_VERSION=$CLAUDE_SDK") ;;
+        post-processor) directory="apps/workers/$component" ;;
+        model-scanner-*) directory="apps/model-scanners/${component#model-scanner-}" ;;
+        gateway)
+          directory="apps/gateway"
+          context="$REPO_ROOT/$directory"
+          args=(--build-arg CARGO_BUILD_JOBS=2) ;;
+      esac
+      "$PROVIDER" build --platform "linux/$ARCH" "${args[@]}" \
+        -f "$REPO_ROOT/$directory/Dockerfile" -t "$image" "$context"
+    fi
+    IMAGES+=("$image")
+  done
+  HELM_VALUES+=(-f "$REPO_ROOT/deploy/helm/scope/values-kind-full.yaml"
+    --set-string "workers.coderAcpCopilot.agentVersion=copilot-$COPILOT_VERSION"
+    --set-string "workers.coderAcpClaudeCode.agentVersion=claude-agent-acp-$CLAUDE_ACP-sdk-$CLAUDE_SDK")
+fi
+if [ "$AUTH" = true ]; then
+  image="$REGISTRY/scope-entra-local:$IMAGE_TAG"
+  if [ "$SKIP_BUILD" = false ]; then
+    "$PROVIDER" build --platform "linux/$ARCH" \
+      -f "$REPO_ROOT/deploy/helm/scope/files/Dockerfile.entra-local" -t "$image" "$REPO_ROOT"
+  fi
+  IMAGES+=("$image")
+  HELM_VALUES+=(-f "$REPO_ROOT/deploy/helm/scope/values-kind-auth.yaml"
+    --set-string "local.entra.image=$image"
+    --set-string "local.entra.certRevision=$CERT_REVISION"
+    --set-string local.entra.tlsSecretName=scope-entra-tls
+    --set-string local.entra.caConfigMapName=scope-entra-ca
+    --set-string local.entra.publicOrigin=https://localhost:8443
+    --set-string local.entra.tenantId=11111111-1111-1111-1111-111111111111
+    --set-string "portal.image.tag=$IMAGE_TAG")
+fi
 for image in "${IMAGES[@]}"; do
   image_arch="$("$PROVIDER" image inspect --format '{{.Architecture}}' "$image")"
   [ "$image_arch" = "$ARCH" ] || die "$image is $image_arch; Kind requires $ARCH"
 done
-kind load docker-image --name "$NAME" "${IMAGES[@]}"
+# Bound each export to one image: a small Portal update must not repackage
+# the complete, multi-gigabyte worker toolchain through Podman's remote API.
+for image in "${IMAGES[@]}"; do
+  kind load docker-image --name "$NAME" "$image"
+done
 
 # A failed/timed-out Helm operation can leave its migration Job running.
 # A new image tag must not start a second, unlocked migration concurrently.
@@ -153,12 +247,24 @@ helm upgrade --install scope "$REPO_ROOT/deploy/helm/scope" \
   --kubeconfig "$KUBECONFIG_PATH" --kube-context "kind-$NAME" \
   --namespace scope-local --create-namespace \
   --reset-then-reuse-values \
-  -f "$REPO_ROOT/deploy/helm/scope/values-kind.yaml" \
+  "${HELM_VALUES[@]}" \
   --set-string "global.imageTag=$IMAGE_TAG" \
   --wait --wait-for-jobs --timeout 15m
+if [ "$FULL" = true ]; then
+  for component in coder-acp-copilot coder-acp-claude-code; do
+    "${KUBE[@]}" -n scope-local exec -i "deploy/scope-$component" -- \
+      env "SCOPE_LOCAL_IMAGE_TAG=$IMAGE_TAG" node - \
+      < "$REPO_ROOT/deploy/helm/scope/files/register-local-agent.cjs"
+  done
+  printf '\nModel scanner CronJobs are suspended until you register your provider keys.\n'
+fi
 "${KUBE[@]}" -n scope-local get pods
 
 printf '\nLocal Scope installed. In separate terminals (loopback only):\n'
 printf 'kubectl --kubeconfig %q --context %q -n scope-local port-forward --address 127.0.0.1 svc/scope-portal 5100:80\n' "$KUBECONFIG_PATH" "kind-$NAME"
 printf 'kubectl --kubeconfig %q --context %q -n scope-local port-forward --address 127.0.0.1 svc/api 3100:80\n' "$KUBECONFIG_PATH" "kind-$NAME"
 printf 'Portal: http://127.0.0.1:5100  API: http://127.0.0.1:3100/ready\n'
+if [ "$AUTH" = true ]; then
+  printf 'kubectl --kubeconfig %q --context %q -n scope-local port-forward --address 127.0.0.1 svc/entra-local 8443:8443\n' "$KUBECONFIG_PATH" "kind-$NAME"
+  printf 'Local Entra: https://localhost:8443 (seeded test accounts only; no Microsoft account)\n'
+fi

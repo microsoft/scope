@@ -61,6 +61,17 @@ global:
 # MongoDB/Redis are unauthenticated and Azurite uses its public emulator key.
 local:
   enabled: false
+  # Opt-in complete Linux development pipeline (values-kind-full.yaml).
+  full: false
+  entra:
+    enabled: false
+    image: ghcr.io/cmaneu/entra-local:0.1.1
+    publicOrigin: https://localhost:8443
+    tenantId: 11111111-1111-1111-1111-111111111111
+    tlsSecretName: scope-entra-tls
+    caConfigMapName: scope-entra-ca
+    certRevision: ""
+    portalOrigins: ["http://localhost:5100", "http://127.0.0.1:5100"]
   database: requests-db
   # Empty uses the cluster's default StorageClass (Kind supplies local-path).
   storageClass: ""
@@ -87,6 +98,21 @@ local:
     resources:
       requests: { cpu: 100m, memory: 256Mi }
       limits: { cpu: "1", memory: 768Mi }
+  gateway:
+    image: { repository: scope-gateway, tag: "" }
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: "1", memory: 512Mi }
+  postProcessor:
+    image: { repository: scope-post-processor, tag: "" }
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { cpu: "1", memory: 1Gi }
+  modelScanners:
+    copilot:
+      image: { repository: scope-model-scanner-copilot, tag: "" }
+    anthropic:
+      image: { repository: scope-model-scanner-anthropic, tag: "" }
 
 # -----------------------------------------------------------------------------
 # Azure integration: Key Vault (via Secrets Store CSI driver) + workload

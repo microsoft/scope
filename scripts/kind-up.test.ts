@@ -19,6 +19,8 @@ function run(options: {
   failCreate?: boolean;
   imageArch?: string;
   activeMigration?: string;
+  previouslyFull?: boolean;
+  previouslyAuthenticated?: boolean;
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "scope-kind-test-"));
   directories.push(directory);
@@ -26,8 +28,15 @@ function run(options: {
   mkdirSync(bin);
   const log = join(directory, "calls");
   const kubeconfig = join(directory, "kubeconfig");
+  const certificates = join(directory, "certs");
+  const authority = join(directory, "ca");
+  mkdirSync(certificates);
+  mkdirSync(authority);
+  writeFileSync(join(certificates, "entra-local.pem"), "test-only certificate");
+  writeFileSync(join(certificates, "entra-local-key.pem"), "test-only private key");
+  writeFileSync(join(authority, "rootCA.pem"), "test-only public CA");
   if (options.kubeconfigExists) writeFileSync(kubeconfig, "keep-existing");
-  for (const tool of ["kind", "kubectl", "helm", "docker", "podman", "az", "gh"]) {
+  for (const tool of ["kind", "kubectl", "helm", "docker", "podman", "az", "gh", "mkcert", "openssl"]) {
     writeFileSync(join(bin, tool), `#!/usr/bin/env bash
 set -eu
 tool="$(basename "$0")"
@@ -46,8 +55,12 @@ case "$tool $*" in
       printf 'https://other-cluster.invalid\\nother-ca'
     fi ;;
   "kubectl "*" get jobs "*) printf '%s' "$TEST_ACTIVE_MIGRATION" ;;
+  "kubectl "*SCOPE_LOCAL_AUTH*) printf '%s' "$TEST_PREVIOUS_AUTH" ;;
+  "kubectl "*" get configmap "*) printf '%s' "$TEST_PREVIOUS_FULL" ;;
   "kubectl "*jsonpath*) printf arm64 ;;
   "docker image inspect"*|"podman image inspect"*) printf '%s' "$TEST_IMAGE_ARCH" ;;
+  "mkcert -CAROOT") printf '%s' "$TEST_CA_DIR" ;;
+  "openssl "*-fingerprint*) printf 'sha256 Fingerprint=TEST-CERT\\n' ;;
   "az "*|"gh "*) echo "Cloud/credential calls forbidden" >&2; exit 99 ;;
 esac
 `, { mode: 0o755 });
@@ -65,6 +78,10 @@ esac
       TEST_IMAGE_ARCH: options.imageArch ?? "arm64",
       TEST_KUBECONFIG_MATCHES: String(options.kubeconfigMatches ?? true),
       TEST_ACTIVE_MIGRATION: options.activeMigration ?? "",
+      TEST_PREVIOUS_FULL: String(options.previouslyFull ?? false),
+      TEST_PREVIOUS_AUTH: String(options.previouslyAuthenticated ?? false),
+      DEV_CERT_DIR: certificates,
+      TEST_CA_DIR: authority,
       // These must not influence the explicit per-command cluster context.
       KUBECONFIG: join(directory, "someone-elses-config"),
       KIND_EXPERIMENTAL_PROVIDER: "someone-elses-provider",
@@ -120,6 +137,7 @@ describe("kind-up.sh isolation", () => {
     expect(builds[0]).toContain("localhost/scope/scope-api:builder-kind-test");
     expect(builds.some((line) => line.includes("/apps/workers/report-generator/Dockerfile"))).toBe(true);
     expect(result.calls).toContain("kind load docker-image --name scope-test localhost/scope/scope-api:builder-kind-test");
+    expect(result.calls.split("\n").filter(line => line.startsWith("kind load docker-image"))).toHaveLength(7);
     for (const line of result.calls.split("\n").filter((line) => line.startsWith("kubectl "))) {
       expect(line).toContain(`--kubeconfig ${result.kubeconfig} --context kind-scope-test`);
       expect(line).not.toContain("config use-context");
@@ -212,5 +230,52 @@ describe("kind-up.sh isolation", () => {
     expect(result.stderr).toContain("migration Job still active: scope-db-migrate-previous");
     expect(result.calls).not.toContain("helm upgrade");
     expect(result.calls).not.toContain("delete ");
+  });
+
+  it("builds and enables the full local Linux pipeline without Azure or account credentials", () => {
+    const result = run({ args: ["--full", "--npm-registry", "https://packages.example.test/npm"] });
+    expect(result.status, result.stderr).toBe(0);
+    const builds = result.calls.split("\n").filter((line) => line.startsWith("docker build "));
+    expect(builds).toHaveLength(14);
+    expect(result.calls.split("\n").filter(line => line.startsWith("kind load docker-image"))).toHaveLength(14);
+    expect(builds.filter(line => line.includes("NPM_CONFIG_REGISTRY=https://packages.example.test/npm "))).toHaveLength(12);
+    expect(builds.find(line => line.includes("/apps/workers/coder-acp-copilot/Dockerfile"))).toContain("--build-arg COPILOT_CLI_VERSION=");
+    expect(builds.find(line => line.includes("/apps/workers/coder-acp-claude-code/Dockerfile"))).toContain("--build-arg CLAUDE_AGENT_SDK_VERSION=");
+    expect(builds.find(line => line.includes("/apps/gateway/Dockerfile"))).toContain("--build-arg CARGO_BUILD_JOBS=2");
+    expect(result.calls).toContain("values-kind-full.yaml");
+    expect(result.calls).toContain("values-kind-auth.yaml");
+    expect(builds.find(line => line.includes("/apps/portal/Dockerfile"))).toContain("--build-arg VITE_AUTH_CACHE_LOCATION=sessionStorage");
+    expect(builds.find(line => line.includes("/files/Dockerfile.entra-local"))).toBeDefined();
+    expect(result.calls).toContain("create secret tls scope-entra-tls");
+    expect(result.calls).toContain("create configmap scope-entra-ca");
+    expect(result.calls).toContain("workers.coderAcpCopilot.agentVersion=copilot-");
+    expect(result.calls).toContain("exec -i deploy/scope-coder-acp-copilot -- env SCOPE_LOCAL_IMAGE_TAG=kind-test node -");
+    expect(result.calls).toContain("exec -i deploy/scope-coder-acp-claude-code -- env SCOPE_LOCAL_IMAGE_TAG=kind-test node -");
+    expect(result.calls).not.toMatch(/(^|\n)(az|gh) |push|delete|prune|system connection default/);
+    expect(result.stdout).toContain("suspended until you register your provider keys");
+  });
+
+  it("preserves a full local deployment on a later invocation without --full", () => {
+    const result = run({
+      args: ["--reuse-cluster", "--skip-build"], clusterExists: true, kubeconfigExists: true,
+      previouslyFull: true,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("Preserving the existing full local pipeline");
+    expect(result.calls).toContain("values-kind-full.yaml");
+    expect(result.calls).toContain("localhost/scope/scope-gateway:kind-test");
+    expect(result.calls).toContain("exec -i deploy/scope-coder-acp-copilot");
+  });
+
+  it("preserves local Entra sign-in on an authenticated core deployment", () => {
+    const result = run({
+      args: ["--reuse-cluster", "--skip-build"], clusterExists: true, kubeconfigExists: true,
+      previouslyAuthenticated: true,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.calls).toContain("values-kind-auth.yaml");
+    expect(result.calls).not.toContain("values-kind-full.yaml");
+    expect(result.calls).toContain("localhost/scope/scope-entra-local:kind-test");
+    expect(result.stdout).toContain("svc/entra-local 8443:8443");
   });
 });

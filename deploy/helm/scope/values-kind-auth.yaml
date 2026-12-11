@@ -1,0 +1,6 @@
+# The helper stages local development certificates before applying this file.
+local:
+  entra:
+    enabled: true
+portal:
+  authEnabled: true

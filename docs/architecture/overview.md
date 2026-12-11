@@ -166,6 +166,10 @@ reuses one only with `--reuse-cluster` after verifying its API endpoint
 and CA. It builds images for the node architecture and loads them without
 a registry push, then installs/upgrades Helm with migration readiness.
 Upgrades reuse earlier release values so opt-in worker settings survive.
+`--full` adds both Linux coding workers, the HAR gateway, post-processing,
+credential-gated model scanners and the existing local Entra emulator.
+Local sign-in retains the normal PKCE/IdP verification and enrollment
+contract; it requires no Azure tenant or Microsoft account.
 It does not provision Azure, copy account credentials, change the global
 Kubernetes context, or modify existing clusters. This profile is
 unauthenticated local development, not an untrusted-agent sandbox.

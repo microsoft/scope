@@ -35,6 +35,16 @@ Reuse verifies the kubeconfig's API endpoint and CA against Kind before
 building or deploying; matching a context name alone is not sufficient.
 Kubeconfigs are never overwritten.
 
+Add `--full` for the existing local Entra sign-in emulator, both Linux
+coding workers, their agent registration, the
+shared HAR gateway, post-processing and credential-gated model-scanner
+CronJobs. Everything uses local backing services; no Azure account or
+cloud resource is required. Register provider keys yourself through the
+Portal before starting model discovery or real AI runs. The full profile
+does not provide Windows workers or Kubedock task containers.
+Full sign-in uses the existing mkcert certificate helper, strict local
+JWKS verification and seeded fake accounts, never a cloud tenant.
+
 For Podman, pass `--provider podman`; select a local machine connection
 per-command with `CONTAINER_CONNECTION` if needed. Reserve sufficient VM
 disk space for builds and duplicate image storage inside Kind. No
@@ -46,8 +56,9 @@ this does not alter OSS defaults or global npm configuration.
 
 See the [local Kind guide](../../../website/src/content/docs/getting-started/local-kind.md)
 for prerequisites, loopback access, verification, worker images,
-upgrades, persistence and safe cleanup. Local mode is unauthenticated,
-uses public emulator credentials, and must not be exposed or enabled on
+upgrades, persistence and safe cleanup. Core-only mode is unauthenticated;
+full mode uses local Entra test accounts. Both use local emulator
+credentials and must not be exposed or enabled on
 an existing Azure release. All sections below describe the unchanged
 **Azure** deployment.
 
