@@ -19,8 +19,6 @@ import {
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { StatusBadge, OutcomeBadge } from "@/components/StatusBadge";
 import { EnrichmentBadge } from "@/components/EnrichmentBadge";
-import { TaxonomyStatus } from "@/components/TaxonomyStatus";
-import { TaxonomeResultView } from "@/components/TaxonomeResultView";
 import { AssessmentHistory } from "@/components/AssessmentHistory";
 import { ReportStatusBadge } from "@/components/ReportStatusBadge";
 import { LogViewer } from "@/components/LogViewer";
@@ -275,6 +273,7 @@ export function RunDetail() {
   // Changing the run attempt must not lose the originating Experiment link.
   const selectRunAttempt = (runId?: string) => {
     const next = new URLSearchParams(searchParams);
+    next.delete("assessmentId");
     if (runId) next.set("runId", runId);
     else next.delete("runId");
     navigate({ pathname: `/runs/${id}/${tab ?? ""}`, search: next.toString() }, { replace: true, state: location.state });
@@ -375,18 +374,15 @@ export function RunDetail() {
   const taxonomySummary = isViewingHistorical ? activeRun?.taxonomyHandler : run?.taxonomyHandler;
   const showTaxonomy = taxonomeEnabled && Boolean(taxonomySummary);
   const taxonomyEvaluation = showTaxonomy && taxonomySummary?.resultAvailable ? activeRun?.taxonomyEvaluation : undefined;
-  const taxonomyResultQuery = useQuery({
-    // Reassessment can replace the result on the same coding attempt.
-    queryKey: ["taxonomy-evaluation-json", id, activeRun?._id, taxonomyEvaluation?.contentSha256],
-    queryFn: () => api.getTaxonomyEvaluationJson(id!, activeRun!._id),
-    enabled: Boolean(
-      id &&
-      activeRun?._id &&
-      taxonomyEvaluation &&
-      tab === "taxonomy",
-    ),
-    retry: false,
-  });
+  // Pin the attempt on saved-assessment links so a retry never retargets this selection.
+  const selectAssessment = (assessmentId?: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (assessmentId && activeRun) {
+      next.set("runId", activeRun._id);
+      next.set("assessmentId", assessmentId);
+    } else next.delete("assessmentId");
+    navigate({ pathname: `/runs/${id}/taxonomy`, search: next.toString() }, { replace: true, state: location.state });
+  };
   // Fetch the AGENTS.md body (if this run supplied one) for Markdown rendering.
   // Uses the /content endpoint so blob-backed bodies resolve to plain text.
   const agentsMdPromptId = run?.agentsMdPromptId;
@@ -1109,49 +1105,10 @@ export function RunDetail() {
 
         {showTaxonomy && (
           <TabsContent value="taxonomy" className="mt-4 space-y-6">
-            {id && activeRun?._id && run.projectId && <AssessmentHistory key={`${id}:${activeRun._id}`}
-              requestId={id} runId={activeRun._id} projectId={run.projectId} />}
-            <section className="space-y-3 rounded-lg border p-4">
-              <div>
-                <h3 className="text-lg font-medium">Taxonome evaluation</h3>
-                <p className="text-sm text-muted-foreground">
-                  Full SDK result for this exact run attempt.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-                <TaxonomyStatus summary={taxonomySummary} />
-                {taxonomyEvaluation && (
-                  <>
-                    <span>{taxonomyEvaluation.schemaVersion}</span>
-                    <span>{taxonomyEvaluation.sizeBytes.toLocaleString()} bytes</span>
-                    <span className="font-mono">{taxonomyEvaluation.contentSha256.slice(0, 12)}</span>
-                    <Button asChild size="sm" variant="outline">
-                      <a href={`/api/v1/requests/${encodeURIComponent(id!)}/runs/${encodeURIComponent(activeRun!._id)}/taxonomy-evaluation/content`}>
-                        Download JSON
-                      </a>
-                    </Button>
-                  </>
-                )}
-              </div>
-            </section>
-            {taxonomyEvaluation && (
-              <TaxonomeResultView
-                result={taxonomyResultQuery.data}
-                loading={taxonomyResultQuery.isLoading}
-                error={
-                  taxonomyResultQuery.error instanceof Error
-                    ? taxonomyResultQuery.error.message
-                    : undefined
-                }
-                readOnlyLabel={
-                  isViewingHistorical
-                    ? "Historical"
-                    : run.deletedAt
-                      ? "Deleted"
-                      : undefined
-                }
-              />
-            )}
+            {id && activeRun && taxonomySummary && <AssessmentHistory key={`${id}:${activeRun._id}`} requestId={id}
+              runId={activeRun._id} projectId={run.projectId} reference={taxonomyEvaluation} summary={taxonomySummary}
+              selected={searchParams.get("assessmentId") ?? undefined} onSelect={selectAssessment}
+              latestLabel={isViewingHistorical ? "Historical" : run.deletedAt ? "Deleted" : undefined} />}
           </TabsContent>
         )}
 

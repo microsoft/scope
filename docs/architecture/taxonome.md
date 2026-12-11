@@ -138,7 +138,21 @@ bundle; a known terminal outcome without a bundle returns 409 on download.
 A pre-history result is readable as `legacy-<contentSha256>` without backfilling
 on GET or inventing a missing taxonomy revision or date.
 
+Run Details → Taxonomy opens the active assessment. Its header picker loads
+history metadata on demand, including the project-scoped taxonomy `ref` when
+available. Selecting an entry pins `runId` and `assessmentId` in the URL and
+switches both the result panel and download to that entry. **View latest
+assessment** clears the assessment selection without switching coding attempts.
+
 ### Shared report generation
+
+Scope snapshots represented profile names and exact revision numbers into new
+interactive publications, separately from their opaque filter values and the
+baseline. Prefer the name recorded on the immutable profile revision; older
+records can use the owning profile's name at report generation. Missing legacy
+metadata does not select a newer profile version. Existing report bytes are not
+rewritten. The Portal and offline HTML render the same labels and start with
+**All profiles**.
 
 An existing retained report can also be associated with an exact project,
 Experiment and execution through an ordinary completed `ReportDocument`. Its

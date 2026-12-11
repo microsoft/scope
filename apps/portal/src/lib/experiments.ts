@@ -35,6 +35,7 @@ export interface ExperimentBaseline { profileId: string; profileVersionId: strin
 /** Project-scoped metadata; getting a page never downloads result bundles. */
 export interface AssessmentSummary {
   assessmentId: string;
+  taxonomyRef?: string;
   outcome: "completed" | "not-evaluable" | "failed";
   resultAvailable: boolean;
   taxonomyRevisionId?: string;

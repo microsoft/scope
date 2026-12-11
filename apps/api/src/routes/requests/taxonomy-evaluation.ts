@@ -5,8 +5,8 @@ import type { NextFunction, Response } from "express";
 import { z } from "zod";
 import {
   TaxonomyRunResultResponseSchema, TaxonomyArtifactError, parseTaxonomyEvaluation,
-  readTaxonomyEvaluation, taxonomyHistoryEntries,
-  type RunState, type TaxonomyAssessmentHistoryEntry, type TaxonomyEvaluationRef,
+  readTaxonomyEvaluation, taxonomyHistoryEntries, withRetry,
+  type RunState, type TaxonomyAssessmentHistoryEntry, type TaxonomyEvaluationRef, type TaxonomyRevisionDocument,
 } from "shared";
 import { apiRoute } from "../../openapi/api-route.js";
 import type { RouteContext } from "../../route-context.js";
@@ -27,6 +27,7 @@ const referenceSchema = z.object({
 const summarySchema = z.object({
   assessmentId: assessmentIdSchema,
   taxonomyRevisionId: z.string().optional(),
+  taxonomyRef: z.string().optional().describe("Exact readable catalog revision, when still available."),
   assessedAt: z.string().datetime().optional(),
   experimentId: z.string().optional(),
   experimentExecutionId: z.string().optional(),
@@ -38,10 +39,11 @@ const summarySchema = z.object({
 }).openapi("TaxonomyAssessmentSummary");
 
 /** Do not expose internal storage URLs or fabricate an assessment date for legacy results. */
-function summary(entry: TaxonomyAssessmentHistoryEntry): z.infer<typeof summarySchema> {
+function summary(entry: TaxonomyAssessmentHistoryEntry, refs: ReadonlyMap<string, string>): z.infer<typeof summarySchema> {
   return {
     assessmentId: entry.assessmentId,
     taxonomyRevisionId: entry.taxonomyRevisionId,
+    taxonomyRef: entry.taxonomyRevisionId ? refs.get(entry.taxonomyRevisionId) : undefined,
     assessedAt: entry.assessedAt?.toISOString(),
     experimentId: entry.experimentId,
     experimentExecutionId: entry.experimentExecutionId,
@@ -51,6 +53,15 @@ function summary(entry: TaxonomyAssessmentHistoryEntry): z.infer<typeof summaryS
     legacy: entry.legacy,
     resultAvailable: Boolean(entry.result),
   };
+}
+
+/** Only resolve labels for the selected page, never load assessment blobs or another project's catalog. */
+async function revisionRefs(ctx: RouteContext, projectId: string, entries: readonly TaxonomyAssessmentHistoryEntry[]) {
+  const ids = [...new Set(entries.flatMap(entry => entry.taxonomyRevisionId ? [entry.taxonomyRevisionId] : []))];
+  if (!ids.length) return new Map<string, string>();
+  const rows = await withRetry(() => ctx.db.collection<TaxonomyRevisionDocument>("taxonomy-revisions")
+    .find({ projectId, _id: { $in: ids } }, { projection: { _id: 1, ref: 1 } }).toArray());
+  return new Map(rows.map(row => [row._id, row.ref]));
 }
 
 type AssessmentState = Pick<RunState, "_id" | "taxonomyEvaluation" | "taxonomyAssessmentHistory">;
@@ -133,7 +144,9 @@ export function registerRequestsTaxonomyEvaluationRoutes(ctx: RouteContext): voi
       const before = req.query.after === undefined ? entries.length : entries.findIndex(item => item.assessmentId === req.query.after);
       if (before < 0) { res.status(400).json({ error: "Unknown assessment history cursor" }); return; }
       const start = Math.max(0, before - Number(req.query.limit ?? 50));
-      const data = entries.slice(start, before).reverse().map(summary);
+      const page = entries.slice(start, before).reverse();
+      const refs = await revisionRefs(ctx, req.query.projectId, page);
+      const data = page.map(entry => summary(entry, refs));
       res.json({ data, ...(start > 0 && { nextCursor: data[data.length - 1].assessmentId }) });
     },
   });
@@ -149,7 +162,7 @@ export function registerRequestsTaxonomyEvaluationRoutes(ctx: RouteContext): voi
       if (!run) return;
       const entry = taxonomyHistoryEntries(run).find(item => item.assessmentId === assessmentId);
       if (!entry) { res.status(404).json({ error: "Taxonomy assessment not found" }); return; }
-      const assessment = summary(entry);
+      const assessment = summary(entry, await revisionRefs(ctx, req.query.projectId, [entry]));
       if (!entry.result) { res.json({ assessment }); return; }
       try {
         const { bytes } = await readTaxonomyEvaluation(ctx.blobStorage, entry.result);

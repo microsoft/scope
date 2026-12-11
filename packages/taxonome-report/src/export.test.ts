@@ -19,14 +19,15 @@ function fixture() {
     schema_version: "scope/taxonomy/v1", id: "catalog", version: "1.0.0",
     surfaces: [{ id: "surface", label: "Surface" }], elements: [element],
   }, [element], { handlers: createHandlerRegistry() });
-  const run = { id: "attempt", scenario: { id: "scenario", label: "Scenario" }, profile: { id: "base", label: "Base" } };
+  const run = { id: "attempt", scenario: { id: "scenario", label: "Scenario" }, profile: { id: "base", label: "Recorded A · revision 1" } };
+  const otherProfile = { id: "opaque-version", label: "Recorded A · revision 2" };
   const report = buildInteractiveReport({
     title: "Original </script><script>window.injected=true</script>", taxonomy,
-    members: [run, { ...run, id: "other-attempt", scenario: { id: "other", label: "Other scenario" } }].map(member => ({
+    members: [run, { ...run, id: "other-attempt", profile: otherProfile, scenario: { id: "other", label: "Other scenario" } }].map(member => ({
       id: member.id, run: member, input: { kind: "invalid", source: "fixture", root: "fixture",
         runId: member.id, error: "No recorded ATIF" },
     })),
-    results: [], profiles: [run.profile], baselineProfileId: "base",
+    results: [], profiles: [run.profile, otherProfile], baselineProfileId: "base",
   });
   const content = Buffer.from(JSON.stringify(report, null, 2) + "\n");
   return { content, title: report.title, integrity: { sizeBytes: content.length, sha256: createHash("sha256").update(content).digest("hex") } };
@@ -97,6 +98,14 @@ it("opens the exported attachment directly offline with safe text and byte-ident
     await expect.poll(memberIds).toEqual(["attempt", "other-attempt"]);
     expect(await page.locator("#coverage .population").textContent()).toContain("2 / 2");
     expect(await page.getByText("Comparisons within each scenario; rates are not pooled across tasks", { exact: true }).count()).toBe(1);
+    // Frozen names distinguish exact revisions offline; filtering must not change the report baseline.
+    const profile = page.getByRole("combobox", { name: "Profile", exact: true });
+    expect(await profile.locator("option:checked").innerText()).toBe("All profiles");
+    await profile.selectOption({ label: "Recorded A · revision 2" });
+    expect(await profile.inputValue()).toBe("opaque-version");
+    await expect.poll(memberIds).toEqual(["other-attempt"]);
+    await profile.selectOption({ label: "All profiles" });
+    await expect.poll(memberIds).toEqual(["attempt", "other-attempt"]);
     await page.getByRole("combobox", { name: "Evidence trajectory", exact: true }).selectOption("attempt");
     expect(await page.getByRole("combobox", { name: "Evidence trajectory", exact: true }).inputValue()).toBe("attempt");
     const downloading = page.waitForEvent("download");

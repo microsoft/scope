@@ -8,7 +8,7 @@ import { gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import {
   TAXONOMY_LIMITS as L, taxonomySha256, type ExperimentCollections, type ExperimentRequestState,
-  type TaxonomyReadoutJob, type RunState, type RunHistoryDocument,
+  type TaxonomyReadoutJob, type RunState, type RunHistoryDocument, type ExactProfileVersion, type ExperimentBaseline,
 } from "shared";
 import { processTaxonomyReadout } from "./taxonomy-readout.js";
 import { normalizeTaxonomyDocuments, createHandlerRegistry, createInputIdentity, parseScopeAtif,
@@ -40,7 +40,7 @@ function setup(pairs: Pair[], count = pairs.length) {
   const vector = vi.fn(async function* (_job: TaxonomyReadoutJob, size: number) {
     for (let i = 0; i < pairs.length; i += size) yield pairs.slice(i, i + size);
   });
-  const requests = vi.fn(async (_project: string, ids: string[]): Promise<{ _id: string; run?: RunState }[]> =>
+  const requests = vi.fn(async (_project: string, ids: string[]): Promise<({ _id: string; run?: RunState } & Partial<ExperimentBaseline>)[]> =>
     ids.map(_id => ({ _id })));
   const history = vi.fn(async (_project: string, _refs: readonly Pair[]): Promise<RunHistoryDocument[]> => []);
   const storage = {
@@ -48,7 +48,8 @@ function setup(pairs: Pair[], count = pairs.length) {
     uploadJsonStream: vi.fn(async (url: string, body: Readable) => { blobs.set(url, await buffer(body)); return url; }),
     uploadText: vi.fn(async (url: string, body: string) => { blobs.set(url, Buffer.from(body)); return url; }),
   };
-  const reader = { store: { iterateExecutionRequestPages: vector }, storage, requests, history, taxonomy: vi.fn(async () => taxonomy),
+  const profileVersions = vi.fn(async (_project: string, _selections: readonly ExperimentBaseline[]): Promise<ExactProfileVersion[]> => []);
+  const reader = { store: { iterateExecutionRequestPages: vector }, storage, requests, history, profileVersions, taxonomy: vi.fn(async () => taxonomy),
     experiments: { updateOne, findOneAndUpdate, findOne } as unknown as ExperimentCollections["experiments"] };
   const terminal = () => updateOne.mock.calls.at(-1)?.[1].$set["execution.taxonomyReadout"];
   return { reader, storage, requests, history, vector, blobs, terminal, updateOne, findOneAndUpdate, findOne };
@@ -78,8 +79,11 @@ describe("typed Taxonome worker", () => {
     const f = setup([pair]);
     const selected = artifact(pair);
     f.blobs.set(selected.ref.url, selected.compressed);
-    f.requests.mockResolvedValue([{ _id: "q", run: { ...selected.run,
+    const identity = { profileId: "root", profileVersionId: "profile" };
+    f.requests.mockResolvedValue([{ _id: "q", ...identity, run: { ...selected.run,
       tokenUsage: { promptTokens: 7, completionTokens: 3, totalTokens: 10 } } }]);
+    f.reader.profileVersions.mockResolvedValue([{ ...identity, name: "Recorded A", nameSource: "revision",
+      version: 3, createdAt: new Date(0) }]);
     f.findOneAndUpdate.mockResolvedValue({ execution: {
       taxonomy: { ...pin, baseline: { profileId: "profile", profileVersionId: "profile" } },
       taxonomyReadout: { updatedAt: new Date() }, requests: { entryCount: 1 },
@@ -92,7 +96,10 @@ describe("typed Taxonome worker", () => {
     });
     const bytes = f.blobs.get(publication.interactive.jsonUrl)!;
     expect(publication.interactive.contentIntegrity).toEqual({ sizeBytes: bytes.length, sha256: taxonomySha256(bytes) });
-    const complete: { members: unknown[]; evaluations: unknown[]; envelopes: unknown[]; imported_results: { runs: unknown[] } } = JSON.parse(bytes.toString());
+    const complete: { profiles: unknown[]; members: unknown[]; evaluations: unknown[]; envelopes: unknown[]; imported_results: { runs: unknown[] } } = JSON.parse(bytes.toString());
+    expect(f.reader.profileVersions).toHaveBeenCalledWith("p", [identity]);
+    expect(complete.profiles).toEqual([{ id: "profile", label: "Recorded A · revision 3",
+      metadata: { name: "Recorded A", nameSource: "revision", profileId: "root", version: 3 } }]);
     expect(complete.members).toHaveLength(1);
     expect(complete.evaluations).toHaveLength(1);
     expect(complete.envelopes).toHaveLength(1);

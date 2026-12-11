@@ -4,7 +4,7 @@
 import type { DequeuedMessageItem } from "@azure/storage-queue";
 import { createAgentBehaviorHandlerRegistry } from "ax-taxonomy";
 import {
-  TaxonomyReadoutJobSchema, type ExperimentDocument, type LogEvent, type RequestDocument,
+  TaxonomyReadoutJobSchema, readExactProfileVersions, type ExperimentDocument, type LogEvent, type RequestDocument,
   type RunHistoryDocument, type VisibilityHeartbeat, type TaxonomyRevisionDocument, type TaxonomyElementRevisionDocument,
 } from "shared";
 import { ReadoutQueueProcessor } from "./readout-queue-processor.js";
@@ -24,6 +24,7 @@ export class RegisteredReadoutQueueProcessor extends ReadoutQueueProcessor {
     } else {
       await processTaxonomyReadout({
         experiments: this.collection, store: this.experimentStore(), storage: this.blobStorage,
+        profileVersions: (projectId, selections) => readExactProfileVersions(this.db, projectId, selections),
         taxonomy: async (projectId, pin) => {
           const revision = await this.db.collection<TaxonomyRevisionDocument>("taxonomy-revisions").findOne({
             _id: pin.taxonomyRevisionId, projectId, ref: pin.ref, contentSha256: pin.contentSha256,

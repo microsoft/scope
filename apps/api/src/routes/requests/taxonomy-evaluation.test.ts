@@ -8,7 +8,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import supertest from "supertest";
 import { app, _injectTestDependencies } from "../../index.js";
 import { useTestServer } from "../../test-server.js";
-import { createAllMockDependencies } from "../../test-helpers.js";
+import { createAllMockDependencies, createMockCollection } from "../../test-helpers.js";
 import type { TaxonomyAssessmentHistoryEntry } from "shared";
 
 vi.mock("db-migrations/check-migrations", () => ({
@@ -124,9 +124,13 @@ describe("taxonomy evaluation JSON endpoint", () => {
   it("lists only metadata, without touching blobs, and keeps a cursor stable across a new publication", async () => {
     mockHistory([older, latest]);
     const list = `${attempt}/taxonomy-assessments`;
+    const revisions = createMockCollection([{ _id: "rev-new", ref: "tool-usage@r2" }]);
+    vi.mocked(mocks.db.collection).mockReturnValueOnce(revisions);
     const first = await supertest(testServer()).get(list).query({ projectId: "project", limit: 1 }).expect(200);
     expect(first.body).toEqual({ data: [{ assessmentId: "new", taxonomyRevisionId: "rev-new", outcome: "completed",
-      resultAvailable: true }], nextCursor: "new" });
+      taxonomyRef: "tool-usage@r2", resultAvailable: true }], nextCursor: "new" });
+    expect(revisions.find).toHaveBeenCalledWith({ projectId: "project", _id: { $in: ["rev-new"] } },
+      { projection: { _id: 1, ref: 1 } });
 
     // Another writer may publish between page fetches. The original boundary must not move.
     mockHistory([older, latest, { assessmentId: "failure", outcome: "failed", reason: "Worker failed" }]);

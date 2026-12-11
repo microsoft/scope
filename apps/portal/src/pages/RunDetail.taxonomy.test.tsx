@@ -189,7 +189,7 @@ describe("RunDetail Taxonomy tab", () => {
 
   it("opens exact-attempt history on demand and displays a terminal entry without downloading a result", async () => {
     const user = userEvent.setup();
-    const entry = { assessmentId: "old", taxonomyRevisionId: "catalog-r1", outcome: "not-evaluable",
+    const entry = { assessmentId: "old", taxonomyRevisionId: "opaque", taxonomyRef: "catalog@r1", outcome: "not-evaluable",
       resultAvailable: false, reason: "no-atif" };
     mocks.listTaxonomyAssessments.mockResolvedValue({ data: [entry] });
     mocks.getTaxonomyAssessment.mockResolvedValue({ assessment: entry });
@@ -197,10 +197,16 @@ describe("RunDetail Taxonomy tab", () => {
     await screen.findByText("Observed behavior");
     expect(mocks.listTaxonomyAssessments).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Assessment history" }));
-    await user.click(await screen.findByRole("button", { name: /catalog-r1/ }));
+    await user.click(await screen.findByRole("button", { name: /catalog@r1/ }));
     expect(await screen.findByText("no-atif")).toBeTruthy();
     expect(mocks.getTaxonomyAssessment).toHaveBeenCalledWith("request-1", "run-1", "owner-project", "old");
     expect(screen.queryByText("Download selected result (.json.gz)")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Download JSON" })).toBeNull();
+    expect(screen.queryByText("Observed behavior")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "View latest assessment" }));
+    expect(await screen.findByText("Observed behavior")).toBeTruthy();
+    expect(screen.queryByText("no-atif")).toBeNull();
   });
 
   it("hides generic handler bookkeeping on an unassessed attempt", async () => {
@@ -215,14 +221,36 @@ describe("RunDetail Taxonomy tab", () => {
 
   it("downloads selected history using the owning project on a direct link", async () => {
     const user = userEvent.setup();
-    const entry = { assessmentId: "older-success", taxonomyRevisionId: "catalog-r1", outcome: "completed", resultAvailable: true };
+    const entry = { assessmentId: "older-success", taxonomyRevisionId: "opaque", taxonomyRef: "catalog@r1", outcome: "completed", resultAvailable: true };
     mocks.listTaxonomyAssessments.mockResolvedValue({ data: [entry] });
     mocks.getTaxonomyAssessment.mockResolvedValue({ assessment: entry, result: taxonomyResult });
     renderDetail();
     await user.click(await screen.findByRole("button", { name: "Assessment history" }));
-    await user.click(await screen.findByRole("button", { name: /catalog-r1/ }));
+    await user.click(await screen.findByRole("button", { name: /catalog@r1/ }));
     expect((await screen.findByRole("link", { name: /Download selected result/ })).getAttribute("href"))
       .toContain("projectId=owner-project&assessmentId=older-success");
+    expect(screen.getAllByText("Observed behavior")).toHaveLength(1);
+  });
+
+  it("opens only the bookmarked result and drops its selection when changing coding attempts", async () => {
+    const user = userEvent.setup();
+    const request = runDocument();
+    const archived = { ...request.run, _id: "previous", attemptNumber: 1, taxonomyHandler: request.taxonomyHandler };
+    const current = { ...request.run, attemptNumber: 2 };
+    mocks.getRun.mockResolvedValue({ ...request, run: current });
+    mocks.listRunAttempts.mockResolvedValue([archived, current]);
+    mocks.getTaxonomyAssessment.mockResolvedValue({ assessment: { assessmentId: "saved", taxonomyRef: "catalog@r1",
+      outcome: "failed", reason: "Saved failure", resultAvailable: false } });
+    renderDetail({ search: "?runId=previous&assessmentId=saved" });
+    expect(await screen.findByText("Saved failure")).toBeTruthy();
+    expect(mocks.getTaxonomyEvaluationJson).not.toHaveBeenCalled();
+    expect(mocks.listTaxonomyAssessments).not.toHaveBeenCalled();
+
+    // Returning to the current coding attempt must not request the archived attempt's saved ID.
+    await user.click(screen.getByRole("button", { name: "View latest attempt" }));
+    expect(await screen.findByText("Observed behavior")).toBeTruthy();
+    expect(mocks.getTaxonomyAssessment.mock.calls.every((args: unknown[]) => args[1] === "previous")).toBe(true);
+    expect(screen.queryByText("Saved failure")).toBeNull();
   });
 
   it("does not fetch an existing result from a bookmarked tab while the flag is off or unknown", async () => {

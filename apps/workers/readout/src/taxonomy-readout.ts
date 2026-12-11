@@ -3,14 +3,14 @@
 
 import { randomUUID } from "node:crypto";
 import { generateTaxonomyReport, generateScopeInteractiveReport, INTERACTIVE_REPORT_LIMITS, REPORT_LIMITS, validateAssessmentManifest,
-  type ImportedReportRun, type TaxonomyReportOptions, type TaxonomyReportMember } from "taxonomy-engine";
+  type ImportedReportRun, type ReportProfile, type TaxonomyReportOptions, type TaxonomyReportMember } from "taxonomy-engine";
 import {
   PROCESSING_LEASE_MS, TAXONOMY_LIMITS as L, TaxonomyArtifactError, parseTaxonomyEvaluation,
   readTaxonomyEvaluation, startClaimRenewal, taxonomyExecutionFilter, taxonomySha256, withRetry,
   inspectExecutionAssessment, taxonomyReportRun, readTaxonomyBytes, taxonomyOutputEligibility, experimentSelections,
   type TaxonomyAttempt, type TaxonomyAssessmentHistoryEntry,
   type BlobStorage, type ExperimentCollections, type ExperimentDocument, type ExperimentRequestState,
-  type ExperimentStore, type ExperimentTaxonomySelection, type RequestDocument, type RunHistoryDocument,
+  type ExactProfileVersion, type ExperimentBaseline, type ExperimentStore, type ExperimentTaxonomySelection, type RequestDocument, type RunHistoryDocument,
   type TaxonomyReadoutJob, type TaxonomyInteractiveArtifact,
 } from "shared";
 import { writeTaxonomyParts } from "./taxonomy-part-writer.js";
@@ -23,6 +23,7 @@ interface Reader {
   experiments: ExperimentCollections["experiments"];
   store: Pick<ExperimentStore, "iterateExecutionRequestPages">;
   storage: Storage;
+  profileVersions(projectId: string, selections: readonly ExperimentBaseline[]): Promise<ExactProfileVersion[]>;
   taxonomy(projectId: string, pin: ExperimentTaxonomySelection): Promise<TaxonomyReportOptions["taxonomy"]>;
   requests(projectId: string, ids: string[]): Promise<(Pick<RequestDocument, "_id" | "run"> &
     Partial<Pick<RequestDocument, "scenario" | "taskPromptId" | "profileId" | "profileVersionId" |
@@ -129,6 +130,7 @@ async function stageReadout(
   const comparisonContexts: Record<string, unknown> = {};
   const contextVariants = new Map<string, Map<string, unknown>>();
   const recordedSources: unknown[] = [];
+  const representedProfiles = new Map<string, ExperimentBaseline>();
   let retainedBytes = 0;
   const { baseline } = experimentSelections(execution);
   const comparisonEligible = taxonomyOutputEligibility(execution).comparison;
@@ -137,6 +139,10 @@ async function stageReadout(
     const run = outcome.state === "completed" && !request?.scenario
       ? outcome.result.run : taxonomyReportRun(pair.runId, pair.requestId, request);
     if (comparisonEligible && members.length < INTERACTIVE_REPORT_LIMITS.members) {
+      if (request?.profileId && request.profileVersionId) {
+        const { profileId, profileVersionId } = request;
+        representedProfiles.set(JSON.stringify([profileId, profileVersionId]), { profileId, profileVersionId });
+      }
       if (exact) importedRuns.push(interactiveAttempt(exact, run.profile.id, run.scenario.id));
       if (exact) recordedSources.push({
         request: { _id: pair.requestId, scenario: request?.scenario, profileId: request?.profileId,
@@ -161,6 +167,7 @@ async function stageReadout(
     } else if (members.length === INTERACTIVE_REPORT_LIMITS.members) {
       importedRuns.length = 0;
       recordedSources.length = 0;
+      representedProfiles.clear();
       contextVariants.clear();
     }
     if (outcome.state === "completed") {
@@ -204,9 +211,19 @@ async function stageReadout(
     interactive = { status: "unavailable", reason: "population-limit", memberCount: members.length, limit: INTERACTIVE_REPORT_LIMITS.members };
   } else {
     try {
+      // Freeze names and exact revision numbers into the artifact; file:// reports cannot consult a catalog.
+      const profiles = new Map<string, ReportProfile>(members.map(({ run }) => [run.profile.id, run.profile]));
+      const identities = [...representedProfiles.values()];
+      if (new Set(identities.map(row => row.profileVersionId)).size !== identities.length) {
+        throw new Error("Ambiguous profile version in interactive comparison");
+      }
+      for (const row of await reader.profileVersions(projectId, identities)) {
+        profiles.set(row.profileVersionId, { id: row.profileVersionId, label: `${row.name} · revision ${row.version}`,
+          metadata: { name: row.name, nameSource: row.nameSource, profileId: row.profileId, version: row.version } });
+      }
       const complete = await generateScopeInteractiveReport({
         ...sourceOptions, title: "Scope taxonomy comparison", baselineProfileId: baseline.profileVersionId,
-        importedRuns, comparisonContexts,
+        profiles: [...profiles.values()], importedRuns, comparisonContexts,
         provenance: { projectId, experimentId, experimentExecutionId: job.experimentExecutionId,
           taxonomyRevisionId: taxonomy.taxonomyRevisionId, vectorFingerprint: job.vectorFingerprint,
           baseline, source_snapshot: { requests: recordedSources },

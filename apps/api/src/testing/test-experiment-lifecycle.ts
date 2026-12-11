@@ -8,7 +8,7 @@ import { OpenAPIRegistry } from "@asteasolutions/zod-to-openapi";
 import type { Document } from "mongodb";
 import { vi } from "vitest";
 import { normalizePinnedAgentBehaviorTaxonomy } from "ax-taxonomy";
-import { ExperimentStore, FixedPayloadStore, taxonomyContentSha256, type ExperimentDocument } from "shared";
+import { ExperimentStore, FixedPayloadStore, readExactProfileVersions, taxonomyContentSha256, type ExperimentDocument } from "shared";
 import type { PromptExecutor } from "taxonomy-engine";
 import { HandlerDispatcher } from "../../../scheduler/src/handler-dispatcher.js";
 import { TaxonomeHandler } from "../../../workers/post-processor/src/handlers/taxonome-handler.js";
@@ -111,8 +111,14 @@ export function lifecycleFixture() {
   const catalogs = [catalog(projectId), catalog("other")];
   const revisions = collection(catalogs.flatMap(c => c.revisions));
   const elements = collection(catalogs.flatMap(c => c.elements));
+  const profiles = collection(["P", "Q"].map(_id => ({ _id, name: _id, projectId, latestVersion: 1 })));
+  const profileVersions = collection(profiles.rows.map(p => ({
+    _id: `${p._id}@1`, profileId: p._id, projectId, workerType: "coder", model: "fixture", version: 1, createdAt: new Date(0),
+  })));
   const db = { collection: (name: string) => {
     switch (name) {
+      case "profiles": return profiles;
+      case "profile-versions": return profileVersions;
       case "services": return stores.services;
       case "experiment-creation-intents": return intents;
       case "taxonomy-revisions": return revisions;
@@ -120,12 +126,10 @@ export function lifecycleFixture() {
       default: throw new Error(`Unknown fixture collection: ${name}`);
     }
   } };
-  const profiles = ["P", "Q"].map(_id => ({ _id, projectId, latestVersion: 1 }));
   const ctx = { app, registry: new OpenAPIRegistry(), db, blobStorage: storage, requestCollection: requests,
     experimentCollection: stores.experiments, experimentChunksCollection: stores.chunks, experimentExecutionsCollection: stores.executions,
     runsCollection: history, featureFlagCollection: collection([{ key: "taxonome", enabled: true }]),
-    profileCollection: collection(profiles), profileVersionCollection: collection(profiles.map(p => ({
-      _id: `${p._id}@1`, profileId: p._id, projectId, workerType: "coder", model: "fixture", version: 1 }))),
+    profileCollection: profiles, profileVersionCollection: profileVersions,
     taskPromptStore: { findOrCreate: async () => ({ _id: "task" }) }, modelCollection: collection(),
     agentCollection: collection([{ _id: "coder", available: true, supportedModels: ["fixture"], defaultModel: "fixture",
       versions: [{ agentVersion: "v1", queueName: "queue-coder", status: "active", createdAt: new Date(0) }] }]),
@@ -175,6 +179,7 @@ export function lifecycleFixture() {
     const job = await scheduleInitialTaxonomyReadout(stores as never, requests as never, history as never, projectId, root()._id);
     if (job) {
       await processTaxonomyReadout({ experiments: stores.experiments as never, store, storage: storage as never,
+        profileVersions: (p, selections) => readExactProfileVersions(ctx.db, p, selections),
         requests: async (p, ids) => requests.find({ projectId: p, _id: { $in: ids } }).toArray() as never,
         history: async () => [], taxonomy: async (p, pin) => {
           const revision = await revisions.findOne({ projectId: p, _id: pin.taxonomyRevisionId });
