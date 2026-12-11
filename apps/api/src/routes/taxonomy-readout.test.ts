@@ -15,12 +15,13 @@ describe("typed Taxonome readout routes", () => {
   const app = express();
   const server = useTestServer(app);
   const updateOne = vi.fn();
+  const findArchive = vi.fn();
   const findOne = vi.fn();
   const openBlobReadStream = vi.fn();
   const registry = new OpenAPIRegistry();
   registerTaxonomyReadoutRoutes({
     app, registry, featureFlagCollection: { findOne },
-    experimentCollection: { updateOne }, blobStorage: { openBlobReadStream },
+    experimentCollection: { updateOne }, experimentExecutionsCollection: { findOne: findArchive }, blobStorage: { openBlobReadStream },
   } as unknown as RouteContext);
   const route = "/api/v1/experiments/exp/taxonomy-readout";
   const project = "?projectId=project";
@@ -34,6 +35,7 @@ describe("typed Taxonome readout routes", () => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
     findOne.mockResolvedValue({ enabled: true });
+    findArchive.mockResolvedValue(null);
     updateOne.mockResolvedValue({ matchedCount: 1 });
     mockHead();
   });
@@ -145,6 +147,29 @@ describe("typed Taxonome readout routes", () => {
     expect(openBlobReadStream).not.toHaveBeenCalled();
     openBlobReadStream.mockImplementation(async () => ({ body: Readable.from([Buffer.alloc(bytes.length)]) }));
     expect((await supertest(server()).get(url)).status).toBe(409);
+  });
+
+  it("serves the archived summary and complete generation without substituting current bytes", async () => {
+    const bytes = Buffer.from('{"schema_version":"taxonome/interactive-report/v1"}');
+    const integrity = { sizeBytes: bytes.length, sha256: taxonomySha256(bytes) };
+    const ref = { experimentExecutionId: "archived", taxonomyRevisionId: "prior-taxonomy", vectorFingerprint: "old-vector",
+      status: "done", updatedAt: new Date(), jsonUrl: "old-summary", jsonIntegrity: integrity,
+      markdownUrl: "old-markdown", markdownIntegrity: integrity, interactive: { status: "done",
+        schemaVersion: "taxonome/interactive-report/v1", generation: "old-generation", memberCount: 1,
+        contentIntegrity: integrity, jsonUrl: "old-interactive", jsonIntegrity: integrity } };
+    findArchive.mockImplementation(async (filter: { _id: string; projectId: string; experimentId: string }) =>
+      filter._id === "archived" && filter.projectId === "project" && filter.experimentId === "exp"
+      ? { experimentExecutionId: "archived", requests: { entryCount: 1 },
+      vectorFingerprint: "old-vector", taxonomy: { taxonomyRevisionId: "prior-taxonomy" }, taxonomyReadout: ref } : null);
+    openBlobReadStream.mockImplementation(async () => ({ body: Readable.from([bytes]) }));
+    const query = `${project}&executionId=archived`;
+    expect((await supertest(server()).get(route + query)).body.experimentExecutionId).toBe("archived");
+    for (const [path, url] of [["json", "old-summary"], ["markdown", "old-markdown"], ["interactive/json", "old-interactive"]]) {
+      const selected = path === "interactive/json" ? "&generation=old-generation&taxonomyRevisionId=prior-taxonomy" : "";
+      expect((await supertest(server()).get(`${route}/${path}${query}${selected}`)).status).toBe(200);
+      expect(openBlobReadStream).toHaveBeenLastCalledWith(url, expect.any(AbortSignal));
+    }
+    expect((await supertest(server()).get(`${route}/json?projectId=foreign&executionId=archived`)).status).toBe(404);
   });
 
   /** Stage two authenticated descriptor levels as they would be published by the winning worker. */

@@ -148,7 +148,7 @@ describe.runIf(uri)("CLI and Portal experiment composition contract", () => {
     const expected = await requests.findOne({ _id: standalone.body.id });
 
     const composed = await request(server()).post("/api/v1/experiments").query({ projectId }).send({
-      mode: "compose", metadata: { name: "Harness parity" }, requests: [
+      mode: "create", metadata: { name: "Harness parity" }, requests: [
         { ...entry, profileVariations: ["alternate@2"] },
         { scenario, workerType: "b", codebase: "source" },
       ],
@@ -189,7 +189,7 @@ describe.runIf(uri)("CLI and Portal experiment composition contract", () => {
     const task = `Rejected ${name}`;
     const scenario = { task, criteria: ["works"] };
     const result = await request(server()).post("/api/v1/experiments").query({ projectId }).send({
-      mode: "compose", metadata: { name: task }, requests: [{ scenario, workerType: "b" }, { scenario, ...bad }],
+      mode: "create", metadata: { name: task }, requests: [{ scenario, workerType: "b" }, { scenario, ...bad }],
     });
     expect(result.status, result.text).toBe(status);
     expect(result.body.error.toLowerCase()).toContain(message.toLowerCase());
@@ -202,7 +202,7 @@ describe.runIf(uri)("CLI and Portal experiment composition contract", () => {
   it("limits the aggregate expanded size before looking up or writing members", async () => {
     const config = { scenario: { task: "Too many", criteria: [] }, profileId: "base", profileVariations: Array(24).fill("unregistered"), count: 10 };
     const response = await request(server()).post("/api/v1/experiments").query({ projectId }).send({
-      mode: "compose", metadata: { name: "oversized" }, requests: Array(1001).fill(config),
+      mode: "create", metadata: { name: "oversized" }, requests: Array(1001).fill(config),
     });
     expect(response.status).toBe(400);
     expect(response.body.details).toContainEqual({ path: "requests", message: expect.stringContaining("250000 expanded") });

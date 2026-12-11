@@ -34,24 +34,20 @@ describe("taxonomy composition baseline designation", () => {
 
   it("designates the original base once, independently of variations and repetitions", async () => {
     const output = await prepareExperimentRequests(context, "p", "e",
-      [entry("base", ["other"]), entry("base")], now, true);
+      [entry("base", ["other"]), entry("base")], now);
     expect(output.baseline).toEqual({ profileId: "base", profileVersionId: "base@1" });
     expect(output.requests.map(request => request.profileVersionId)).toEqual(["base@1", "other@1", "base@1"]);
   });
 
-  it("rejects ambiguous or absent exact bases before materialization", async () => {
-    await expect(prepareExperimentRequests(context, "p", "e", [entry("base"), entry("other")], now, true))
-      .rejects.toMatchObject({ status: 400 });
-    await expect(prepareExperimentRequests(context, "p", "e", [entry()], now, true))
-      .rejects.toMatchObject({ status: 400 });
-    await expect(prepareExperimentRequests(context, "p", "e", [], now, true))
+  it("rejects conflicting designated bases before materialization", async () => {
+    await expect(prepareExperimentRequests(context, "p", "e", [entry("base"), entry("other")], now))
       .rejects.toMatchObject({ status: 400 });
     expect(materialize).not.toHaveBeenCalled();
     expect(newPendingRequest).not.toHaveBeenCalled();
   });
 
-  it("leaves non-taxonomy mixed bases and empty compositions unchanged", async () => {
-    const output = await prepareExperimentRequests(context, "p", "e", [entry("base"), entry("other")], now);
+  it("does not derive a baseline for an addition or an empty composition", async () => {
+    const output = await prepareExperimentRequests(context, "p", "e", [entry("base"), entry("other")], now, { deriveBaseline: false });
     expect(output.requests).toHaveLength(2);
     expect(output.baseline).toBeUndefined();
     expect((await prepareExperimentRequests(context, "p", "e", [], now)).requests).toEqual([]);

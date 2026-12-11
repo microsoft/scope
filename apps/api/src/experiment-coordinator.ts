@@ -12,6 +12,7 @@ import {
   PROCESSING_LEASE_MS,
   FixedPayloadStore,
   fingerprintExperimentPayload,
+  selectExecutionAssessment,
   type ExperimentBlocker,
   type ExperimentDocument,
   type ExperimentExecutionHistoryDocument,
@@ -290,15 +291,20 @@ export class ExperimentCoordinator {
       }
 
       await armPublishedTaxonomyRuns(this.collections.requests, experiment, requests, byId);
-      const projected = requests.map((request) =>
-        this.projectRequest(
+      const currentPin = experiment.execution.taxonomy;
+      const executionId = experiment.execution.experimentExecutionId;
+      const projected = requests.map((request) => {
+        const state = this.projectRequest(
           request.requestId,
           request.runId,
           byId.get(request.requestId),
           producers,
           taxonomyRevisionId,
-        ),
-      );
+        );
+        const taxonomyOutcome = currentPin && selectExecutionAssessment(byId.get(request.requestId)?.run,
+          currentPin, experimentId, executionId, request.taxonomyOutcome);
+        return taxonomyOutcome ? { ...state, taxonomyOutcome } : state;
+      });
       const blockers = projected
         .flatMap((request) => request.blockers)
         .slice(0, 32);

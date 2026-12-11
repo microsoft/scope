@@ -544,7 +544,7 @@ describe.runIf(uri)("Experiment lifecycle on MongoDB with a fixture worker", () 
 
   it("creates, claims, hydrates and becomes ready from exact persisted handler facts", async () => {
     const create = await request(app).post("/api/v1/experiments").query({ projectId }).send({
-      mode: "compose", metadata: { name: "Fixture experiment" },
+      mode: "create", metadata: { name: "Fixture experiment" },
       requests: [{ scenario: { task: "Fixture task", criteria: [] }, maxIterations: 1, workerType }],
     });
     expect(create.status, create.text).toBe(201);

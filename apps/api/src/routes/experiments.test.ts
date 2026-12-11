@@ -82,13 +82,14 @@ describe("Experiment API contract", () => {
   it.each([
     { rollout: "absent", handler: "scope/timeout-v1", threshold: 1, status: 409 },
     { rollout: "legacy", handler: "scope/timeout-v1", threshold: 1, status: 409 },
+    { rollout: "pre-history", handler: "scope/timeout-v1", threshold: 1, status: 409 },
     { rollout: "backfill", handler: "scope/timeout-v1", threshold: 1, status: 409 },
     { rollout: "no-atif-edge", handler: "scope/timeout-v1", threshold: 1, status: 409 },
     { rollout: "no-atif-producer", handler: "scope/timeout-v1", threshold: 1, status: 409 },
     { rollout: "invalid-atif-version", handler: "scope/timeout-v1", threshold: 1, status: 409 },
     { rollout: "ready", handler: "unknown/handler", threshold: 1, status: 400 },
     { rollout: "ready", handler: "scope/timeout-v1", threshold: -1, status: 400 },
-    { rollout: "ready", handler: "scope/timeout-v1", threshold: 1, status: 400 },
+    { rollout: "ready", handler: "scope/timeout-v1", threshold: 1, status: 201 },
   ])("validates the actual producer and executable pin before publication: $rollout $handler $threshold", async ({
     rollout, handler, threshold, status,
   }) => {
@@ -103,7 +104,7 @@ describe("Experiment API contract", () => {
     const registrations = [
       ...(rollout === "no-atif-producer" ? [] : [{ _id: "pp-atif", version: rollout === "invalid-atif-version" ? 0 : 1,
         selector: "atif", dependsOn: [] }]),
-      ...(rollout === "absent" ? [] : [{ _id: "pp-taxonomy", version: rollout === "legacy" ? 1 : 2,
+      ...(rollout === "absent" ? [] : [{ _id: "pp-taxonomy", version: rollout === "legacy" ? 1 : rollout === "pre-history" ? 2 : 3,
         autoBackfill: rollout === "backfill" || rollout === "legacy", selector: "taxonomy",
         dependsOn: rollout === "no-atif-edge" ? [] : ["pp-atif"] }]),
     ];
@@ -112,10 +113,10 @@ describe("Experiment API contract", () => {
     const { app } = harness({
       experimentCollection: root, requestCollection: {}, featureFlagCollection: { findOne: async () => ({ enabled: true }) },
       db: { collection: (name: string) => name === "services" ? { find: registration } : journal },
-      taxonomyRevisionStore: { get: async () => revision }, taxonomyElementRevisionStore: { getByRefs: getElements },
+      taxonomyRevisionStore: { getByRef: async () => revision }, taxonomyElementRevisionStore: { getByRefs: getElements },
     } as unknown as Partial<RouteContext>);
     const response = await request(app).post("/api/v1/experiments?projectId=project-1")
-      .send({ mode: "empty", taxonomyRevisionId: "pin", metadata: { name: "Pinned" } });
+      .send({ mode: "empty", taxonomyRef: "catalog@r1", metadata: { name: "Pinned" } });
     expect(response.status, JSON.stringify(response.body)).toBe(status);
     expect(registration).toHaveBeenCalledWith(
       { _id: { $in: ["pp-taxonomy", "pp-atif"] }, type: "post-process-handler" },
@@ -313,7 +314,7 @@ describe("Experiment API contract", () => {
     }, expect.objectContaining({ projection: expect.any(Object) }));
   });
 
-  it("enforces explicit empty and compose modes", async () => {
+  it("enforces explicit empty and create modes", async () => {
     const { app } = harness();
 
     const emptyWithMembers = await request(app)
@@ -327,7 +328,7 @@ describe("Experiment API contract", () => {
     const composeWithoutMembers = await request(app)
       .post("/api/v1/experiments?projectId=project-1")
       .send({
-        mode: "compose",
+        mode: "create",
         metadata: { name: "Invalid composed experiment" },
         requests: [],
       });
@@ -392,7 +393,7 @@ describe("Experiment API contract", () => {
   it("rejects a Judge Observations field rather than silently dropping it from a composition", async () => {
     const { app } = harness();
     const response = await request(app).post("/api/v1/experiments?projectId=p").send({
-      mode: "compose", metadata: { name: "Run-only input" },
+      mode: "create", metadata: { name: "Run-only input" },
       requests: [{ workerType: "worker", scenario: { task: "task", criteria: [] }, observations: ["example"] }],
     }).expect(400);
     expect(response.body.details).toContainEqual({
@@ -456,7 +457,7 @@ describe("Experiment API contract", () => {
       toArray: async () => attempts.filter((row) => row.attemptNumber < attemptNumber.$lt),
     }));
     const { app } = harness({
-      experimentCollection: { findOne: async () => ({ projectId: "p", execution: attempts[0] }) },
+      experimentCollection: { findOne: async () => ({ projectId: "p", revision: { revisionNumber: 1 }, execution: attempts[0] }) },
       experimentExecutionsCollection: { find },
     } as unknown as Partial<RouteContext>);
     const url = "/api/v1/experiments/e/executions?projectId=p&limit=2";
@@ -484,6 +485,35 @@ describe("Experiment API contract", () => {
       });
 
     expect(response.status).toBe(400);
+  });
+
+  it("pages across revisions that restart at attempt one without hiding older executions", async () => {
+    const exec = (revision: number, attemptNumber: number) => ({
+      experimentExecutionId: `r${revision}-a${attemptNumber}`, revision: { revisionNumber: revision }, attemptNumber,
+      requests: { entryCount: 0 }, handlerSummary: {}, blocking: [],
+    });
+    const archived = [exec(2, 1), exec(1, 2), exec(1, 1)];
+    const find = vi.fn((query: { "revision.revisionNumber": number; attemptNumber?: { $lt: number } }) => {
+      const matches = archived.filter(row => row.revision.revisionNumber === query["revision.revisionNumber"] &&
+        row.attemptNumber < (query.attemptNumber?.$lt ?? Infinity));
+      return { sort: () => ({ limit: (n: number) => ({ toArray: async () => matches.slice(0, n) }) }) };
+    });
+    const { app } = harness({
+      experimentCollection: { findOne: async () => ({ projectId: "p", revision: { revisionNumber: 3 }, execution: exec(3, 1) }) },
+      experimentExecutionsCollection: { find },
+    } as unknown as Partial<RouteContext>);
+    const url = "/api/v1/experiments/e/executions?projectId=p&limit=2";
+    const first = await request(app).get(url).expect(200);
+    const second = await request(app).get(`${url}&after=${first.body.nextCursor}`).expect(200);
+    expect([...first.body.data, ...second.body.data].map(row => row.experimentExecutionId))
+      .toEqual(["r3-a1", "r2-a1", "r1-a2", "r1-a1"]);
+    expect(second.body.nextCursor).toBeUndefined();
+
+    // Missing revisions cannot trigger a scan through an unbounded series of empty ranges.
+    archived.length = 0;
+    find.mockClear();
+    await request(app).get(url).expect(500);
+    expect(find).toHaveBeenCalledOnce();
   });
 
   it("creates an empty, visible, non-dispatchable experiment", async () => {
@@ -583,7 +613,7 @@ describe("Experiment API contract", () => {
     const response = await request(app)
       .post("/api/v1/experiments?projectId=project-1")
       .send({
-        mode: "compose",
+        mode: "create",
         metadata: { name: "One request" },
         requests: [
           {
@@ -721,7 +751,7 @@ describe("Experiment API contract", () => {
     const response = await request(app)
       .post("/api/v1/experiments?projectId=project-1")
       .send({
-        mode: "compose",
+        mode: "create",
         metadata: { name: "Mixed targets" },
         requests,
       });
@@ -777,7 +807,7 @@ describe("Experiment API contract", () => {
     const response = await request(app)
       .post("/api/v1/experiments?projectId=project-1")
       .send({
-        mode: "compose",
+        mode: "create",
         metadata: { name: "Invalid multi-turn" },
         requests: [{
           scenario: { task: "Build it", criteria: [] },
@@ -799,6 +829,7 @@ describe("Experiment API contract", () => {
     expect(Object.keys(document.paths ?? {}).sort()).toEqual([
       "/api/v1/experiments",
       "/api/v1/experiments/{id}",
+      "/api/v1/experiments/{id}/baseline",
       "/api/v1/experiments/{id}/executions",
       "/api/v1/experiments/{id}/executions/{experimentExecutionId}",
       "/api/v1/experiments/{id}/executions/{experimentExecutionId}/logs",
@@ -810,6 +841,7 @@ describe("Experiment API contract", () => {
       "/api/v1/experiments/{id}/requests",
       "/api/v1/experiments/{id}/restore",
       "/api/v1/experiments/{id}/retry",
+      "/api/v1/experiments/{id}/taxonomy",
     ]);
     expect(document.paths).not.toHaveProperty("/api/v1/submissions");
 

@@ -30,6 +30,7 @@ const TaxonomyReadoutReferenceSchema = z.object({
       contentIntegrity: z.object({ sizeBytes: z.number().int().nonnegative(), sha256: z.string().regex(/^[a-f0-9]{64}$/) }),
       partCount: z.number().int().min(2).optional(),
     }),
+    z.object({ status: z.literal("waiting"), reason: z.literal("baseline-required") }),
     z.object({ status: z.literal("unavailable"), reason: z.literal("population-limit"),
       memberCount: z.number().int().nonnegative(), limit: z.number().int().positive() }),
     z.object({ status: z.literal("failed"), error: z.string().max(2048) }),
@@ -47,6 +48,17 @@ const TaxonomeInteractiveDocumentSchema = z.object({
 function experimentStore(ctx: RouteContext) {
   return new ExperimentStore({
     experiments: ctx.experimentCollection, executions: ctx.experimentExecutionsCollection, chunks: ctx.experimentChunksCollection,
+  });
+}
+
+const ReadoutQuery = ProjectIdQuerySchema.extend({ executionId: z.string().min(1).max(200).optional() });
+
+/** Require a visible parent before looking up an immutable archived publication by exact scoped key. */
+async function selectedExecution(ctx: RouteContext, projectId: string, experimentId: string, executionId?: string) {
+  const root = await experimentStore(ctx).get(projectId, experimentId);
+  if (!root || !executionId || executionId === root.execution.experimentExecutionId) return root?.execution;
+  return ctx.experimentExecutionsCollection.findOne({ _id: executionId, experimentExecutionId: executionId, experimentId, projectId }, {
+    projection: { experimentExecutionId: 1, taxonomy: 1, taxonomyReadout: 1, vectorFingerprint: 1, "requests.entryCount": 1, supersededAt: 1 },
   });
 }
 
@@ -80,13 +92,14 @@ export function registerTaxonomyReadoutRoutes(ctx: RouteContext): void {
     handler: async (req, res, next) => {
       try {
         if (!(await enabled())) { res.status(404).json({ error: "Taxonome is not enabled" }); return; }
-        const experiment = await experimentStore(ctx).get(getQueryProjectId(req), req.params.id);
-        const ref = experiment?.execution.taxonomyReadout;
+        const execution = await selectedExecution(ctx, getQueryProjectId(req), req.params.id, req.query.executionId);
+        const ref = execution?.taxonomyReadout;
         const artifact = ref?.interactive;
-        if (!experiment || ref?.status !== "done" || artifact?.status !== "done" ||
-            ref.experimentExecutionId !== experiment.execution.experimentExecutionId ||
-            ref.taxonomyRevisionId !== experiment.execution.taxonomy?.taxonomyRevisionId ||
-            ref.vectorFingerprint !== experiment.execution.vectorFingerprint) {
+        if (execution === null) { res.status(409).json({ error: "Complete Taxonome report generation changed" }); return; }
+        if (!execution || ref?.status !== "done" || artifact?.status !== "done" ||
+            ref.experimentExecutionId !== execution.experimentExecutionId ||
+            ref.taxonomyRevisionId !== execution.taxonomy?.taxonomyRevisionId ||
+            ref.vectorFingerprint !== execution.vectorFingerprint) {
           res.status(404).json({ error: "Complete Taxonome report is not available" }); return;
         }
         if (req.query.generation !== artifact.generation || req.query.executionId !== ref.experimentExecutionId ||
@@ -119,20 +132,24 @@ export function registerTaxonomyReadoutRoutes(ctx: RouteContext): void {
     path: "/api/v1/experiments/:id/taxonomy-readout",
     tags: ["Experiments"],
     summary: "Get typed Taxonome readout status",
-    query: ProjectIdQuerySchema,
+    query: ReadoutQuery,
     response: TaxonomyReadoutReferenceSchema,
     handler: async (req, res, next) => {
       try {
         if (!(await enabled())) { res.status(404).json({ error: "Taxonome is not enabled" }); return; }
-        const experiment = await experimentStore(ctx).get(getQueryProjectId(req), req.params.id);
-        const ref = experiment?.execution.taxonomyReadout;
-        if (!ref || ref.experimentExecutionId !== experiment?.execution.experimentExecutionId ||
-            ref.taxonomyRevisionId !== experiment.execution.taxonomy?.taxonomyRevisionId) {
+        const execution = await selectedExecution(ctx, getQueryProjectId(req), req.params.id, req.query.executionId);
+        const ref = execution?.taxonomyReadout;
+        if (!ref || ref.experimentExecutionId !== execution?.experimentExecutionId ||
+            ref.taxonomyRevisionId !== execution.taxonomy?.taxonomyRevisionId) {
           res.status(404).json({ error: "Taxonome readout not available" }); return;
         }
         // Old synchronous jobs cannot be resumed by the dispatcher. Do not leave a
         // client polling forever or advertise downloads without integrity metadata.
-        if (ref.status !== "failed" && (ref.vectorFingerprint !== experiment.execution.vectorFingerprint ||
+        if (ref.status === "processing" && execution.supersededAt) {
+          res.json(TaxonomyReadoutReferenceSchema.parse({ ...ref, status: "failed", error: "Execution superseded before readout publication" }));
+          return;
+        }
+        if (ref.status !== "failed" && (ref.vectorFingerprint !== execution.vectorFingerprint ||
             (ref.status === "processing" ? !ref.claimToken : !ref.jsonIntegrity || !ref.markdownIntegrity))) {
           res.json(TaxonomyReadoutReferenceSchema.parse({
             status: "failed", error: "Regenerate this readout using the current execution",
@@ -163,6 +180,9 @@ export function registerTaxonomyReadoutRoutes(ctx: RouteContext): void {
         if (!execution?.taxonomy) {
           res.status(404).json({ error: "Taxonomy-enabled Experiment not found" }); return;
         }
+        if (!execution.requests.entryCount) {
+          res.status(409).json({ error: "Add members before generating a taxonomy readout" }); return;
+        }
         if (execution.requests.entryCount > TAXONOMY_LIMITS.members) {
           res.status(413).json({ error: "Population exceeds the native Experiment member limit" }); return;
         }
@@ -192,10 +212,10 @@ export function registerTaxonomyReadoutRoutes(ctx: RouteContext): void {
   });
 
   for (const format of ["json", "markdown"] as const) {
-    const query = format === "json" ? ProjectIdQuerySchema.extend({
+    const query = format === "json" ? ReadoutQuery.extend({
       part: z.string().regex(/^(0|[1-9]\d{0,6})$/).optional().describe("Zero-based v1 byte fragment; requires generation"),
       generation: z.string().min(1).max(200).optional().describe("Immutable generation from the parts index; requires part"),
-    }) : ProjectIdQuerySchema;
+    }) : ReadoutQuery;
     apiRoute(ctx.app, ctx.registry, {
       method: "get",
       path: `/api/v1/experiments/:id/taxonomy-readout/${format}`,
@@ -225,20 +245,20 @@ export function registerTaxonomyReadoutRoutes(ctx: RouteContext): void {
               (format !== "json" || typeof part !== "string" || typeof generation !== "string")) {
             res.status(400).json({ error: "JSON part and generation must be supplied together" }); return;
           }
-          const experiment = await experimentStore(ctx).get(getQueryProjectId(req), req.params.id);
-          const ref = experiment?.execution.taxonomyReadout;
-          if (part !== undefined && experiment && (ref?.status !== "done" || ref.jsonGeneration !== generation)) {
+          const execution = await selectedExecution(ctx, getQueryProjectId(req), req.params.id, req.query.executionId);
+          const ref = execution?.taxonomyReadout;
+          if (part !== undefined && execution && (ref?.status !== "done" || ref.jsonGeneration !== generation)) {
             res.status(409).json({ error: "Readout generation changed" }); return;
           }
           const url = format === "json" ? ref?.jsonUrl : ref?.markdownUrl;
-          if (!ref || ref.status !== "done" || !url || ref.experimentExecutionId !== experiment?.execution.experimentExecutionId ||
-              ref.taxonomyRevisionId !== experiment.execution.taxonomy?.taxonomyRevisionId) {
+          if (!ref || ref.status !== "done" || !url || ref.experimentExecutionId !== execution?.experimentExecutionId ||
+              ref.taxonomyRevisionId !== execution.taxonomy?.taxonomyRevisionId) {
             res.status(404).json({ error: "Taxonome readout not available" }); return;
           }
-          if (ref.vectorFingerprint !== experiment.execution.vectorFingerprint) {
+          if (ref.vectorFingerprint !== execution.vectorFingerprint) {
             res.status(409).json({ error: "Regenerate this readout to verify its integrity" }); return;
           }
-          const artifact = await loadTaxonomyDownload(ctx.blobStorage, ref, experiment.execution.requests.entryCount, format,
+          const artifact = await loadTaxonomyDownload(ctx.blobStorage, ref, execution.requests.entryCount, format,
             typeof part === "string" && typeof generation === "string" ? { index: Number(part), generation } : undefined);
           if (artifact.partCount) res.set("X-Taxonome-Parts", String(artifact.partCount));
           res.attachment(artifact.filename).type(artifact.type)
