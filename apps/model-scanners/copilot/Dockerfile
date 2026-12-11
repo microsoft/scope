@@ -44,6 +44,27 @@ COPY apps/model-scanners/copilot/package.json ./apps/model-scanners/copilot/
 
 RUN NPM_CONFIG_REGISTRY="${NPM_CONFIG_REGISTRY}" pnpm install --frozen-lockfile --prod
 
+# The workspace omits SDK optional runtimes because the Portal API supplies its
+# own CLI. This scanner executes the SDK, so install only the current Linux
+# architecture package without changing the workspace manifest or lockfile.
+RUN set -eux; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) COPILOT_SDK_ARCH=x64 ;; \
+      arm64) COPILOT_SDK_ARCH=arm64 ;; \
+      *) echo "Unsupported Copilot SDK architecture: $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
+    COPILOT_SDK_VERSION="$(node -p "require('./apps/model-scanners/copilot/package.json').dependencies['@github/copilot-sdk']")"; \
+    NPM_CONFIG_REGISTRY="${NPM_CONFIG_REGISTRY}" npm install \
+      --prefix /tmp/copilot-sdk-platform \
+      --no-save \
+      --omit=dev \
+      "@github/copilot-sdk-linux-${COPILOT_SDK_ARCH}@${COPILOT_SDK_VERSION}"; \
+    mkdir -p /app/node_modules/@github; \
+    cp -a \
+      "/tmp/copilot-sdk-platform/node_modules/@github/copilot-sdk-linux-${COPILOT_SDK_ARCH}" \
+      /app/node_modules/@github/; \
+    rm -rf /tmp/copilot-sdk-platform
+
 COPY --from=builder /app/packages/shared/dist ./packages/shared/dist/
 COPY --from=builder /app/packages/telemetry/dist ./packages/telemetry/dist/
 COPY --from=builder /app/packages/model-scanning/dist ./packages/model-scanning/dist/
