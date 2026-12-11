@@ -832,6 +832,7 @@ describe("Experiment API contract", () => {
 
     expect(Object.keys(document.paths ?? {}).sort()).toEqual([
       "/api/v1/experiments",
+      "/api/v1/experiments/represented-profile-revisions/preview",
       "/api/v1/experiments/{id}",
       "/api/v1/experiments/{id}/baseline",
       "/api/v1/experiments/{id}/executions",
@@ -842,6 +843,7 @@ describe("Experiment API contract", () => {
       "/api/v1/experiments/{id}/executions/{experimentExecutionId}/reports/{templateId}/retry",
       "/api/v1/experiments/{id}/lifecycle",
       "/api/v1/experiments/{id}/report-templates",
+      "/api/v1/experiments/{id}/represented-profile-revisions",
       "/api/v1/experiments/{id}/requests",
       "/api/v1/experiments/{id}/restore",
       "/api/v1/experiments/{id}/retry",

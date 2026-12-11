@@ -22,6 +22,7 @@ import { creationIntents, publishExperimentCreation } from "../experiment-creati
 import type { RequestDocument, RouteContext } from "../route-context.js";
 import { apiRoute } from "../openapi/api-route.js";
 import { executionProjection, readMemberPage } from "./experiment-members.js";
+import { registerRepresentedProfileRoutes } from "./represented-profile-revisions.js";
 import { sendStructuredReport } from "./structured-report.js";
 import { ExperimentRequestInputSchema, MAX_EXPERIMENT_MEMBERS, expandedMemberCount, prepareExperimentRequests } from "./experiment-composition.js";
 import { SubmissionError } from "./requests/submission-profile.js";
@@ -816,6 +817,7 @@ function decodeExecutionCursor(cursor: string, headRevision: number): { revision
 }
 
 export function registerExperimentsRoutes(ctx: RouteContext): void {
+  registerRepresentedProfileRoutes(ctx, () => store(ctx), experimentVisibility());
   apiRoute(ctx.app, ctx.registry, {
     method: "post",
     path: "/api/v1/experiments",

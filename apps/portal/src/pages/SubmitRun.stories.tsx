@@ -84,6 +84,7 @@ export const ExperimentProgressiveDisclosure: Story = {
     );
 
     await expect(await canvas.findByText("Gate pipeline")).toBeInTheDocument();
+    await expect(canvas.getByText("Select a base profile to add runs to an Experiment.")).toBeVisible();
     await expect(
       canvas.getByRole("switch", { name: "Toggle advanced options" }),
     ).toBeInTheDocument();

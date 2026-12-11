@@ -7,6 +7,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type RunCreateInput } from "@/lib/api";
 import type { ExperimentView } from "@/lib/experiments";
 import { MemberBaselineField } from "@/components/ExperimentSelectionFields";
+import { ExactTaxonomyField } from "@/components/ExactTaxonomyField";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -332,11 +333,6 @@ export function SubmitRun({
   const manualExperimentReportTemplates = experimentReportTemplates.filter(
     (template) => !template.trigger,
   );
-  const { data: taxonomies = [] } = useQuery({
-    queryKey: ["taxonomies"],
-    queryFn: api.listTaxonomies,
-    enabled: mode === "experiment" && taxonomeEnabled,
-  });
 
   const { data: profileVersions = [] } = useQuery({
     queryKey: ["profile-versions", selectedProfileId],
@@ -350,6 +346,7 @@ export function SubmitRun({
   });
   const recentRuns: Run[] = recentRunsResp?.data ?? [];
   const hasScenario = task.trim().length > 0;
+  const needsMemberProfile = (mode === "experiment" || !!targetExperiment) && hasScenario;
   const showRunComposition = mode === "run" || hasScenario;
 
   // ─── Derived ────────────────────────────────────────────────────────────
@@ -804,7 +801,7 @@ export function SubmitRun({
       submitMutation.mutate({});
       return;
     }
-    if (!task.trim()) return;
+    if (!task.trim() || (needsMemberProfile && !selectedProfileId)) return;
     const normalizedVariationDrafts = variationDrafts.filter((v) => v.profileId.trim().length > 0);
     const profileVariations: string[] = normalizedVariationDrafts.map((v) =>
       v.profileVersion ? `${v.profileId}@${v.profileVersion}` : v.profileId
@@ -862,6 +859,7 @@ export function SubmitRun({
     mode === "experiment" && !hasScenario
       ? !!experimentName.trim() && !submitMutation.isPending
       : !!task.trim() &&
+        (!needsMemberProfile || !!selectedProfileId) &&
         (mode === "run" || !!experimentName.trim()) &&
         !!selectedAgent &&
         isAgentAvailable(selectedAgent) &&
@@ -1003,38 +1001,17 @@ export function SubmitRun({
             <div className="space-y-2 sm:col-span-2">
               {taxonomeEnabled && (
                 <>
-                  <Label htmlFor="taxonomyRevision">Taxonomy</Label>
-                  <Select
-                    value={taxonomyRef || "none"}
-                    onValueChange={(value) =>
-                      setTaxonomyRef(value === "none" ? "" : value)
-                    }
-                  >
-                    <SelectTrigger id="taxonomyRevision">
-                      <SelectValue placeholder="No Taxonome evaluation" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">No Taxonome evaluation</SelectItem>
-                      {taxonomies
-                        .filter((taxonomy) => taxonomy.latestRevisionId)
-                        .map((taxonomy) => (
-                          <SelectItem
-                            key={taxonomy._id}
-                            value={`${taxonomy.id}@r${taxonomy.latestRevision}`}
-                          >
-                            {taxonomy.name} · {taxonomy.id}@r{taxonomy.latestRevision}
-                          </SelectItem>
-                        ))}
-                    </SelectContent>
-                  </Select>
+                  <ExactTaxonomyField label="Taxonomy" value={taxonomyRef} onChange={setTaxonomyRef} optional />
                   <p className="text-xs text-muted-foreground">
                     The exact immutable revision is pinned to this Experiment.
                   </p>
                 </>
               )}
-              {hasScenario && baseVersion && <MemberBaselineField members={[{ profileId: baseVersion.profileId,
-                profileVersionId: baseVersion._id }]} value={explicitBaseline} onChange={setRequestedBaseline}
-                optional defaultLabel="Use composition default" />}
+              {hasScenario && baseVersion && <MemberBaselineField source={{ kind: "composition", base: {
+                profileId: baseVersion.profileId, profileVersionId: baseVersion._id, version: baseVersion.version,
+                name: baseVersion.profileName ?? selectedBaseProfile?.name, nameSource: baseVersion.profileName ? "revision" : "profile",
+                createdAt: baseVersion.createdAt,
+              } }} value={explicitBaseline} onChange={setRequestedBaseline} defaultLabel="Use composition default" />}
               {!hasScenario && <p className="text-xs text-muted-foreground">Add runs before selecting a baseline.</p>}
             </div>
             <div className="space-y-2 sm:col-span-2">
@@ -1639,7 +1616,7 @@ export function SubmitRun({
         <CardHeader>
           <CardTitle className="flex items-center gap-1.5">
             Profile Variations{" "}
-            <span className="text-xs font-normal text-muted-foreground">(optional)</span>
+            <span className="text-xs font-normal text-muted-foreground">{needsMemberProfile ? "(base profile required)" : "(optional)"}</span>
             <HelpTooltip
               text="Profiles bundle worker, model, skills, MCP servers and extensions. Variations let you submit the same task against multiple profile configurations in one run for comparative analysis."
               docs="profiles"
@@ -2253,6 +2230,9 @@ export function SubmitRun({
             ))}
           </div>
           <div className="flex items-center gap-2">
+            {needsMemberProfile && !selectedProfileId && (
+              <p className="text-xs text-muted-foreground">Select a base profile to add runs to an Experiment.</p>
+            )}
             {submitMutation.isError && (
               <p className="text-xs text-destructive">
                 {submitMutation.error instanceof Error

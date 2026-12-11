@@ -695,8 +695,21 @@ apiRoute(ctx.app, ctx.registry, {
     for (const [field, prefix] of [["submissionId", submissionIdFilter], ["experimentId", experimentIdFilter]] as const) {
       if (prefix) flat[field] = prefix === EMPTY_FILTER_VALUE ? null : { $regex: `^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}` };
     }
-    if (!includeDeleted) {
+    const experimentEligible = req.query.experimentEligible === "true";
+    if (!includeDeleted || experimentEligible) {
       flat.deletedAt = { $exists: false };
+    }
+    if (experimentEligible) {
+      // Match the attach operation's standalone claim and exact attempt/profile requirements.
+      // Keep these conjuncts independent of explicit experimentId/profileId filters.
+      // String range comparison skips missing, null and empty IDs without three regex scans.
+      const recordedId = { $gt: "" };
+      and.push({
+        experimentId: { $exists: false },
+        "run._id": recordedId,
+        profileId: recordedId,
+        profileVersionId: recordedId,
+      });
     }
 
     // Free-text search across run id / task / model / worker (Cosmos has no $text).

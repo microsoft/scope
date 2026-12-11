@@ -48,14 +48,10 @@ import {
 } from "@/components/runs-table";
 import {
   ListLayout,
-  FilterRail,
   FilterSection,
-  CheckboxFilterGroup,
-  ClearFiltersLink,
   BulkActionBar,
   CustomizeColumnsPanel,
   CustomizeColumnsLink,
-  DateRangeFilter,
   useHiddenColumns,
   useColumnOrder,
   useListUrlState,
@@ -75,6 +71,8 @@ import { isAgentAvailable, isAgentVersionAvailable, STATUS_LIST, OUTCOME_LIST } 
 import type { Run, RunStatus, RunOutcome, IterationOp, BulkResubmitOverrides, RunSortField, RunFacetBucket, GroupByKey } from "@/types";
 import { buildRunWorkerFilterOptions } from "./run-worker-filter-options";
 import { runNavigationState } from "@/lib/run-navigation";
+import { RunFilters } from "@/components/runs-table/RunFilters";
+import { runFilterQuery } from "@/components/runs-table/run-filters";
 
 const FILTER_KEYS = ["worker", "status", "outcome", "taskPromptId", "experimentId", "submissionId", "criteria", "model", "profile", "os", "priority", "version", "dateFrom", "dateTo", "groupBy", "turns", "turnsOp", "maxIter", "maxIterOp"] as const;
 
@@ -486,40 +484,8 @@ export function RunsList() {
   const [targetExperimentId, setTargetExperimentId] = useState("");
 
   // Reset stack whenever filters or page size change.
-  const filtersKey = useMemo(
-    () =>
-      JSON.stringify({
-        search: state.search,
-        worker: state.getFilterList("worker"),
-        status: state.getFilterList("status"),
-        outcome: state.getFilterList("outcome"),
-        taskPromptId: state.getFilter("taskPromptId"),
-        experimentId: state.getFilter("experimentId"),
-        submissionId: state.getFilter("submissionId"),
-        criteria: state.getFilter("criteria"),
-        model: state.getFilterList("model"),
-        profile: state.getFilterList("profile"),
-        os: state.getFilterList("os"),
-        priority: state.getFilterList("priority"),
-        version: state.getFilterList("version"),
-        dateFrom: state.getFilter("dateFrom"),
-        dateTo: state.getFilter("dateTo"),
-        turns: state.getFilter("turns"),
-        turnsOp: state.getFilter("turnsOp"),
-        maxIter: state.getFilter("maxIter"),
-        maxIterOp: state.getFilter("maxIterOp"),
-        groupBy: state.getFilter("groupBy"),
-        pageSize: state.pageSize,
-        sort: state.sort,
-        sortDir: state.sortDir,
-      }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [
-      state.search,
-      state.pageSize,
-      searchParams.toString(),
-    ],
-  );
+  const filtersKey = JSON.stringify([state.search, ...FILTER_KEYS.map(key => searchParams.get(key)),
+    state.pageSize, state.sort, state.sortDir]);
   useEffect(() => {
     setCursorStack([{ kind: "first" }]);
     setSelectedIds(new Set());
@@ -531,20 +497,8 @@ export function RunsList() {
     setExpandedGroupKeys(new Set());
   }, [groupBy, filtersKey, state.page]);
 
-  const workers = state.getFilterList("worker");
-  const statuses = state.getFilterList("status");
-  const outcomes = state.getFilterList("outcome");
-  const models = state.getFilterList("model");
-  const profiles = state.getFilterList("profile");
-  const osList = state.getFilterList("os");
-  const priorities = state.getFilterList("priority");
-  const versions = state.getFilterList("version");
-  const taskPromptId = state.getFilter("taskPromptId") ?? undefined;
   const experimentId = state.getFilter("experimentId") ?? undefined;
   const submissionId = state.getFilter("submissionId") ?? undefined;
-  const criteria = state.getFilter("criteria") ?? undefined;
-  const dateFrom = state.getFilter("dateFrom");
-  const dateTo = state.getFilter("dateTo");
 
   // Numeric comparator filters: only sent to the API when value is set.
   // `*Op` defaults to "gte" (≥) so a value alone yields the most common "at
@@ -553,27 +507,11 @@ export function RunsList() {
   const turnsOp = ((state.getFilter("turnsOp") as IterationOp | null) ?? "gte") as IterationOp;
   const maxIterRaw = state.getFilter("maxIter") ?? "";
   const maxIterOp = ((state.getFilter("maxIterOp") as IterationOp | null) ?? "gte") as IterationOp;
-  const turnsValue = turnsRaw === "" ? undefined : Number(turnsRaw);
-  const maxIterValue = maxIterRaw === "" ? undefined : Number(maxIterRaw);
 
   const currentCursor: RunsPageCursor = cursorStack[state.page - 1] ?? { kind: "first" };
 
-  // All categorical filters are evaluated server-side (issue #1138). Multi-value
-  // arrays — including the `__empty__`/"(Unknown)" sentinel — are forwarded as-is;
-  // an empty array means "no filter" for that dimension.
-  const asArray = (vals: string[]): string[] | undefined => (vals.length ? vals : undefined);
-  // Debounce the free-text search that drives the runs + facets queries. Search
-  // is server-side now (issue #1138), so firing on every keystroke would issue a
-  // request (plus the 9-way facets fan-out) per character. The input stays bound
-  // to the immediate URL state below, so typing and the address bar stay
-  // responsive; only the data fetch waits for a ~300ms pause.
+  // Keep the address bar responsive while the shared server-side search waits for a typing pause.
   const debouncedSearch = useDebounce(state.search, 300);
-  const searchValue = debouncedSearch.trim() || undefined;
-  // The Created filter is date-level; translate it to an inclusive server-side
-  // createdAt range (start-of-day .. end-of-day) so it composes with pagination
-  // instead of filtering the loaded page client-side.
-  const createdAfter = dateFrom ? new Date(`${dateFrom}T00:00:00.000`).toISOString() : undefined;
-  const createdBefore = dateTo ? new Date(`${dateTo}T23:59:59.999`).toISOString() : undefined;
   // Server-side sort: sortable column ids map 1:1 to the API sort fields. When no
   // sort is set we omit sortBy so the server keeps its default (createdAt desc).
   const sortBy =
@@ -582,51 +520,7 @@ export function RunsList() {
 
   // Shared server-side filter arguments for the flat list, grouped list, and the
   // per-group member fetch. Categorical dimensions are full multi-value arrays.
-  const runFilterArgs = useMemo(
-    () => ({
-      worker: asArray(workers),
-      status: asArray(statuses),
-      outcome: asArray(outcomes),
-      model: asArray(models),
-      os: asArray(osList),
-      priority: asArray(priorities),
-      agentVersion: asArray(versions),
-      profileId: asArray(profiles),
-      taskPromptId,
-      experimentId,
-      submissionId,
-      criteria,
-      search: searchValue,
-      createdAfter,
-      createdBefore,
-      turns: turnsValue,
-      turnsOp: turnsValue !== undefined ? turnsOp : undefined,
-      maxIterations: maxIterValue,
-      maxIterationsOp: maxIterValue !== undefined ? maxIterOp : undefined,
-    }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [
-      workers.join(","),
-      statuses.join(","),
-      outcomes.join(","),
-      models.join(","),
-      osList.join(","),
-      priorities.join(","),
-      versions.join(","),
-      profiles.join(","),
-      taskPromptId,
-      experimentId,
-      submissionId,
-      criteria,
-      searchValue,
-      createdAfter,
-      createdBefore,
-      turnsValue,
-      turnsOp,
-      maxIterValue,
-      maxIterOp,
-    ],
-  );
+  const runFilterArgs = runFilterQuery(searchParams, debouncedSearch);
   // Stable string of all server filter args, for query keys.
   const runFilterKey = JSON.stringify(runFilterArgs);
 
@@ -1765,32 +1659,27 @@ export function RunsList() {
         </div>
       }
       filterRail={
-        <FilterRail
-          search={state.search}
-          onSearchChange={state.setSearch}
-          searchPlaceholder="Search runs…"
+        <RunFilters
+          values={searchParams}
+          onChange={state.setFilters}
+          onClear={state.clearFilters}
+          hasActiveFilters={state.hasActiveFilters}
+          options={{
+            worker: workerFilterOptions, status: statusOptions, outcome: outcomeOptions,
+            model: modelOptions.length ? modelOptions : undefined,
+            profile: profileOptions.length ? profileOptions : undefined,
+            version: versionOptions.length ? versionOptions : undefined,
+            os: osOptions.length ? osOptions : undefined,
+            priority: priorityOptions.length ? priorityOptions : undefined,
+          }}
           refreshing={isRefetching}
           sortablePageKey="runs"
           defaultSectionOrder={["created", "iterations", "worker", "status", "outcome", "model", "profile", "version", "os", "priority", "correlation", "groupby"]}
-          footer={
-            <>
-              <ClearFiltersLink onClick={state.clearFilters} disabled={!state.hasActiveFilters} />
-              <CustomizeColumnsLink onClick={() => setCustomizeOpen(true)} />
-            </>
-          }
+          footer={<CustomizeColumnsLink onClick={() => setCustomizeOpen(true)} />}
         >
           <FilterSection title="Correlation IDs" storageKey="runs-correlation" sortableId="correlation" defaultOpen={false}>
             <Input aria-label="Filter by submission ID" placeholder="Submission ID prefix" value={submissionId ?? ""} onChange={(e) => state.setFilter("submissionId", e.target.value || null)} />
             <Input aria-label="Filter by experiment ID" placeholder="Experiment ID prefix" value={experimentId ?? ""} onChange={(e) => state.setFilter("experimentId", e.target.value || null)} />
-          </FilterSection>
-          <FilterSection title="Created" storageKey="runs-created" sortableId="created">
-            <DateRangeFilter
-              from={dateFrom}
-              to={dateTo}
-              onChange={(f, t) => {
-                state.setFilters({ dateFrom: f, dateTo: t });
-              }}
-            />
           </FilterSection>
           <FilterSection title="Iterations" storageKey="runs-iterations" sortableId="iterations">
             <div className="space-y-2">
@@ -1820,73 +1709,7 @@ export function RunsList() {
               />
             </div>
           </FilterSection>
-          <FilterSection title="Worker" storageKey="runs-worker" sortableId="worker">
-            <CheckboxFilterGroup
-              options={workerFilterOptions}
-              selected={workers}
-              onToggle={(v) => state.toggleFilterValue("worker", v)}
-            />
-          </FilterSection>
-          <FilterSection title="Status" storageKey="runs-status" sortableId="status">
-            <CheckboxFilterGroup
-              options={statusOptions}
-              selected={statuses}
-              onToggle={(v) => state.toggleFilterValue("status", v)}
-            />
-          </FilterSection>
-          <FilterSection title="Outcome" storageKey="runs-outcome" sortableId="outcome">
-            <CheckboxFilterGroup
-              options={outcomeOptions}
-              selected={outcomes}
-              onToggle={(v) => state.toggleFilterValue("outcome", v)}
-            />
-          </FilterSection>
-          {modelOptions.length > 0 && (
-            <FilterSection title="Model" storageKey="runs-model" defaultOpen={false} sortableId="model">
-              <CheckboxFilterGroup
-                options={modelOptions}
-                selected={models}
-                onToggle={(v) => state.toggleFilterValue("model", v)}
-              />
-            </FilterSection>
-          )}
-          {profileOptions.length > 0 && (
-            <FilterSection title="Profile" storageKey="runs-profile" defaultOpen={false} sortableId="profile">
-              <CheckboxFilterGroup
-                options={profileOptions}
-                selected={profiles}
-                onToggle={(v) => state.toggleFilterValue("profile", v)}
-              />
-            </FilterSection>
-          )}
-          {versionOptions.length > 0 && (
-            <FilterSection title="Version" storageKey="runs-version" defaultOpen={false} sortableId="version">
-              <CheckboxFilterGroup
-                options={versionOptions}
-                selected={versions}
-                onToggle={(v) => state.toggleFilterValue("version", v)}
-              />
-            </FilterSection>
-          )}
-          {osOptions.length > 0 && (
-            <FilterSection title="OS" storageKey="runs-os" defaultOpen={false} sortableId="os">
-              <CheckboxFilterGroup
-                options={osOptions}
-                selected={osList}
-                onToggle={(v) => state.toggleFilterValue("os", v)}
-              />
-            </FilterSection>
-          )}
-          {priorityOptions.length > 0 && (
-            <FilterSection title="Priority" storageKey="runs-priority" defaultOpen={false} sortableId="priority">
-              <CheckboxFilterGroup
-                options={priorityOptions}
-                selected={priorities}
-                onToggle={(v) => state.toggleFilterValue("priority", v)}
-              />
-            </FilterSection>
-          )}
-        </FilterRail>
+        </RunFilters>
       }
       detail={detailOutlet}
       onDetailClose={() =>
@@ -3125,8 +2948,9 @@ export function RunsList() {
               autoFocus
             />
           </div>
-          {taxonomeEnabled && createExperimentDialogOpen && <ExactTaxonomyField value={attachTaxonomy} onChange={setAttachTaxonomy} />}
-          <MemberBaselineField members={selectedRunsList} value={attachBaseline} onChange={setAttachBaseline} optional />
+          {taxonomeEnabled && createExperimentDialogOpen && <ExactTaxonomyField value={attachTaxonomy} onChange={setAttachTaxonomy} optional />}
+          <MemberBaselineField source={{ kind: "requests", requestIds: [...selectedIds] }}
+            value={attachBaseline} onChange={setAttachBaseline} />
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateExperimentDialogOpen(false)}>
               Cancel

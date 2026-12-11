@@ -7,7 +7,7 @@ import { app, _injectTestDependencies } from "./index.js";
 import { useTestServer } from "./test-server.js";
 import { _resetRunFacetsCacheForTests } from "./routes/requests/index.js";
 import { createAllMockDependencies, createMockCollection } from "./test-helpers.js";
-import { ExperimentStore } from "shared";
+import { encodeCursor, ExperimentStore } from "shared";
 import { ExperimentMembershipCoordinator } from "./experiment-membership.js";
 
 const TEST_PROJECT_ID = "test-project";
@@ -906,6 +906,29 @@ describe("API Endpoints", () => {
         expect.objectContaining({ "run.status": { $in: ["done", "pending"] } }),
         expect.any(Object),
       );
+    });
+
+    it("scopes eligible candidates, totals, and both cursor probes before limiting a searched page", async () => {
+      mockFindChain([{ _id: "r2", createdAt: new Date("2026-10-01") }]);
+      const after = encodeCursor({ _id: "r3", id: "r3" });
+      await request(testServer()).get("/api/v1/requests").query({
+        projectId: TEST_PROJECT_ID, experimentEligible: "true", sortBy: "id", limit: 1,
+        profileId: "base", search: "calculator", after,
+      }).expect(200);
+
+      // The exact profile and standalone predicates must not overwrite search, project or profile filters.
+      const recordedId = { $gt: "" };
+      const eligible = { experimentId: { $exists: false }, "run._id": recordedId, profileId: recordedId, profileVersionId: recordedId };
+      const search = expect.objectContaining({ $or: expect.arrayContaining([{ "scenario.task": { $regex: "calculator", $options: "i" } }]) });
+      const base = { projectId: TEST_PROJECT_ID, deletedAt: { $exists: false }, profileId: "base" };
+      expect(mocks.collection.countDocuments).toHaveBeenCalledWith({ ...base, $and: expect.arrayContaining([eligible, search]) });
+
+      // A seek must never admit a candidate outside that same population, even for prev/next probes.
+      const filters = vi.mocked(mocks.collection.find).mock.calls.map(([filter]) => filter);
+      expect(filters).toHaveLength(3);
+      for (const [index, seek] of [{ _id: { $lt: "r3" } }, { _id: { $lt: "r2" } }, { _id: { $gt: "r2" } }].entries()) {
+        expect(filters[index]).toEqual({ ...base, $and: expect.arrayContaining([eligible, search, seek]) });
+      }
     });
 
     it("accepts comma-separated multi-value selections", async () => {

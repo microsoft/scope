@@ -3,7 +3,7 @@
 // @vitest-environment happy-dom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
@@ -29,28 +29,48 @@ it("adds an existing exact request to an empty Experiment without a coding submi
   const { experiment, onSuccess } = fixture(0);
   vi.spyOn(api, "listRuns").mockResolvedValue({ limit: 50, cursors: { next: null, prev: null }, data: [{
     _id: "existing", id: "existing", workerType: "copilot", createdAt: "now", updatedAt: "now",
+    profileId: "base", profileVersionId: "base@1", run: { _id: "original-attempt", attemptNumber: 1, status: "queued" },
   }] });
   const attach = vi.spyOn(api, "updateExperimentRequests").mockResolvedValue({ experiment, attachedRequestIds: ["existing"], detachedRequestIds: [] });
   const submit = vi.spyOn(api, "submitRun");
   expect(screen.queryByRole("button", { name: "Select baseline" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Attach existing runs" }));
-  await user.click(await screen.findByRole("checkbox", { name: /existing/ }));
+  const row = await screen.findByRole("row", { name: /existing/ });
+  await user.click(within(row).getByRole("checkbox", { name: "Select row" }));
   await user.click(screen.getByRole("button", { name: "Attach 1 run" }));
   await waitFor(() => expect(onSuccess).toHaveBeenCalledWith(experiment));
   expect(attach).toHaveBeenCalledWith("POST", "e", { expectedExperimentRevisionId: "revision-1", requestIds: ["existing"] });
   expect(submit).not.toHaveBeenCalled();
 });
 
-it("offers the exact queued member version without waiting for assessment", async () => {
+it("filters past the first page, distinguishes historical revisions, and saves the original opaque ID", async () => {
   const user = userEvent.setup();
-  const { experiment, onSuccess } = fixture(1);
-  vi.spyOn(api, "getExperimentExecution").mockResolvedValue({ ...experiment.execution,
-    requests: [{ requestId: "q", runId: "r", status: "queued", profileId: "P", profileVersionId: "P@2" }] });
+  const { experiment, onSuccess } = fixture(20);
+  const old = { profileId: "P", profileVersionId: "opaque", name: "Recorded A", version: 1, createdAt: "2025-01-03T23:59:59Z" };
+  const head = { ...old, profileVersionId: "P@2", version: 2, createdAt: "2026-03-10T00:00:00Z" };
+  const first = Array.from({ length: 10 }, (_, i) => ({ ...old, name: `First ${i}`, profileVersionId: `v${i}` }));
+  const candidates = vi.spyOn(api, "listRepresentedProfileRevisions").mockImplementation(async (_source, query) => {
+    if (query.search === "Recorded" || query.offset === 10) return query.createdTo === "2025-01-03"
+      ? { data: [old], total: 1 } : { data: [old, head], total: query.search ? 2 : 12 };
+    return { data: first, total: 12 };
+  });
   const save = vi.spyOn(api, "setExperimentSelection").mockResolvedValue(experiment);
   await user.click(screen.getByRole("button", { name: "Select baseline" }));
-  await user.click(await screen.findByLabelText("Baseline profile version"));
-  await user.click(await screen.findByRole("option", { name: "P@2" }));
+  await screen.findByRole("radio", { name: "First 0 · revision 1" });
+  expect(screen.queryByRole("radio", { name: /Recorded/ })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Next page" }));
+  await screen.findByRole("radio", { name: "Recorded A · revision 2" });
+  await user.type(screen.getByRole("searchbox", { name: "Search profiles" }), "Recorded");
+  await waitFor(() => expect(candidates).toHaveBeenLastCalledWith(
+    { kind: "experiment", projectId: "p", id: "e", revision: "revision-1" }, expect.objectContaining({ search: "Recorded", offset: 0 })));
+  fireEvent.change(screen.getByLabelText("Revision created to (UTC)"), { target: { value: "2025-01-03" } });
+  await waitFor(() => expect(screen.queryByRole("radio", { name: "Recorded A · revision 2" })).toBeNull());
+
+  // Filtering and browsing are read-only; only the explicit Save sends the captured revision guard.
+  await user.click(screen.getByRole("radio", { name: "Recorded A · revision 1" }));
+  expect(screen.getByText("Selected baseline: Recorded A · revision 1")).toBeTruthy();
+  expect(save).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Save selection" }));
   await waitFor(() => expect(onSuccess).toHaveBeenCalledWith(experiment));
-  expect(save).toHaveBeenCalledWith("e", "revision-1", { baseline: "P@2" });
+  expect(save).toHaveBeenCalledWith("e", "revision-1", { baseline: "opaque" });
 });

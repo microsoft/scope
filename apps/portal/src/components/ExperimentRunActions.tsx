@@ -2,13 +2,15 @@
 // Licensed under the MIT License.
 
 import { useState } from "react";
-import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { SubmitRun } from "@/pages/SubmitRun";
+import { AttachExistingRunsPicker } from "./AttachExistingRunsPicker";
 import { api } from "@/lib/api";
 import type { ExperimentView } from "@/lib/experiments";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { ExactTaxonomyField, MemberBaselineField } from "./ExperimentSelectionFields";
+import { ExactTaxonomyField } from "./ExperimentSelectionFields";
+import { BaselineProfilePicker } from "./profile-table/BaselineProfilePicker";
 
 type Action = "create" | "attach" | "taxonomy" | "baseline";
 const titles: Record<Action, string> = { create: "Create runs", attach: "Attach existing runs", taxonomy: "Select taxonomy", baseline: "Select baseline" };
@@ -48,53 +50,29 @@ function RunActionForm({ action, experiment, onClose, onSuccess }: {
 }) {
   const id = experiment.experimentId;
   const revision = experiment.revision.experimentRevisionId;
-  const execution = experiment.execution.experimentExecutionId;
-  const [selected, setSelected] = useState<string[]>([]);
   const [taxonomyRef, setTaxonomy] = useState(experiment.revision.taxonomy?.ref ?? "");
-  const [baseline, setBaseline] = useState(experiment.revision.baseline?.profileVersionId);
-  const standalone = useInfiniteQuery({
-    queryKey: ["experiment-attach-candidates", experiment.projectId], enabled: action === "attach",
-    initialPageParam: undefined as string | undefined, queryFn: ({ pageParam }) => api.listRuns({ after: pageParam, limit: 50 }),
-    getNextPageParam: page => page.cursors.next ?? undefined,
-  });
-  const versions = useInfiniteQuery({
-    queryKey: ["experiment-baseline-candidates", experiment.projectId, id, execution], enabled: action === "baseline",
-    initialPageParam: 0, queryFn: ({ pageParam }) =>
-      api.getExperimentExecution(id, execution, { requestOffset: pageParam, requestLimit: 50 }),
-    getNextPageParam: (last, _all, offset) => last.requests.length && offset + last.requests.length < last.requestCount
-      ? offset + last.requests.length : undefined,
-  });
+  const [baseline, setBaseline] = useState<string>();
   const mutation = useMutation({ mutationFn: async () => {
-    if (action === "attach") return (await api.updateExperimentRequests("POST", id, {
-      expectedExperimentRevisionId: revision, requestIds: selected,
-    })).experiment;
     if (action === "taxonomy") return api.setExperimentSelection(id, revision, { taxonomyRef: taxonomyRef.trim() });
     if (action === "baseline" && baseline) return api.setExperimentSelection(id, revision, { baseline });
     throw new Error("Select an exact member profile version");
   }, onSuccess });
   if (action === "create") return <SubmitRun targetExperiment={{ id, revision, onClose, onCreated: onSuccess }} />;
-  const error = mutation.error ?? standalone.error ?? versions.error;
+  if (action === "attach") return <AttachExistingRunsPicker projectId={experiment.projectId} onCancel={onClose}
+    onAttach={async requestIds => {
+      const updated = await api.updateExperimentRequests("POST", id, { expectedExperimentRevisionId: revision, requestIds });
+      onSuccess(updated.experiment);
+    }} />;
+  const error = mutation.error;
   return <div className="space-y-4">
-    {action === "attach" && <>
-      {standalone.isLoading && <p>Loading runs…</p>}
-      {standalone.data?.pages.flatMap(page => page.data).filter(run => !run.experimentId && !run.deletedAt).map(run =>
-        <label key={run._id} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={selected.includes(run._id)}
-          onChange={event => setSelected(ids => event.target.checked ? [...ids, run._id] : ids.filter(v => v !== run._id))} />
-          {run.scenario?.task ?? run._id} · {run.run?.status ?? "pending"} · {run._id}</label>)}
-      {standalone.hasNextPage && <Button variant="outline" disabled={standalone.isFetchingNextPage}
-        onClick={() => void standalone.fetchNextPage()}>Load more runs</Button>}
-    </>}
     {action === "taxonomy" && <ExactTaxonomyField value={taxonomyRef} onChange={setTaxonomy} />}
-    {action === "baseline" && <>
-      <MemberBaselineField members={versions.data?.pages.flatMap(page => page.requests) ?? []} value={baseline} onChange={setBaseline} />
-      {versions.hasNextPage && <Button variant="outline" disabled={versions.isFetchingNextPage}
-        onClick={() => void versions.fetchNextPage()}>Load more member versions</Button>}
-    </>}
+    {action === "baseline" && <BaselineProfilePicker source={{ kind: "experiment", projectId: experiment.projectId, id, revision }}
+      value={baseline ?? experiment.revision.baseline?.profileVersionId} onSelect={row => setBaseline(row.profileVersionId)} />}
     {error && <p role="alert" className="text-destructive">{error.message}</p>}
     <div className="sticky bottom-0 flex justify-end gap-2 border-t bg-background pt-3">
       <Button variant="outline" onClick={onClose}>Cancel</Button>
-      <Button disabled={mutation.isPending || (action === "attach" ? !selected.length : action === "taxonomy" ? !taxonomyRef.trim() : !baseline)}
-        onClick={() => mutation.mutate()}>{action === "attach" ? `Attach ${selected.length} ${selected.length === 1 ? "run" : "runs"}` : "Save selection"}</Button>
+      <Button disabled={mutation.isPending || (action === "taxonomy" ? !taxonomyRef.trim() : !baseline)}
+        onClick={() => mutation.mutate()}>Save selection</Button>
     </div>
   </div>;
 }

@@ -94,6 +94,15 @@ describe("run list", () => {
     expect(output).toContain("done");
     expect(output).not.toContain('"data"');
     expect(lastRequest?.url).toContain("projectId=proj-test");
+    expect(new URL(lastRequest!.url).searchParams.has("experimentEligible")).toBe(false);
+  });
+
+  it("combines attach eligibility with existing run-list filters", async () => {
+    mockFetchWith({ data: [] });
+    await runListAndCaptureOutput(["--experiment-eligible", "--status", "done", "--search", "A & B"]);
+    expect(Object.fromEntries(new URL(lastRequest!.url).searchParams)).toEqual({
+      experimentEligible: "true", status: "done", search: "A & B", projectId: "proj-test",
+    });
   });
 
   it("renders table output for legacy array API response", async () => {

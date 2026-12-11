@@ -1,49 +1,37 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { useId } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { api } from "@/lib/api";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { BaselineProfilePicker } from "./profile-table/BaselineProfilePicker";
+import { profileRevisionLabel, type ProfilePickerSource, type RepresentedProfileRevision } from "@/lib/represented-profile-revisions";
 
-/** Free entry permits exact historical refs as well as the suggested catalog heads. */
-export function ExactTaxonomyField({ value, onChange }: { value: string; onChange: (ref: string) => void }) {
-  const id = useId();
-  const roots = useQuery({ queryKey: ["taxonomies"], queryFn: api.listTaxonomies });
-  return <div className="space-y-2">
-    <Label htmlFor={id}>Exact taxonomy revision</Label>
-    <Input id={id} list={`${id}-refs`} placeholder="ax-taxonomy@r1" value={value}
-      onChange={event => onChange(event.target.value)} />
-    <datalist id={`${id}-refs`}>{roots.data?.filter(root => root.latestRevisionId).map(root =>
-      <option key={root._id} value={`${root.id}@r${root.latestRevision}`}>{root.name}</option>)}</datalist>
-    {roots.isError && <p role="alert">Catalog suggestions could not be loaded. Enter an exact revision.</p>}
-  </div>;
-}
+export { ExactTaxonomyField } from "./ExactTaxonomyField";
 
-/** Submit just the exact version ID; the API resolves its owner across the full membership. */
-export function MemberBaselineField({ members, value, onChange, optional, defaultLabel = "No baseline" }: {
-  members: readonly { profileId?: string; profileVersionId?: string }[];
-  value?: string; onChange: (versionId?: string) => void; optional?: boolean; defaultLabel?: string;
+/** Before creation, show only the designated base or the selected standalone requests. */
+export function MemberBaselineField({ source, value, onChange, defaultLabel = "No baseline" }: {
+  source: Exclude<ProfilePickerSource, { kind: "experiment" }>;
+  value?: string; onChange: (versionId?: string) => void; defaultLabel?: string;
 }) {
-  const id = useId();
-  const options = new Map<string, string>();
-  for (const { profileId, profileVersionId } of members) {
-    // Namespace UI keys so even a stored version named "none" remains selectable.
-    if (profileId && profileVersionId) options.set(`id:${profileVersionId}`, profileVersionId);
-  }
-  return <div className="space-y-2">
-    <Label htmlFor={id}>Baseline profile version</Label>
-    <Select value={value === undefined ? (optional ? "none" : "") : `id:${value}`}
-      onValueChange={choice => onChange(options.get(choice))}>
-      <SelectTrigger id={id}><SelectValue placeholder="Choose a member profile version" /></SelectTrigger>
-      <SelectContent>
-        {optional && <SelectItem value="none">{defaultLabel}</SelectItem>}
-        {[...options].map(([key, versionId]) => <SelectItem key={key} value={key}>
-          {versionId}
-        </SelectItem>)}
-      </SelectContent>
-    </Select>
-  </div>;
+  const [open, setOpen] = useState(false);
+  const [picked, setPicked] = useState<RepresentedProfileRevision>();
+  const choice = source.kind === "composition" ? source.base : picked;
+  const selected = choice?.profileVersionId === value ? choice : undefined;
+  return <Dialog open={open} onOpenChange={setOpen}>
+    <DialogTrigger asChild><Button type="button" variant="outline" aria-label="Baseline profile version">
+      Baseline: {selected ? profileRevisionLabel(selected) : value ? `Version ${value}` : defaultLabel}
+    </Button></DialogTrigger>
+    <DialogContent className="max-h-[90vh] max-w-4xl overflow-auto">
+      <DialogHeader><DialogTitle>Choose baseline profile</DialogTitle>
+        <DialogDescription>Only exact revisions in this selection can be used.</DialogDescription></DialogHeader>
+      <BaselineProfilePicker source={source} value={value} onSelect={row => {
+        setPicked(row); onChange(row.profileVersionId); setOpen(false);
+      }} />
+      <div className="sticky bottom-0 flex justify-end gap-2 bg-background pt-2">
+        <Button type="button" variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+        <Button type="button" onClick={() => { onChange(undefined); setOpen(false); }}>{defaultLabel}</Button>
+      </div>
+    </DialogContent>
+  </Dialog>;
 }

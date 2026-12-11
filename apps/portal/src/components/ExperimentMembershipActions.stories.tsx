@@ -54,3 +54,11 @@ export const AssignedRunConflict: Story = {
     ).toBeDisabled();
   },
 };
+
+export const MissingProfileRevision: Story = {
+  args: { eligibility: { eligible: false, assignedCount: 0, reason: "1 selected run lacks a recorded profile or exact profile revision." } },
+  play: async ({ canvas }) => {
+    await expect(canvas.getByText(/lacks a recorded profile/)).toBeVisible();
+    await expect(canvas.getByRole("button", { name: "Move to experiment" })).toBeDisabled();
+  },
+};

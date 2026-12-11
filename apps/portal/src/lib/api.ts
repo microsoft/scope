@@ -8,6 +8,7 @@ import { qs } from "./url";
 import { recordServerDate } from "./serverClock";
 import { apiClient } from "./api-client";
 import { getSelectedProjectId, ProjectRequiredError } from "./project-scope";
+import type { ProfilePickerSource, ProfileRevisionQuery, RepresentedProfilePage } from "./represented-profile-revisions";
 import { MAX_ARCHIVE_UPLOAD_LABEL } from "./codebaseUpload";
 import {
   parseExperiment,
@@ -120,6 +121,8 @@ export interface RunFilterParams {
   criteria?: string;
   submissionId?: string;
   experimentId?: string;
+  /** Restrict every page and its count to eligible standalone Experiment candidates. */
+  experimentEligible?: boolean;
   search?: string;
   createdAfter?: string;
   createdBefore?: string;
@@ -144,6 +147,7 @@ function runFilterQs(f: RunFilterParams): Record<string, string | string[] | und
     criteria: f.criteria,
     submissionId: f.submissionId,
     experimentId: f.experimentId,
+    experimentEligible: f.experimentEligible ? "true" : undefined,
     search: f.search,
     createdAfter: f.createdAfter,
     createdBefore: f.createdBefore,
@@ -399,6 +403,19 @@ export const api = {
         requests: [{ ...configuration, workerType: worker }] }),
     }, { scoped: true });
     return parseExperiment(value.experiment);
+  },
+
+  listRepresentedProfileRevisions: (
+    source: Exclude<ProfilePickerSource, { kind: "composition" }>,
+    query: ProfileRevisionQuery,
+  ): Promise<RepresentedProfilePage> => {
+    const params = qs({ search: query.search || undefined, createdFrom: query.createdFrom || undefined,
+      createdTo: query.createdTo || undefined, offset: String(query.offset), limit: String(query.limit),
+      ...(source.kind === "experiment" && { expectedExperimentRevisionId: source.revision }) });
+    return source.kind === "experiment"
+      ? request(`/experiments/${encodeURIComponent(source.id)}/represented-profile-revisions${params}`, undefined, { scoped: true })
+      : request(`/experiments/represented-profile-revisions/preview${params}`,
+          { method: "POST", body: JSON.stringify({ requestIds: source.requestIds }) }, { scoped: true });
   },
 
   setExperimentSelection: async (id: string, expectedExperimentRevisionId: string,

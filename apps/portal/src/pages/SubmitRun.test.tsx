@@ -105,7 +105,8 @@ vi.mock("@/components/ExtensionPicker", () => ({
   ExtensionPicker: () => null,
 }));
 vi.mock("@/components/ProfilePicker", () => ({
-  ProfilePicker: () => null,
+  ProfilePicker: ({ onSelect }: { onSelect: (id: string) => void }) =>
+    <button type="button" onClick={() => onSelect("recorded")}>Choose Recorded profile</button>,
 }));
 vi.mock("@/components/ProfileCreateForm", () => ({
   ProfileCreateForm: () => null,
@@ -176,6 +177,11 @@ describe("SubmitRun legacy composition guidance", () => {
 describe("SubmitRun Experiment composition", () => {
   it("submits an exact taxonomy pin without offering or sending Judge observations", async () => {
     const user = userEvent.setup();
+    const version = { _id: "opaque-original-version", profileId: "recorded", version: 1, workerType: "coder-acp-copilot",
+      model: "gpt-6.1-sol", agentVersion: "copilot-dev", createdAt: "2026-10-29T00:00:00Z" };
+    vi.mocked(api.listProfiles).mockResolvedValueOnce([{ _id: "recorded", name: "Recorded", latestVersion: 1,
+      version, createdAt: version.createdAt }]);
+    vi.mocked(api.listProfileVersions).mockResolvedValueOnce([version]);
     vi.mocked(api.listTaxonomies).mockResolvedValueOnce([{
       _id: "root-1",
       projectId: "project-1",
@@ -236,6 +242,11 @@ describe("SubmitRun Experiment composition", () => {
     const submit = await screen.findByRole("button", {
       name: /Create experiment with 1 run/,
     });
+    expect((submit as HTMLButtonElement).disabled).toBe(true);
+    await user.click(await screen.findByRole("button", { name: "Choose Recorded profile" }));
+    // The configuration addresses profile@revision, but the explicit baseline retains the returned exact version ID.
+    await user.click(screen.getByRole("button", { name: "Baseline profile version" }));
+    await user.click(await screen.findByRole("radio", { name: "Recorded · revision 1" }));
     await waitFor(() =>
       expect((submit as HTMLButtonElement).disabled).toBe(false)
     );
@@ -246,11 +257,13 @@ describe("SubmitRun Experiment composition", () => {
         metadata: { name: "Copilot comparison" },
         reportTemplateIds: [],
         taxonomyRef: "ax-taxonomy@r2",
+        baseline: "opaque-original-version",
         request: expect.objectContaining({
           scenario: {
             task: "Build a hello-world CLI",
             criteria: [],
           },
+          profileId: "recorded@1",
           worker: "coder-acp-copilot",
           model: "gpt-6.1-sol",
           agentVersion: "copilot-dev",

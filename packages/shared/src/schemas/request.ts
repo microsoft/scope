@@ -336,6 +336,8 @@ export const ListRequestsQuerySchema = z
     criteria: z.string().optional(),
     submissionId: z.string().optional(),
     experimentId: z.string().optional(),
+    experimentEligible: z.enum(["true", "false"]).optional()
+      .describe("Only list undeleted, standalone requests with a current attempt and a recorded exact profile revision."),
     profileId: MultiValueParam,
     status: MultiValueParam,
     outcome: MultiValueParam,
