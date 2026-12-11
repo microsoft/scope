@@ -794,7 +794,7 @@ describe("API Endpoints", () => {
       ).expect(200);
       expect(mocks.collection.find).toHaveBeenCalledWith(expect.objectContaining({
         projectId: TEST_PROJECT_ID, submissionId: null, experimentId: { $regex: "^exp\\.1" },
-      }), { projection: { "run.taxonomyAssessmentHistory": 0 } });
+      }), { projection: { "run.taxonomyAssessmentHistory": 0, "run.taxonomyAssessmentCheckpoint": 0 } });
     });
 
     it("calls aggregate pipeline when groupBy is provided", async () => {

@@ -57,7 +57,7 @@ export async function listHistoricalRuns(
   requestId: string,
 ): Promise<RunHistoryDocument[]> {
   return opts.runsCollection
-    .find({ requestId }, { projection: { taxonomyAssessmentHistory: 0 } })
+    .find({ requestId }, { projection: { taxonomyAssessmentHistory: 0, taxonomyAssessmentCheckpoint: 0 } })
     .sort({ attemptNumber: -1 })
     .toArray();
 }
@@ -72,5 +72,5 @@ export async function getHistoricalRun(
   opts: RunsRepoOptions,
   runId: string,
 ): Promise<RunHistoryDocument | null> {
-  return opts.runsCollection.findOne({ _id: runId }, { projection: { taxonomyAssessmentHistory: 0 } });
+  return opts.runsCollection.findOne({ _id: runId }, { projection: { taxonomyAssessmentHistory: 0, taxonomyAssessmentCheckpoint: 0 } });
 }

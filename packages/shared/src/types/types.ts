@@ -515,6 +515,13 @@ export interface RunState {
   taxonomyEvaluation?: TaxonomyEvaluationRef;
   /** Append order is publication order. The latest download does not require this array. */
   taxonomyAssessmentHistory?: TaxonomyAssessmentHistoryEntry[];
+  /** Private, replaceable worker checkpoint for this generation and evaluation plan. Never a published assessment. */
+  taxonomyAssessmentCheckpoint?: {
+    assessmentId: string;
+    inputSha256: string;
+    planSha256: string;
+    result: TaxonomyEvaluationRef;
+  };
   /** Durable DAG-drain intent. Delivery can be retried after the current lease expires. */
   reportTriggerClaim?: { claimId: string; leaseExpiresAt: Date };
   /** Set only after the API confirms publication for all matching templates. */

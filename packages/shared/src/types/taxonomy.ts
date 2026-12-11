@@ -17,7 +17,11 @@ export type TaxonomyAssessmentHistoryEntry = {
   assessmentId: string;
   taxonomyRevisionId?: string;
   assessedAt?: Date;
+  /** Origin of a published assessment, not the current consumer of a reused element. */
+  experimentId?: string;
   experimentExecutionId?: string;
+  /** Exact normalized input; absent on legacy results or when ATIF was unavailable. */
+  inputSha256?: string;
   legacy?: true;
 } & (
   | { outcome: "completed"; result: TaxonomyEvaluationRef; reason?: never }
