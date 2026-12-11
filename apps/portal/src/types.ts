@@ -1282,6 +1282,8 @@ export interface ProfileDocument {
 export interface ProfileVersionDocument {
   _id: string;
   profileId: string;
+  /** Name captured on the immutable revision, if recorded. */
+  profileName?: string;
   version: number;
   workerType: string;
   model: string;
