@@ -10,6 +10,7 @@
       "import": "./dist/index.js"
     },
     "./export": {
+      "source": "./src/export.ts",
       "types": "./dist/export.d.ts",
       "import": "./dist/export.js"
     }

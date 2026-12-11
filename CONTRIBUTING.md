@@ -236,6 +236,13 @@ pnpm cli --help                   # Discover CLI subcommands
 
 Tests are co-located next to source as `<filename>.test.ts` and run with [Vitest](https://vitest.dev/).
 
+On a clean checkout, build the unit-test prerequisites first. The offline report
+tests run the real export worker and browser bundle, which are generated files:
+
+```bash
+pnpm --filter shared --filter github-auth --filter taxonome-report... build
+```
+
 ```bash
 pnpm test                         # Unit tests
 pnpm test:coverage                # Unit tests with a coverage report
@@ -599,7 +606,8 @@ install its tool with `cargo install cargo-about --features cli`. Set
 `SKIP_CARGO=1` to reuse the cached Rust section when it hasn't changed.
 
 Both notice files are platform-independent. Per-platform native binaries
-(`@os-theme/*` and `@github/copilot-<os>-<arch>`) and macOS-only `fsevents` are
+(including the esbuild and Rollup binaries, `@os-theme/*`, and
+`@github/copilot-<os>-<arch>`) and macOS-only `fsevents` are
 excluded so macOS and Linux produce the same output. Attributions for excluded
 native binaries are carried by their platform-independent parent packages.
 The `notice-check` job in [CI](./.github/workflows/ci.yml) checks for drift from
