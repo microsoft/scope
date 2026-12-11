@@ -8,6 +8,7 @@ on:
       - "packages/**"
       - "config/**"
       - "scripts/**"
+      - "deploy/helm/**"
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
@@ -26,6 +27,7 @@ on:
       - "packages/**"
       - "config/**"
       - "scripts/**"
+      - "deploy/helm/**"
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
@@ -844,6 +846,12 @@ jobs:
               - 'scripts/install-cli.test.ts'
               - 'scripts/build-windows-worker.test.ts'
               - 'scripts/build-windows-worker.ps1'
+              - 'scripts/bootstrap-workers.test.ts'
+              - 'scripts/bootstrap-workers.sh'
+              - 'scripts/helm-scope.test.ts'
+              - 'scripts/generate-values-from-bicep.test.ts'
+              - 'scripts/generate-values-from-bicep.sh'
+              - 'deploy/helm/**'
               - 'install-cli.sh'
               - 'website/install-cli.sh'
               - '.dockerignore'

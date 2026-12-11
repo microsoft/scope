@@ -19,7 +19,9 @@ This:
 
 1. Builds and pushes both worker images with `az acr build`.
 2. Runs `helm upgrade` to point each worker's image fields at the image it
-   just built, and flips `workers.<name>.enabled: true`.
+   just built, and flips `workers.<name>.enabled: true`, keeping the
+   release's other settings (see
+   [How bootstrap merges values](#how-bootstrap-merges-values)).
 3. Waits for both Deployments to roll out.
 4. Registers both agent types with the API (`scripts/register-agent.sh`).
 
@@ -39,10 +41,35 @@ both backend and worker Bicep namespace parameters to that same value
 before generating values; the chart cannot deploy the identities into
 different namespaces.
 
-> Pass `--values-file <path>` so the upgrade re-merges your original values
-> override file against the chart's current defaults, instead of freezing a
-> historical `--reuse-values` snapshot (which silently drops any default key
-> added to `values.yaml` after your first `helm install`).
+## How bootstrap merges values
+
+The script runs `helm upgrade --reset-then-reuse-values`, so it needs Helm
+3.14 or later; on older Helm it fails before building any image. Each layer
+below overrides the ones before it:
+
+1. The chart's current `values.yaml` defaults, including keys added since
+   your first install (for example `workers.<name>.agentVersion`).
+2. The release's earlier user-supplied values (shown by
+   `helm get values scope -n "$NAMESPACE"`): your install-time values file,
+   earlier `--set` flags, and worker settings from previous bootstrap runs.
+3. `--values-file`, if passed.
+4. This run's `enabled`, `image.registry`, and `image.tag` for each worker
+   it doesn't skip.
+
+So you can bring workers online one at a time: after bootstrapping
+Copilot, `--skip-copilot` bootstraps Claude Code and leaves Copilot enabled
+on its earlier image.
+
+- `--values-file` is optional; pass it to apply edits made to your values
+  file since the last upgrade. Its keys override earlier settings, so leave
+  `workers.coderAcpCopilot`/`workers.coderAcpClaudeCode` out of it unless
+  you mean to override them on every bootstrap.
+- Removing a key from your values file doesn't unset it in the release;
+  set the value you want explicitly instead.
+- Helm reuses values from the last *successful* revision. If a bootstrap
+  fails, rerun it until it succeeds before bootstrapping the other worker.
+- Core-app upgrades must reuse these settings too; see the
+  [README](./README.md#phase-3-bring-workers-online).
 
 ## Registering credentials
 

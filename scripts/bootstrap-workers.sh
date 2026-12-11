@@ -16,6 +16,16 @@
 # page (or POST /api/v1/keys directly) after the workers are up — see
 # deploy/helm/scope/WORKERS.md.
 #
+# The upgrade runs `helm upgrade --reset-then-reuse-values`, so it needs
+# Helm 3.14 or later. It starts from the chart's current values.yaml
+# defaults, then applies the release's earlier user-supplied values (your
+# install-time values file, earlier --set overrides, and worker settings
+# from previous runs of this script), then --values-file, then this run's
+# worker settings; later layers win. A worker skipped with --skip-* keeps
+# its earlier settings, so you can bootstrap one worker at a time.
+# Removing a key from your values file doesn't unset it in the release;
+# set the value you want explicitly instead.
+#
 # Usage:
 #   scripts/bootstrap-workers.sh --acr <acrLoginServerOrName> [options]
 #
@@ -34,18 +44,17 @@
 #                            Deployment PodTemplate, so Helm would leave the
 #                            old pods running — see deploy/helm/scope/
 #                            README.md "Phase 3" for details.
-#   --values-file <path>     Same values override file passed to the
-#                            original `helm install ... -f <path>` (see
-#                            README.md "Install (Phase 2)"). Strongly
-#                            recommended: without it, this script falls back
-#                            to `helm upgrade --reuse-values`, which freezes
-#                            the release's previously computed values and
-#                            will NOT pick up new default keys added to the
-#                            chart's values.yaml since the initial install
-#                            (this silently broke worker agentVersion/
-#                            queueName in testing — see README "Phase 3").
-#   --skip-copilot           Skip the coder-acp-copilot worker entirely
-#   --skip-claude-code       Skip the coder-acp-claude-code worker entirely
+#   --values-file <path>     Values file to reapply, normally the one passed
+#                            to `helm install -f` (README.md "Phase 2"), so
+#                            edits made to it since the last upgrade take
+#                            effect. Optional: the release's earlier values
+#                            are reused either way. Its keys override
+#                            earlier settings, including workers.<name>
+#                            settings from previous runs of this script.
+#   --skip-copilot           Skip the coder-acp-copilot worker entirely; it
+#                            keeps any settings from an earlier run
+#   --skip-claude-code       Skip the coder-acp-claude-code worker entirely;
+#                            it keeps any settings from an earlier run
 #   --skip-build             Reuse already-pushed images; skip `az acr build`
 #   --skip-agent-registration
 #                            Skip the scripts/register-agent.sh step
@@ -83,8 +92,22 @@ die() {
   exit 1
 }
 
+# Prints the header comment block (line 2 up to the first non-comment line)
+# without its "# " prefixes, so the help text never truncates.
 usage() {
-  sed -n '2,51p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^[^#]/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"
+}
+
+# Fails unless helm supports `upgrade --reset-then-reuse-values` (Helm 3.14
+# or later), which step 3 relies on. Feature-detected from the help text so
+# it also covers Helm 4.
+require_helm_reset_then_reuse_values() {
+  local upgrade_help
+  upgrade_help="$(helm upgrade --help 2>/dev/null || true)"
+  case "$upgrade_help" in
+    *--reset-then-reuse-values*) ;;
+    *) die "helm $(helm version --short 2>/dev/null || echo '(unknown version)') lacks 'helm upgrade --reset-then-reuse-values'; install Helm 3.14 or later" ;;
+  esac
 }
 
 while [ "$#" -gt 0 ]; do
@@ -154,6 +177,8 @@ fi
 for bin in az helm kubectl curl; do
   command -v "$bin" >/dev/null 2>&1 || die "$bin is required on PATH"
 done
+# Fail before the slow image builds rather than at the upgrade.
+require_helm_reset_then_reuse_values
 if [ "$SKIP_AGENT_REGISTRATION" = false ] && ! command -v yq >/dev/null 2>&1; then
   die "yq is required for agent registration (brew install yq), or pass --skip-agent-registration"
 fi
@@ -239,22 +264,20 @@ fi
 
 if [ "${#HELM_SET_ARGS[@]}" -gt 0 ]; then
   log "helm upgrade $RELEASE_NAME (enabling workers)"
+  # --reset-then-reuse-values renders the chart's current values.yaml, so
+  # defaults added since install (e.g. workers.<name>.agentVersion/
+  # queueName) apply, and layers the release's earlier user-supplied values
+  # beneath --values-file and this run's --set flags. Without a reuse flag,
+  # -f/--set replace those earlier values: a skipped worker's overrides from
+  # a previous run fall back to enabled=false and Helm deletes its
+  # Deployment. --reuse-values keeps them but freezes the old chart's
+  # defaults instead.
+  HELM_UPGRADE_ARGS=(upgrade "$RELEASE_NAME" "$CHART_PATH" -n "$NAMESPACE" --reset-then-reuse-values)
   if [ -n "$VALUES_FILE" ]; then
-    # Re-merge the chart's current values.yaml with the same override file
-    # used at install time. This is deliberately NOT `--reuse-values`:
-    # that flag freezes the release's previously *computed* values and
-    # silently drops any new default key added to values.yaml since install
-    # (e.g. workers.<name>.agentVersion/queueName), because the frozen
-    # object simply never had that key to begin with.
-    helm upgrade "$RELEASE_NAME" "$CHART_PATH" -n "$NAMESPACE" -f "$VALUES_FILE" "${HELM_SET_ARGS[@]}" --wait --timeout 5m
-  else
-    echo "warning: --values-file not provided; falling back to --reuse-values." >&2
-    echo "         This reuses this release's frozen computed values and will NOT" >&2
-    echo "         pick up new chart defaults (e.g. agentVersion/queueName) added" >&2
-    echo "         to values.yaml since the original install. Re-run with" >&2
-    echo "         --values-file <same file you passed to 'helm install -f'> to avoid this." >&2
-    helm upgrade "$RELEASE_NAME" "$CHART_PATH" -n "$NAMESPACE" --reuse-values "${HELM_SET_ARGS[@]}" --wait --timeout 5m
+    HELM_UPGRADE_ARGS+=(-f "$VALUES_FILE")
   fi
+  HELM_UPGRADE_ARGS+=("${HELM_SET_ARGS[@]}" --wait --timeout 5m)
+  helm "${HELM_UPGRADE_ARGS[@]}"
 
   log "Waiting for worker Deployments to roll out"
   [ "$SKIP_COPILOT" = false ] && kubectl -n "$NAMESPACE" rollout status deployment/"$RELEASE_NAME"-coder-acp-copilot --timeout=5m
