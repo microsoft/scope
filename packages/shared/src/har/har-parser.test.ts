@@ -676,12 +676,12 @@ describe("sanitizeHar", () => {
         url: "/model/fusion",
         responseBody: {
           fusion_mode: "hydrafusion",
-          model: "gpt-6-luna",
           policy: { version: "1" },
           session: {
             id: "session-id",
             token: "sensitive-session-token",
           },
+          steps: [{ model_id: "gpt-6-luna" }],
         },
       }),
     ]);
@@ -692,12 +692,12 @@ describe("sanitizeHar", () => {
 
     expect(parsed).toMatchObject({
       fusion_mode: "hydrafusion",
-      model: "gpt-6-luna",
       policy: { version: "1" },
       session: {
         id: "session-id",
         token: "[REDACTED]",
       },
+      steps: [{ model_id: "gpt-6-luna" }],
     });
     expect(har.log.entries[0].response.content.text).toContain(
       "sensitive-session-token",

@@ -1186,6 +1186,120 @@
         ],
         "type": "object"
       },
+      "CreateRequestInput": {
+        "properties": {
+          "agentVersion": {
+            "type": "string"
+          },
+          "agentsMd": {
+            "type": "string"
+          },
+          "agentsMdParentIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "codebase": {
+            "type": "string"
+          },
+          "codebaseRevisionId": {
+            "type": "string"
+          },
+          "count": {
+            "default": 1,
+            "deprecated": true,
+            "description": "Deprecated for composition. Use POST /api/v1/experiments and its requests array.",
+            "maximum": 10,
+            "minimum": 1,
+            "type": "number"
+          },
+          "extensions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "gates": {
+            "items": {
+              "$ref": "#/components/schemas/GateConfig"
+            },
+            "type": "array"
+          },
+          "maxIterations": {
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "mcpServers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "model": {
+            "type": "string"
+          },
+          "modelRouting": {
+            "$ref": "#/components/schemas/ModelRouting"
+          },
+          "persona": {
+            "$ref": "#/components/schemas/Persona"
+          },
+          "personaInstructions": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "integer"
+          },
+          "profileId": {
+            "type": "string"
+          },
+          "profileVariations": {
+            "deprecated": true,
+            "description": "Deprecated for composition. Use POST /api/v1/experiments and its requests array.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reasoningEffort": {
+            "type": "string"
+          },
+          "reportTemplateIds": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceBindingSpec"
+            },
+            "type": "array"
+          },
+          "scenario": {
+            "$ref": "#/components/schemas/Scenario"
+          },
+          "skillRevisions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "skills": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "scenario"
+        ],
+        "type": "object"
+      },
       "CreateResourceInput": {
         "properties": {
           "creator": {
@@ -14764,118 +14878,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "properties": {
-                  "agentVersion": {
-                    "type": "string"
-                  },
-                  "agentsMd": {
-                    "type": "string"
-                  },
-                  "agentsMdParentIds": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": "array"
-                  },
-                  "codebase": {
-                    "type": "string"
-                  },
-                  "codebaseRevisionId": {
-                    "type": "string"
-                  },
-                  "count": {
-                    "default": 1,
-                    "deprecated": true,
-                    "description": "Deprecated for composition. Use POST /api/v1/experiments and its requests array.",
-                    "maximum": 10,
-                    "minimum": 1,
-                    "type": "number"
-                  },
-                  "extensions": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": "array"
-                  },
-                  "gates": {
-                    "items": {
-                      "$ref": "#/components/schemas/GateConfig"
-                    },
-                    "type": "array"
-                  },
-                  "maxIterations": {
-                    "maximum": 50,
-                    "minimum": 1,
-                    "type": "integer"
-                  },
-                  "mcpServers": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": "array"
-                  },
-                  "model": {
-                    "type": "string"
-                  },
-                  "modelRouting": {
-                    "$ref": "#/components/schemas/ModelRouting"
-                  },
-                  "persona": {
-                    "$ref": "#/components/schemas/Persona"
-                  },
-                  "personaInstructions": {
-                    "type": "string"
-                  },
-                  "priority": {
-                    "type": "integer"
-                  },
-                  "profileId": {
-                    "type": "string"
-                  },
-                  "profileVariations": {
-                    "deprecated": true,
-                    "description": "Deprecated for composition. Use POST /api/v1/experiments and its requests array.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": "array"
-                  },
-                  "reasoningEffort": {
-                    "type": "string"
-                  },
-                  "reportTemplateIds": {
-                    "items": {
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "type": "array"
-                  },
-                  "resources": {
-                    "items": {
-                      "$ref": "#/components/schemas/ResourceBindingSpec"
-                    },
-                    "type": "array"
-                  },
-                  "scenario": {
-                    "$ref": "#/components/schemas/Scenario"
-                  },
-                  "skillRevisions": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": "array"
-                  },
-                  "skills": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": "array"
-                  }
-                },
-                "required": [
-                  "scenario"
-                ],
-                "type": "object"
+                "$ref": "#/components/schemas/CreateRequestInput"
               }
             }
           }
