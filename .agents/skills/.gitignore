@@ -19,5 +19,7 @@
 !documentation/**
 !github-actions/
 !github-actions/**
+!scope-pr-review/
+!scope-pr-review/**
 !vscode-electron-worker/
 !vscode-electron-worker/**
