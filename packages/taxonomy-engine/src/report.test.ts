@@ -13,6 +13,7 @@ import { createHandlerRegistry } from "./handlers.js";
 import { loadTaxonomy } from "./taxonomy.js";
 import { parseScopeAtif } from "./scope-atif.js";
 import { createInputIdentity } from "./input-identity.js";
+import { canonicalJsonSha256 } from "./canonical-json.js";
 import { buildReadoutV2, readoutMarkdownV2 } from "./readout-v2.js";
 import { loadBytes } from "./input.js";
 import { generateScopeInteractiveReport } from "./scope-interactive-report.js";
@@ -192,7 +193,8 @@ it("preserves the evaluation's merged-turn hash and evidence indices", async () 
   const raw = JSON.parse(bytes.toString()) as { steps: unknown[] };
   const first = { ...raw, steps: raw.steps.slice(0, 1) };
   const second = { ...raw, steps: raw.steps.slice(1) };
-  expect(parseScopeAtif(mergeAtifDocuments([first, second]))).toEqual(atif);
+  expect(mergeAtifDocuments([first, second]).steps.map(step => step.extra?.scope?.origin))
+    .toEqual([{ iteration: 1, step_id: 1 }, { iteration: 2, step_id: 7 }, { iteration: 2, step_id: 9 }]);
   const selected = { ...member(taxonomy, atif), trajectories: ["turn-1", "turn-2"] };
   const output = await generateTaxonomyReport({ taxonomy, members: [selected],
     readResource: async location => Buffer.from(JSON.stringify(location === "turn-1" ? first : second)) });
@@ -205,6 +207,22 @@ it("preserves the evaluation's merged-turn hash and evidence indices", async () 
   await expect(generateTaxonomyReport({ taxonomy, members: [invalid],
     readResource: async location => Buffer.from(JSON.stringify(location === "turn-1" ? first : second)) }))
     .rejects.toMatchObject({ diagnostic: { file: "turn-2", original_path: "$.steps[0]", normalized_path: "$.steps[1]" } });
+});
+
+it("reopens a content-addressed whole-run input without loading mutable turn locations", async () => {
+  const { taxonomy, atif, bytes } = await fixtures();
+  const selected = member(taxonomy, atif);
+  const result = selected.result as { metadata: Record<string, unknown> };
+  const { ingestAtif } = await import("./atif/index.js");
+  const saved = ingestAtif(JSON.parse(bytes.toString()) as unknown, { archive_entry: "r1/iteration-1.trajectory.json" });
+  const input = { ...saved, sha256: createInputIdentity(saved.atif).sha256, provenanceSha256: canonicalJsonSha256(saved.provenance) };
+  result.metadata.wholeRunInput = input;
+  const readResource = vi.fn();
+  const options = { taxonomy, members: [{ ...selected, trajectories: undefined }], readResource };
+  expect((await generateTaxonomyReport(options)).report.coverage.completed).toBe(1);
+  expect(readResource).not.toHaveBeenCalled();
+  input.sha256 = "f".repeat(64);
+  await expect(generateTaxonomyReport(options)).rejects.toThrow("input hash mismatch");
 });
 
 it("refuses oversized complete Markdown instead of silently truncating member failures", async () => {

@@ -7,8 +7,8 @@ import { gzip } from "node:zlib";
 import { normalizePinnedAgentBehaviorTaxonomy } from "ax-taxonomy";
 import {
   evaluate,
-  mergeAtifDocuments,
-  parseScopeAtif,
+  createInputIdentity,
+  canonicalJsonSha256,
   taxonomyRunResultSchema,
   type PromptExecutor,
 } from "taxonomy-engine";
@@ -30,6 +30,7 @@ import type {
 } from "../types.js";
 import { readHandlerDocument, taxonomyReportRun } from "shared";
 import { resolveTaxonomeModel } from "../taxonomy-config.js";
+import { loadWholeRunAtif } from "../whole-run-atif.js";
 
 const gzipAsync = promisify(gzip);
 const RUN_RESULT_SCHEMA_VERSION = "scope/taxonomy-run-result/v1";
@@ -138,19 +139,14 @@ export class TaxonomeHandler implements PostProcessHandler {
     const elements = await ctx.db.collection<TaxonomyElementRevisionDocument>("taxonomy-element-revisions")
       .find({ projectId: request.projectId, ref: { $in: refs } }).toArray();
     const taxonomy = normalizePinnedAgentBehaviorTaxonomy(taxonomyRevision, elements);
-    const atifDocuments = await Promise.all(
-      atifUrls.map((url) => ctx.blobStorage.downloadJson(url)),
-    );
-    const atif = parseScopeAtif(mergeAtifDocuments(atifDocuments), {
-      label: `${message.requestId}/${message.runId}`,
-    });
+    const { atif, provenance } = await loadWholeRunAtif(request, request.run, taxonomy, ctx.blobStorage);
 
     const lease = await this.executorFactory(
       taxonomy.elements.some((element) => element.implementation.type === "prompt"),
     );
     try {
       const results = await evaluate(
-        { atif, taxonomy },
+        { atif, taxonomy, atif_provenance: provenance },
         taxonomy.elements.map((element) => element.id),
         lease.executor,
         undefined,
@@ -160,6 +156,7 @@ export class TaxonomeHandler implements PostProcessHandler {
         run: taxonomyReportRun(message.runId, message.requestId, request),
         results,
         metadata: {
+          wholeRunInput: { sha256: createInputIdentity(atif).sha256, provenanceSha256: canonicalJsonSha256(provenance), atif, provenance },
           requestId: message.requestId,
           runId: message.runId,
           experimentId: request.experimentId,

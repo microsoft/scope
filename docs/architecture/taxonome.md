@@ -111,6 +111,16 @@ The worker publishes the complete bounded run reference atomically only while
 the exact run and `pp-taxonomy` claim still match. Duplicate queue delivery,
 stale claims, and historical attempts therefore cannot overwrite one another.
 
+The archive loader and worker normalize the same ordered set of iterations.
+Each trajectory is validated before its steps are renumbered and colliding
+tool-call IDs and observations are remapped. Original iteration, step, call,
+and optional tool-call JSONL locations remain in the source map. An absent
+trajectory among otherwise present iterations is an incomplete input, not a
+successful assessment of the whole run. The gzip bundle's `metadata.wholeRunInput`
+retains the normalized ATIF and source map with separate SHA-256 hashes.
+Report generation checks both and needs no mutable trajectory URL to reopen a
+published assessment. Pre-snapshot results still require their matching inputs.
+
 ### Shared report generation
 
 An existing retained report can also be associated with an exact project,
