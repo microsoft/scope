@@ -261,6 +261,13 @@ versions. This upgrade preserves the ACP SDK and explicit model/reasoning-effort
 configuration. New CLI routing features are not enabled in Scope by the version
 pin alone.
 
+The worker images install the standalone binaries published with the matching
+[`github/copilot-cli`](https://github.com/github/copilot-cli/releases) release.
+Linux builds select the `x64` or `arm64` archive from the image architecture,
+while the Windows Server image uses the `win32-x64` archive. Every build verifies
+the selected archive against the release's `SHA256SUMS.txt` and verifies that the
+installed binary reports the pinned version.
+
 **Source:** [`packages/shared/src/types/types.ts`](../../packages/shared/src/types/types.ts) — `getAgentVersion()`, `getComponentVersions()`.
 
 ---
