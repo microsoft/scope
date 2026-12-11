@@ -576,6 +576,8 @@ describe("Experiment API contract", () => {
       experimentExecutionsCollection: {},
       experimentChunksCollection: {},
       requestCollection: { insertMany, updateMany, aggregate: find },
+      profileCollection: { findOne: async () => ({ _id: "base", latestVersion: 1 }) },
+      profileVersionCollection: { findOne: async () => ({ _id: "base@1", profileId: "base", version: 1, workerType: "coder" }) },
       runsCollection: { find: vi.fn() },
       criteriaCollection: {
         find: () => ({ toArray: async () => [{ id: "works", projectId: "project-1", kind: "gate" }] }),
@@ -618,6 +620,7 @@ describe("Experiment API contract", () => {
         requests: [
           {
             scenario: { task: "Build it", criteria: ["works"] },
+            profileId: "base@1",
             workerType: "coder",
           },
         ],
@@ -811,6 +814,7 @@ describe("Experiment API contract", () => {
         metadata: { name: "Invalid multi-turn" },
         requests: [{
           scenario: { task: "Build it", criteria: [] },
+          profileId: "base@1",
           workerType: "coder-acp-copilot",
         }],
       });

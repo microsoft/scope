@@ -22,15 +22,11 @@ export const ExperimentRequestInputSchema = SubmissionInputSchema.pick({
   gates: true, agentVersion: true, reportTemplateIds: true,
 }).extend({
   workerType: z.string().trim().min(1).optional(),
-  profileId: z.string().min(1).optional(),
+  profileId: z.string({ error: "Experiment members require a profile." }).min(1, "Experiment members require a profile."),
   profileVariations: z.array(z.string().min(1)).max(24).optional(),
   count: z.number().int().min(1).max(10).default(1),
 }).strict().superRefine((entry, ctx) => {
-  if (!entry.workerType && !entry.profileId) {
-    ctx.addIssue({ code: "custom", message: "Each configuration needs workerType or profileId." });
-  }
   if (!entry.profileVariations?.length) return;
-  if (!entry.profileId) ctx.addIssue({ code: "custom", message: "Variations require a base profileId." });
   for (const field of ["workerType", "model", "agentVersion", "reasoningEffort", "mcpServers", "skills", "skillRevisions", "extensions", "resources"] as const) {
     if (entry[field] !== undefined) ctx.addIssue({ code: "custom", path: [field], message: `${field} is controlled independently by each variation profile.` });
   }
@@ -53,13 +49,13 @@ export async function prepareExperimentRequests(
       const { fields } = await resolveSubmissionConfig(
         ctx, projectId, { ...entry, profileId }, entry.workerType, Boolean(entry.profileVariations?.length),
       );
-      configs.push(fields);
-    }
-    if (selection.deriveBaseline && entry.profileId) {
-      const base = configs[0];
-      if (!base?.profileId || !base.profileVersionId) {
-        throw new SubmissionError(400, { error: "Selected base profile has no immutable version." });
+      if (!fields.profileId || !fields.profileVersionId) {
+        throw new SubmissionError(400, { error: "Experiment members require a resolved profile and exact profile version." });
       }
+      configs.push({ ...fields, profileId: fields.profileId, profileVersionId: fields.profileVersionId });
+    }
+    if (selection.deriveBaseline) {
+      const base = configs[0]!;
       if (baseline && (baseline.profileId !== base.profileId || baseline.profileVersionId !== base.profileVersionId)) {
         throw new SubmissionError(400, { error: "Taxonomy comparison configurations designate distinct resolved base profiles; select one exact base profile." });
       }
@@ -72,9 +68,7 @@ export async function prepareExperimentRequests(
   if (baseline && explicit && !matchesBaseline(explicit, baseline)) {
     throw new SubmissionError(400, { error: "Explicit baseline conflicts with the designated composition base." });
   }
-  // An inline configuration has no designated base; it does not implicitly opt a mixed
-  // composition into comparison. An explicit matching member remains selectable.
-  baseline = explicit ?? (entries.every(entry => entry.profileId) ? baseline : undefined);
+  baseline = explicit ?? baseline;
 
   // Only fully validated configurations get task/AGENTS.md records and exact request/run identities.
   const docs: RequestDocument[] = [];

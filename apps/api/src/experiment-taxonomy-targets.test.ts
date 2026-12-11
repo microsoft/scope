@@ -36,7 +36,8 @@ describe("published exact Taxonome targets", () => {
     const scope = { projectId: "p", experimentId: "e" };
     const terminal = { status: "done", updatedAt: new Date(0), version: 1 };
     const artifact = { taxonomyRevisionId: "pin", url: "blob", schemaVersion: "1", contentSha256: "b".repeat(64), sizeBytes: 123 };
-    const request = (_id: string, outcome?: Document) => ({ _id, projectId: "p", run: { _id: `run:${_id}`, status: "done",
+    const request = (_id: string, outcome?: Document) => ({ _id, projectId: "p", profileId: "fixture", profileVersionId: "fixture@1",
+      run: { _id: `run:${_id}`, status: "done",
       reportsTriggeredAt: new Date(1), handlerStatus: { "pp-taxonomy": terminal, "pp-atif": { ...terminal, claimId: "atif" } },
       ...outcome } });
     const unrelated = request("unrelated");

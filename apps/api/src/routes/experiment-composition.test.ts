@@ -61,4 +61,14 @@ describe("taxonomy composition baseline designation", () => {
     expect(output.baseline).toBeUndefined();
     expect((await prepareExperimentRequests(context, "p", "e", [], now)).requests).toEqual([]);
   });
+
+  it("rejects a variation with no resolved version before materializing any member", async () => {
+    vi.mocked(resolveSubmissionConfig)
+      .mockResolvedValueOnce({ fields: { profileId: "base", profileVersionId: "base@1" } } as Awaited<ReturnType<typeof resolveSubmissionConfig>>)
+      .mockResolvedValueOnce({ fields: { profileId: "other" } } as Awaited<ReturnType<typeof resolveSubmissionConfig>>);
+    await expect(prepareExperimentRequests(context, "p", "e", [entry("base", ["other"])], now, { deriveBaseline: false }))
+      .rejects.toMatchObject({ status: 400, message: expect.stringContaining("exact profile version") });
+    expect(materialize).not.toHaveBeenCalled();
+    expect(newPendingRequest).not.toHaveBeenCalled();
+  });
 });

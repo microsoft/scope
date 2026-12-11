@@ -74,8 +74,47 @@ describe("Experiment admission and selection isolation", () => {
     const f = lifecycleFixture();
     delete f.requests.rows[0].profileId;
     expect(await f.api("post", "", { metadata, mode: "attach", requestIds: ["old-P"], baseline: "P@1" }))
-      .toMatchObject({ status: 400, body: { code: "baseline-missing-profile" } });
+      .toMatchObject({ status: 400, body: { code: "member-profile-required" } });
     expect(f.writes()).toBe(0);
+  });
+
+  it.each(["create", "attach"] as const)("rejects an entire mixed %s batch on initial or later admission", async mode => {
+    const f = lifecycleFixture();
+    delete f.requests.rows[1].profileVersionId;
+    const population = mode === "create"
+      ? { requests: [config("P"), config()] }
+      : { requestIds: ["old-P", "old-Q"] };
+    const before = structuredClone(f.requests.rows);
+    const rejected = await f.api("post", "", { metadata, mode, ...population });
+    expect(rejected.status).toBe(400);
+    expect(JSON.stringify(rejected.body)).toMatch(/profile/i);
+    expect(f.writes()).toBe(0);
+
+    // Retrying the same mixed set against an existing empty root cannot claim the valid sibling.
+    await f.api("post", "", { metadata, mode: "empty" });
+    const writes = f.writes(), root = structuredClone(f.root());
+    const addition = await f.api("post", "/:id/requests", { mode, ...population,
+      expectedExperimentRevisionId: root.revision.experimentRevisionId }, root.experimentId);
+    expect(addition.status).toBe(400);
+    expect(f.writes()).toBe(writes);
+    expect(f.requests.rows).toEqual(before);
+    expect(f.root()).toEqual(root);
+    expect(f.made).toEqual([]);
+  });
+
+  it("preserves previously admitted unprofiled members when a new eligible member is added", async () => {
+    const f = lifecycleFixture();
+    await f.api("post", "", { metadata, mode: "attach", requestIds: ["old-P"] });
+    // Simulate a pre-rule membership; historical reports and attempts are not revalidated.
+    delete f.requests.rows[0].profileId;
+    const addition = await f.api("post", "/:id/requests", { mode: "attach", requestIds: ["old-Q"],
+      expectedExperimentRevisionId: f.root().revision.experimentRevisionId }, f.root().experimentId);
+    expect(addition.status).toBe(201);
+    expect(addition.body.experiment.currentExecution.requests).toEqual(expect.arrayContaining([
+      expect.objectContaining({ requestId: "old-P", runId: "run:old-P" }),
+      expect.objectContaining({ requestId: "old-Q", runId: "run:old-Q" }),
+    ]));
+    expect(f.made).toEqual([]);
   });
 
   it("rejects ambiguous versions before attach or edit, including a conflicting lineage on the next page", async () => {
@@ -218,7 +257,7 @@ it("recognizes an interrupted native cleanup by its receipt even after the revis
   const f = lifecycleFixture();
   const first = await f.api("post", "", { metadata, mode: "empty" });
   const id = first.body.experiment.experimentId;
-  const input = { mode: "create", expectedExperimentRevisionId: f.root().revision.experimentRevisionId, requests: [config()] };
+  const input = { mode: "create", expectedExperimentRevisionId: f.root().revision.experimentRevisionId, requests: [config("P")] };
   // The root commit is durable but the new request cannot dispatch until this idempotent mark succeeds.
   f.requests.updateMany.mockRejectedValueOnce(new Error("Lost cleanup acknowledgement"));
   await expect(f.api("post", "/:id/requests", input, id)).rejects.toThrow("cleanup acknowledgement");
@@ -241,7 +280,7 @@ it("recovers partial native insertion exactly once, then attaches a recorded att
   const add = (input: object) => f.api("post", "/:id/requests", input, id);
   const writes = f.writes();
   expect((await add({ ...native, expectedExperimentRevisionId: "stale" })).status).toBe(409);
-  expect((await add({ ...native, requests: [config(), config("missing")] })).status).toBe(404);
+  expect((await add({ ...native, requests: [config("P"), config("missing")] })).status).toBe(404);
   expect((await add({ ...native, requestIds: ["extra"] })).status).toBe(400);
   expect(f.writes()).toBe(writes);
   expect(f.made).toEqual([]);

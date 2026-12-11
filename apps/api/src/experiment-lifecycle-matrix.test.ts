@@ -28,7 +28,7 @@ const metadata = { name: "Fixture experiment" };
 const createBody = (start: Start) => ({ mode: start.mode, metadata,
   ...(start.pin && { taxonomyRef: "ax-taxonomy@r1" }), ...(start.base && { baseline: "P@1" }),
   ...(start.mode === "attach" && { requestIds: old.map(p => p.requestId) }),
-  ...(start.mode === "create" && { requests: [config(), { ...config("P"), profileVariations: ["Q"] }] }),
+  ...(start.mode === "create" && { requests: [config("P"), { ...config("P"), profileVariations: ["Q"] }] }),
 });
 
 beforeEach(() => {
@@ -66,7 +66,7 @@ async function exercise(c: Case) {
   const attached = c.action === "attach existing" ? [pair("extra")] : c.action === "start" && c.mode === "attach" ? old : [];
   const members = [...starting, ...native, ...attached];
   const pin = c.action === "select taxonomy" ? (c.pin ? 2 : 1) : c.pin ? 1 : 0;
-  const base = c.action === "select baseline" ? "Q" : c.base ? "P" : undefined;
+  const base = c.action === "select baseline" ? "Q" : c.base || c.mode === "create" ? "P" : undefined;
   const summary = !rejected && pin > 0 && members.length > 0;
   return { f, result, rejected, prior, priorWrites, snapshot: emptySnapshot, native, attached, starting, members, pin, base,
     summary, comparison: summary && Boolean(base) };

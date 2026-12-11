@@ -113,6 +113,10 @@ describe.runIf(uri)("Experiment lifecycle on MongoDB with a fixture worker", () 
       new URL("../../workers/post-processor/handler.yaml", import.meta.url), "utf8",
     ));
     await services.insertOne(atif);
+    await db.collection<{ _id: string; projectId: string; latestVersion: number }>("profiles")
+      .insertOne({ _id: "fixture-profile", projectId, latestVersion: 1 });
+    await db.collection("profile-versions").insertOne({ projectId, profileId: "fixture-profile", version: 1,
+      ref: "fixture-profile@1", workerType, agentVersion, model: "fixture-model" });
 
     app.use(express.json());
     ctx = {
@@ -121,6 +125,7 @@ describe.runIf(uri)("Experiment lifecycle on MongoDB with a fixture worker", () 
       experimentChunksCollection: chunks, runsCollection: db.collection("runs"),
       reportCollection: db.collection("reports"),
       agentCollection: agents, criteriaCollection: db.collection("criteria"), modelCollection: db.collection("models"),
+      profileCollection: db.collection("profiles"), profileVersionCollection: db.collection("profile-versions"),
       taskPromptStore: new TaskPromptStore(db.collection("task-prompts")),
       blobStorage: createMockBlobStorage(),
     } as RouteContext;
@@ -545,7 +550,7 @@ describe.runIf(uri)("Experiment lifecycle on MongoDB with a fixture worker", () 
   it("creates, claims, hydrates and becomes ready from exact persisted handler facts", async () => {
     const create = await request(app).post("/api/v1/experiments").query({ projectId }).send({
       mode: "create", metadata: { name: "Fixture experiment" },
-      requests: [{ scenario: { task: "Fixture task", criteria: [] }, maxIterations: 1, workerType }],
+      requests: [{ scenario: { task: "Fixture task", criteria: [] }, maxIterations: 1, profileId: "fixture-profile" }],
     });
     expect(create.status, create.text).toBe(201);
     const created: { requestIds: string[]; experiment: { experimentId: string; currentExecution: { experimentExecutionId: string } } } = create.body;

@@ -742,6 +742,14 @@ export class ExperimentMembershipCoordinator {
         conflicts,
       );
     }
+    // Validate only new admissions. Retained legacy members remain in the published vector.
+    const unprofiled = [...byId.values()].filter(row => !row.profileId || !row.profileVersionId);
+    if (unprofiled.length) {
+      throw new ExperimentMembershipError(
+        "Experiment members require a recorded profile and exact profile version.",
+        400, "member-profile-required", unprofiled.map(row => ({ requestId: row._id })),
+      );
+    }
     return byId;
   }
 

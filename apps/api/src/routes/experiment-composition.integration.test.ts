@@ -15,6 +15,7 @@ import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { program } from "../../../cli/src/index.js";
 import { registerExperimentCommands } from "../../../cli/src/commands/experiment.js";
+import { registerRunCommands } from "../../../cli/src/commands/run.js";
 import { api } from "../../../portal/src/lib/api.js";
 import { setSelectedProjectIdHolder } from "../../../portal/src/lib/project-scope.js";
 import type { RouteContext } from "../route-context.js";
@@ -107,27 +108,32 @@ describe.runIf(uri)("CLI and Portal experiment composition contract", () => {
     try { await db.dropDatabase(); } finally { await mongo.close(); }
   });
 
-  it.each(["CLI", "Portal"] as const)("expands manual and profile configurations sent by the actual %s client", async (client) => {
+  it.each(["CLI", "Portal"] as const)("expands profile-backed configurations sent by the actual %s client", async (client) => {
     for (const compare of [false, true]) {
-      const task = `${client}-${compare ? "profiles" : "manual"}`;
+      const task = `${client}-${compare ? "profiles" : "single-profile"}`;
       if (client === "CLI") {
         const command = program.createCommand("scope");
         registerExperimentCommands(command);
+        registerRunCommands(command);
+        await command.parseAsync(["experiment", "create", "--name", task, "--project", projectId, "--url", origin], { from: "user" });
+        const root = await rows("experiments").findOne({ projectId, "metadata.name": task });
+        expect(root?.revision.memberCount).toBe(0);
         const file = fileURLToPath(new URL("./__fixtures__/experiment-variations.json", import.meta.url));
         await command.parseAsync([
-          "experiment", "create", "--name", task, "--message", task, "--project", projectId,
+          "run", "submit", "--experiment", root!._id, "--message", task, "--project", projectId, "--no-stream",
           "--count", "2", "--max-iterations", "1", "--url", origin,
-          ...(compare ? ["--profile", "base", "--profile-variations-file", file] : ["--worker", "b"]),
+          ...(compare ? ["--profile", "base", "--profile-variations-file", file] : ["--profile", "alternate"]),
         ], { from: "user" });
       } else {
         await api.createExperiment({ metadata: { name: task }, request: {
           scenario: { task, criteria: [] }, count: 2, maxIterations: 1,
-          ...(compare ? { profileId: "base", profileVariations: ["alternate@2"] } : { worker: "b" }),
+          ...(compare ? { profileId: "base", profileVariations: ["alternate@2"] } : { profileId: "alternate" }),
         } });
       }
 
-      // Check the persisted vector rather than trusting a client-side preview or count.
-      const members = await requests.find({ projectId, "scenario.task": task }).sort({ experimentRequestIndex: 1 }).toArray();
+      // Initial composition has ordered slots; a later native addition has no initial slot index.
+      // Read both as sets of exact published requests rather than depending on insertion order.
+      const members = await requests.find({ projectId, "scenario.task": task }).sort({ workerType: 1 }).toArray();
       const workers = compare ? ["a", "a", "b", "b"] : ["b", "b"];
       expect(members.map((member) => member.workerType)).toEqual(workers);
       expect(members.map((member) => member.agentVersion)).toEqual(workers.map(worker => worker === "a" ? "pinned" : "v-b"));
@@ -150,13 +156,13 @@ describe.runIf(uri)("CLI and Portal experiment composition contract", () => {
     const composed = await request(server()).post("/api/v1/experiments").query({ projectId }).send({
       mode: "create", metadata: { name: "Harness parity" }, requests: [
         { ...entry, profileVariations: ["alternate@2"] },
-        { scenario, workerType: "b", codebase: "source" },
+        { scenario, profileId: "base", codebase: "source" },
       ],
     });
     expect(composed.status, composed.text).toBe(201);
     const members = await requests.find({ experimentId: composed.body.experiment.experimentId }).sort({ experimentRequestIndex: 1 }).toArray();
     expect(members).toHaveLength(3);
-    const [base, alternate, manual] = members;
+    const [base, alternate, separate] = members;
     expect(base).toMatchObject({
       profileId: "base", profileVersionId: "base@1", workerType: "a", agentVersion: "pinned", model: "fixture", reasoningEffort: "low",
       extensions: ["example.test@1"], mcpServers: ["tools"], skillRevisions: ["skill@abc"],
@@ -173,23 +179,23 @@ describe.runIf(uri)("CLI and Portal experiment composition contract", () => {
     for (const field of ["mcpServers", "skillRevisions", "extensions", "resources", "reasoningEffort"]) {
       expect(alternate).not.toHaveProperty(field);
     }
-    expect(manual.codebaseRevisionId).toBe(`revision-${projectId}`);
-    expect(manual).not.toHaveProperty("gates");
+    expect(separate.codebaseRevisionId).toBe(`revision-${projectId}`);
+    expect(separate).not.toHaveProperty("gates");
   });
 
   it.each([
     ["foreign profile", { profileId: "foreign" }, 404, "Profile not found"],
     ["unregistered variation", { profileId: "base", profileVariations: ["missing"] }, 404, "Profile not found"],
-    ["foreign codebase revision", { workerType: "a", codebaseRevisionId: "revision-other-project" }, 400, "revision not found"],
-    ["unregistered version", { workerType: "a", agentVersion: "unregistered" }, 400, "version"],
-    ["unsupported model", { workerType: "a", model: "missing" }, 400, "Invalid model"],
-    ["unknown gate criterion", { workerType: "b", gates: [{ gate: "select", criteria: ["missing"] }] }, 400, "unknown criterion 'missing'"],
+    ["foreign codebase revision", { profileId: "alternate", codebaseRevisionId: "revision-other-project" }, 400, "revision not found"],
+    ["unregistered version", { profileId: "alternate", agentVersion: "unregistered" }, 400, "version"],
+    ["conflicting model", { profileId: "alternate", model: "missing" }, 400, "controls these fields"],
+    ["unknown gate criterion", { profileId: "alternate", gates: [{ gate: "select", criteria: ["missing"] }] }, 400, "unknown criterion 'missing'"],
     ["incompatible gate criterion", { profileId: "base", profileVariations: ["alternate"], gates: [{ gate: "select", criteria: ["build-only"] }] }, 400, "not compatible with the 'select' gate"],
   ] as const)("rejects a later %s without publishing the valid first entry", async (name, bad, status, message) => {
     const task = `Rejected ${name}`;
     const scenario = { task, criteria: ["works"] };
     const result = await request(server()).post("/api/v1/experiments").query({ projectId }).send({
-      mode: "create", metadata: { name: task }, requests: [{ scenario, workerType: "b" }, { scenario, ...bad }],
+      mode: "create", metadata: { name: task }, requests: [{ scenario, profileId: "base" }, { scenario, ...bad }],
     });
     expect(result.status, result.text).toBe(status);
     expect(result.body.error.toLowerCase()).toContain(message.toLowerCase());
