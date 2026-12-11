@@ -225,7 +225,13 @@ the static build directory beneath `/spfx/` on your own HTTP server; its
 generated data and required assets are packaged locally. An ordinary
 Markdown viewer cannot execute the Observable cells.
 
-The report starts with an **Overview** containing the primary outcome and a compact surface-combination
+The **Scenario** filter starts at **All scenarios**. In a multi-scenario report,
+the overview lists each task's population. Coverage and evidence span the selected
+profiles and behaviors across tasks; rates and baseline comparisons are labelled
+by scenario rather than averaged. Choose a scenario to inspect its completion
+horizon and distributions, or select **All scenarios** to return.
+
+For a single scenario, the **Overview** contains the primary outcome and a compact surface-combination
 table: each profile's outcome rate, Multi-Turn lift, behavioral-assessment coverage, turn
 distribution, coding duration and reported tokens. Expand a combination to inspect its individual
 variants. With **Aggregate versions** on, raw eligible records pool across

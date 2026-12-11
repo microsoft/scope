@@ -22,8 +22,10 @@ function fixture() {
   const run = { id: "attempt", scenario: { id: "scenario", label: "Scenario" }, profile: { id: "base", label: "Base" } };
   const report = buildInteractiveReport({
     title: "Original </script><script>window.injected=true</script>", taxonomy,
-    members: [{ id: "attempt", run, input: { kind: "invalid", source: "fixture", root: "fixture",
-      runId: "attempt", error: "No recorded ATIF" } }],
+    members: [run, { ...run, id: "other-attempt", scenario: { id: "other", label: "Other scenario" } }].map(member => ({
+      id: member.id, run: member, input: { kind: "invalid", source: "fixture", root: "fixture",
+        runId: member.id, error: "No recorded ATIF" },
+    })),
     results: [], profiles: [run.profile], baselineProfileId: "base",
   });
   const content = Buffer.from(JSON.stringify(report, null, 2) + "\n");
@@ -82,6 +84,19 @@ it("opens the exported attachment directly offline with safe text and byte-ident
     // User-authored markup stays inert; retained missing coverage remains navigable without Scope.
     expect(await page.getByRole("heading", { name: title, exact: true }).count()).toBe(1);
     expect(await page.evaluate(() => Reflect.get(window, "injected"))).toBeUndefined();
+    // The exported report opens at full population; switching and clearing the scenario restores exact members.
+    const scenario = page.getByRole("combobox", { name: "Scenario", exact: true });
+    const trajectories = page.getByRole("combobox", { name: "Evidence trajectory", exact: true }).locator("option");
+    const memberIds = () => trajectories.evaluateAll(options => options.map(option => (option as HTMLOptionElement).value).filter(Boolean).sort());
+    expect(await scenario.locator("option:checked").textContent()).toBe("All scenarios");
+    expect(await memberIds()).toEqual(["attempt", "other-attempt"]);
+    await scenario.selectOption("other");
+    await expect.poll(memberIds).toEqual(["other-attempt"]);
+    expect(await page.locator("#coverage .population").textContent()).toContain("1 / 2");
+    await scenario.selectOption({ label: "All scenarios" });
+    await expect.poll(memberIds).toEqual(["attempt", "other-attempt"]);
+    expect(await page.locator("#coverage .population").textContent()).toContain("2 / 2");
+    expect(await page.getByText("Comparisons within each scenario; rates are not pooled across tasks", { exact: true }).count()).toBe(1);
     await page.getByRole("combobox", { name: "Evidence trajectory", exact: true }).selectOption("attempt");
     expect(await page.getByRole("combobox", { name: "Evidence trajectory", exact: true }).inputValue()).toBe("attempt");
     const downloading = page.waitForEvent("download");

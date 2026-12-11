@@ -951,7 +951,15 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     filters.append(field);
     return input;
   };
-  const scenario = select("Scenario", report.scenarios.map(item => [item.id, item.label]));
+  // Distinct scenario IDs can share a display label. Keep their options and chart cohorts distinguishable.
+  const seenLabels = new Set(["All scenarios"]);
+  const duplicateLabels = new Set();
+  for (const { label } of report.scenarios) {
+    if (seenLabels.has(label)) duplicateLabels.add(label);
+    seenLabels.add(label);
+  }
+  const scenarioLabels = new Map(report.scenarios.map(({ id, label }) => [id, duplicateLabels.has(label) ? `${label} (${id})` : label]));
+  const scenario = select("Scenario", [["", "All scenarios"], ...scenarioLabels]);
   const profile = select("Profile", [["", "All profiles"], ...report.profiles.map(item => [item.id, item.label])]);
   const behavior = select("Behavior", [["", "All taxonomy elements"], ...report.taxonomy.elements.map(item => [item.id, item.label])]);
   const aggregateVersions = node("input");
@@ -975,10 +983,6 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
   const initialFinding = sourceReport.evaluations.find(record => record.id === selectedEvaluationId);
   let initialFindingFocus = Boolean(initialFinding);
   let selectedMemberId = initialFinding?.member_id;
-  if (initialFinding) {
-    const member = sourceReport.members.find(member => member.id === initialFinding.member_id);
-    if (member) scenario.value = member.run.scenario.id;
-  }
   let evidenceMemberFilter = initialFinding?.member_id ?? "";
   let findingSearch = "";
   let findingVerdictFilter = "";
@@ -1074,7 +1078,11 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     populateOptions(profile, report.profiles, item => item.id,
       item => [item.id, aggregation.enabled ? profileLabel(item.id) : presentationProfiles.identity(item.id).exactLabel], "All profiles");
     profile.value = [...profile.options].some(option => option.value === selectedProfile) ? selectedProfile : "";
-    const members = report.members.filter(member => member.run.scenario.id === scenario.value && (!profile.value || member.run.profile.id === profile.value));
+    const matchesScenario = id => !scenario.value || scenario.value === id;
+    const members = report.members.filter(member => matchesScenario(member.run.scenario.id) && (!profile.value || member.run.profile.id === profile.value));
+    // All is still a single statistical cohort when the report contains exactly one scenario.
+    const scenarioId = scenario.value || (report.scenarios.length === 1 ? report.scenarios[0].id : undefined);
+    const cohortLabel = (id, label) => scenarioId ? label : `${scenarioLabels.get(id)} / ${label}`;
     const profileTable = (headers, rows, cells, caption, identify = profileId) => {
       const ordered = presentationProfiles.arrange(rows, identify);
       return table(headers, ordered.map(cells), caption, ordered.map(row => {
@@ -1116,7 +1124,85 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         if (current !== generation) { view.finalize(); return; }
     };
     const summary = section("comparison", "01 / Overview", "Compare task outcomes, completion speed, elapsed or coding time, and reported tokens. Descriptive, unpaired comparisons—not causal effects.");
-    const selection = comparisonSelection(report, presentation, scenario.value, profile.value, selectedMetricKey);
+    renderAnalysis(section, sourceReport, member => {
+      scenario.value = member.run.scenario.id;
+      profile.value = "";
+      behavior.value = "";
+      selectedMemberId = member.id;
+      evidenceMemberFilter = member.id;
+      selectedEvaluationId = undefined;
+      focusEvidence = true;
+      refresh();
+    });
+    const metricSection = section("metrics", "02 / Detailed metrics",
+      "Inspect output-token relationships, exact measurements and source records. Coding-stage and attempt elapsed seconds are distinct; reported tokens are not dollar cost.");
+    const coverage = section("coverage", "03 / Population & outcome coverage", "All selected members and evaluation states are retained. Pass/fail denominators exclude skipped, absent and non-applicable verdicts; incomplete cohorts are not comparable.");
+    const states = ["observed", "negative", "indeterminate", "inapplicable", "failed", "missing", "not-evaluable"];
+    const slots = members.flatMap(member => member.coverage.filter(item => !behavior.value || item.element_id === behavior.value));
+    const counts = states.map(state => ({ state, count: slots.filter(item => item.state === state).length }));
+    coverage.append(node("p", `${members.length} / ${report.members.length} packaged trajectories in view · ${new Set(members.map(member => member.run.id)).size} distinct runs · ${aggregation.enabled ? `${report.profiles.length} pooled groups from ${sourceReport.profiles.length} original profile revisions` : `${report.profiles.length} packaged profiles`}`, "population"));
+    coverage.append(table(["Taxonomy coverage state", "Member × element slots"], counts.map(item => [item.state, item.count]), "Complete taxonomy assessment coverage"));
+    if (aggregation.enabled) {
+      const profileCoverage = report.profiles.filter(item => members.some(member => member.run.profile.id === item.id));
+      coverage.append(profileTable(["Exact profile", "Trajectory slots", "Distinct runs", ...states],
+        profileCoverage, item => {
+          const selected = members.filter(member => member.run.profile.id === item.id);
+          const coverage = selected.flatMap(member => member.coverage.filter(entry => !behavior.value || entry.element_id === behavior.value));
+          return [profileLabel(item.id), selected.length, new Set(selected.map(member => member.run.id)).size,
+            ...states.map(state => coverage.filter(entry => entry.state === state).length)];
+        }, "Per-group taxonomy coverage from original trajectory slots", item => item.id));
+    }
+    const missing = counts.find(item => item.state === "missing").count;
+    if (missing) coverage.append(node("p", `${missing} taxonomy evaluation slots are missing. No model was called. Imported legacy behavior prose is excluded; a one-time evaluation requires separate approval.`, "notice"));
+    const selectedRunIds = new Set(members.map(member => member.run.id));
+    const runs = report.imported_results.runs.filter(run => selectedRunIds.has(run.id));
+    const outcomes = [...new Set(runs.map(run => run.status))].map(status => ({ status, count: runs.filter(run => run.status === status).length }));
+    await chart(coverage, outcomes.map(item => ({ ...item, annotation: `${item.count} runs` })), { x: "count", label: "status", title: "Imported run outcome count",
+      directionNote: "Interpret each status separately; a larger status count is not inherently better." });
+    if (current !== generation) return;
+    coverage.append(table(["Imported run status", "Run count"], outcomes.map(item => [item.status, item.count]), "Imported outcome coverage"));
+
+    const cohort = { report, aggregation, members, profileLabel, profileTable, chart, current };
+    if (!scenarioId) {
+      // Counts can be combined; rates, distributions and completion horizons belong to individual tasks.
+      const countsByScenario = new Map();
+      for (const member of members) {
+        const id = member.run.scenario.id;
+        const count = countsByScenario.get(id) ?? { slots: 0, attempts: new Set() };
+        count.slots++;
+        count.attempts.add(member.run.id);
+        countsByScenario.set(id, count);
+      }
+      summary.append(node("h3", "All scenarios"), node("p",
+        `${members.length} trajectory slots · ${selectedRunIds.size} distinct attempts. Select a scenario to inspect its distributions and completion horizon.`));
+      summary.append(table(["Scenario", "Trajectory slots", "Distinct attempts"], report.scenarios.map(item => {
+        const inspect = node("button", scenarioLabels.get(item.id));
+        inspect.type = "button";
+        inspect.addEventListener("click", () => { scenario.value = item.id; refresh(); });
+        const count = countsByScenario.get(item.id);
+        return [inspect, count?.slots ?? 0, count?.attempts.size ?? 0];
+      }), "Population by scenario"));
+      const byScenario = new Map();
+      for (const item of report.comparisons) {
+        if (!byScenario.has(item.scenario_id)) byScenario.set(item.scenario_id, []);
+        byScenario.get(item.scenario_id).push(item);
+      }
+      const rows = report.scenarios.flatMap(item => comparisonSelection(
+        { ...report, comparisons: byScenario.get(item.id) ?? [] }, presentation, item.id, profile.value, selectedMetricKey,
+      ).comparisons.map(row => [scenarioLabels.get(item.id), profileLabel(row.profile_id), row.label, rate(row), rate(row.baseline), delta(row), row.verdict]));
+      metricSection.append(table(["Scenario", "Profile", "Measurement", "Profile rate", "Baseline rate", "Delta", "Verdict"],
+        rows, "Comparisons within each scenario; rates are not pooled across tasks"));
+    } else {
+      await renderScenarioMetrics(cohort, { scenarioId, summary, metricSection, coverage, styles, presentationProfiles, profileId });
+    }
+    if (current !== generation) return;
+    await renderRecords(cohort, { section, matchesScenario, cohortLabel, baselineOriginals, populateOptions });
+  }
+
+  /** Completion horizons and distributions require a single task, even in a mixed-scenario report. */
+  async function renderScenarioMetrics({ report, aggregation, members, profileLabel, profileTable, chart, current },
+    { scenarioId, summary, metricSection, coverage, styles, presentationProfiles, profileId }) {
+    const selection = comparisonSelection(report, presentation, scenarioId, profile.value, selectedMetricKey);
     const selectedDefinition = selection.selected;
     const comparisons = presentationProfiles.arrange(selection.comparisons, profileId);
     // Keep the baseline and scenario-wide horizon when a viewer hides other profiles.
@@ -1124,13 +1210,13 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     const turns = deriveTurnsMetric(sourceReport, completionGate,
       id => aggregation.enabled ? aggregation.projection.identity(id).group.id : id);
     const scenarioCurve = completionByTurn(sourceReport,
-      turns.samples.filter(sample => sample.scenario_id === scenario.value), completionGate);
+      turns.samples.filter(sample => sample.scenario_id === scenarioId), completionGate);
     const displayMetrics = { ...report.run_metrics,
       definitions: [...(report.run_metrics?.definitions ?? []), turns.definition],
       samples: [...(report.run_metrics?.samples ?? []), ...turns.samples],
       summaries: [...(report.run_metrics?.summaries ?? []), ...turns.summaries] };
     const completionEffects = new Map(integratedCompletionLift(scenarioCurve, report.baseline_profile_id,
-      report.comparisons.filter(item => item.scenario_id === scenario.value &&
+      report.comparisons.filter(item => item.scenario_id === scenarioId &&
         item.kind === completionGate?.kind && item.metric_key === completionGate?.metric_key))
       .map(item => [item.profile_id, item]));
     summary.append(node("h3", "Comparison at a glance", "comparison-summary-title"));
@@ -1144,7 +1230,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       ? "Aggregation ON: product-surface groups deliberately pool models, harnesses and instructions across component versions. Taxonomy uses trajectories; outcomes and run metrics use distinct attempts, not profile percentages or medians. Differences describe the observed context mix, not matched or causal effects. Inspect execution-context balance for the configuration breakdown."
       : "Grouped automatically by recorded tools, resources, skills, MCP servers and extensions. Model, harness settings and instructions are variant context, not product surface. Rates and medians stay per variant; nothing is pooled. Opaque extension labels are preserved, not interpreted. — means no valid recorded measurement.";
     const durationMetric = ["coding_seconds", "elapsed_seconds"].find(id => report.run_metrics?.summaries.some(item =>
-      item.metric_id === id && item.scenario_id === scenario.value && item.n > 0)) ?? "coding_seconds";
+      item.metric_id === id && item.scenario_id === scenarioId && item.n > 0)) ?? "coding_seconds";
     const headerLabels = [aggregation.enabled ? "Aggregated component-version group / originals" : "Surface combination / variants", "Outcome rate",
       `Multi-Turn lift${scenarioCurve.horizon ? ` · ${scenarioCurve.horizon} turns` : ""}`, "Behavior assessments",
       "Turn distribution", durationMetric === "elapsed_seconds" ? "Elapsed distribution (s)" : "Coding distribution (s)", "Token distribution"];
@@ -1186,7 +1272,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     const groupTable = grouped.querySelector("table");
     groupTable.querySelector("tbody").remove();
     const distributions = new Map([turns.definition.id, durationMetric, "total_tokens"].map(id => [id,
-      inlineDistributions(displayMetrics, scenario.value, id, comparisons.map(item => item.profile_id))]));
+      inlineDistributions(displayMetrics, scenarioId, id, comparisons.map(item => item.profile_id))]));
     const metricSummary = (profileId, metricId) => {
       const definition = displayMetrics.definitions.find(item => item.id === metricId);
       return definition ? inlineMetricCell(distributions.get(metricId), profileId, definition) : "No recorded metric summary";
@@ -1281,7 +1367,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
           versions.append(node("summary", `Original profile versions and measurements (${originals.length})`));
           const retainedMetric = (profileId, metricId) => {
             const item = sourceReport.run_metrics.summaries.find(item => item.profile_id === profileId &&
-              item.scenario_id === scenario.value && item.metric_id === metricId);
+              item.scenario_id === scenarioId && item.metric_id === metricId);
             if (!item?.n) return `No complete samples (n=0/${item?.population ?? 0})`;
             const label = metricValue(item.median, metricId === "total_tokens" ? "tokens" : "seconds");
             label.removeAttribute("title");
@@ -1291,7 +1377,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
           versions.append(table(["Original profile", "Exact source identity", "Original outcome / assessed",
             "Duration median / n", "Token median / n", "Inspect"], originals.map(original => {
             const comparison = sourceReport.comparisons.find(item => item.profile_id === original.id &&
-              item.scenario_id === scenario.value && selectedDefinition && metricIdentity(item) === metricIdentity(selectedDefinition));
+              item.scenario_id === scenarioId && selectedDefinition && metricIdentity(item) === metricIdentity(selectedDefinition));
             const inspect = node("button", "Inspect original profile");
             inspect.type = "button";
             inspect.addEventListener("click", () => {
@@ -1377,43 +1463,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     details.append(profileTable(["Profile", "Metric", `Profile ${outcomeLabel} / assessed`, `Baseline ${outcomeLabel} / assessed`, "Population (profile / baseline)", "Delta", "Verdict"],
       comparisons, item => [profileLabel(item.profile_id), item.label, rate(item), rate(item.baseline), `${item.population} / ${item.baseline?.population ?? 0}`, delta(item), item.verdict], `Headline comparison · ${metricKind(selectedDefinition?.kind)}`));
 
-    renderAnalysis(section, sourceReport, member => {
-      scenario.value = member.run.scenario.id;
-      profile.value = "";
-      behavior.value = "";
-      selectedMemberId = member.id;
-      evidenceMemberFilter = member.id;
-      selectedEvaluationId = undefined;
-      focusEvidence = true;
-      refresh();
-    });
-    const metricSection = section("metrics", "02 / Detailed metrics",
-      "Inspect output-token relationships, exact measurements and source records. Coding-stage and attempt elapsed seconds are distinct; reported tokens are not dollar cost.");
-    const coverage = section("coverage", "03 / Population & outcome coverage", "All selected members and evaluation states are retained. Pass/fail denominators exclude skipped, absent and non-applicable verdicts; incomplete cohorts are not comparable.");
-    const states = ["observed", "negative", "indeterminate", "inapplicable", "failed", "missing", "not-evaluable"];
-    const slots = members.flatMap(member => member.coverage.filter(item => !behavior.value || item.element_id === behavior.value));
-    const counts = states.map(state => ({ state, count: slots.filter(item => item.state === state).length }));
-    coverage.append(node("p", `${members.length} / ${report.members.length} packaged trajectories in view · ${new Set(members.map(member => member.run.id)).size} distinct runs · ${aggregation.enabled ? `${report.profiles.length} pooled groups from ${sourceReport.profiles.length} original profile revisions` : `${report.profiles.length} packaged profiles`}`, "population"));
-    coverage.append(table(["Taxonomy coverage state", "Member × element slots"], counts.map(item => [item.state, item.count]), "Complete taxonomy assessment coverage"));
-    if (aggregation.enabled) {
-      const profileCoverage = report.profiles.filter(item => members.some(member => member.run.profile.id === item.id));
-      coverage.append(profileTable(["Exact profile", "Trajectory slots", "Distinct runs", ...states],
-        profileCoverage, item => {
-          const selected = members.filter(member => member.run.profile.id === item.id);
-          const coverage = selected.flatMap(member => member.coverage.filter(entry => !behavior.value || entry.element_id === behavior.value));
-          return [profileLabel(item.id), selected.length, new Set(selected.map(member => member.run.id)).size,
-            ...states.map(state => coverage.filter(entry => entry.state === state).length)];
-        }, "Per-group taxonomy coverage from original trajectory slots", item => item.id));
-    }
-    const missing = counts.find(item => item.state === "missing").count;
-    if (missing) coverage.append(node("p", `${missing} taxonomy evaluation slots are missing. No model was called. Imported legacy behavior prose is excluded; a one-time evaluation requires separate approval.`, "notice"));
-    const runs = report.imported_results.runs.filter(run => members.some(member => member.run.id === run.id));
-    const outcomes = [...new Set(runs.map(run => run.status))].map(status => ({ status, count: runs.filter(run => run.status === status).length }));
-    await chart(coverage, outcomes.map(item => ({ ...item, annotation: `${item.count} runs` })), { x: "count", label: "status", title: "Imported run outcome count",
-      directionNote: "Interpret each status separately; a larger status count is not inherently better." });
-    if (current !== generation) return;
-    coverage.append(table(["Imported run status", "Run count"], outcomes.map(item => [item.status, item.count]), "Imported outcome coverage"));
-    coverage.append(contextBalanceView(deriveContextBalance(sourceReport, scenario.value,
+    coverage.append(contextBalanceView(deriveContextBalance(sourceReport, scenarioId,
       aggregateVersions.checked, members.map(member => member.id)), sourceReport,
     id => profileLabel(aggregation.enabled ? aggregation.projection.identity(id).group.id : id)));
 
@@ -1575,13 +1625,13 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
           node("p", definition.description, "muted"));
         (compact ? overviewDistributions : metricGrid).append(block);
         const summaries = presentationProfiles.arrange(metrics.summaries.filter(item => item.metric_id === definition.id &&
-          item.scenario_id === scenario.value && (!profile.value || item.profile_id === profile.value))
+          item.scenario_id === scenarioId && (!profile.value || item.profile_id === profile.value))
           .map(item => ({ ...item, ...(compact ? { short_label: profileLabel(item.profile_id) } : {}),
             profile_label: `${item.profile_id === report.baseline_profile_id ? "Baseline · " : ""}${profileLabel(item.profile_id)}` }))
           .sort((a, b) => a.profile_id === report.baseline_profile_id ? -1 : b.profile_id === report.baseline_profile_id ? 1 :
             report.profiles.findIndex(item => item.id === a.profile_id) - report.profiles.findIndex(item => item.id === b.profile_id)), profileId);
         const samples = metrics.samples.filter(item => item.metric_id === definition.id &&
-          item.scenario_id === scenario.value && (!profile.value || item.profile_id === profile.value));
+          item.scenario_id === scenarioId && (!profile.value || item.profile_id === profile.value));
         const measured = summaries.filter(item => item.n > 0);
         const missingRuns = summaries.reduce((count, item) => count + item.missing, 0);
         const partialRuns = summaries.reduce((count, item) => count + (item.partial ?? 0), 0);
@@ -1703,27 +1753,31 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         block.append(distributionDetails);
       }
     } else metricSection.append(node("p", "Run-metric data is not packaged; refresh prepared data to enable these plots.", "notice"));
+  }
 
+  /** Coverage-linked records and findings can be inspected across scenarios without pooling comparisons. */
+  async function renderRecords({ report, aggregation, members, profileLabel, profileTable, chart, current },
+    { section, matchesScenario, cohortLabel, baselineOriginals, populateOptions }) {
     const behaviors = section("behavior", "04 / Behaviors & compatible cohorts", "Prevalence = observed / (observed + negative). Missing and non-positive states remain available in coverage and evidence. Undirected frequencies are differences, never lift.");
-    const behaviorRows = report.comparisons.filter(item => item.scenario_id === scenario.value && item.kind === "taxonomy" &&
+    const behaviorRows = report.comparisons.filter(item => matchesScenario(item.scenario_id) && item.kind === "taxonomy" &&
       (!profile.value || item.profile_id === profile.value) && (!behavior.value || item.metric_key === behavior.value));
     for (const reason of new Set(behaviorRows.map(item => item.measurement_limitation).filter(Boolean))) {
       behaviors.append(node("p", reason, "notice"));
     }
     await chart(behaviors, behaviorRows.filter(item => item.denominator > 0).map(item => ({
-      ...item, cohort: `${profileLabel(item.profile_id)} / ${item.label}`,
+      ...item, cohort: cohortLabel(item.scenario_id, `${profileLabel(item.profile_id)} / ${item.label}`),
       prevalence: 100 * item.numerator / item.denominator, annotation: rate(item),
     })), { x: "prevalence", label: "cohort", title: "Taxonomy behavior prevalence (%)", profiles: true,
       directionNote: "Use each behavior's configured preference in the table; prevalence is not task success." });
     if (current !== generation) return;
     behaviors.append(profileTable(["Profile / behavior", "Observed / assessed", "Selected trajectories", "Direction", "Delta", "Interpretation"],
-      behaviorRows, item => [`${profileLabel(item.profile_id)} / ${item.label}`, rate(item), item.population, item.direction, delta(item),
+      behaviorRows, item => [cohortLabel(item.scenario_id, `${profileLabel(item.profile_id)} / ${item.label}`), rate(item), item.population, item.direction, delta(item),
         item.not_comparable_reason ? `${item.verdict} · ${item.not_comparable_reason}` : item.verdict], "Taxonomy behavior prevalence and baseline comparisons"));
     const allDetails = node("details");
     allDetails.append(node("summary", "Every imported criterion and gate comparison"));
-    const allComparisons = report.comparisons.filter(item => item.scenario_id === scenario.value && item.kind !== "taxonomy" && (!profile.value || item.profile_id === profile.value));
+    const allComparisons = report.comparisons.filter(item => matchesScenario(item.scenario_id) && item.kind !== "taxonomy" && (!profile.value || item.profile_id === profile.value));
     allDetails.append(profileTable(["Profile", "Kind", "Measurement", "Profile", "Baseline", "Delta", "Verdict"],
-      allComparisons, item => [profileLabel(item.profile_id), item.kind, item.label, rate(item), rate(item.baseline), delta(item), item.verdict], "Full criteria/gate comparisons; no averages"));
+      allComparisons, item => [cohortLabel(item.scenario_id, profileLabel(item.profile_id)), item.kind, item.label, rate(item), rate(item.baseline), delta(item), item.verdict], "Full criteria/gate comparisons; no averages"));
     behaviors.append(allDetails);
 
     const sources = section("sources", "05 / Source attribution", "Attribution is derived only from validated taxonomy occurrence evidence and normalized available_sources, not legacy AI conclusions.");
@@ -1740,12 +1794,12 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
             .map(member => member.run.id)).size,
         ]), "Full-report baseline membership, independent of filters"));
     sources.append(baselineSources);
-    const sourceRows = report.aggregates.groups.filter(group => group.scenario.id === scenario.value && (!profile.value || group.profile.id === profile.value)).flatMap(group =>
+    const sourceRows = report.aggregates.groups.filter(group => matchesScenario(group.scenario.id) && (!profile.value || group.profile.id === profile.value)).flatMap(group =>
       group.behaviors.filter(item => !behavior.value || item.element_id === behavior.value).flatMap(item =>
         item.sources.map(source => ({
           profile_id: group.profile.id,
           element_id: item.element_id,
-          label: `${profileLabel(group.profile.id)} / ${item.label} / ${source.source.label ?? source.source.id}`,
+          label: cohortLabel(group.scenario.id, `${profileLabel(group.profile.id)} / ${item.label} / ${source.source.label ?? source.source.id}`),
           count: source.occurrences, runs: source.distinct_runs, evidence: source.evidence,
         }))));
     await chart(sources, sourceRows.map(item => ({ ...item, annotation: `${item.count} occurrences` })), { x: "count", label: "label", title: "Attributed taxonomy occurrences", profiles: true,
@@ -1781,7 +1835,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     populateOptions(picker, members, member => member.run.profile.id,
       member => {
         const original = aggregation.originalMembers.get(member.id);
-        return [member.id, `${aggregation.enabled ? aggregation.projection.identity(original.run.profile.id).exactLabel : profileLabel(member.run.profile.id)} / ${member.run.id} / ${member.id}`];
+        return [member.id, cohortLabel(member.run.scenario.id, `${aggregation.enabled ? aggregation.projection.identity(original.run.profile.id).exactLabel : profileLabel(member.run.profile.id)} / ${member.run.id} / ${member.id}`)];
       }, "All selected trajectories", true);
     if (focusEvidence && members.some(member => member.id === selectedMemberId)) evidenceMemberFilter = selectedMemberId;
     picker.value = members.some(member => member.id === evidenceMemberFilter) ? evidenceMemberFilter : "";
@@ -1817,7 +1871,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
         ? `${profileLabel(member.run.profile.id)} / Original profile: ${aggregation.projection.identity(original.run.profile.id).exactLabel}`
         : profileLabel(member.run.profile.id), "evidence-profile");
       identity.dataset.profileId = original.run.profile.id;
-      evidenceBody.append(identity, node("p", `Attempt ${member.run.id} · ${member.input_state}`, "finding-attempt muted"));
+      evidenceBody.append(identity, node("p", cohortLabel(member.run.scenario.id, `Attempt ${member.run.id} · ${member.input_state}`), "finding-attempt muted"));
       const stepBlocks = new Map();
       let trajectoryContext;
       if (record) {

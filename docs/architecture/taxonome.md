@@ -1539,6 +1539,14 @@ paths, first-pass citation and the readable full gate history remain inspectable
 This metric is derived only in report presentation: downloaded JSON retains
 the unchanged original histories, not a new persisted metric or schema.
 
+The Scenario filter defaults to **All scenarios** in the standalone, Portal
+and offline renderers. For a multi-scenario report this view counts the full
+selected population, shows comparisons labelled by scenario, and makes all
+matching evidence inspectable. Select an individual scenario for its detailed
+distributions, context balance and completion horizon; these are not pooled
+across different tasks. A report containing just one scenario retains those
+details even when the filter says All scenarios.
+
 **Completion by turn** reuses those first-overall-gate-pass samples, but includes
 known noncompleters in a fixed denominator per product configuration. At integer
 budget `k`, the numerator is distinct attempts whose first overall gate pass

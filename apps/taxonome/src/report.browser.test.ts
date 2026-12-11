@@ -267,6 +267,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(profileLabels).toContain("CLI for M365 (JSONL report) n=5");
     expect(await seconds.locator(".role-axis-label text").evaluateAll(labels =>
       labels.filter(label => label.querySelector("tspan")).length)).toBe(4);
+    await seconds.locator(".distribution-details > summary").click();
     expect(await seconds.innerText()).toContain("6 of 10 profiles have no recorded duration measurements");
     expect(await seconds.locator("table").first().locator("tbody tr").count()).toBe(10);
     expect((await seconds.locator(".role-axis-label text").allTextContents()).some(label => /e\+\d/.test(label))).toBe(false);
@@ -308,6 +309,8 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     expect(await runPointY()).toBeCloseTo(fullY, 2);
     await page.setViewportSize({ width: 390, height: 844 });
     const tokenRegion = tokens.locator(".vega-chart");
+    // Let Vega's responsive layout settle before testing keyboard scrolling.
+    await expect.poll(() => tokenRegion.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
     await tokenRegion.focus();
     await page.keyboard.press("ArrowRight");
     await expect.poll(() => tokenRegion.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
@@ -454,6 +457,19 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
         JSON.parse(document.querySelector("#fixture-data").textContent), runtime);
     ` });
     await page.waitForSelector("#methodology");
+    const chooseFixtureScenario = async () => {
+      await page.getByLabel("Scenario", { exact: true }).selectOption("s");
+      await page.waitForSelector("#methodology");
+    };
+    const scenarioPicker = page.getByLabel("Scenario", { exact: true });
+    const findings = page.locator("#evidence .finding-select");
+    expect(await scenarioPicker.locator("option:checked").innerText()).toBe("All scenarios");
+    expect(await findings.count()).toBe(4);
+    await scenarioPicker.selectOption("other");
+    await expect.poll(() => findings.count()).toBe(1);
+    await scenarioPicker.selectOption({ label: "All scenarios" });
+    await expect.poll(() => findings.count()).toBe(4);
+    await chooseFixtureScenario();
     expect(await page.locator("h1").innerText()).toContain('<img src="https://invalid/"');
     expect(await page.locator("img").count()).toBe(0);
     expect(await page.evaluate(() => "injected" in window)).toBe(false);
@@ -580,6 +596,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
         JSON.parse(document.querySelector("#simulator-fixture-data").textContent), runtime);
     ` });
     await page.waitForSelector("#methodology");
+    await chooseFixtureScenario();
     const toggle = page.getByRole("checkbox", { name: "Aggregate versions", exact: true });
     const variantMeasurements = () => page.locator(".group-variants > td > .table-scroll > table > tbody > tr").evaluateAll(rows =>
       rows.map(row => ({
@@ -715,9 +732,14 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       await expect.poll(() => page.locator(".surface-comparison").evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
       expect(await page.locator(".surface-comparison").evaluate(element => element.clientWidth <= innerWidth)).toBe(true);
       expect(await toggle.evaluate(element => element.getBoundingClientRect().right <= innerWidth)).toBe(true);
+      // Two pooled configurations fit a 390px viewport. Exercise panning below the compact plot's 300px minimum.
+      await page.setViewportSize({ width: 280, height: 844 });
+      await expect.poll(() => page.locator(".distribution .vega-chart").first().evaluate(element =>
+        element.scrollWidth > element.clientWidth)).toBe(true);
       await page.locator(".distribution .vega-chart").first().focus();
       await page.keyboard.press("ArrowRight");
       await expect.poll(() => page.locator(".distribution .vega-chart").first().evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
+      await page.setViewportSize({ width: 390, height: 844 });
       await page.getByLabel("Profile", { exact: true }).selectOption(pooledId);
       await page.waitForSelector("#methodology");
       expect(await picker.inputValue()).toBe(selectedMember);
@@ -779,6 +801,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
         JSON.parse(document.querySelector("#simulator-fixture-data").textContent), runtime);
     ` });
     await page.waitForSelector("#methodology");
+    await chooseFixtureScenario();
     await page.getByRole("checkbox", { name: "Aggregate versions", exact: true }).uncheck();
     await page.waitForSelector("#methodology");
     const incomplete = page.locator('.group-overview .inline-distribution[data-profile-id="base"][data-inline-metric="total_tokens"]');
@@ -820,6 +843,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     ` });
     await page.waitForSelector("#methodology");
     const turnsBlock = page.locator('[data-metric="turns_to_first_pass"]');
+    await chooseFixtureScenario();
     const completionCurve = page.locator("#completion-by-turn");
     const completionPoints = () => completionCurve.locator(".completion-point").evaluateAll(points => points.map(point => {
       const { profileId, turn, completed, denominator } = (point as SVGElement).dataset;
@@ -827,6 +851,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     }));
     expect(await completionCurve.getAttribute("data-horizon")).toBe("2");
     expect(await completionCurve.innerText()).toContain("9/9 attempts have known histories; 0 unknown");
+    await completionCurve.locator(".completion-curve-details > summary").click();
     expect(await completionCurve.innerText()).toContain("limited by a nonterminal or unconfirmed no-pass history");
     const initialCompletion = await completionPoints();
     expect(initialCompletion.map(point => [point.completed, point.denominator])).toEqual([[3, 3], [3, 3], [2, 6], [4, 6]]);
@@ -840,6 +865,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await completionCurve.locator(".completion-point").first().focus();
     expect(await completionCurve.locator(".completion-point").first().getAttribute("aria-label")).toContain("turn 1: 3/3 (100%)");
     expect(await turnsBlock.locator(".mark-symbol path").count()).toBe(8);
+    await turnsBlock.locator(".distribution-details > summary").click();
     expect(await turnsBlock.innerText()).toContain("8 observed completions / 9 selected attempts; 1 not reached");
     expect(await turnsBlock.locator(".vega-chart").getAttribute("data-profile-ids")).toBe('["version-group-1","version-group-2"]');
     expect(await turnsBlock.innerText()).toContain("constant; small n");
@@ -854,9 +880,10 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await page.waitForSelector("#methodology");
     expect(await turnPoints()).toEqual(beforeTurns);
     expect((await completionPoints()).map(point => point.denominator)).toEqual([3, 3, 3, 3, 3, 3]);
-    for (const style of await curveStyles()) {
-      expect(style.color).toBe(originalStyles.find(original => original.family === style.family)!.color);
-    }
+    // Disaggregating preserves the families, not their pooled color: each displayed revision gets its own hue.
+    const exactStyles = await curveStyles();
+    expect(new Set(exactStyles.map(style => style.family))).toEqual(new Set(originalStyles.map(style => style.family)));
+    expect(new Set(exactStyles.map(style => style.color)).size).toBe(3);
     await page.getByLabel("Profile", { exact: true }).selectOption("variant-alt");
     await page.waitForSelector("#methodology");
     expect(await turnsBlock.locator(".mark-symbol path").count()).toBe(2);
@@ -864,8 +891,9 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
       { profileId: "variant-alt", turn: 1, completed: 1, denominator: 3 },
       { profileId: "variant-alt", turn: 2, completed: 2, denominator: 3 },
     ]);
+    await turnsBlock.locator(".distribution-details > summary").click();
     expect(await turnsBlock.innerText()).toContain("too-few-samples; small n");
-    await turnsBlock.locator("details").first().locator(":scope > summary").click();
+    await turnsBlock.getByText("Every run, missing value and source field", { exact: true }).click();
     expect(await turnsBlock.innerText()).toContain("Not reached: no overall gate pass observed through iteration 2");
     expect(await turnsBlock.locator("details details code").count()).toBeGreaterThan(0);
     await page.getByLabel("Profile", { exact: true }).selectOption("");
@@ -873,6 +901,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     await page.waitForSelector("#methodology");
     expect(await turnsBlock.locator(".mark-symbol path").count()).toBe(1);
     expect((await completionPoints()).map(point => [point.turn, point.completed, point.denominator])).toEqual([[1, 0, 1], [2, 1, 1]]);
+    await turnsBlock.locator(".distribution-details > summary").click();
     expect(await turnsBlock.innerText()).toContain("1 observed completions / 1 selected attempts; 0 not reached");
     await page.getByRole("checkbox", { name: "Aggregate versions", exact: true }).check();
     await page.getByLabel("Scenario", { exact: true }).selectOption("s");
@@ -909,6 +938,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     ` });
     await page.waitForSelector("#methodology");
     const outputPlot = page.locator("#output-tokens-vs-turns");
+    await chooseFixtureScenario();
     const outputPoints = () => outputPlot.locator(".output_points path").evaluateAll(points => points.map(point =>
       (point as SVGPathElement & { __data__: { datum: {
         run_id: string; turn: number; output_tokens: number; outcome: string;
@@ -1001,6 +1031,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_SITE)("serves the real SPFx site below a 
     ` });
     await page.waitForSelector("#methodology");
     const balance = page.locator("#context-balance");
+    await chooseFixtureScenario();
     const balanceCells = () => balance.locator(".balance-cell-content").evaluateAll(cells => cells.map(cell => ({
       context: (cell as HTMLElement).dataset.contextId, product: (cell as HTMLElement).dataset.productId,
       count: Number((cell as HTMLElement).dataset.attemptCount),
