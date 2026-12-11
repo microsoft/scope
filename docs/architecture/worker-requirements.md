@@ -267,6 +267,10 @@ Linux builds select the `x64` or `arm64` archive from the image architecture,
 while the Windows Server image uses the `win32-x64` archive. Every build verifies
 the selected archive against the release's `SHA256SUMS.txt` and verifies that the
 installed binary reports the pinned version.
+The Windows dependency installer uses single-quoted PowerShell strings and
+explicit concatenation/formatting: Docker's legacy Windows builder strips
+double-quote delimiters from shell-form `RUN` commands before PowerShell parses
+them, which can corrupt checksum patterns and version comparisons.
 
 **Source:** [`packages/shared/src/types/types.ts`](../../packages/shared/src/types/types.ts) — `getAgentVersion()`, `getComponentVersions()`.
 
