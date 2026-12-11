@@ -2627,6 +2627,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
         },
         "required": [
           "scenario",
+          "profileId",
         ],
         "type": "object",
       },
@@ -4469,6 +4470,9 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "type": "string",
           },
           "profileId": {
+            "type": "string",
+          },
+          "profileName": {
             "type": "string",
           },
           "projectId": {
@@ -6632,6 +6636,10 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
           "resultAvailable": {
             "type": "boolean",
+          },
+          "taxonomyRef": {
+            "description": "Exact readable catalog revision, when still available.",
+            "type": "string",
           },
           "taxonomyRevisionId": {
             "type": "string",
@@ -10610,6 +10618,210 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
         ],
       },
     },
+    "/api/v1/experiments/represented-profile-revisions/preview": {
+      "post": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string",
+            },
+          },
+          {
+            "description": "Inclusive revision creation day (UTC)",
+            "in": "query",
+            "name": "createdFrom",
+            "required": false,
+            "schema": {
+              "description": "Inclusive revision creation day (UTC)",
+              "format": "date",
+              "type": "string",
+            },
+          },
+          {
+            "description": "Inclusive revision creation day (UTC)",
+            "in": "query",
+            "name": "createdTo",
+            "required": false,
+            "schema": {
+              "description": "Inclusive revision creation day (UTC)",
+              "format": "date",
+              "type": "string",
+            },
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 250000,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null",
+              ],
+            },
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer",
+            },
+          },
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "requestIds": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string",
+                    },
+                    "maxItems": 250000,
+                    "minItems": 1,
+                    "type": "array",
+                  },
+                },
+                "required": [
+                  "requestIds",
+                ],
+                "type": "object",
+              },
+            },
+          },
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "baseline": {
+                      "description": "Existing represented baseline, independent of filters or pagination",
+                      "properties": {
+                        "createdAt": {
+                          "description": "Revision creation time, never profile creation time",
+                          "format": "date-time",
+                          "type": [
+                            "string",
+                            "null",
+                          ],
+                        },
+                        "name": {
+                          "type": "string",
+                        },
+                        "nameSource": {
+                          "description": "Whether the label was recorded or comes from the current profile identity",
+                          "enum": [
+                            "revision",
+                            "profile",
+                          ],
+                          "type": "string",
+                        },
+                        "profileId": {
+                          "type": "string",
+                        },
+                        "profileVersionId": {
+                          "type": "string",
+                        },
+                        "version": {
+                          "exclusiveMinimum": 0,
+                          "type": "integer",
+                        },
+                      },
+                      "required": [
+                        "profileId",
+                        "profileVersionId",
+                      ],
+                      "type": "object",
+                    },
+                    "data": {
+                      "items": {
+                        "properties": {
+                          "createdAt": {
+                            "description": "Revision creation time, never profile creation time",
+                            "format": "date-time",
+                            "type": [
+                              "string",
+                              "null",
+                            ],
+                          },
+                          "name": {
+                            "type": "string",
+                          },
+                          "nameSource": {
+                            "description": "Whether the label was recorded or comes from the current profile identity",
+                            "enum": [
+                              "revision",
+                              "profile",
+                            ],
+                            "type": "string",
+                          },
+                          "profileId": {
+                            "type": "string",
+                          },
+                          "profileVersionId": {
+                            "type": "string",
+                          },
+                          "version": {
+                            "exclusiveMinimum": 0,
+                            "type": "integer",
+                          },
+                        },
+                        "required": [
+                          "profileId",
+                          "profileVersionId",
+                        ],
+                        "type": "object",
+                      },
+                      "type": "array",
+                    },
+                    "total": {
+                      "minimum": 0,
+                      "type": "integer",
+                    },
+                  },
+                  "required": [
+                    "data",
+                    "total",
+                  ],
+                  "type": "object",
+                },
+              },
+            },
+            "description": "Success",
+          },
+          "400": {
+            "description": "Ineligible request selection",
+          },
+        },
+        "summary": "Preview baseline choices for selected existing standalone requests before creating an Experiment",
+        "tags": [
+          "Experiments",
+        ],
+      },
+    },
     "/api/v1/experiments/{id}": {
       "delete": {
         "description": "Returns 202 with a stable lifecycle operation ID. Poll the lifecycle endpoint until phase is deleted or blockers require intervention.",
@@ -11360,6 +11572,207 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
         },
         "summary": "Replace manually selected Experiment report templates",
+        "tags": [
+          "Experiments",
+        ],
+      },
+    },
+    "/api/v1/experiments/{id}/represented-profile-revisions": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "query",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string",
+            },
+          },
+          {
+            "description": "Inclusive revision creation day (UTC)",
+            "in": "query",
+            "name": "createdFrom",
+            "required": false,
+            "schema": {
+              "description": "Inclusive revision creation day (UTC)",
+              "format": "date",
+              "type": "string",
+            },
+          },
+          {
+            "description": "Inclusive revision creation day (UTC)",
+            "in": "query",
+            "name": "createdTo",
+            "required": false,
+            "schema": {
+              "description": "Inclusive revision creation day (UTC)",
+              "format": "date",
+              "type": "string",
+            },
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 250000,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null",
+              ],
+            },
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer",
+            },
+          },
+          {
+            "in": "query",
+            "name": "expectedExperimentRevisionId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "baseline": {
+                      "description": "Existing represented baseline, independent of filters or pagination",
+                      "properties": {
+                        "createdAt": {
+                          "description": "Revision creation time, never profile creation time",
+                          "format": "date-time",
+                          "type": [
+                            "string",
+                            "null",
+                          ],
+                        },
+                        "name": {
+                          "type": "string",
+                        },
+                        "nameSource": {
+                          "description": "Whether the label was recorded or comes from the current profile identity",
+                          "enum": [
+                            "revision",
+                            "profile",
+                          ],
+                          "type": "string",
+                        },
+                        "profileId": {
+                          "type": "string",
+                        },
+                        "profileVersionId": {
+                          "type": "string",
+                        },
+                        "version": {
+                          "exclusiveMinimum": 0,
+                          "type": "integer",
+                        },
+                      },
+                      "required": [
+                        "profileId",
+                        "profileVersionId",
+                      ],
+                      "type": "object",
+                    },
+                    "data": {
+                      "items": {
+                        "properties": {
+                          "createdAt": {
+                            "description": "Revision creation time, never profile creation time",
+                            "format": "date-time",
+                            "type": [
+                              "string",
+                              "null",
+                            ],
+                          },
+                          "name": {
+                            "type": "string",
+                          },
+                          "nameSource": {
+                            "description": "Whether the label was recorded or comes from the current profile identity",
+                            "enum": [
+                              "revision",
+                              "profile",
+                            ],
+                            "type": "string",
+                          },
+                          "profileId": {
+                            "type": "string",
+                          },
+                          "profileVersionId": {
+                            "type": "string",
+                          },
+                          "version": {
+                            "exclusiveMinimum": 0,
+                            "type": "integer",
+                          },
+                        },
+                        "required": [
+                          "profileId",
+                          "profileVersionId",
+                        ],
+                        "type": "object",
+                      },
+                      "type": "array",
+                    },
+                    "total": {
+                      "minimum": 0,
+                      "type": "integer",
+                    },
+                  },
+                  "required": [
+                    "data",
+                    "total",
+                  ],
+                  "type": "object",
+                },
+              },
+            },
+            "description": "Success",
+          },
+          "404": {
+            "description": "Experiment not found",
+          },
+          "409": {
+            "description": "Experiment revision changed",
+          },
+        },
+        "summary": "Find distinct, selectable profile revisions represented in an Experiment",
         "tags": [
           "Experiments",
         ],
@@ -15736,6 +16149,20 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "name": "experimentId",
             "required": false,
             "schema": {
+              "type": "string",
+            },
+          },
+          {
+            "description": "Only list undeleted, standalone requests with a current attempt and a recorded exact profile revision.",
+            "in": "query",
+            "name": "experimentEligible",
+            "required": false,
+            "schema": {
+              "description": "Only list undeleted, standalone requests with a current attempt and a recorded exact profile revision.",
+              "enum": [
+                "true",
+                "false",
+              ],
               "type": "string",
             },
           },

@@ -25,13 +25,15 @@ runs. Enter or select a task to choose a scenario; the Portal then
 reveals the run-composition fields used by **New Run**:
 
 - task and criteria;
-- inline agent configuration or a saved profile;
+- a saved base profile (required for every new Experiment member);
 - profile variations and occurrences;
 - MCP servers, skills, extensions, resources, and `AGENTS.md`;
 - gates, model, reasoning effort, and agent version.
 
-When Taxonome is enabled, choose **Taxonomy** to pin a revision to the
-Experiment. Taxonome evaluates each exact run's ATIF against that revision.
+When Taxonome is enabled, open **Taxonomy** and type a name or reference
+to narrow the dropdown. Choose a match, or type a historical reference such
+as `ax-taxonomy@r1` and choose **Use exact revision**. Typing alone does not
+change the pin. Taxonome evaluates each exact run's ATIF against the selected revision.
 Leave **No Taxonome evaluation** selected to omit this step.
 
 The primary action states the exact outcome: **Create empty
@@ -47,9 +49,10 @@ directly. The compact header is followed by three tabs:
 
 - **Runs** shows the selected attempt's exact linked runs in a sortable,
   customizable, paginated table. On the current execution, **Create runs**
-  submits only newly configured runs; **Attach existing runs** keeps the
-  selected attempts and their coding status. Both actions keep the same
-  Experiment and publish one membership revision.
+  submits only newly configured runs. **Attach existing runs** opens a table
+  of eligible standalone runs in this project. Filter the table, select runs
+  across pages, then attach them in one revision. Cancel leaves the Experiment
+  unchanged. Attaching keeps the original attempt IDs and coding status.
 - **Reports** shows one report at a time. The latest report is the default.
   When retries have created previous versions, use the compact version selector
   to open one historical version. A report-type selector appears only when the
@@ -132,46 +135,50 @@ continue through bounded background repair; clients need not observe a
 
 ## Create from the CLI
 
-`scope experiment create` accepts the run configuration flags from
-`scope run submit`, plus Experiment metadata:
+Create the named Experiment first. With no `--request-id` it starts empty,
+even if you pin a taxonomy:
 
 ```bash
 scope experiment create \
   --project "$SCOPE_PROJECT" \
   --name "Profile comparison" \
-  --description "Compare two pinned agent profiles" \
-  --message "Add authentication to the API." \
-  --criteria auth-works auth-tests \
-  --profile copilot-profile@3 \
-  --profile-variations-file variations.json \
-  --count 5
+  --description "Compare two pinned agent profiles"
 ```
 
-Preview the request and expanded run count without creating anything:
+Use the returned Experiment ID to submit new members directly into it. Add
+`--preview -o json` to inspect the batch without creating anything:
 
 ```bash
-scope experiment create \
+scope run submit --experiment "$EXPERIMENT_ID" \
   --project "$SCOPE_PROJECT" \
-  --name "Profile comparison" \
   --message "Add authentication to the API." \
+  --criteria auth-works auth-tests \
   --profile copilot-profile@3 \
   --profile-variations-file variations.json \
   --count 5 \
   --preview --output json
 ```
 
-With Taxonome enabled, pass `--taxonomy-ref ax-taxonomy@r1` to pin an exact
+Omit `--preview --output json` to submit. A failed submission does not undo
+an earlier successful step. Use REST batch creation below if you need the
+whole initial composition validated together.
+
+To find already-recorded runs instead of submitting new ones, use
+`scope run list --experiment-eligible` with the ordinary run filters.
+Attach them with `scope experiment add "$EXPERIMENT_ID" --request-id "$REQUEST_ID"`;
+repeat `--request-id` for a single all-or-nothing batch.
+
+With Taxonome enabled, pass `--taxonomy-ref ax-taxonomy@r1` on creation to pin an exact
 revision from this project, including when you start empty. A baseline is
-optional and must be an exact profile version in the membership. When a new
-composition designates a common base, Scope uses that version. It never picks
-an arbitrary attached member. Without a baseline you still get assessments
+optional and must be an exact profile version in the membership. Adding
+members to an empty Experiment does not pick or change a baseline. Without a baseline you still get assessments
 and summary JSON/Markdown; only the interactive comparison waits.
 
 ```bash
 scope experiment create --project "$SCOPE_PROJECT" --name "Recorded runs" \
   --request-id "$REQUEST_ID" --taxonomy-ref ax-taxonomy@r1 --baseline base@1
 scope experiment set-baseline "$EXPERIMENT_ID" --project "$SCOPE_PROJECT" \
-  --revision "$REVISION_ID" --baseline "$PROFILE_VERSION_ID"
+  --baseline "$PROFILE_VERSION_ID"
 ```
 
 Pass the member's exact profile version ID, such as `base@1` or an opaque
@@ -180,12 +187,22 @@ string in `baseline`; the response includes both the resolved `profileId`
 and `profileVersionId`. A version absent from the membership, or recorded
 under different lineages in it, is rejected.
 
+Use `scope experiment baseline-options "$EXPERIMENT_ID" --search "Recorded"`
+to see exact IDs before choosing one. `--created-from` and `--created-to`
+filter by inclusive UTC revision creation dates, not Experiment or run dates.
+
 In the current **Runs** tab, **Select/Change taxonomy** and **Select/Change
-baseline** publish new executions while preserving old reports. A baseline
+baseline** publish new executions while preserving old reports. In the baseline
+table, search by profile name or filter by **revision creation date**. Only
+represented revisions are selectable; choosing an older revision saves that
+exact version, not the current profile head. A baseline
 edit does not rerun coding or behavioral evaluations. Removing the last
 member of the baseline version clears the current selection. The matching
 CLI commands are `scope experiment set-taxonomy` and `scope experiment set-baseline`.
-Read the current revision ID after each successful edit; a stale edit returns `409`.
+For submission into an Experiment, membership changes and selection edits,
+the CLI looks up the current Experiment revision just before writing. Supply
+`--expected-revision "$REVISION_ID"` to use a known revision instead. A stale
+or concurrent edit returns `409`; the CLI does not silently retry.
 
 The Taxonome readout is separate from the generic Experiment report:
 
@@ -226,13 +243,14 @@ The CLI verifies its complete byte count and hash before replacing the output.
 The complete artifact has a 128 MiB limit; an unavailable or failed interactive
 preview does not remove the existing summary JSON/Markdown downloads.
 
-Create an explicit empty Experiment:
+Preview an empty Experiment with a taxonomy pin; the preview creates no runs
+and does not write the Experiment:
 
 ```bash
 scope experiment create \
   --project "$SCOPE_PROJECT" \
   --name "Reserved nightly benchmark" \
-  --empty
+  --taxonomy-ref ax-taxonomy@r1 --preview -o json
 ```
 
 Inspect and retry processing:
@@ -249,7 +267,8 @@ scope experiment retry <experiment-id> \
 ## Create through the REST API
 
 Experiment calls are project-scoped. Include `projectId` on create,
-list, get, execution, and retry calls. Select the inline worker in each
+list, get, execution, and retry calls. REST requires an explicit `mode`:
+`create`, `attach`, or `empty`. Select a profile in each new member
 configuration; the API expands its count and profile variations.
 
 ```http
@@ -263,12 +282,11 @@ Content-Type: application/json
     "description": "Five independent occurrences"
   },
   "requests": [{
-    "workerType": "coder-acp-copilot",
+    "profileId": "copilot-profile@3",
     "scenario": {
       "task": "Add authentication to the API.",
       "criteria": ["auth-works", "auth-tests"]
     },
-    "model": "gpt-5.4",
     "maxIterations": 10,
     "count": 5
   }]
@@ -282,8 +300,11 @@ Use `mode: "attach"` with a nonempty `requestIds` list to keep existing exact
 attempts instead. To add members later, post `mode: "create"` plus `requests`,
 or `mode: "attach"` plus `requestIds`, to the same Experiment's `/requests`
 endpoint. Include its `expectedExperimentRevisionId`. The CLI equivalent is
-`scope experiment add "$EXPERIMENT_ID" --revision "$REVISION_ID"` with run
-configuration flags or repeatable `--request-id` flags.
+`scope run submit --experiment "$EXPERIMENT_ID" --profile …` for new runs,
+or `scope experiment add "$EXPERIMENT_ID" --request-id …` for existing ones.
+Attaching requires a recorded profile and exact version on every selected
+request. One ineligible member rejects the whole batch; standalone submissions
+outside an Experiment still accept an inline configuration without a profile.
 
 Create an empty Experiment with the explicit `empty` mode and an empty
 request vector:
@@ -325,7 +346,7 @@ Experiment metadata.
 | --- | --- |
 | `scenario` | `requests[].scenario` |
 | `model`, `reasoningEffort`, `maxIterations` | Same names under `requests[]` |
-| `profileId` | `requests[].profileId` |
+| `profileId` | `requests[].profileId` (required for new members) |
 | `profileVariations` | `requests[].profileVariations` |
 | `count` | `requests[].count` |
 | `mcpServers`, `skills`, `extensions` | Same names under `requests[]` |

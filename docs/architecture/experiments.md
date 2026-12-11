@@ -99,8 +99,8 @@ version IDs work the same way. For native creation the API resolves every config
 including its variations, before allocating or inserting requests. If all
 entries designate the same base profile, it becomes the default baseline.
 Conflicting designated bases, a conflicting explicit baseline, or an
-unrepresented version are rejected. An inline configuration has no designated
-base. Existing-run creation never derives a baseline, and an empty Experiment
+unrepresented version are rejected. New members require a profile even when no
+taxonomy is pinned. Existing-run creation never derives a baseline, and an empty Experiment
 may select a taxonomy but cannot select a baseline.
 
 The revision and execution each store the resolved `baseline` separately from
@@ -687,6 +687,8 @@ All routes require `?projectId=`:
 | `GET` | `/api/v1/experiments/:id/executions/:experimentExecutionId` | Read one exact current or archived execution |
 | `POST` | `/api/v1/experiments/:id/retry` | Start a new processing attempt for the current exact vector |
 | `POST` | `/api/v1/experiments/:id/requests` | Add native configurations (`mode: "create"`, `requests`) or attach standalone requests (`mode: "attach"`, `requestIds`) in one revision; `201` returns the Experiment and `attachedRequestIds` |
+| `GET` | `/api/v1/experiments/:id/represented-profile-revisions` | List distinct baseline candidates for the guarded current revision; name and UTC revision-date filters apply before offset/limit |
+| `POST` | `/api/v1/experiments/represented-profile-revisions/preview` | Read-only baseline choices from explicit standalone request IDs before creating an Experiment |
 | `PUT` | `/api/v1/experiments/:id/taxonomy` | Select or replace the exact project-scoped `taxonomyRef` |
 | `PUT` | `/api/v1/experiments/:id/baseline` | Select or replace an exact represented `baseline` |
 | `DELETE` | `/api/v1/experiments/:id/requests` | Remove members to standalone status in one complete-set revision |
@@ -695,12 +697,16 @@ All routes require `?projectId=`:
 
 Creation metadata requires `name` and accepts an optional `description`.
 Create mode accepts one or more **unexpanded configurations**. Each entry
-selects an inline `workerType` or a saved `profileId`; there is no shared
+requires a saved `profileId`; inline `workerType`/model settings do not
+substitute for a recorded profile revision. There is no shared
 `worker` query parameter. An entry with `count: 2` and two `profileVariations`
 creates six members: two base, two first variation, two second variation.
 Variation entries omit profile-controlled fields. The API expands all entries in
 order and enforces the 250,000-member limit on their combined expanded vector.
-Attach mode requires one or more standalone request IDs; empty mode requires
+Attach mode requires one or more standalone request IDs with a recorded
+profile and exact version. All selected additions are validated before any
+claim or publication. Pre-rule members may remain and historical vectors are
+never rewritten to enforce admission. Empty mode requires
 no configurations or request IDs. Unknown fields, obsolete mode names and a
 database `taxonomyRevisionId` selector are rejected before publication.
 
@@ -747,25 +753,34 @@ stored run and its parent request, never the newer run's status.
 The CLI provides:
 
 ```text
-scope experiment create
+scope experiment create --name <name> [--taxonomy-ref <ref>]
+scope run submit --experiment <experiment-id> --profile <profile> --message <task> [--expected-revision <id>]
 scope experiment create --name <name> --request-id <request-id> [--request-id ...]
-scope experiment add <experiment-id> --revision <revision-id> --request-id <request-id> [--request-id ...]
-scope experiment move <experiment-id> --revision <revision-id> --request-id <request-id> [--request-id ...]
-scope experiment remove <experiment-id> --revision <revision-id> --request-id <request-id> [--request-id ...]
+scope experiment add <experiment-id> [--expected-revision <id>] --request-id <request-id> [--request-id ...]
+scope experiment move <experiment-id> [--expected-revision <id>] --request-id <request-id> [--request-id ...]
+scope experiment remove <experiment-id> [--expected-revision <id>] --request-id <request-id> [--request-id ...]
+scope experiment set-baseline <experiment-id> --baseline <version-id> [--expected-revision <id>]
+scope experiment baseline-options <experiment-id> [--search <name>] [--created-from <YYYY-MM-DD>] [--created-to <YYYY-MM-DD>]
+scope run list --experiment-eligible
+scope experiment set-taxonomy <experiment-id> --taxonomy-ref <ref> [--expected-revision <id>]
 scope experiment list
 scope experiment get <experiment-id>
 scope experiment executions <experiment-id> [experiment-execution-id]
 scope experiment retry <experiment-id> --execution <current-execution-id>
-scope experiment reports set <experiment-id> --revision <revision-id> --template <template-id> [...]
-scope experiment report retry <experiment-id> --execution <execution-id> --template <template-id>
+scope experiment report-templates <experiment-id> --revision <revision-id> --template <template-id> [...]
+scope experiment report-retry <experiment-id> --execution <execution-id> --template <template-id>
 scope experiment delete <experiment-id> [--no-wait]
 scope experiment restore <experiment-id> [--no-wait]
 scope experiment status <experiment-id>
 ```
 
-Creation reuses run configuration flags, adds Experiment metadata, supports
-composition preview, explicit empty creation, and creation from existing
-standalone requests. `add`/`move` and `remove` accept repeatable request IDs and
+The CLI infers `empty` or `attach` and sends the mode explicitly. Neither
+`experiment create` nor `experiment add` accepts run configuration. New member
+configurations are submitted through `run submit --experiment` in a single
+guarded native addition. If `--expected-revision` is omitted, the CLI reads
+the current Experiment revision immediately before sending the write; it
+never retries a conflict against a newer revision. Both create and member
+submission support a write-free preview. `add`/`move` and `remove` accept repeatable request IDs and
 print the resulting revision and execution identities. Every command requires
 project scope.
 
@@ -857,7 +872,14 @@ historical correlation that has no Experiment document is view-only and cannot
 trigger retry.
 
 The Runs list can bulk-create an Experiment from eligible standalone selections
-or move them into an existing Experiment. The current attempt's Runs tab can
+or move them into an existing Experiment. The Experiment's **Attach existing runs**
+dialog reuses the Runs table and filters; eligible profile-backed standalone
+requests are filtered before pagination, and selection survives page changes.
+The baseline picker lists distinct represented revisions with profile names
+and revision dates, not all catalog profiles. Its search and date range apply
+before pagination. Taxonomy search is independent of the selected pin; a user
+must choose a result or enter and select a historical ref before saving.
+The current attempt's Runs tab can
 select and remove members back to standalone status in one revision-guarded
 operation; historical attempts remain read-only. Conflicts keep the selection
 visible, identify ineligible requests and owners, and avoid partial navigation.

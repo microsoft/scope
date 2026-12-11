@@ -99,7 +99,11 @@ This remains executable but emits the
 scope experiment create \
   --project "$SCOPE_PROJECT" \
   --name "Copilot and Claude comparison" \
-  --description "Five occurrences per pinned profile" \
+  --description "Five occurrences per pinned profile"
+
+# Use the returned Experiment ID. This is one batch, not a submit followed by an attach.
+scope run submit --experiment "$EXPERIMENT_ID" \
+  --project "$SCOPE_PROJECT" \
   --message "Implement the feature." \
   --criteria builds tests-pass \
   --profile copilot-profile@3 \
@@ -107,8 +111,9 @@ scope experiment create \
   --count 5
 ```
 
-Use `--preview --output json` before creation when automation needs to
-verify the expanded run count and request body.
+Use `--preview --output json` on the second command to verify the expanded
+run count and request body without adding members. A standalone submission
+may omit the profile; an Experiment member may not.
 
 ## Behavioral differences
 

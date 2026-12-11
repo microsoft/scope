@@ -104,6 +104,7 @@ erDiagram
 - **Resource** — Mutable project-scoped lifecycle identity in `resources` with a unique slug, revision counter, latest revision pointer, and soft-delete metadata.
 - **ResourceRevision** — Immutable lifecycle snapshot in `resource-revisions` containing normalized setup/teardown scripts, exported names, parameter declarations, `contentSha256`, and canonical `{slug}@r{N}` ref. Revisions deduplicate against the latest revision only. See [resources](resources.md).
 - **ProfileVersion.resources** — Immutable resource binding specs (`{ref, params}`) stored with a profile version. Submit resolves them to pinned request `resources[]` and merges profile preset parameters with run-supplied values using profile-wins precedence.
+- **ProfileVersion.profileName** — Display name captured when the immutable revision was written. Readers of older revisions may use the current profile name as a labelled fallback; they must not invent a historical name or revision date.
 
 ### Typed prompts, AGENTS.md, and size-based storage
 
@@ -504,6 +505,11 @@ request/run vector per revision. Complete-set add/move/remove operations publish
 one new revision and execution. The current execution is embedded in the bounded
 root, immutable history is archived separately, and deterministic fixed buckets
 keep large vectors below Cosmos DB's universal 2 MB limit.
+
+Every newly admitted member must have a resolved `profileId` and
+`profileVersionId`. The API validates the whole submitted or attached batch
+before publication. This does not revalidate existing members or require a
+profile for a standalone run.
 
 Standalone request creation, profile fan-out, and bulk resubmission remain
 first-class request workflows and never infer an Experiment. Request documents

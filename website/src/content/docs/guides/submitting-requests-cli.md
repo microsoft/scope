@@ -36,10 +36,11 @@ silently and poll later.
 
 `scope run submit` is the permanent interface for one request,
 including one saved profile or an inline manual configuration. Use
-[`scope experiment create`](/guides/creating-experiments/) for a
-named multi-run composition. `--count` greater than `1` and a
-non-empty `--profile-variations-file` still expand through
-`run submit`, but emit the `legacy-request-composition` warning to
+[`scope experiment create`](/guides/creating-experiments/) to name a
+composition, then `scope run submit --experiment "$EXPERIMENT_ID" --profile …`
+to add new members. Without `--experiment`, `--count` greater than `1` and a
+non-empty `--profile-variations-file` still expand through standalone
+submission, but emit the `legacy-request-composition` warning to
 stderr.
 
 ### Using a scenario file
@@ -88,6 +89,8 @@ See [Managing codebases](/guides/managing-codebases/).
 | `--extensions <ids...>` | Install VS Code extensions |
 | `--max-iterations <n>` | Max judge iterations (multi-turn) |
 | `--agent-version <ver>` | Pin to a specific agent version |
+| `--experiment <id>` | Submit the batch into an existing Experiment (requires a profile) |
+| `--expected-revision <uuid>` | Guard an Experiment submission against a specific current revision |
 
 ## Stream logs
 
@@ -193,9 +196,8 @@ directory.
   standard Unix tools for quick filtering.
 - **Pin for CI.** Pass `--agent-version` and a fixed profile version
   in automated pipelines for reproducibility.
-- **Use Experiments for composition.** Preview and create a named
-  composition with `scope experiment create`; reserve `run submit`
-  for a single request.
+- **Preview a batch.** Add `--preview -o json` to `run submit --experiment`
+  to inspect the request body and expanded count without submitting it.
 
 ## Next steps
 
