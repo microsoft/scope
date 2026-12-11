@@ -3,10 +3,11 @@ title: Local Kubernetes (Kind)
 description: Deploy Scope with Helm on an isolated local Kind cluster without Azure infrastructure.
 ---
 
-This opt-in Helm profile runs Scope on **local Kind**, not AKS. It uses
-MongoDB, Redis, Azurite Blob/Queue and Lowkey Vault in the same namespace.
-No Azure subscription, login, Key Vault, workload identity, CSI driver or
-ACR is required. The chart's default Azure deployment is unchanged.
+This opt-in Helm profile (the chart's `local.enabled` mode) runs Scope on
+**local Kind**, not AKS. It uses MongoDB, Redis, Azurite Blob/Queue and
+Lowkey Vault in the same namespace. No Azure subscription, login, Key
+Vault, workload identity, CSI driver or ACR is required. The chart's
+default Azure deployment is unchanged.
 
 :::caution[Local development only]
 The core-only profile is unauthenticated; `--full` uses the existing local
@@ -167,6 +168,14 @@ reading account credentials. Gateway and worker images are built
 locally; no ACR or Azure cloud resource is involved. Subsequent helper
 runs preserve an already-enabled full pipeline.
 
+In chart terms, `--full` passes `--set` flags for
+`workers.coderAcpCopilot` and `workers.coderAcpClaudeCode`, `gateway`,
+`workers.postProcessor`, `modelScanners.copilot` and
+`modelScanners.anthropic`, plus `local.entra` and `portal.authEnabled`.
+The chart keeps a single `values.yaml`; see the
+[configuration reference](https://github.com/microsoft/scope/blob/main/deploy/helm/scope/CONFIGURATION.md#local-profile)
+for each section.
+
 The full profile uses the same local MongoDB, Redis, Azurite and Lowkey
 Vault as the core. It requires more disk and memory than the core-only
 profile. The gateway build limits Cargo parallelism to two jobs locally;
@@ -212,8 +221,18 @@ kubectl --kubeconfig "$KUBECONFIG_FILE" --context "kind-$CLUSTER" \
 ```
 
 Run only the scanner for the provider you configured. To schedule regular
-scans, explicitly patch that CronJob's `spec.suspend` to `false`.
-The helper resuspends scanners on upgrades by default.
+scans, set that provider's `suspend` value; helper upgrades reuse it:
+
+```bash
+helm upgrade scope deploy/helm/scope \
+  --kubeconfig "$KUBECONFIG_FILE" --kube-context "kind-$CLUSTER" \
+  -n scope-local --reset-then-reuse-values \
+  --set modelScanners.copilot.suspend=false \
+  --wait --timeout 15m
+```
+
+Patching the CronJob directly with `kubectl` does not last: the next
+upgrade restores the chart's value.
 
 The full profile is a Linux development deployment, not an isolation
 sandbox. Windows workers need Windows hosts, and the chart does not

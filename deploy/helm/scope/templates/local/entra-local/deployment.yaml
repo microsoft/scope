@@ -1,0 +1,84 @@
+{{/*
+Local mode only: the existing entra-local OIDC emulator, serving a seeded
+test tenant over TLS. The leaf certificate's private key is mounted only
+here; the API and templates/jobs/entra-local-init.yaml trust just the
+public CA ConfigMap. See values.yaml `local.entra`.
+*/}}
+{{- if and .Values.local.enabled .Values.local.entra.enabled -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "scope.componentName" (dict "component" "entra-local" "context" .) }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "scope.labels" . | nindent 4 }}
+    app.kubernetes.io/component: entra-local
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "scope.selectorLabels" (dict "component" "entra-local" "context" .) | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/local-entra-cert: {{ .Values.local.entra.certRevision | quote }}
+      labels:
+        {{- include "scope.selectorLabels" (dict "component" "entra-local" "context" .) | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 1000
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: entra-local
+          image: {{ include "scope.image" (dict "image" .Values.local.entra.image "context" .) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          env:
+            - name: TLS_ENABLED
+              value: "true"
+            - name: TLS_CERT
+              value: /certs/tls.crt
+            - name: TLS_KEY
+              value: /certs/tls.key
+            - name: NODE_EXTRA_CA_CERTS
+              value: /ca/rootCA.pem
+            - name: PUBLIC_ORIGIN
+              value: {{ .Values.local.entra.publicOrigin | quote }}
+            - name: ISSUER
+              value: "{{ .Values.local.entra.publicOrigin }}/{{ .Values.local.entra.tenantId }}/v2.0"
+          ports:
+            - name: https
+              containerPort: 8443
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+            - name: tls
+              mountPath: /certs
+              readOnly: true
+            - name: ca
+              mountPath: /ca
+              readOnly: true
+          readinessProbe:
+            httpGet: { path: /health, port: https, scheme: HTTPS }
+          livenessProbe:
+            httpGet: { path: /health, port: https, scheme: HTTPS }
+            initialDelaySeconds: 30
+          resources:
+            {{- toYaml .Values.local.entra.resources | nindent 12 }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "scope.componentName" (dict "component" "entra-data" "context" .) }}
+        - name: tls
+          secret:
+            secretName: {{ .Values.local.entra.tlsSecretName }}
+            defaultMode: 0440
+        - name: ca
+          configMap:
+            name: {{ .Values.local.entra.caConfigMapName }}
+{{- end -}}

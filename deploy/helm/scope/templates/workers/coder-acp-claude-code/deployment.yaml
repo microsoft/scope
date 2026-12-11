@@ -96,7 +96,9 @@ spec:
                 # unless you specifically want the static-env-var fallback.
                 name: {{ .Values.secrets.k8sSecretName }}
           env:
-            {{- if and .Values.local.enabled .Values.local.full }}
+            {{- if .Values.gateway.enabled }}
+            # Route model traffic through the shared HAR-capture gateway
+            # (templates/gateway/) instead of a per-worker DevProxy sidecar.
             - name: PROXY_BACKEND
               value: gateway
             - name: DEV_PROXY_ENABLED

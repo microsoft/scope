@@ -1,0 +1,83 @@
+{{/*
+Local mode only: registers the Portal's local origins
+(`local.entra.portalOrigins`) as single-page-app redirect URIs through the
+emulator's admin API, retrying until it is ready. Registration is
+idempotent (201 created, 409 already present). Like
+templates/jobs/db-migrate.yaml this is a regular release Job:
+"scope.entraInitJobName" hashes the spec below into its name, because Job
+pod templates are immutable.
+*/}}
+{{- define "scope.entraInitJobSpec" -}}
+backoffLimit: 2
+template:
+  metadata:
+    labels:
+      {{- include "scope.selectorLabels" (dict "component" "entra-local-init" "context" .) | nindent 6 }}
+  spec:
+    restartPolicy: Never
+    automountServiceAccountToken: false
+    {{- with .Values.global.imagePullSecrets }}
+    imagePullSecrets:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    containers:
+      - name: register-redirects
+        image: {{ include "scope.image" (dict "image" .Values.local.entra.image "context" .) }}
+        imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+        command: ["node", "-e"]
+        args:
+          - |
+            const https = require("node:https");
+            const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+            async function register(uri) {
+              for (let attempt = 0; attempt < 40; attempt++) {
+                try {
+                  const status = await new Promise((resolve, reject) => {
+                    const request = https.request("https://entra-local:8443/admin/api/apps/cccccccc-0000-0000-0000-000000000001/redirectUris", {
+                      method: "POST", headers: { "content-type": "application/json" }, timeout: 5000,
+                    }, response => { response.resume(); response.on("end", () => resolve(response.statusCode)); });
+                    request.on("timeout", () => request.destroy(new Error("Emulator request timed out")));
+                    request.on("error", reject);
+                    request.end(JSON.stringify({ uri, type: "spa" }));
+                  });
+                  if (status === 201 || status === 409) return;
+                  if (status < 500 && status !== 429) throw Object.assign(new Error(`Redirect registration HTTP ${status}`), { permanent: true });
+                  console.warn(`Waiting for local Entra: HTTP ${status}`);
+                } catch (error) {
+                  if (error.permanent) throw error;
+                  console.warn(error.message);
+                }
+                await delay(2000);
+              }
+              throw new Error("Local Entra redirect registration timed out");
+            }
+            (async () => {
+              for (const uri of JSON.parse(process.env.PORTAL_ORIGINS)) await register(uri);
+              console.log("Local Portal redirect URIs registered.");
+            })().catch(error => { console.error(error); process.exitCode = 1; });
+        env:
+          - name: NODE_EXTRA_CA_CERTS
+            value: /ca/rootCA.pem
+          - name: PORTAL_ORIGINS
+            value: {{ .Values.local.entra.portalOrigins | toJson | quote }}
+        volumeMounts:
+          - name: ca
+            mountPath: /ca
+            readOnly: true
+    volumes:
+      - name: ca
+        configMap:
+          name: {{ .Values.local.entra.caConfigMapName }}
+{{- end -}}
+{{- if and .Values.local.enabled .Values.local.entra.enabled -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "scope.entraInitJobName" . }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "scope.labels" . | nindent 4 }}
+    app.kubernetes.io/component: entra-local-init
+spec:
+  {{- include "scope.entraInitJobSpec" . | nindent 2 }}
+{{- end -}}

@@ -1,22 +1,11 @@
-{{- if .Values.local.enabled }}
-apiVersion: v1
-kind: Service
-metadata:
-  name: {{ include "scope.componentName" (dict "component" "lowkey-vault" "context" .) }}
-  namespace: {{ .Values.global.namespace }}
-  labels:
-    {{- include "scope.labels" . | nindent 4 }}
-spec:
-  selector:
-    {{- include "scope.selectorLabels" (dict "component" "lowkey-vault" "context" .) | nindent 4 }}
-  ports:
-    - name: https
-      port: 8443
-      targetPort: https
-    - name: identity
-      port: 8080
-      targetPort: identity
----
+{{/*
+Local mode only: Lowkey Vault, a Key Vault emulator (docker-compose's
+`lowkey-vault` service) used only by token-manager. Its vault seed must use
+the base URI token-manager is given ("scope.localVaultUrl"); port 8080
+serves the mock managed-identity endpoint that token-manager alone uses
+(see templates/token-manager/deployment.yaml).
+*/}}
+{{- if .Values.local.enabled -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -38,9 +27,14 @@ spec:
         {{- include "scope.selectorLabels" (dict "component" "lowkey-vault" "context" .) | nindent 8 }}
     spec:
       automountServiceAccountToken: false
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: lowkey-vault
-          image: {{ .Values.local.lowkeyVault.image | quote }}
+          image: {{ include "scope.image" (dict "image" .Values.local.lowkeyVault.image "context" .) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
           command: ["/bin/sh", "-ec"]
           args:
             - |
@@ -77,4 +71,4 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: {{ include "scope.componentName" (dict "component" "lowkey-vault" "context" .) }}
-{{- end }}
+{{- end -}}

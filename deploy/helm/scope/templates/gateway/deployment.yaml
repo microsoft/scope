@@ -1,0 +1,80 @@
+{{/*
+Shared AI gateway (apps/gateway, docker-compose's `gateway` service): the
+ACP workers send model traffic through it (their DEV_PROXY_API_URL) and it
+stores HAR captures in the `har` Blob container for post-processing. Only
+its Azurite emulator mode is templated, so it requires `local.enabled`.
+*/}}
+{{- if .Values.gateway.enabled -}}
+{{- if not .Values.local.enabled -}}
+{{- fail "gateway.enabled currently requires local.enabled=true: the gateway's Azure Blob Storage identity is not templated yet" -}}
+{{- end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "scope.componentName" (dict "component" "gateway" "context" .) }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "scope.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+spec:
+  replicas: {{ .Values.gateway.replicas }}
+  selector:
+    matchLabels:
+      {{- include "scope.selectorLabels" (dict "component" "gateway" "context" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "scope.selectorLabels" (dict "component" "gateway" "context" .) | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "scope.serviceAccountName" . }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        # The gateway writes into the `har` container but never creates it.
+        # Create it idempotently with the API image's Azure Storage SDK.
+        - name: create-har-container
+          image: {{ include "scope.image" (dict "image" .Values.api.image "context" .) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.secrets.k8sSecretName }}
+          command: ["node", "-e"]
+          args:
+            - |
+              const { BlobServiceClient } = require(require.resolve("@azure/storage-blob", { paths: ["/app/packages/shared"] }));
+              BlobServiceClient.fromConnectionString(process.env.STORAGE_CONNECTION_STRING)
+                .getContainerClient("har").createIfNotExists()
+                .catch(error => { console.error(error); process.exitCode = 1; });
+      containers:
+        - name: gateway
+          image: {{ include "scope.image" (dict "image" .Values.gateway.image "context" .) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "scope.componentName" (dict "component" "common-env" "context" .) }}
+            - secretRef:
+                name: {{ .Values.secrets.k8sSecretName }}
+          env:
+            # Azurite's development account, as in docker-compose.
+            - name: AZURE_STORAGE_USE_EMULATOR
+              value: "true"
+            - name: AZURITE_BLOB_HOST
+              value: {{ include "scope.componentName" (dict "component" "azurite" "context" .) | quote }}
+            - name: AZURITE_BLOB_PORT
+              value: "10000"
+            - name: BLOB_STORAGE_URL
+              value: "http://{{ include "scope.componentName" (dict "component" "azurite" "context" .) }}:10000/devstoreaccount1"
+          ports:
+            # Fixed by the image's config (apps/gateway/config/default.yaml).
+            - name: http
+              containerPort: 18000
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            initialDelaySeconds: 30
+          resources:
+            {{- toYaml .Values.gateway.resources | nindent 12 }}
+{{- end -}}

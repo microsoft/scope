@@ -3,74 +3,14 @@
 Deploys the Scope application onto the AKS cluster that
 [`deploy/azure/`](../azure/README.md) provisions.
 
-## Local Kind
-
-For **local Kubernetes without Azure**, use the opt-in
-[`values-kind.yaml`](./values-kind.yaml) profile and
-[`scripts/kind-up.sh`](../../../scripts/kind-up.sh). The helper builds and
-loads native-architecture images into an **explicitly named** Kind
-cluster, uses an isolated kubeconfig, and installs the core services plus
-MongoDB, Redis, Azurite and Lowkey Vault. It never imports `.env`, provider
-credentials or Azure credentials, or changes engine defaults. By default
-it creates a new cluster; reuse requires explicit opt-in.
-
-```bash
-# From the repository root, with a running local Docker engine.
-CLUSTER="scope-local-$(date +%s)"
-./scripts/kind-up.sh --name "$CLUSTER" \
-  --kubeconfig "$PWD/.kind/$CLUSTER.kubeconfig"
-```
-
-For an existing cluster, rerun with its original name/kubeconfig and
-`--reuse-cluster`. This rebuilds and loads the images and upgrades the
-same release, preserving earlier worker settings:
-
-```bash
-CONTAINER_CONNECTION=podman-machine-default \
-  ./scripts/kind-up.sh --provider podman --reuse-cluster \
-  --name "$CLUSTER" --kubeconfig "$PWD/.kind/$CLUSTER.kubeconfig"
-```
-
-Reuse verifies the kubeconfig's API endpoint and CA against Kind before
-building or deploying; matching a context name alone is not sufficient.
-Kubeconfigs are never overwritten.
-
-Add `--full` for the existing local Entra sign-in emulator, both Linux
-coding workers, their agent registration, the
-shared HAR gateway, post-processing and credential-gated model-scanner
-CronJobs. Everything uses local backing services; no Azure account or
-cloud resource is required. Register provider keys yourself through the
-Portal before starting model discovery or real AI runs. The full profile
-does not provide Windows workers or Kubedock task containers.
-Full sign-in uses the existing mkcert certificate helper, strict local
-JWKS verification and seeded fake accounts, never a cloud tenant.
-
-For Podman, pass `--provider podman`; select a local machine connection
-per-command with `CONTAINER_CONNECTION` if needed. Reserve sufficient VM
-disk space for builds and duplicate image storage inside Kind. No
-subscription, `az login`, ACR, CSI driver, or cloud secrets are needed.
-Core startup needs no model credentials; actual AI tasks need your own.
-Image builds use `https://registry.npmjs.org` by default. Local networks
-requiring an approved HTTPS mirror can pass `--npm-registry <url>`;
-this does not alter OSS defaults or global npm configuration.
-
-See the [local Kind guide](../../../website/src/content/docs/getting-started/local-kind.md)
-for prerequisites, loopback access, verification, worker images,
-upgrades, persistence and safe cleanup. Core-only mode is unauthenticated;
-full mode uses local Entra test accounts. Both use local emulator
-credentials and must not be exposed or enabled on
-an existing Azure release. All sections below describe the unchanged
-**Azure** deployment.
-
-## Azure deployment
-
 | Phase | What it does | Tooling |
 |---|---|---|
 | 1. Infrastructure | AKS, Cosmos DB, Key Vault, Redis, Storage, ACR, networking | `deploy/azure/` (Bicep) |
 | 2. Core app | api, portal, judge, token-manager, scheduler, report-generator | This chart |
 | 3. Coding-agent workers | Worker images, agent registration | `scripts/bootstrap-workers.sh` |
 
-This README covers phases 2 and 3.
+This README covers phases 2 and 3. To run the same chart on a local Kind
+cluster without any Azure resources, see [Local Kind (no Azure)](#local-kind-no-azure).
 
 ## Prerequisites
 
@@ -183,6 +123,41 @@ scope agent list --url http://localhost:18080   # or open http://localhost:5100
 
 Then try an end-to-end run — see [Run a sample scenario](./SAMPLE-SCENARIO.md).
 
+## Local Kind (no Azure)
+
+The same chart runs on a local [Kind](https://kind.sigs.k8s.io/) cluster
+without an Azure subscription, resources or credentials. Its local mode
+(`local.enabled`; see [Local profile](./CONFIGURATION.md#local-profile))
+replaces Key Vault, workload identity, Cosmos DB, Azure Redis and Storage
+with namespace-local MongoDB, Redis, Azurite and Lowkey Vault.
+[`scripts/kind-up.sh`](../../../scripts/kind-up.sh) builds native-architecture
+images, loads them into an explicitly named cluster through an isolated
+kubeconfig, and installs this chart with those values:
+
+```bash
+# From the repository root, with a running local Docker or Podman engine.
+CLUSTER="scope-local-$(date +%s)"
+./scripts/kind-up.sh --name "$CLUSTER" --kubeconfig "$PWD/.kind/$CLUSTER.kubeconfig"
+```
+
+- `--full` adds both Linux coding workers with their agent registration,
+  the shared HAR gateway, post-processing, suspended model-scanner
+  CronJobs and sign-in through the existing local Entra emulator (seeded
+  test accounts, never a cloud tenant).
+- `--reuse-cluster` upgrades an existing cluster in place, after checking
+  that its kubeconfig's API endpoint and CA match Kind's. Earlier profiles
+  and settings are preserved.
+- `--provider podman` and `--npm-registry <https-url>` select a local
+  engine and an approved npm mirror for image builds without changing
+  global defaults.
+
+Provider credentials are never imported: register your own through the
+Portal before running real AI tasks. The emulators are unauthenticated
+development services, so never enable local mode on a shared cluster or
+switch an existing Azure release to it. See the
+[local Kind guide](../../../website/src/content/docs/getting-started/local-kind.md)
+for prerequisites, verification, upgrades, persistence and cleanup.
+
 ## Chart regression checks
 
 With Helm 3 and `jq` on `PATH`, run:
@@ -191,11 +166,13 @@ With Helm 3 and `jq` on `PATH`, run:
 pnpm exec vitest run scripts/helm-scope.test.ts scripts/kind-up.test.ts scripts/generate-values-from-bicep.test.ts scripts/bootstrap-workers.test.ts
 ```
 
-These render both Azure and local profiles, check emulator/Secret/migration
-wiring and token-manager-only TLS settings, exercise the Kind helper with
-mocked tools, and cover the existing Azure generator and worker-bootstrap
-behavior. No cluster or Azure credentials are used. The rendering suite
-is explicitly skipped when Helm is not installed.
+These render both the Azure and local profiles — including the labels,
+pull-policy and pull-secret conventions every component follows — check
+emulator/Secret/migration wiring and token-manager-only TLS settings,
+exercise the Kind helper with mocked tools, and cover the existing Azure
+generator and worker-bootstrap behavior. No cluster or Azure credentials
+are used. The rendering suite is explicitly skipped when Helm is not
+installed.
 
 ## Learn more
 

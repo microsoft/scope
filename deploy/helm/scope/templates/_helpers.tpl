@@ -132,6 +132,20 @@ release name is truncated (dropping any trailing "-" or ".") so
 {{- end -}}
 
 {{/*
+The local Entra redirect-registration Job's name,
+"<release>-entra-local-init-<hash>", derived from its rendered spec
+("scope.entraInitJobSpec" in templates/jobs/entra-local-init.yaml) exactly
+like "scope.dbMigrateJobName": a changed spec renders a new Job, an
+unchanged one keeps the completed Job, and the release name is truncated so
+the name fits 63 characters.
+*/}}
+{{- define "scope.entraInitJobName" -}}
+{{- $hash := include "scope.entraInitJobSpec" . | sha256sum | trunc 10 -}}
+{{- $release := regexReplaceAll "[-.]+$" (include "scope.fullname" . | trunc 35) "" -}}
+{{- printf "%s-entra-local-init-%s" $release $hash -}}
+{{- end -}}
+
+{{/*
 Name of the shared workload-identity ServiceAccount. Must match the Bicep
 template's federated subject.
 */}}
@@ -161,6 +175,10 @@ only). Narrower identity than scope.serviceAccountName — see WORKERS.md
 {{- printf "https://%s:8443" (include "scope.componentName" (dict "component" "lowkey-vault" "context" .)) -}}
 {{- end -}}
 
+{{/*
+Azurite's well-known development account (a public, emulator-only key) at the
+release-prefixed azurite Service — never a real storage account.
+*/}}
 {{- define "scope.localStorageConnectionString" -}}
 {{- $host := include "scope.componentName" (dict "component" "azurite" "context" .) -}}
 {{- printf "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;QueueEndpoint=http://%s:10001/devstoreaccount1;BlobEndpoint=http://%s:10000/devstoreaccount1;" $host $host -}}

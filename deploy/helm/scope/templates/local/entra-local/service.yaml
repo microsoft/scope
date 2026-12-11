@@ -1,0 +1,20 @@
+{{- if and .Values.local.enabled .Values.local.entra.enabled -}}
+apiVersion: v1
+kind: Service
+metadata:
+  # Fixed, unprefixed name: it must match the "entra-local" SAN in the
+  # certificate scripts/ensure-dev-certs.sh issues, which the API (JWKS) and
+  # templates/jobs/entra-local-init.yaml verify.
+  name: entra-local
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "scope.labels" . | nindent 4 }}
+    app.kubernetes.io/component: entra-local
+spec:
+  selector:
+    {{- include "scope.selectorLabels" (dict "component" "entra-local" "context" .) | nindent 4 }}
+  ports:
+    - name: https
+      port: 8443
+      targetPort: https
+{{- end -}}

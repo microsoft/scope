@@ -120,15 +120,15 @@ else
 fi
 ARCH="$("${KUBE[@]}" get nodes -o 'jsonpath={.items[0].status.nodeInfo.architecture}')"
 case "$ARCH" in amd64|arm64) ;; *) die "unsupported Kind node architecture: $ARCH" ;; esac
-PREVIOUS_FULL="$("${KUBE[@]}" -n scope-local get configmap scope-common-env --ignore-not-found \
-  -o 'jsonpath={.data.SCOPE_LOCAL_FULL}')"
-if [ "$PREVIOUS_FULL" = true ] && [ "$FULL" = false ]; then
+# Helm reuses earlier release values, so an earlier profile's components stay
+# enabled; their images must be rebuilt/loaded for the new tag too.
+if [ "$FULL" = false ] && [ -n "$("${KUBE[@]}" -n scope-local get deployment scope-gateway --ignore-not-found -o name)" ]; then
   printf '\nPreserving the existing full local pipeline.\n'
   FULL=true
 fi
-PREVIOUS_AUTH="$("${KUBE[@]}" -n scope-local get configmap scope-common-env --ignore-not-found \
-  -o 'jsonpath={.data.SCOPE_LOCAL_AUTH}')"
-if [ "$FULL" = true ] || [ "$PREVIOUS_AUTH" = true ]; then AUTH=true; fi
+if [ "$FULL" = true ] || [ -n "$("${KUBE[@]}" -n scope-local get deployment scope-entra-local --ignore-not-found -o name)" ]; then
+  AUTH=true
+fi
 if [ "$AUTH" = true ]; then
   for bin in mkcert openssl; do
     command -v "$bin" >/dev/null 2>&1 || die "$bin is required for local Entra sign-in"
@@ -173,7 +173,11 @@ for component in api portal judge token-manager scheduler report-generator; do
   fi
   IMAGES+=("$image")
 done
-HELM_VALUES=(-f "$REPO_ROOT/deploy/helm/scope/values-kind.yaml")
+# The chart's local profile (values.yaml `local`), set directly rather than
+# through an overlay file: the chart ships one values.yaml.
+HELM_VALUES=(--set local.enabled=true
+  --set-string global.namespace=scope-local
+  --set-string "global.imageRegistry=$REGISTRY")
 if [ "$FULL" = true ]; then
   COPILOT_VERSION="$(sed -n 's/^COPILOT_CLI_VERSION=//p' "$REPO_ROOT/apps/workers/coder-acp-copilot/versions.env")"
   CLAUDE_ACP="$(sed -n 's/^CLAUDE_CODE_ACP_VERSION=//p' "$REPO_ROOT/apps/workers/coder-acp-claude-code/versions.env")"
@@ -205,19 +209,32 @@ if [ "$FULL" = true ]; then
     fi
     IMAGES+=("$image")
   done
-  HELM_VALUES+=(-f "$REPO_ROOT/deploy/helm/scope/values-kind-full.yaml"
+  HELM_VALUES+=(--set workers.coderAcpCopilot.enabled=true
+    --set workers.coderAcpClaudeCode.enabled=true
+    # The Copilot CLI needs more memory than the Azure default allows.
+    --set-string workers.coderAcpCopilot.resources.requests.memory=1Gi
+    --set-string workers.coderAcpCopilot.resources.limits.memory=2300Mi
     --set-string "workers.coderAcpCopilot.agentVersion=copilot-$COPILOT_VERSION"
-    --set-string "workers.coderAcpClaudeCode.agentVersion=claude-agent-acp-$CLAUDE_ACP-sdk-$CLAUDE_SDK")
+    --set-string "workers.coderAcpClaudeCode.agentVersion=claude-agent-acp-$CLAUDE_ACP-sdk-$CLAUDE_SDK"
+    --set gateway.enabled=true
+    --set workers.postProcessor.enabled=true
+    --set modelScanners.copilot.enabled=true
+    --set modelScanners.anthropic.enabled=true)
 fi
 if [ "$AUTH" = true ]; then
   image="$REGISTRY/scope-entra-local:$IMAGE_TAG"
   if [ "$SKIP_BUILD" = false ]; then
     "$PROVIDER" build --platform "linux/$ARCH" \
-      -f "$REPO_ROOT/deploy/helm/scope/files/Dockerfile.entra-local" -t "$image" "$REPO_ROOT"
+      -f "$REPO_ROOT/scripts/kind/Dockerfile.entra-local" -t "$image" "$REPO_ROOT/scripts/kind"
   fi
   IMAGES+=("$image")
-  HELM_VALUES+=(-f "$REPO_ROOT/deploy/helm/scope/values-kind-auth.yaml"
-    --set-string "local.entra.image=$image"
+  # Pin everything the helper staged or baked into the Portal build above, so
+  # reused release values cannot drift from them.
+  HELM_VALUES+=(--set local.entra.enabled=true
+    --set portal.authEnabled=true
+    --set-string "local.entra.image.registry=$REGISTRY"
+    --set-string local.entra.image.repository=scope-entra-local
+    --set-string "local.entra.image.tag=$IMAGE_TAG"
     --set-string "local.entra.certRevision=$CERT_REVISION"
     --set-string local.entra.tlsSecretName=scope-entra-tls
     --set-string local.entra.caConfigMapName=scope-entra-ca
@@ -254,7 +271,7 @@ if [ "$FULL" = true ]; then
   for component in coder-acp-copilot coder-acp-claude-code; do
     "${KUBE[@]}" -n scope-local exec -i "deploy/scope-$component" -- \
       env "SCOPE_LOCAL_IMAGE_TAG=$IMAGE_TAG" node - \
-      < "$REPO_ROOT/deploy/helm/scope/files/register-local-agent.cjs"
+      < "$REPO_ROOT/scripts/kind/register-local-agent.cjs"
   done
   printf '\nModel scanner CronJobs are suspended until you register your provider keys.\n'
 fi

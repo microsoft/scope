@@ -55,8 +55,8 @@ case "$tool $*" in
       printf 'https://other-cluster.invalid\\nother-ca'
     fi ;;
   "kubectl "*" get jobs "*) printf '%s' "$TEST_ACTIVE_MIGRATION" ;;
-  "kubectl "*SCOPE_LOCAL_AUTH*) printf '%s' "$TEST_PREVIOUS_AUTH" ;;
-  "kubectl "*" get configmap "*) printf '%s' "$TEST_PREVIOUS_FULL" ;;
+  "kubectl "*" get deployment scope-gateway "*) [ "$TEST_PREVIOUS_FULL" != true ] || printf deployment.apps/scope-gateway ;;
+  "kubectl "*" get deployment scope-entra-local "*) [ "$TEST_PREVIOUS_AUTH" != true ] || printf deployment.apps/scope-entra-local ;;
   "kubectl "*jsonpath*) printf arm64 ;;
   "docker image inspect"*|"podman image inspect"*) printf '%s' "$TEST_IMAGE_ARCH" ;;
   "mkcert -CAROOT") printf '%s' "$TEST_CA_DIR" ;;
@@ -145,7 +145,10 @@ describe("kind-up.sh isolation", () => {
     expect(result.calls).toContain(`--kubeconfig ${result.kubeconfig} --kube-context kind-scope-test`);
     expect(result.calls).toContain("--namespace scope-local --create-namespace");
     expect(result.calls).toContain("--reset-then-reuse-values");
-    expect(result.calls).toContain("values-kind.yaml --set-string global.imageTag=kind-test --wait --wait-for-jobs");
+    // The chart ships one values.yaml: the local profile is passed as --set flags.
+    expect(result.calls).toContain("--set local.enabled=true --set-string global.namespace=scope-local --set-string global.imageRegistry=localhost/scope --set-string global.imageTag=kind-test --wait --wait-for-jobs");
+    expect(result.calls).not.toMatch(/helm upgrade[^\n]* (-f|--values) /);
+    expect(result.calls).not.toMatch(/gateway\.enabled|local\.entra\.enabled/);
     expect(result.calls).not.toMatch(/(^|\n)(az|gh) |push|delete|prune|system connection default/);
   });
 
@@ -242,10 +245,17 @@ describe("kind-up.sh isolation", () => {
     expect(builds.find(line => line.includes("/apps/workers/coder-acp-copilot/Dockerfile"))).toContain("--build-arg COPILOT_CLI_VERSION=");
     expect(builds.find(line => line.includes("/apps/workers/coder-acp-claude-code/Dockerfile"))).toContain("--build-arg CLAUDE_AGENT_SDK_VERSION=");
     expect(builds.find(line => line.includes("/apps/gateway/Dockerfile"))).toContain("--build-arg CARGO_BUILD_JOBS=2");
-    expect(result.calls).toContain("values-kind-full.yaml");
-    expect(result.calls).toContain("values-kind-auth.yaml");
+    for (const flag of [
+      "--set gateway.enabled=true", "--set workers.postProcessor.enabled=true",
+      "--set modelScanners.copilot.enabled=true", "--set modelScanners.anthropic.enabled=true",
+      "--set local.entra.enabled=true", "--set portal.authEnabled=true",
+      "--set-string local.entra.image.registry=localhost/scope --set-string local.entra.image.repository=scope-entra-local --set-string local.entra.image.tag=kind-test",
+      "--set-string local.entra.certRevision=TEST-CERT",
+    ]) expect(result.calls).toContain(flag);
+    expect(result.calls).not.toMatch(/helm upgrade[^\n]* (-f|--values) /);
     expect(builds.find(line => line.includes("/apps/portal/Dockerfile"))).toContain("--build-arg VITE_AUTH_CACHE_LOCATION=sessionStorage");
-    expect(builds.find(line => line.includes("/files/Dockerfile.entra-local"))).toBeDefined();
+    // The emulator wrapper lives with the helper, outside the packaged chart.
+    expect(builds.find(line => line.includes("/scripts/kind/Dockerfile.entra-local"))).toMatch(/\/scripts\/kind$/);
     expect(result.calls).toContain("create secret tls scope-entra-tls");
     expect(result.calls).toContain("create configmap scope-entra-ca");
     expect(result.calls).toContain("workers.coderAcpCopilot.agentVersion=copilot-");
@@ -262,7 +272,7 @@ describe("kind-up.sh isolation", () => {
     });
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("Preserving the existing full local pipeline");
-    expect(result.calls).toContain("values-kind-full.yaml");
+    expect(result.calls).toContain("--set gateway.enabled=true");
     expect(result.calls).toContain("localhost/scope/scope-gateway:kind-test");
     expect(result.calls).toContain("exec -i deploy/scope-coder-acp-copilot");
   });
@@ -273,8 +283,8 @@ describe("kind-up.sh isolation", () => {
       previouslyAuthenticated: true,
     });
     expect(result.status, result.stderr).toBe(0);
-    expect(result.calls).toContain("values-kind-auth.yaml");
-    expect(result.calls).not.toContain("values-kind-full.yaml");
+    expect(result.calls).toContain("--set local.entra.enabled=true");
+    expect(result.calls).not.toContain("gateway.enabled");
     expect(result.calls).toContain("localhost/scope/scope-entra-local:kind-test");
     expect(result.stdout).toContain("svc/entra-local 8443:8443");
   });

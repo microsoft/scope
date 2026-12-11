@@ -54,28 +54,41 @@ spec:
             - name: PORT
               value: {{ .Values.api.port | quote }}
             {{- if and .Values.local.enabled .Values.local.entra.enabled }}
-            - { name: AUTH_PROVIDER, value: entra }
+            # Local Entra emulator (templates/local/entra-local/): the
+            # browser-facing issuer stays publicOrigin while signing keys are
+            # fetched in-cluster, verified against the public CA only. The
+            # client IDs and bootstrap admin are the emulator's seeded test
+            # tenant (see scripts/kind-up.sh for the matching Portal build).
+            - name: AUTH_PROVIDER
+              value: entra
             - name: AUTH_AUTHORITY
               value: "{{ .Values.local.entra.publicOrigin }}/{{ .Values.local.entra.tenantId }}"
             - name: AUTH_ISSUER_TEMPLATE
               value: "{{ .Values.local.entra.publicOrigin }}/{tenantid}/v2.0"
             - name: AUTH_JWKS_URI
               value: "https://entra-local:8443/{{ .Values.local.entra.tenantId }}/discovery/v2.0/keys"
-            - { name: AUTH_API_CLIENT_ID, value: cccccccc-0000-0000-0000-000000000005 }
-            - { name: AUTH_PORTAL_CLIENT_ID, value: cccccccc-0000-0000-0000-000000000001 }
-            - { name: AUTH_SCOPES, value: "api://cccccccc-0000-0000-0000-000000000005/access_as_user" }
+            - name: AUTH_API_CLIENT_ID
+              value: cccccccc-0000-0000-0000-000000000005
+            - name: AUTH_PORTAL_CLIENT_ID
+              value: cccccccc-0000-0000-0000-000000000001
+            - name: AUTH_SCOPES
+              value: "api://cccccccc-0000-0000-0000-000000000005/access_as_user"
             - name: AUTH_BOOTSTRAP_ADMINS
               value: "entra:{{ .Values.local.entra.tenantId }}/aaaaaaaa-0000-0000-0000-000000000001"
             - name: AUTH_BOOTSTRAP_TENANTS
               value: {{ .Values.local.entra.tenantId | quote }}
-            - { name: NODE_EXTRA_CA_CERTS, value: /ca/rootCA.pem }
-          volumeMounts:
-            - { name: entra-ca, mountPath: /ca, readOnly: true }
+            - name: NODE_EXTRA_CA_CERTS
+              value: /ca/rootCA.pem
             {{- end }}
           {{- if not .Values.local.enabled }}
           volumeMounts:
             - name: kv-secrets
               mountPath: /mnt/secrets
+              readOnly: true
+          {{- else if .Values.local.entra.enabled }}
+          volumeMounts:
+            - name: entra-ca
+              mountPath: /ca
               readOnly: true
           {{- end }}
           # /ready returns 503 until every REQUIRED_MIGRATIONS entry is applied
@@ -104,8 +117,7 @@ spec:
             readOnly: true
             volumeAttributes:
               secretProviderClass: {{ include "scope.componentName" (dict "component" "azure-kv" "context" .) }}
-      {{- end }}
-      {{- if and .Values.local.enabled .Values.local.entra.enabled }}
+      {{- else if .Values.local.entra.enabled }}
       volumes:
         - name: entra-ca
           configMap:

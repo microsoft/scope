@@ -142,12 +142,13 @@ stateDiagram-v2
 
 ## Infrastructure
 
-The Helm chart's opt-in **local full profile** (`scripts/kind-up.sh
---full`) deploys this worker with the same local MongoDB and Azurite
-Blob/Queue endpoints as the API and coder workers. An init container runs
-the existing compiled `register-version.js` before the queue consumer.
-The shared local HAR gateway creates the `har` container in Azurite.
-No Azure cloud storage/account is required; see the
+The Helm chart's opt-in local mode deploys this worker
+(`workers.postProcessor.enabled`, which `scripts/kind-up.sh --full` sets)
+with the same local MongoDB and Azurite Blob/Queue endpoints as the API
+and coder workers. An init container runs the existing compiled
+`register-version.js` before the queue consumer. The shared local HAR
+`gateway` creates the `har` container in Azurite. No Azure cloud
+storage/account is required; see the
 [Kind guide](../../website/src/content/docs/getting-started/local-kind.md).
 
 - **Queue:** Azure Storage Queue (`post-processor-queue`)

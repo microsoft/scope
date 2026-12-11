@@ -1,19 +1,10 @@
-{{- if .Values.local.enabled }}
-apiVersion: v1
-kind: Service
-metadata:
-  name: {{ include "scope.componentName" (dict "component" "mongodb" "context" .) }}
-  namespace: {{ .Values.global.namespace }}
-  labels:
-    {{- include "scope.labels" . | nindent 4 }}
-spec:
-  selector:
-    {{- include "scope.selectorLabels" (dict "component" "mongodb" "context" .) | nindent 4 }}
-  ports:
-    - name: mongodb
-      port: 27017
-      targetPort: mongodb
----
+{{/*
+Local mode only: unauthenticated single-instance MongoDB (docker-compose's
+`mongodb` service). Every backend and the db-migrate Job reach it through
+the generated Secret (templates/local/secret.yaml). Recreate keeps a second
+pod from mounting the ReadWriteOnce volume during upgrades.
+*/}}
+{{- if .Values.local.enabled -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -35,9 +26,14 @@ spec:
         {{- include "scope.selectorLabels" (dict "component" "mongodb" "context" .) | nindent 8 }}
     spec:
       automountServiceAccountToken: false
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: mongodb
-          image: {{ .Values.local.mongodb.image | quote }}
+          image: {{ include "scope.image" (dict "image" .Values.local.mongodb.image "context" .) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
           args: ["--quiet", "--logpath", "/dev/null"]
           ports:
             - name: mongodb
@@ -55,4 +51,4 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: {{ include "scope.componentName" (dict "component" "mongodb" "context" .) }}
-{{- end }}
+{{- end -}}

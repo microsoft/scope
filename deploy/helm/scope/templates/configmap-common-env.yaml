@@ -12,8 +12,6 @@ metadata:
     {{- include "scope.labels" . | nindent 4 }}
 data:
   {{- if .Values.local.enabled }}
-  SCOPE_LOCAL_FULL: {{ .Values.local.full | quote }}
-  SCOPE_LOCAL_AUTH: {{ .Values.local.entra.enabled | quote }}
   AZURE_STORAGE_ACCOUNT_NAME: devstoreaccount1
   REDIS_HOST: {{ include "scope.componentName" (dict "component" "redis" "context" .) | quote }}
   REDIS_PORT: "6379"

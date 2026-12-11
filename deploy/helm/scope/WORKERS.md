@@ -1,19 +1,20 @@
 # Workers
 
-For **local Kind**, do not run the Azure bootstrap command below. Build
-and load worker images with `scripts/kind-up.sh --full` (Docker/Podman),
-which also registers the pinned agent versions and deploys a local
-shared HAR gateway plus post-processing. It preserves the local release's
-values. See the
+For **local Kind**, don't run the Azure bootstrap command below:
+`scripts/kind-up.sh --full` builds and loads both worker images, enables
+them with their pinned agent versions and registers those versions. It
+also enables the shared HAR-capture `gateway` and `workers.postProcessor`
+(see [Local profile](./CONFIGURATION.md#local-profile)) and preserves the
+release's earlier values; see the
 [Kind guide](../../../website/src/content/docs/getting-started/local-kind.md#optional-coding-agent-workers).
-The same processor/executor and missing-sidecar limitations documented
-here still apply; local mode is not a security sandbox.
+The processor/executor and missing-sidecar limitations below still apply;
+local mode isn't a security sandbox.
 
 The ACP coding-agent workers (`coder-acp-copilot`, `coder-acp-claude-code`)
 are disabled by default in this chart. Each gets an MCPJungle MCP-gateway
 sidecar (`workers.<name>.mcpGateway`, enabled by default — see "MCP-gateway
-sidecar" below). The default Azure profile does not template AI Gateway/
-DevProxy or Kubedock (the local full profile supplies a shared gateway; see
+sidecar" below); the AI Gateway/DevProxy sidecar and Kubedock are not
+templated yet (see
 [`docs/architecture/kubedock.md`](../../docs/architecture/kubedock.md) for
 the intended production pattern). Bring them online with one command:
 
@@ -104,17 +105,18 @@ no Key Vault CSI mount). The script just flips
 `workers.<name>.enabled: true` and sets
 `workers.<name>.image.registry`/`.tag` with `helm upgrade --set`.
 
-The default Azure worker pods are minimal background Storage Queue
-consumers, plus an MCPJungle MCP-gateway sidecar:
+These are minimal background Storage Queue consumers, plus an MCPJungle
+MCP-gateway sidecar:
 
 - No AI Gateway/DevProxy sidecar (HAR capture).
 - No Kubedock (in-task `docker build`/`docker run` support — see
   [`docs/architecture/kubedock.md`](../../docs/architecture/kubedock.md)
   for the intended production pattern).
 
-The opt-in local full profile supplies the shared AI Gateway instead of
-per-worker DevProxy sidecars. Kubedock scenarios remain unsupported.
-The default Azure profile is unchanged.
+Scenarios needing those two features aren't supported by this chart yet.
+The one exception is local mode, where the opt-in shared `gateway`
+Deployment captures HAR files for both workers instead of per-worker
+sidecars (see [Local profile](./CONFIGURATION.md#local-profile)).
 
 ## MCP-gateway sidecar
 

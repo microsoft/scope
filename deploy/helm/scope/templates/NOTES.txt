@@ -18,25 +18,27 @@ stay NotReady until it applies every required migration:
   kubectl -n {{ .Values.global.namespace }} logs job/{{ include "scope.dbMigrateJobName" . }}
 {{- end }}
 
-{{- if .Values.local.enabled }}
+{{ if .Values.local.enabled -}}
 Local mode: MongoDB, Redis, Azurite and Lowkey Vault run in this namespace.
 No Azure login, CSI driver, workload identity or Key Vault is required.
 Use the isolated --kubeconfig and --context from scripts/kind-up.sh with
 every kubectl command above; do not switch your global context.
-
 {{- if .Values.local.entra.enabled }}
+
 Local sign-in:
   kubectl -n {{ .Values.global.namespace }} port-forward --address 127.0.0.1 svc/entra-local 8443:8443
 Use the seeded fake Alice/Bob accounts, not a Microsoft cloud account.
 {{- else }}
-The core-only local profile is unauthenticated.
+
+Without local.entra.enabled, the Portal and API are unauthenticated.
 {{- end }}
+
 This development deployment is not a production security boundary or sandbox.
 Keep port-forwards on 127.0.0.1. Provider credentials are never imported:
 register your own through the Portal only if you intend to run AI tasks.
 See website/src/content/docs/getting-started/local-kind.md for image loading,
 worker opt-in, upgrades, storage and cleanup.
-{{- else }}
+{{- else -}}
 Before this chart can fully start:
   1. Populate any bring-your-own secrets in Key Vault "{{ .Values.azure.keyVaultName }}"
      (github-token, anthropic-api-key, etc. — see values.yaml secrets.keyVaultSecretNames).
