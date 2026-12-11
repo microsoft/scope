@@ -14,9 +14,15 @@ spec:
       {{- include "scope.selectorLabels" (dict "component" "token-manager" "context" .) | nindent 6 }}
   template:
     metadata:
+      {{- if .Values.local.enabled }}
+      annotations:
+        checksum/local-database: {{ .Values.local.database | sha256sum | quote }}
+      {{- end }}
       labels:
         {{- include "scope.selectorLabels" (dict "component" "token-manager" "context" .) | nindent 8 }}
+        {{- if not .Values.local.enabled }}
         azure.workload.identity/use: "true"
+        {{- end }}
     spec:
       serviceAccountName: {{ include "scope.serviceAccountName" . }}
       {{- with .Values.global.imagePullSecrets }}
@@ -42,10 +48,26 @@ spec:
             # their upstream provider.
             - name: VALIDATION_INTERVAL_MS
               value: "300000"
+            {{- if .Values.local.enabled }}
+            - name: AZURE_KEYVAULT_URI
+              value: {{ include "scope.localVaultUrl" . | quote }}
+            # Lowkey's self-signed TLS and mock identity are confined to this
+            # local token-manager container, never the common environment.
+            - name: NODE_TLS_REJECT_UNAUTHORIZED
+              value: "0"
+            - name: IDENTITY_ENDPOINT
+              value: "http://{{ include "scope.componentName" (dict "component" "lowkey-vault" "context" .) }}:8080/metadata/identity/oauth2/token"
+            - name: IDENTITY_HEADER
+              value: header
+            - name: AZURE_POD_IDENTITY_AUTHORITY_HOST
+              value: "http://{{ include "scope.componentName" (dict "component" "lowkey-vault" "context" .) }}:8080"
+            {{- end }}
+          {{- if not .Values.local.enabled }}
           volumeMounts:
             - name: kv-secrets
               mountPath: /mnt/secrets
               readOnly: true
+          {{- end }}
           readinessProbe:
             httpGet: { path: /health, port: http }
             initialDelaySeconds: 5
@@ -56,6 +78,7 @@ spec:
             periodSeconds: 20
           resources:
             {{- toYaml .Values.tokenManager.resources | nindent 12 }}
+      {{- if not .Values.local.enabled }}
       volumes:
         - name: kv-secrets
           csi:
@@ -63,4 +86,5 @@ spec:
             readOnly: true
             volumeAttributes:
               secretProviderClass: {{ include "scope.componentName" (dict "component" "azure-kv" "context" .) }}
+      {{- end }}
 {{- end -}}

@@ -299,4 +299,5 @@ not open the PR against the fork unless the user explicitly asks you to.
 | [docs/research/realtime-data-flow.md](docs/research/realtime-data-flow.md) | SSE + Change Streams, Redis pub/sub, polling patterns |
 | [docs/research/delta-storage.md](docs/research/delta-storage.md) | Space-efficient storage of iteration snapshots |
 | [docs/shared-dev-infra.md](docs/shared-dev-infra.md) | Shared dev infrastructure (CosmosDB) setup and worktree isolation |
+| [Local Kind deployment](website/src/content/docs/getting-started/local-kind.md) | Azure-free Helm profile, local emulators, isolated cluster/image setup and verification |
 | [ENV_VARIABLES.md](ENV_VARIABLES.md) | Environment variable reference |

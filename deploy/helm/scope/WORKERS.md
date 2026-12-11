@@ -1,5 +1,15 @@
 # Workers
 
+For **local Kind**, don't run the Azure bootstrap command below:
+`scripts/kind-up.sh --full` builds and loads both worker images, enables
+them with their pinned agent versions and registers those versions. It
+also enables the shared HAR-capture `gateway` and `workers.postProcessor`
+(see [Local profile](./CONFIGURATION.md#local-profile)) and preserves the
+release's earlier values; see the
+[Kind guide](../../../website/src/content/docs/getting-started/local-kind.md#optional-coding-agent-workers).
+The processor/executor and missing-sidecar limitations below still apply;
+local mode isn't a security sandbox.
+
 The ACP coding-agent workers (`coder-acp-copilot`, `coder-acp-claude-code`)
 are disabled by default in this chart. Each gets an MCPJungle MCP-gateway
 sidecar (`workers.<name>.mcpGateway`, enabled by default — see "MCP-gateway
@@ -104,6 +114,9 @@ MCP-gateway sidecar:
   for the intended production pattern).
 
 Scenarios needing those two features aren't supported by this chart yet.
+The one exception is local mode, where the opt-in shared `gateway`
+Deployment captures HAR files for both workers instead of per-worker
+sidecars (see [Local profile](./CONFIGURATION.md#local-profile)).
 
 ## MCP-gateway sidecar
 

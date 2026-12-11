@@ -149,6 +149,39 @@ composition, commands, limitations, and maintenance rules.
 
 ## Infrastructure Layers
 
+### Local Kubernetes
+
+The [Scope Helm chart](../../deploy/helm/scope/README.md#local-kind-no-azure)
+also has an opt-in local mode (`local.enabled`, the chart's single mode
+switch). It runs the existing core services with namespace-local MongoDB,
+Redis, Azurite Blob/Queue and Lowkey Vault instead of Azure resources. A
+chart-generated Secret supplies one database/connection configuration to
+all backends and the migration Job; workload identity and CSI
+resources/mounts are not rendered. Only the local token-manager receives
+the emulator's mock identity and self-signed TLS settings. Azure remains
+the chart default, and the chart keeps one `values.yaml` with no overlay
+files.
+
+[`scripts/kind-up.sh`](../../scripts/kind-up.sh) creates a new named
+cluster using an explicit kubeconfig and Docker/Podman provider, or
+reuses one only with `--reuse-cluster` after verifying its API endpoint
+and CA. It builds images for the node architecture and loads them without
+a registry push, then installs/upgrades Helm with `--set` flags and
+migration readiness. New clusters publish the Portal, API and local
+sign-in on loopback-only host ports through fixed node ports, so they
+need no port-forward. Upgrades reuse earlier release values so opt-in
+settings survive. `--full` enables both Linux coding workers, the shared
+HAR `gateway`, `workers.postProcessor`, suspended `modelScanners` and the
+existing local Entra emulator (`local.entra`). Local sign-in retains the
+normal PKCE/IdP verification and enrollment contract; it requires no Azure
+tenant or Microsoft account. Without `--full`, the local Portal and API
+are unauthenticated. The helper does not provision Azure, copy account
+credentials, change the global Kubernetes context, or modify existing
+clusters. Local mode is for development, not an untrusted-agent sandbox.
+See the [Kind user guide](../../website/src/content/docs/getting-started/local-kind.md).
+
+### Azure
+
 | Layer | Location | Managed By | What |
 |-------|----------|------------|------|
 | **Azure Resources** | `scope-mt-infra/infra/bicep/` | `azd up` | AKS, VNet, Key Vault, CosmosDB, Redis, Storage, Private Endpoints, Managed Identities |

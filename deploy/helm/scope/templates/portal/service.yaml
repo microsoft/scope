@@ -8,6 +8,11 @@ metadata:
     {{- include "scope.labels" . | nindent 4 }}
     app.kubernetes.io/component: portal
 spec:
+  {{- if and .Values.local.enabled .Values.local.nodePorts.enabled }}
+  # Local mode: a fixed node port that scripts/kind-up.sh maps to the host's
+  # loopback (values.yaml `local.nodePorts`).
+  type: NodePort
+  {{- end }}
   selector:
     {{- include "scope.selectorLabels" (dict "component" "portal" "context" .) | nindent 4 }}
   ports:
@@ -16,4 +21,7 @@ spec:
     - name: http
       port: {{ .Values.portal.port }}
       targetPort: http
+      {{- if and .Values.local.enabled .Values.local.nodePorts.enabled }}
+      nodePort: {{ .Values.local.nodePorts.portal }}
+      {{- end }}
 {{- end -}}

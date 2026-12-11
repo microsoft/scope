@@ -56,6 +56,13 @@ and `global.imageTag`. The MCP sidecars use this to pin the verified
 `0.4.7-stdio` multi-architecture image. To change their release, update the
 digest too; changing only `image.tag` leaves the pinned image unchanged.
 
+Third-party images — the MCP sidecars and the local-mode emulators — use
+the same `image` object with their own `registry`, so `global.imageRegistry`
+never redirects them. Every workload's containers use
+`global.imagePullPolicy` and its pods `global.imagePullSecrets`.
+`local.enabled` switches the whole chart between Azure and local mode; see
+[Local profile](#local-profile).
+
 ## Ports
 
 The portal image's nginx
@@ -129,6 +136,63 @@ helm install scope deploy/helm/scope -n "$NAMESPACE" \
 The two ACP worker images are different — they're never published to GHCR.
 `scripts/bootstrap-workers.sh` builds and pushes them to the ACR instance
 `deploy/azure/` provisions. See [Workers](./WORKERS.md).
+
+The opt-in `gateway`, `workers.postProcessor` and `modelScanners` images
+aren't published to GHCR either. `scripts/kind-up.sh --full` builds them
+and loads them into Kind (see [Local profile](#local-profile)).
+
+## Local profile
+
+`local.enabled` turns the chart into a self-contained development profile
+for disposable clusters such as Kind (see the README's
+[Local Kind (no Azure)](./README.md#local-kind-no-azure)); Azure stays the
+default. When it's on:
+
+- The chart generates the `secrets.k8sSecretName` Secret itself instead of
+  syncing it from Key Vault, with the same keys pointing at
+  namespace-local MongoDB, Redis, Azurite Blob/Queue and Lowkey Vault
+  (`templates/local/`). Workload-identity labels, ServiceAccount
+  annotations, the SecretProviderClass and CSI mounts aren't rendered,
+  ServiceAccounts don't mount API tokens, and no `azure.*` value is
+  required. The Secret holds no GitHub or Anthropic credentials; register
+  your own through token-manager.
+- `local.database` selects the **same database for every backend and the
+  migration Job** through that Secret. Changing it rolls the backends (so
+  their environment is refreshed) and creates a new migration Job, as does
+  changing the migration image.
+- `local.mongodb`, `local.redis`, `local.azurite` and `local.lowkeyVault`
+  take `image` objects and `resources` like any service, plus `storage`
+  for the persistent ones. `local.storageClass` uses the cluster default
+  when empty. MongoDB, Azurite and Lowkey use PVCs; Redis is ephemeral.
+- `local.nodePorts.enabled` turns the Portal, API and local Entra Services
+  into NodePort Services on fixed ports (`portal`, `api`, `entra`).
+  `scripts/kind-up.sh` enables it only on clusters it created with
+  loopback-only port mappings to `127.0.0.1:5100`, `3100` and `8443`. Leave
+  it off elsewhere: node ports are reachable on every node address.
+- Only the **local token-manager container** receives Lowkey's mock
+  identity endpoints and `NODE_TLS_REJECT_UNAUTHORIZED=0` for its
+  self-signed certificate. No other service, and no Azure deployment,
+  receives that relaxation.
+- `local.entra` runs the existing entra-local emulator for sign-in against
+  a seeded test tenant. It needs its leaf TLS Secret (`tlsSecretName`) and
+  public CA ConfigMap (`caConfigMapName`), plus `portal.authEnabled` and a
+  Portal image built for that tenant. Only the emulator mounts the private
+  key; the API trusts the public CA and keeps strict signature, issuer and
+  audience verification. A Job registers `portalOrigins` as redirect URIs.
+
+These opt-in sections complete the local Linux pipeline; all default to
+disabled, and `scripts/kind-up.sh --full` enables them with both ACP
+workers and `local.entra`:
+
+| Values | Adds |
+|---|---|
+| `gateway` | Shared AI gateway that records HAR captures. Both ACP workers route model traffic through it. Requires `local.enabled`. |
+| `workers.postProcessor` | Post-processing queue consumer; an init container registers its handler versions first. |
+| `modelScanners.copilot`, `modelScanners.anthropic` | Model-discovery CronJobs, created with `suspend: true` until you register provider keys. |
+
+The emulators are unauthenticated and use public development keys: never
+expose a local release, and create a new one rather than switching an
+existing Azure release to local mode.
 
 ## Not covered
 
