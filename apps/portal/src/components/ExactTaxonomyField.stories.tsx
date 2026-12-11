@@ -31,7 +31,7 @@ export default meta;
 
 export const FilterAndSelect: StoryObj<typeof meta> = {
   play: async ({ canvas, args }) => {
-    const input = canvas.getByRole("combobox", { name: "Exact taxonomy revision" });
+    const input = await canvas.findByRole("combobox", { name: "Exact taxonomy revision" });
     await userEvent.click(input);
     await userEvent.type(input, "Team");
     await userEvent.click(await canvas.findByRole("option", { name: "Team taxonomy · team-taxonomy@r2" }));
