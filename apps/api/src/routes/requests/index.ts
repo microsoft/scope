@@ -1821,6 +1821,8 @@ function canonicalBlobTarget(
   if (m) return { container: "snapshots", blobPath: `${runId}/iteration-${m[1]}/chat-result.json`, contentType: "application/json", iteration: Number(m[1]) };
   m = filename.match(/^iteration-(\d+)\.tool-calls\.jsonl$/);
   if (m) return { container: "snapshots", blobPath: `${runId}/iteration-${m[1]}/tool-calls.jsonl`, contentType: "application/x-ndjson", iteration: Number(m[1]) };
+  m = filename.match(/^iteration-(\d+)\.atif\.trajectory\.json$/);
+  if (m) return { container: "snapshots", blobPath: `${runId}/iteration-${m[1]}/atif.trajectory.json`, contentType: "application/json", iteration: Number(m[1]) };
   // logs.jsonl is intentionally NOT mapped here. Its canonical blob path
   // embeds the per-attempt `run._id` from run.yaml, which we don't know
   // during the streaming pass. The pipeline stages it to a tmp file and
@@ -1951,6 +1953,9 @@ async function finalizePendingRun(
     if (chatRes) (turn as { chatResultUrl?: string }).chatResultUrl = chatRes;
     const tc = run.artifacts.get(`iteration-${N}.tool-calls.jsonl`);
     if (tc) (turn as { toolCallsUrl?: string }).toolCallsUrl = tc;
+    const atif = run.artifacts.get(`iteration-${N}.atif.trajectory.json`);
+    if (atif) turn.atifUrl = atif;
+    else if (turn.atifUrl) throw new ImportError(400, `Missing bundled ATIF for iteration ${N}`);
   }
   const topHar = run.artifacts.get("run.har");
   if (topHar) runState.harUrl = topHar;

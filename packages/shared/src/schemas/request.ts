@@ -99,6 +99,7 @@ export const ConversationTurnSchema = z
       timestamp: z.string().optional(),
     })).optional(),
     toolCallsUrl: z.string().optional(),
+    atifUrl: z.string().optional().describe("Exact iteration ATIF blob or its bundled relative archive name"),
     toolCallCount: z.number().optional(),
     aiCallCount: z.number().optional(),
     rawChatUrl: z.string().optional(),

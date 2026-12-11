@@ -120,6 +120,10 @@ successful assessment of the whole run. The gzip bundle's `metadata.wholeRunInpu
 retains the normalized ATIF and source map with separate SHA-256 hashes.
 Report generation checks both and needs no mutable trajectory URL to reopen a
 published assessment. Pre-snapshot results still require their matching inputs.
+Importing a terminal run archive restores each `iteration-N.atif.trajectory.json`
+into the destination storage and binds the turn to those bytes. A turn claiming
+an ATIF that is missing from its archive is rejected rather than reading a
+source-environment URL.
 
 The latest `taxonomy-evaluation` reference, `/json` and `/content` downloads
 read the exact run's `taxonomyEvaluation` pointer without retrieving its history.

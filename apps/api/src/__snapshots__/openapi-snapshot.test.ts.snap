@@ -579,6 +579,10 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "aiCallCount": {
             "type": "number",
           },
+          "atifUrl": {
+            "description": "Exact iteration ATIF blob or its bundled relative archive name",
+            "type": "string",
+          },
           "chatResultFormat": {
             "type": "string",
           },
