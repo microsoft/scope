@@ -7,7 +7,7 @@ import type { RunState, TaxonomyAssessmentHistoryEntry, TaxonomyEvaluationRef } 
 export function legacyTaxonomyAssessment(reference: TaxonomyEvaluationRef): TaxonomyAssessmentHistoryEntry {
   return {
     assessmentId: `legacy-${reference.contentSha256}`,
-    taxonomyRevisionId: reference.taxonomyRevisionId,
+    ...(reference.taxonomyRevisionId !== undefined && { taxonomyRevisionId: reference.taxonomyRevisionId }),
     legacy: true,
     outcome: "completed",
     result: reference,

@@ -139,7 +139,8 @@ describe("taxonomy evaluation JSON endpoint", () => {
   });
 
   it("projects only the latest reference for the default download and never falls back from an invalid selection", async () => {
-    mockHistory([older, latest]);
+    // The common case must not load a large history just to find its final entry.
+    mockHistory([...Array.from({ length: 99 }, (_, i) => ({ ...older, assessmentId: `prior-${i}` })), latest]);
     const ref = `${attempt}/taxonomy-evaluation`;
     const active = await supertest(testServer()).get(ref).expect(200);
     expect(active.body.contentSha256).toBe(currentBundle.reference.contentSha256);
@@ -179,6 +180,15 @@ describe("taxonomy evaluation JSON endpoint", () => {
     expect(response.status).toBe(200);
     expect(Buffer.from(await response.arrayBuffer())).toEqual(oldBundle.compressed);
     expect(vi.mocked(mocks.blobStorage.openBlobReadStream).mock.calls.map(([url]) => url)).toEqual([older.result.url, older.result.url]);
+  });
+
+  it("rejects a valid gzip bundle belonging to the wrong taxonomy revision even for a raw history download", async () => {
+    // The run ID and the byte checksum both match. Only the pinned revision detects this wrong selection.
+    const wrong = artifactFor({ ...validResult, metadata: { requestId: "request-1", runId: "run-1", taxonomyRevisionId: "other" } });
+    mockHistory([{ ...older, result: { ...wrong.reference, taxonomyRevisionId: "rev-old" } }]);
+    serve(wrong.compressed);
+    await supertest(testServer()).get(`${attempt}/taxonomy-assessments/old`).query({ projectId: "project" }).expect(409);
+    await supertest(testServer()).get(`${attempt}/taxonomy-evaluation/content`).query({ projectId: "project", assessmentId: "old" }).expect(409);
   });
 
   it("exposes a legacy archived bundle without writing history or inventing a revision or timestamp", async () => {

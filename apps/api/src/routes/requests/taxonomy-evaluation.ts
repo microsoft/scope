@@ -101,6 +101,18 @@ function artifactError(error: unknown, res: Response, next: NextFunction): void 
   else next(error);
 }
 
+/** A valid checksum is not enough if the stored bytes describe a different owner or revision. */
+function parseSelectedBundle(bytes: Buffer, requestId: string, runId: string, revisionId?: string) {
+  const result = parseTaxonomyEvaluation(bytes, runId);
+  const metadata = result.metadata;
+  if (metadata && typeof metadata === "object" && (
+    ("requestId" in metadata && metadata.requestId !== requestId) ||
+    ("runId" in metadata && metadata.runId !== runId) ||
+    (revisionId !== undefined && "taxonomyRevisionId" in metadata && metadata.taxonomyRevisionId !== revisionId)
+  )) throw new TaxonomyArtifactError(409, "Taxonomy bundle does not match the selected assessment");
+  return result;
+}
+
 /** Stable latest/download routes plus immutable per-attempt history; none of these GETs performs writes. */
 export function registerRequestsTaxonomyEvaluationRoutes(ctx: RouteContext): void {
   apiRoute(ctx.app, ctx.registry, {
@@ -137,7 +149,7 @@ export function registerRequestsTaxonomyEvaluationRoutes(ctx: RouteContext): voi
       if (!entry.result) { res.json({ assessment }); return; }
       try {
         const { bytes } = await readTaxonomyEvaluation(ctx.blobStorage, entry.result);
-        res.json({ assessment, result: parseTaxonomyEvaluation(bytes, runId) });
+        res.json({ assessment, result: parseSelectedBundle(bytes, id, runId, entry.taxonomyRevisionId) });
       } catch (error) { artifactError(error, res, next); }
     },
   });
@@ -161,7 +173,8 @@ export function registerRequestsTaxonomyEvaluationRoutes(ctx: RouteContext): voi
         if (format === "reference") { res.json(ref); return; }
         try {
           const { bytes, compressed } = await readTaxonomyEvaluation(ctx.blobStorage, ref);
-          if (format === "json") { res.json(parseTaxonomyEvaluation(bytes, runId)); return; }
+          if (format === "json") { res.json(parseSelectedBundle(bytes, id, runId, ref.taxonomyRevisionId)); return; }
+          if (assessmentId !== undefined) parseSelectedBundle(bytes, id, runId, ref.taxonomyRevisionId);
           res.attachment(`taxonomy-${runId.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 100)}.json.gz`)
             .type("application/gzip").set("X-Content-Type-Options", "nosniff").send(compressed);
         } catch (error) { artifactError(error, res, next); }
