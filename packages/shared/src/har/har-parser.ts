@@ -75,6 +75,7 @@ export function sanitizeHar(har: HarFile): HarFile {
         response: {
           ...entry.response,
           headers: redactHeaders(entry.response.headers),
+          content: redactResponseContent(entry),
         },
       })),
     },
@@ -87,6 +88,61 @@ function redactHeaders(headers: HarNameValue[]): HarNameValue[] {
       ? { name: h.name, value: REDACTED }
       : h,
   );
+}
+
+/**
+ * Redact the Fusion session credential while preserving public routing and
+ * selected-model evidence in the response body.
+ */
+function redactResponseContent(
+  entry: HarEntry,
+): HarEntry["response"]["content"] {
+  const content = entry.response.content;
+  if (!isFusionModelEndpoint(entry.request.url) || content.text === undefined) {
+    return content;
+  }
+
+  const isBase64 = content.encoding === "base64";
+  const body = isBase64
+    ? Buffer.from(content.text, "base64").toString("utf8")
+    : content.text;
+  const parsed = tryParseJson(body);
+
+  if (
+    !isRecord(parsed) ||
+    !isRecord(parsed.session) ||
+    !("token" in parsed.session)
+  ) {
+    return content;
+  }
+
+  const redactedBody = JSON.stringify({
+    ...parsed,
+    session: {
+      ...parsed.session,
+      token: REDACTED,
+    },
+  });
+
+  return {
+    ...content,
+    size: Buffer.byteLength(redactedBody),
+    text: isBase64
+      ? Buffer.from(redactedBody, "utf8").toString("base64")
+      : redactedBody,
+  };
+}
+
+function isFusionModelEndpoint(url: string): boolean {
+  try {
+    return new URL(url, "https://localhost").pathname === "/model/fusion";
+  } catch {
+    return false;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**

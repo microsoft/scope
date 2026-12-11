@@ -170,7 +170,10 @@ if (proxyClient) {
 }
 ```
 
-The queue processor automatically sanitizes HAR files (strips credentials) before uploading to blob storage.
+The queue processor automatically sanitizes HAR files before uploading them to
+blob storage. It strips credential headers and redacts response-body credentials
+such as the Fusion routing session token while retaining non-secret routing and
+selected-model evidence.
 
 HAR files are parsed to extract `ToolCall[]` data (tool name, arguments, timestamps) for analytics. The `stopAndCollectHar()` method also extracts `TokenUsage` from HAR entries, enabling token usage reporting without agent-specific instrumentation.
 
