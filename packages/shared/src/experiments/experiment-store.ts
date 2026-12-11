@@ -396,14 +396,17 @@ export class ExperimentStore {
     const experiment = input.includeDeleted
       ? await this.getIncludingDeleted(input.projectId, input.experimentId)
       : await this.get(input.projectId, input.experimentId);
+    // Archived attempts have the same visibility as their parent Experiment.
+    if (!experiment) return null;
     if (
-      experiment?.execution.experimentExecutionId ===
+      experiment.execution.experimentExecutionId ===
       input.experimentExecutionId
     ) {
       return experiment.execution;
     }
     const raw: unknown = await this.collections.executions.findOne({
       _id: input.experimentExecutionId,
+      experimentExecutionId: input.experimentExecutionId,
       projectId: input.projectId,
       experimentId: input.experimentId,
     } as Document);

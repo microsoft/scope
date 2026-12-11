@@ -170,6 +170,10 @@ The authenticated, project-scoped download is
 Multipart downloads use the existing verified index/byte-fragment protocol
 with optional `part`. OpenAPI distinguishes complete/index JSON from binary
 fragments; the complete document's domain shape remains engine-owned.
+A sibling `/interactive/html` route uses the same four selectors and produces
+a self-contained attachment from the verified original JSON, never from the
+summary Markdown. The shared offline exporter accepts up to 32 MiB of source
+JSON and limits concurrent exports; larger publications remain downloadable as JSON.
 A changed execution/pin/generation fails instead of
 substituting current data. Portal joins bytes before UTF-8 decoding and checks
 the full size/hash and complete schema before injecting the document into the

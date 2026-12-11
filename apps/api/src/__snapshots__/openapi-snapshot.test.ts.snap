@@ -15,6 +15,83 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
         "properties": {},
         "type": "object",
       },
+      "AddExperimentInput": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "expectedExperimentRevisionId": {
+                "minLength": 1,
+                "type": "string",
+              },
+              "mode": {
+                "enum": [
+                  "create",
+                ],
+                "type": "string",
+              },
+              "requestIds": {
+                "items": {
+                  "type": "string",
+                },
+                "maxItems": 0,
+                "type": "array",
+              },
+              "requests": {
+                "items": {
+                  "$ref": "#/components/schemas/ExperimentRequestConfiguration",
+                },
+                "maxItems": 250000,
+                "minItems": 1,
+                "type": "array",
+              },
+            },
+            "required": [
+              "expectedExperimentRevisionId",
+              "mode",
+              "requests",
+            ],
+            "type": "object",
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "expectedExperimentRevisionId": {
+                "minLength": 1,
+                "type": "string",
+              },
+              "mode": {
+                "enum": [
+                  "attach",
+                ],
+                "type": "string",
+              },
+              "requestIds": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string",
+                },
+                "maxItems": 250000,
+                "minItems": 1,
+                "type": "array",
+              },
+              "requests": {
+                "items": {
+                  "$ref": "#/components/schemas/ExperimentRequestConfiguration",
+                },
+                "maxItems": 0,
+                "type": "array",
+              },
+            },
+            "required": [
+              "expectedExperimentRevisionId",
+              "mode",
+              "requestIds",
+            ],
+            "type": "object",
+          },
+        ],
+      },
       "AgentCapabilities": {
         "properties": {
           "supportsExtensions": {
@@ -718,181 +795,239 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
         "type": "object",
       },
       "CreateExperimentInput": {
-        "properties": {
-          "metadata": {
+        "oneOf": [
+          {
             "additionalProperties": false,
             "properties": {
-              "description": {
-                "maxLength": 4096,
+              "baseline": {
+                "additionalProperties": false,
+                "properties": {
+                  "profileId": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "profileVersionId": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "profileId",
+                  "profileVersionId",
+                ],
+                "type": "object",
+              },
+              "metadata": {
+                "additionalProperties": false,
+                "properties": {
+                  "description": {
+                    "maxLength": 4096,
+                    "type": "string",
+                  },
+                  "name": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "name",
+                ],
+                "type": "object",
+              },
+              "mode": {
+                "enum": [
+                  "create",
+                ],
                 "type": "string",
               },
-              "name": {
-                "maxLength": 256,
-                "minLength": 1,
+              "reportTemplateIds": {
+                "default": [],
+                "items": {
+                  "minLength": 1,
+                  "type": "string",
+                },
+                "maxItems": 1000,
+                "type": "array",
+              },
+              "requestIds": {
+                "items": {
+                  "type": "string",
+                },
+                "maxItems": 0,
+                "type": "array",
+              },
+              "requests": {
+                "items": {
+                  "$ref": "#/components/schemas/ExperimentRequestConfiguration",
+                },
+                "maxItems": 250000,
+                "minItems": 1,
+                "type": "array",
+              },
+              "taxonomyRef": {
+                "maxLength": 512,
+                "pattern": "^[^@\\s]+@r[1-9]\\d*$",
                 "type": "string",
               },
             },
             "required": [
-              "name",
+              "metadata",
+              "mode",
+              "requests",
             ],
             "type": "object",
           },
-          "mode": {
-            "enum": [
-              "compose",
-              "empty",
-              "existing",
-            ],
-            "type": "string",
-          },
-          "reportTemplateIds": {
-            "default": [],
-            "items": {
-              "minLength": 1,
-              "type": "string",
-            },
-            "maxItems": 1000,
-            "type": "array",
-          },
-          "requestIds": {
-            "default": [],
-            "items": {
-              "minLength": 1,
-              "type": "string",
-            },
-            "maxItems": 250000,
-            "type": "array",
-          },
-          "requests": {
-            "default": [],
-            "items": {
-              "additionalProperties": false,
-              "properties": {
-                "agentVersion": {
-                  "type": "string",
-                },
-                "agentsMd": {
-                  "type": "string",
-                },
-                "agentsMdParentIds": {
-                  "items": {
-                    "type": "string",
-                  },
-                  "type": "array",
-                },
-                "codebase": {
-                  "type": "string",
-                },
-                "codebaseRevisionId": {
-                  "type": "string",
-                },
-                "count": {
-                  "default": 1,
-                  "maximum": 10,
-                  "minimum": 1,
-                  "type": "integer",
-                },
-                "extensions": {
-                  "items": {
-                    "type": "string",
-                  },
-                  "type": "array",
-                },
-                "gates": {
-                  "items": {
-                    "$ref": "#/components/schemas/GateConfig",
-                  },
-                  "type": "array",
-                },
-                "maxIterations": {
-                  "maximum": 50,
-                  "minimum": 1,
-                  "type": "integer",
-                },
-                "mcpServers": {
-                  "items": {
-                    "type": "string",
-                  },
-                  "type": "array",
-                },
-                "model": {
-                  "type": "string",
-                },
-                "persona": {
-                  "$ref": "#/components/schemas/Persona",
-                },
-                "personaInstructions": {
-                  "type": "string",
-                },
-                "priority": {
-                  "type": "integer",
-                },
-                "profileId": {
-                  "minLength": 1,
-                  "type": "string",
-                },
-                "profileVariations": {
-                  "items": {
+          {
+            "additionalProperties": false,
+            "properties": {
+              "baseline": {
+                "additionalProperties": false,
+                "properties": {
+                  "profileId": {
+                    "maxLength": 200,
                     "minLength": 1,
                     "type": "string",
                   },
-                  "maxItems": 24,
-                  "type": "array",
-                },
-                "reasoningEffort": {
-                  "type": "string",
-                },
-                "reportTemplateIds": {
-                  "items": {
+                  "profileVersionId": {
+                    "maxLength": 200,
                     "minLength": 1,
                     "type": "string",
                   },
-                  "type": "array",
                 },
-                "resources": {
-                  "items": {
-                    "$ref": "#/components/schemas/ResourceBindingSpec",
-                  },
-                  "type": "array",
-                },
-                "scenario": {
-                  "$ref": "#/components/schemas/Scenario",
-                },
-                "skillRevisions": {
-                  "items": {
-                    "type": "string",
-                  },
-                  "type": "array",
-                },
-                "skills": {
-                  "items": {
-                    "type": "string",
-                  },
-                  "type": "array",
-                },
-                "workerType": {
-                  "minLength": 1,
-                  "type": "string",
-                },
+                "required": [
+                  "profileId",
+                  "profileVersionId",
+                ],
+                "type": "object",
               },
-              "required": [
-                "scenario",
-              ],
-              "type": "object",
+              "metadata": {
+                "additionalProperties": false,
+                "properties": {
+                  "description": {
+                    "maxLength": 4096,
+                    "type": "string",
+                  },
+                  "name": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "name",
+                ],
+                "type": "object",
+              },
+              "mode": {
+                "enum": [
+                  "attach",
+                ],
+                "type": "string",
+              },
+              "reportTemplateIds": {
+                "default": [],
+                "items": {
+                  "minLength": 1,
+                  "type": "string",
+                },
+                "maxItems": 1000,
+                "type": "array",
+              },
+              "requestIds": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string",
+                },
+                "maxItems": 250000,
+                "minItems": 1,
+                "type": "array",
+              },
+              "requests": {
+                "items": {
+                  "$ref": "#/components/schemas/ExperimentRequestConfiguration",
+                },
+                "maxItems": 0,
+                "type": "array",
+              },
+              "taxonomyRef": {
+                "maxLength": 512,
+                "pattern": "^[^@\\s]+@r[1-9]\\d*$",
+                "type": "string",
+              },
             },
-            "maxItems": 250000,
-            "type": "array",
+            "required": [
+              "metadata",
+              "mode",
+              "requestIds",
+            ],
+            "type": "object",
           },
-          "taxonomyRevisionId": {
-            "minLength": 1,
-            "type": "string",
+          {
+            "additionalProperties": false,
+            "properties": {
+              "metadata": {
+                "additionalProperties": false,
+                "properties": {
+                  "description": {
+                    "maxLength": 4096,
+                    "type": "string",
+                  },
+                  "name": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "name",
+                ],
+                "type": "object",
+              },
+              "mode": {
+                "enum": [
+                  "empty",
+                ],
+                "type": "string",
+              },
+              "reportTemplateIds": {
+                "default": [],
+                "items": {
+                  "minLength": 1,
+                  "type": "string",
+                },
+                "maxItems": 1000,
+                "type": "array",
+              },
+              "requestIds": {
+                "items": {
+                  "type": "string",
+                },
+                "maxItems": 0,
+                "type": "array",
+              },
+              "requests": {
+                "items": {
+                  "$ref": "#/components/schemas/ExperimentRequestConfiguration",
+                },
+                "maxItems": 0,
+                "type": "array",
+              },
+              "taxonomyRef": {
+                "maxLength": 512,
+                "pattern": "^[^@\\s]+@r[1-9]\\d*$",
+                "type": "string",
+              },
+            },
+            "required": [
+              "metadata",
+              "mode",
+            ],
+            "type": "object",
           },
-        },
-        "required": [
-          "mode",
-          "metadata",
         ],
-        "type": "object",
       },
       "CreateExperimentResponse": {
         "properties": {
@@ -1658,6 +1793,26 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "attemptNumber": {
             "type": "integer",
           },
+          "baseline": {
+            "additionalProperties": false,
+            "properties": {
+              "profileId": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string",
+              },
+              "profileVersionId": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string",
+              },
+            },
+            "required": [
+              "profileId",
+              "profileVersionId",
+            ],
+            "type": "object",
+          },
           "blockers": {
             "items": {
               "properties": {
@@ -1978,6 +2133,9 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                 "profileId": {
                   "type": "string",
                 },
+                "profileVersionId": {
+                  "type": "string",
+                },
                 "reasoningEffort": {
                   "type": "string",
                 },
@@ -2093,6 +2251,8 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
               "retry",
               "membership",
               "templates",
+              "taxonomy",
+              "baseline",
             ],
             "type": "string",
           },
@@ -2141,6 +2301,22 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             ],
             "type": "object",
           },
+          "taxonomyOutputs": {
+            "description": "Output eligibility; artifacts become available after assessment and publication.",
+            "properties": {
+              "comparison": {
+                "type": "boolean",
+              },
+              "summary": {
+                "type": "boolean",
+              },
+            },
+            "required": [
+              "summary",
+              "comparison",
+            ],
+            "type": "object",
+          },
           "updatedAt": {
             "format": "date-time",
             "type": [
@@ -2153,6 +2329,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
         },
         "required": [
+          "taxonomyOutputs",
           "requestCount",
           "experimentExecutionId",
           "attemptNumber",
@@ -2362,6 +2539,121 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
         ],
         "type": "object",
       },
+      "ExperimentRequestConfiguration": {
+        "additionalProperties": false,
+        "properties": {
+          "agentVersion": {
+            "type": "string",
+          },
+          "agentsMd": {
+            "type": "string",
+          },
+          "agentsMdParentIds": {
+            "items": {
+              "type": "string",
+            },
+            "type": "array",
+          },
+          "codebase": {
+            "type": "string",
+          },
+          "codebaseRevisionId": {
+            "type": "string",
+          },
+          "count": {
+            "default": 1,
+            "maximum": 10,
+            "minimum": 1,
+            "type": "integer",
+          },
+          "extensions": {
+            "items": {
+              "type": "string",
+            },
+            "type": "array",
+          },
+          "gates": {
+            "items": {
+              "$ref": "#/components/schemas/GateConfig",
+            },
+            "type": "array",
+          },
+          "maxIterations": {
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer",
+          },
+          "mcpServers": {
+            "items": {
+              "type": "string",
+            },
+            "type": "array",
+          },
+          "model": {
+            "type": "string",
+          },
+          "persona": {
+            "$ref": "#/components/schemas/Persona",
+          },
+          "personaInstructions": {
+            "type": "string",
+          },
+          "priority": {
+            "type": "integer",
+          },
+          "profileId": {
+            "minLength": 1,
+            "type": "string",
+          },
+          "profileVariations": {
+            "items": {
+              "minLength": 1,
+              "type": "string",
+            },
+            "maxItems": 24,
+            "type": "array",
+          },
+          "reasoningEffort": {
+            "type": "string",
+          },
+          "reportTemplateIds": {
+            "items": {
+              "minLength": 1,
+              "type": "string",
+            },
+            "type": "array",
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceBindingSpec",
+            },
+            "type": "array",
+          },
+          "scenario": {
+            "$ref": "#/components/schemas/Scenario",
+          },
+          "skillRevisions": {
+            "items": {
+              "type": "string",
+            },
+            "type": "array",
+          },
+          "skills": {
+            "items": {
+              "type": "string",
+            },
+            "type": "array",
+          },
+          "workerType": {
+            "minLength": 1,
+            "type": "string",
+          },
+        },
+        "required": [
+          "scenario",
+        ],
+        "type": "object",
+      },
       "ExperimentResponse": {
         "properties": {
           "createdAt": {
@@ -2375,6 +2667,26 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "properties": {
               "attemptNumber": {
                 "type": "integer",
+              },
+              "baseline": {
+                "additionalProperties": false,
+                "properties": {
+                  "profileId": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "profileVersionId": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "profileId",
+                  "profileVersionId",
+                ],
+                "type": "object",
               },
               "blockers": {
                 "items": {
@@ -2696,6 +3008,9 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                     "profileId": {
                       "type": "string",
                     },
+                    "profileVersionId": {
+                      "type": "string",
+                    },
                     "reasoningEffort": {
                       "type": "string",
                     },
@@ -2840,6 +3155,22 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                 ],
                 "type": "object",
               },
+              "taxonomyOutputs": {
+                "description": "Output eligibility; artifacts become available after assessment and publication.",
+                "properties": {
+                  "comparison": {
+                    "type": "boolean",
+                  },
+                  "summary": {
+                    "type": "boolean",
+                  },
+                },
+                "required": [
+                  "summary",
+                  "comparison",
+                ],
+                "type": "object",
+              },
               "updatedAt": {
                 "format": "date-time",
                 "type": [
@@ -2852,6 +3183,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
               },
             },
             "required": [
+              "taxonomyOutputs",
               "requestCount",
               "experimentExecutionId",
               "attemptNumber",
@@ -3011,6 +3343,26 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
           "revision": {
             "properties": {
+              "baseline": {
+                "additionalProperties": false,
+                "properties": {
+                  "profileId": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "profileVersionId": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "profileId",
+                  "profileVersionId",
+                ],
+                "type": "object",
+              },
               "createdAt": {
                 "format": "date-time",
                 "type": [
@@ -6090,11 +6442,71 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
       },
       "StructuredReportArtifact": {
         "properties": {
+          "contentIntegrity": {
+            "additionalProperties": false,
+            "properties": {
+              "sha256": {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string",
+              },
+              "sizeBytes": {
+                "exclusiveMinimum": 0,
+                "maximum": 134217728,
+                "type": "integer",
+              },
+            },
+            "required": [
+              "sizeBytes",
+              "sha256",
+            ],
+            "type": "object",
+          },
           "contentType": {
             "enum": [
               "application/json",
             ],
             "type": "string",
+          },
+          "presentation": {
+            "additionalProperties": false,
+            "properties": {
+              "primary_outcome": {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "taxonomy",
+                      "imported-criterion",
+                      "imported-gate",
+                    ],
+                    "type": "string",
+                  },
+                  "label": {
+                    "type": "string",
+                  },
+                  "metric_key": {
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "kind",
+                  "metric_key",
+                  "label",
+                ],
+                "type": "object",
+              },
+              "schema_version": {
+                "enum": [
+                  "taxonome/report-presentation/v1",
+                ],
+                "type": "string",
+              },
+            },
+            "required": [
+              "schema_version",
+            ],
+            "type": "object",
           },
           "schemaId": {
             "type": "string",
@@ -6201,6 +6613,58 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
         },
         "required": [
           "schema_version",
+        ],
+        "type": "object",
+      },
+      "TaxonomyAssessmentSummary": {
+        "properties": {
+          "assessedAt": {
+            "format": "date-time",
+            "type": "string",
+          },
+          "assessmentId": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string",
+          },
+          "experimentExecutionId": {
+            "type": "string",
+          },
+          "experimentId": {
+            "type": "string",
+          },
+          "inputSha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string",
+          },
+          "legacy": {
+            "enum": [
+              true,
+            ],
+            "type": "boolean",
+          },
+          "outcome": {
+            "enum": [
+              "completed",
+              "not-evaluable",
+              "failed",
+            ],
+            "type": "string",
+          },
+          "reason": {
+            "type": "string",
+          },
+          "resultAvailable": {
+            "type": "boolean",
+          },
+          "taxonomyRevisionId": {
+            "type": "string",
+          },
+        },
+        "required": [
+          "assessmentId",
+          "outcome",
+          "resultAvailable",
         ],
         "type": "object",
       },
@@ -7021,6 +7485,27 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                   "generation",
                   "memberCount",
                   "contentIntegrity",
+                ],
+                "type": "object",
+              },
+              {
+                "properties": {
+                  "reason": {
+                    "enum": [
+                      "baseline-required",
+                    ],
+                    "type": "string",
+                  },
+                  "status": {
+                    "enum": [
+                      "waiting",
+                    ],
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "status",
+                  "reason",
                 ],
                 "type": "object",
               },
@@ -10283,6 +10768,95 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
         ],
       },
     },
+    "/api/v1/experiments/{id}/baseline": {
+      "put": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+            "in": "query",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+              "example": "00000000-0000-0000-0000-000000000000",
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "baseline": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "profileId": {
+                        "maxLength": 200,
+                        "minLength": 1,
+                        "type": "string",
+                      },
+                      "profileVersionId": {
+                        "maxLength": 200,
+                        "minLength": 1,
+                        "type": "string",
+                      },
+                    },
+                    "required": [
+                      "profileId",
+                      "profileVersionId",
+                    ],
+                    "type": "object",
+                  },
+                  "expectedExperimentRevisionId": {
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "expectedExperimentRevisionId",
+                  "baseline",
+                ],
+                "type": "object",
+              },
+            },
+          },
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentResponse",
+                },
+              },
+            },
+            "description": "Success",
+          },
+          "400": {
+            "description": "Baseline not represented",
+          },
+          "409": {
+            "description": "Stale revision",
+          },
+        },
+        "summary": "Select an exact member profile version without restarting assessments",
+        "tags": [
+          "Experiments",
+        ],
+      },
+    },
     "/api/v1/experiments/{id}/executions": {
       "get": {
         "parameters": [
@@ -10914,7 +11488,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ExperimentMembershipInput",
+                "$ref": "#/components/schemas/AddExperimentInput",
               },
             },
           },
@@ -10937,7 +11511,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "description": "Stale revision or membership conflict",
           },
         },
-        "summary": "Move standalone requests into an Experiment",
+        "summary": "Attach existing attempts or create new requests in this Experiment",
         "tags": [
           "Experiments",
         ],
@@ -11070,6 +11644,80 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
         ],
       },
     },
+    "/api/v1/experiments/{id}/taxonomy": {
+      "put": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+            "in": "query",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+              "example": "00000000-0000-0000-0000-000000000000",
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expectedExperimentRevisionId": {
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "taxonomyRef": {
+                    "maxLength": 512,
+                    "pattern": "^[^@\\s]+@r[1-9]\\d*$",
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "expectedExperimentRevisionId",
+                  "taxonomyRef",
+                ],
+                "type": "object",
+              },
+            },
+          },
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentResponse",
+                },
+              },
+            },
+            "description": "Success",
+          },
+          "400": {
+            "description": "Invalid taxonomy",
+          },
+          "409": {
+            "description": "Stale revision or unavailable producer",
+          },
+        },
+        "summary": "Select an exact taxonomy revision without restarting member runs",
+        "tags": [
+          "Experiments",
+        ],
+      },
+    },
     "/api/v1/experiments/{id}/taxonomy-readout": {
       "get": {
         "parameters": [
@@ -11081,6 +11729,16 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "schema": {
               "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
               "example": "00000000-0000-0000-0000-000000000000",
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "query",
+            "name": "executionId",
+            "required": false,
+            "schema": {
+              "maxLength": 200,
               "minLength": 1,
               "type": "string",
             },
@@ -11099,6 +11757,83 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
         },
         "summary": "Get typed Taxonome readout status",
+        "tags": [
+          "Experiments",
+        ],
+      },
+    },
+    "/api/v1/experiments/{id}/taxonomy-readout/interactive/html": {
+      "get": {
+        "parameters": [
+          {
+            "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+            "in": "query",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+              "example": "00000000-0000-0000-0000-000000000000",
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "query",
+            "name": "generation",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "query",
+            "name": "executionId",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "query",
+            "name": "taxonomyRevisionId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string",
+                },
+              },
+            },
+            "description": "Self-contained interactive HTML attachment",
+          },
+          "404": {
+            "description": "Complete report not available",
+          },
+          "409": {
+            "description": "Stale or corrupt selection",
+          },
+          "413": {
+            "description": "Offline export resource limit",
+          },
+          "422": {
+            "description": "Invalid stored report",
+          },
+          "429": {
+            "description": "Another HTML export is in progress",
+          },
+        },
+        "summary": "Download the selected Taxonome comparison as one offline HTML file",
         "tags": [
           "Experiments",
         ],
@@ -11133,6 +11868,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "name": "executionId",
             "required": true,
             "schema": {
+              "maxLength": 200,
               "minLength": 1,
               "type": "string",
             },
@@ -11253,6 +11989,16 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "schema": {
               "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
               "example": "00000000-0000-0000-0000-000000000000",
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "query",
+            "name": "executionId",
+            "required": false,
+            "schema": {
+              "maxLength": 200,
               "minLength": 1,
               "type": "string",
             },
@@ -11384,6 +12130,16 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
               "type": "string",
             },
           },
+          {
+            "in": "query",
+            "name": "executionId",
+            "required": false,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string",
+            },
+          },
         ],
         "responses": {
           "200": {
@@ -11407,6 +12163,16 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "schema": {
               "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
               "example": "00000000-0000-0000-0000-000000000000",
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "query",
+            "name": "executionId",
+            "required": false,
+            "schema": {
+              "maxLength": 200,
               "minLength": 1,
               "type": "string",
             },
@@ -14713,6 +15479,42 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
         ],
       },
     },
+    "/api/v1/reports/{id}/html": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+          },
+          "404": {
+            "description": "Completed Taxonome report not found",
+          },
+          "413": {
+            "description": "Report exceeds the offline export resource boundary",
+          },
+          "422": {
+            "description": "Stored report failed validation or integrity checks",
+          },
+          "429": {
+            "description": "Another offline report export is in progress; retry shortly",
+          },
+        },
+        "summary": "Download a self-contained offline interactive Taxonome report",
+        "tags": [
+          "Reports",
+        ],
+      },
+    },
     "/api/v1/reports/{id}/insights": {
       "get": {
         "parameters": [
@@ -14864,6 +15666,33 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
         },
         "summary": "Stream report logs (SSE)",
+        "tags": [
+          "Reports",
+        ],
+      },
+    },
+    "/api/v1/reports/{id}/markdown": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+          },
+          "404": {
+            "description": "Report or Markdown content not found",
+          },
+        },
+        "summary": "Download the report's stored Markdown without regeneration",
         "tags": [
           "Reports",
         ],
@@ -16713,8 +17542,212 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
         ],
       },
     },
+    "/api/v1/requests/{id}/runs/{runId}/taxonomy-assessments": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+            "in": "query",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+              "example": "00000000-0000-0000-0000-000000000000",
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer",
+            },
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "items": {
+                        "$ref": "#/components/schemas/TaxonomyAssessmentSummary",
+                      },
+                      "type": "array",
+                    },
+                    "nextCursor": {
+                      "maxLength": 512,
+                      "minLength": 1,
+                      "type": "string",
+                    },
+                  },
+                  "required": [
+                    "data",
+                  ],
+                  "type": "object",
+                },
+              },
+            },
+            "description": "Success",
+          },
+        },
+        "summary": "List taxonomy assessments for this exact attempt, newest first",
+        "tags": [
+          "Requests",
+        ],
+      },
+    },
+    "/api/v1/requests/{id}/runs/{runId}/taxonomy-assessments/{assessmentId}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "path",
+            "name": "assessmentId",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+            "in": "query",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "description": "Project scope. Required on scoped list and root-create operations; requests without a resolvable project are rejected with 400. There is no default project.",
+              "example": "00000000-0000-0000-0000-000000000000",
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "assessment": {
+                      "$ref": "#/components/schemas/TaxonomyAssessmentSummary",
+                    },
+                    "result": {
+                      "$ref": "#/components/schemas/TaxonomyRunResultResponse",
+                    },
+                  },
+                  "required": [
+                    "assessment",
+                  ],
+                  "type": "object",
+                },
+              },
+            },
+            "description": "Success",
+          },
+        },
+        "summary": "Read a selected taxonomy assessment and its verified element results",
+        "tags": [
+          "Requests",
+        ],
+      },
+    },
     "/api/v1/requests/{id}/runs/{runId}/taxonomy-evaluation": {
       "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "description": "Optional project scope. When provided, a slug/id is resolved within that project (slugs may repeat across projects); when omitted, resolution falls back to a legacy global lookup for backward compatibility.",
+            "in": "query",
+            "name": "projectId",
+            "required": false,
+            "schema": {
+              "description": "Optional project scope. When provided, a slug/id is resolved within that project (slugs may repeat across projects); when omitted, resolution falls back to a legacy global lookup for backward compatibility.",
+              "example": "00000000-0000-0000-0000-000000000000",
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "query",
+            "name": "assessmentId",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+        ],
         "responses": {
           "200": {
             "content": {
@@ -16735,6 +17768,48 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
     },
     "/api/v1/requests/{id}/runs/{runId}/taxonomy-evaluation/content": {
       "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "description": "Optional project scope. When provided, a slug/id is resolved within that project (slugs may repeat across projects); when omitted, resolution falls back to a legacy global lookup for backward compatibility.",
+            "in": "query",
+            "name": "projectId",
+            "required": false,
+            "schema": {
+              "description": "Optional project scope. When provided, a slug/id is resolved within that project (slugs may repeat across projects); when omitted, resolution falls back to a legacy global lookup for backward compatibility.",
+              "example": "00000000-0000-0000-0000-000000000000",
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "query",
+            "name": "assessmentId",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+        ],
         "responses": {
           "200": {
             "description": "Verified gzip file (application/gzip, no Content-Encoding)",
@@ -16748,6 +17823,48 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
     },
     "/api/v1/requests/{id}/runs/{runId}/taxonomy-evaluation/json": {
       "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "description": "Optional project scope. When provided, a slug/id is resolved within that project (slugs may repeat across projects); when omitted, resolution falls back to a legacy global lookup for backward compatibility.",
+            "in": "query",
+            "name": "projectId",
+            "required": false,
+            "schema": {
+              "description": "Optional project scope. When provided, a slug/id is resolved within that project (slugs may repeat across projects); when omitted, resolution falls back to a legacy global lookup for backward compatibility.",
+              "example": "00000000-0000-0000-0000-000000000000",
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+          {
+            "in": "query",
+            "name": "assessmentId",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string",
+            },
+          },
+        ],
         "responses": {
           "200": {
             "content": {

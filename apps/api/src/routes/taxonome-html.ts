@@ -3,7 +3,7 @@
 
 import { addAbortSignal } from "node:stream";
 import type { Response } from "express";
-import type { BlobStorage, StructuredReportArtifact } from "shared";
+import { TaxonomyArtifactError, type BlobStorage, type StructuredReportArtifact } from "shared";
 import { exportTaxonomeHtmlInWorker, MAX_OFFLINE_REPORT_BYTES } from "taxonome-report/export";
 
 let exporting = false;
@@ -62,6 +62,10 @@ export async function sendTaxonomeHtml(
     res.attachment(`${filename}.html`).type("text/html").send(html);
   } catch (error) {
     if (res.destroyed || controller.signal.aborted) return;
+    if (error instanceof TaxonomyArtifactError) {
+      res.status(error.status).json({ error: "Could not verify the selected Taxonome artifact" });
+      return;
+    }
     const missing = typeof error === "object" && error !== null && "statusCode" in error && error.statusCode === 404;
     const memoryExceeded = typeof error === "object" && error !== null &&
       "code" in error && error.code === "ERR_WORKER_OUT_OF_MEMORY";
