@@ -71,6 +71,8 @@ export const ExperimentProgressiveDisclosure: Story = {
       "Compare authentication approaches",
     );
     await expect(canvas.queryByLabelText("Tags")).not.toBeInTheDocument();
+    await expect(canvas.getByText("Add runs before selecting a baseline.")).toBeVisible();
+    await expect(canvas.queryByLabelText("Baseline profile version")).not.toBeInTheDocument();
     await expect(canvas.queryByText("Gate pipeline")).not.toBeInTheDocument();
     await expect(
       canvas.queryByRole("switch", { name: "Toggle advanced options" }),

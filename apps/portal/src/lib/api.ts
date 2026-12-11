@@ -25,6 +25,8 @@ import {
   type ExperimentPageView,
   type ExperimentRevisionIdentityView,
   type ExperimentView,
+  type ExperimentBaseline,
+  type AssessmentSummary,
 } from "./experiments";
 import {
   parseTaxonomyRunResult,
@@ -294,7 +296,7 @@ export const api = {
   },
 
   createExperiment: async (
-    body: { metadata: ExperimentMetadataView; reportTemplateIds?: string[]; taxonomyRevisionId?: string } & (
+    body: { metadata: ExperimentMetadataView; reportTemplateIds?: string[]; taxonomyRef?: string; baseline?: ExperimentBaseline } & (
       | { request: RunCreateInput; empty?: never }
       | { empty: true; request?: never }
     ),
@@ -306,13 +308,12 @@ export const api = {
       {
         method: "POST",
         body: JSON.stringify({
-          mode: "empty" in body ? "empty" : "compose",
+          mode: "empty" in body ? "empty" : "create",
           metadata: body.metadata,
           requests: composedRequest ? [{ ...configuration, workerType: worker }] : [],
           reportTemplateIds: body.reportTemplateIds ?? [],
-          ...(body.taxonomyRevisionId
-            ? { taxonomyRevisionId: body.taxonomyRevisionId }
-            : {}),
+          ...(body.taxonomyRef && { taxonomyRef: body.taxonomyRef }),
+          ...(body.baseline && { baseline: body.baseline }),
         }),
       },
       { scoped: true },
@@ -327,21 +328,21 @@ export const api = {
     metadata: ExperimentMetadataView;
     requestIds: string[];
     reportTemplateIds?: string[];
-    taxonomyRevisionId?: string;
+    taxonomyRef?: string;
+    baseline?: ExperimentBaseline;
   }): Promise<ExistingRunExperimentCreateView> => {
     const value = await request<unknown>(
       "/experiments",
       {
         method: "POST",
         body: JSON.stringify({
-          mode: "existing",
+          mode: "attach",
           metadata: body.metadata,
           requests: [],
           requestIds: body.requestIds,
           reportTemplateIds: body.reportTemplateIds ?? [],
-          ...(body.taxonomyRevisionId
-            ? { taxonomyRevisionId: body.taxonomyRevisionId }
-            : {}),
+          ...(body.taxonomyRef && { taxonomyRef: body.taxonomyRef }),
+          ...(body.baseline && { baseline: body.baseline }),
         }),
       },
       { scoped: true },
@@ -369,7 +370,7 @@ export const api = {
   ): Promise<ExperimentMembershipMutationView> => {
     const value = await request<unknown>(
       `/experiments/${encodeURIComponent(id)}/requests`,
-      { method, body: JSON.stringify(body) },
+      { method, body: JSON.stringify({ ...(method === "POST" && { mode: "attach" }), ...body }) },
       { scoped: true },
     );
     if (
@@ -390,6 +391,23 @@ export const api = {
       attachedRequestIds: value.attachedRequestIds,
       detachedRequestIds: value.detachedRequestIds,
     };
+  },
+
+  createExperimentMembers: async (id: string, expectedExperimentRevisionId: string, input: RunCreateInput) => {
+    const { worker, ...configuration } = input;
+    const value = await request<{ experiment: unknown }>(`/experiments/${encodeURIComponent(id)}/requests`, {
+      method: "POST", body: JSON.stringify({ mode: "create", expectedExperimentRevisionId,
+        requests: [{ ...configuration, workerType: worker }] }),
+    }, { scoped: true });
+    return parseExperiment(value.experiment);
+  },
+
+  setExperimentSelection: async (id: string, expectedExperimentRevisionId: string,
+    selection: { taxonomyRef: string } | { baseline: ExperimentBaseline }) => {
+    const field = "baseline" in selection ? "baseline" : "taxonomy";
+    return parseExperiment(await request<unknown>(`/experiments/${encodeURIComponent(id)}/${field}`, {
+      method: "PUT", body: JSON.stringify({ expectedExperimentRevisionId, ...selection }),
+    }, { scoped: true }));
   },
 
   updateExperimentReportTemplates: async (
@@ -1502,8 +1520,8 @@ export const api = {
     }, { scoped: true });
   },
 
-  getTaxonomyReadout: (experimentId: string, signal?: AbortSignal): Promise<TaxonomyReadoutStatus> => {
-    return request(`/experiments/${encodeURIComponent(experimentId)}/taxonomy-readout`, { signal }, { scoped: true });
+  getTaxonomyReadout: (experimentId: string, signal?: AbortSignal, executionId?: string): Promise<TaxonomyReadoutStatus> => {
+    return request(`/experiments/${encodeURIComponent(experimentId)}/taxonomy-readout${qs({ executionId })}`, { signal }, { scoped: true });
   },
 
   retryTaxonomyReadout: (experimentId: string): Promise<TaxonomyReadoutStatus> => {
@@ -1520,6 +1538,20 @@ export const api = {
       `/requests/${encodeURIComponent(requestId)}/runs/${encodeURIComponent(runId)}/taxonomy-evaluation/json`,
     );
     return parseTaxonomyRunResult(value);
+  },
+
+  listTaxonomyAssessments: (requestId: string, runId: string, projectId: string, after?: string) =>
+    request<{ data: AssessmentSummary[]; nextCursor?: string }>(
+      `/requests/${encodeURIComponent(requestId)}/runs/${encodeURIComponent(runId)}/taxonomy-assessments${qs({ projectId, limit: "10", after })}`),
+
+  getTaxonomyAssessment: async (requestId: string, runId: string, projectId: string, assessmentId: string) => {
+    const detail = await request<{ assessment: AssessmentSummary; result?: unknown }>(
+      `/requests/${encodeURIComponent(requestId)}/runs/${encodeURIComponent(runId)}/taxonomy-assessments/${encodeURIComponent(assessmentId)}${qs({ projectId })}`);
+    return { assessment: detail.assessment, result: detail.result === undefined ? undefined : parseTaxonomyRunResult(detail.result) };
+  },
+
+  historicalAssessmentContentUrl: (requestId: string, runId: string, projectId: string, assessmentId: string) => {
+    return `${BASE}/requests/${encodeURIComponent(requestId)}/runs/${encodeURIComponent(runId)}/taxonomy-evaluation/content${qs({ projectId, assessmentId })}`;
   },
 
   // ─── Skills ───────────────────────────────────────────────────────────────

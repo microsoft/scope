@@ -8,6 +8,8 @@ import { Trash2, Repeat, RotateCcw, Pause, Play, ChevronDown, ChevronRight, Arro
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useFeatureFlags } from "@/contexts/FeatureFlagContext";
+import { ExactTaxonomyField, MemberBaselineField } from "@/components/ExperimentSelectionFields";
+import type { ExperimentBaseline } from "@/lib/experiments";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -480,6 +482,8 @@ export function RunsList() {
   const [createExperimentDialogOpen, setCreateExperimentDialogOpen] = useState(false);
   const [moveExperimentDialogOpen, setMoveExperimentDialogOpen] = useState(false);
   const [experimentName, setExperimentName] = useState("");
+  const [attachTaxonomy, setAttachTaxonomy] = useState("");
+  const [attachBaseline, setAttachBaseline] = useState<ExperimentBaseline>();
   const [targetExperimentId, setTargetExperimentId] = useState("");
 
   // Reset stack whenever filters or page size change.
@@ -1030,6 +1034,8 @@ export function RunsList() {
       api.createExperimentFromRuns({
         metadata: { name: experimentName.trim() },
         requestIds: [...selectedIds],
+        ...(attachTaxonomy.trim() && { taxonomyRef: attachTaxonomy.trim() }),
+        ...(attachBaseline && { baseline: attachBaseline }),
       }),
     onSuccess: ({ experiment }) => {
       toast.success(
@@ -1037,6 +1043,8 @@ export function RunsList() {
       );
       setSelectedIds(new Set());
       setExperimentName("");
+      setAttachTaxonomy("");
+      setAttachBaseline(undefined);
       setCreateExperimentDialogOpen(false);
       void queryClient.invalidateQueries({ queryKey: ["runs"] });
       void queryClient.invalidateQueries({ queryKey: ["experiments"] });
@@ -3097,7 +3105,7 @@ export function RunsList() {
         open={createExperimentDialogOpen}
         onOpenChange={(open) => {
           setCreateExperimentDialogOpen(open);
-          if (!open) setExperimentName("");
+          if (!open) { setExperimentName(""); setAttachTaxonomy(""); setAttachBaseline(undefined); }
         }}
       >
         <DialogContent>
@@ -3118,6 +3126,8 @@ export function RunsList() {
               autoFocus
             />
           </div>
+          {taxonomeEnabled && createExperimentDialogOpen && <ExactTaxonomyField value={attachTaxonomy} onChange={setAttachTaxonomy} />}
+          <MemberBaselineField members={selectedRunsList} value={attachBaseline} onChange={setAttachBaseline} optional />
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateExperimentDialogOpen(false)}>
               Cancel

@@ -1,7 +1,6 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { isDeepStrictEqual } from "node:util";
 import type { Collection, Db, Document } from "mongodb";
 import type { DequeuedMessageItem, QueueClient } from "@azure/storage-queue";
 import { ExperimentStore, type RequestDocument } from "shared";
@@ -11,77 +10,7 @@ import { PostProcessor } from "../../workers/post-processor/src/post-processor.j
 import { TaxonomeHandler } from "../../workers/post-processor/src/handlers/taxonome-handler.js";
 import { creationIntents, repairExperimentCreations } from "./experiment-creation.js";
 import { ExperimentMembershipCoordinator, type ExperimentMembershipCollections } from "./experiment-membership.js";
-
-// Model only the Mongo predicates/writes exercised by these inline-vector cases.
-// All journal transitions, membership CAS, root parsing, dispatch and replay use production code.
-function accepts(value: unknown, condition: Document): boolean {
-  if (!condition || typeof condition !== "object") return value === condition;
-  if ("$exists" in condition) return (value !== undefined) === condition.$exists;
-  if ("$ne" in condition) return !isDeepStrictEqual(value, condition.$ne);
-  if ("$in" in condition) return condition.$in.includes(value);
-  if ("$nin" in condition) return !condition.$nin.includes(value);
-  if ("$not" in condition) return !accepts(value, condition.$not);
-  if ("$lt" in condition) return typeof value === "number" && value < condition.$lt;
-  if ("$gte" in condition) return typeof value === "number" && value >= condition.$gte;
-  if ("$gt" in condition) return typeof value === "number" && value > condition.$gt;
-  if ("$lte" in condition) return (value instanceof Date || typeof value === "number") && value <= condition.$lte;
-  return isDeepStrictEqual(value, condition);
-}
-
-function matches(row: Document, filter: Document): boolean {
-  return Object.entries(filter).every(([key, condition]) => key === "$or"
-    ? (condition as Document[]).some(test => matches(row, test))
-    : accepts(key.split(".").reduce((doc, field) => doc?.[field], row), condition));
-}
-
-function apply(row: Document, update: Document) {
-  for (const [operator, values] of Object.entries(update)) {
-    if (operator === "$setOnInsert") continue;
-    for (const [path, value] of Object.entries(values as Document)) {
-      const fields = path.split(".");
-      const key = fields.pop()!;
-      const owner = fields.reduce((doc, field) => doc[field] ??= {}, row);
-      if (operator === "$unset") delete owner[key];
-      else if (operator === "$inc") owner[key] = (owner[key] ?? 0) + Number(value);
-      else if (operator === "$max") owner[key] = Math.max(owner[key] ?? 0, Number(value));
-      else if (operator === "$set") owner[key] = structuredClone(value);
-      else throw new Error(`Unsupported update ${operator}`);
-    }
-  }
-}
-
-function collection(initial: Document[] = []) {
-  const rows = structuredClone(initial);
-  const all = (filter: Document) => rows.filter(row => matches(row, filter));
-  const updateOne = async (filter: Document, patch: Document) => {
-    const row = all(filter)[0];
-    if (row) apply(row, patch);
-    else if (patch.$setOnInsert) rows.push(structuredClone(patch.$setOnInsert));
-    return { matchedCount: Number(Boolean(row)), modifiedCount: Number(Boolean(row)) };
-  };
-  return {
-    rows,
-    find: (filter: Document) => ({
-      sort() { return this; }, limit() { return this; }, async toArray() { return structuredClone(all(filter)); },
-    }),
-    findOne: async (filter: Document) => structuredClone(all(filter)[0] ?? null),
-    findOneAndUpdate: async (filter: Document, patch: Document) => {
-      const row = all(filter)[0]; if (!row) return null;
-      apply(row, patch); return structuredClone(row);
-    },
-    updateOne,
-    updateMany: async (filter: Document, patch: Document) => {
-      const matched = all(filter); matched.forEach(row => apply(row, patch)); return { matchedCount: matched.length };
-    },
-    bulkWrite: vi.fn(async (writes: { updateOne: { filter: Document; update: Document } }[]) => {
-      let matchedCount = 0;
-      for (const { updateOne: write } of writes) matchedCount += (await updateOne(write.filter, write.update)).matchedCount;
-      return { matchedCount };
-    }),
-    insertOne: async (row: Document) => { rows.push(structuredClone(row)); },
-    deleteOne: async (filter: Document) => { const index = rows.findIndex(row => matches(row, filter)); if (index >= 0) rows.splice(index, 1); },
-  };
-}
+import { collection } from "./testing/test-experiment-collection.js";
 
 /** Substitute only storage, acknowledgements and notices; these deliveries run the real handler and claim/final writes. */
 class OfflinePostProcessor extends PostProcessor {
@@ -150,13 +79,15 @@ describe("published exact Taxonome targets", () => {
     expect(later?.run.taxonomyTarget).toEqual({ ...pin, experimentId: "e",
       experimentExecutionId: added.experiment.execution.experimentExecutionId });
     expect(later?.run).not.toHaveProperty("taxonomyEvaluation");
+    expect(later?.run.taxonomyAssessmentHistory).toEqual([{ assessmentId: `legacy-${artifact.contentSha256}`,
+      outcome: "completed", legacy: true, taxonomyRevisionId: "other-pin", result: { ...artifact, taxonomyRevisionId: "other-pin" } }]);
     expect(later?.run.handlerStatus).not.toHaveProperty("pp-taxonomy");
 
     // Finished members have no new coder or ATIF completion to wake the scheduler.
     // The real safety-net poll must discover exactly the newly eligible documents.
     const services = collection([
       { _id: "pp-atif", type: "post-process-handler", version: 1, autoBackfill: true, dependsOn: [], queue: "post", selector: "atif" },
-      { _id: "pp-taxonomy", type: "post-process-handler", version: 2, autoBackfill: false, dependsOn: ["pp-atif"], queue: "post", selector: "taxonomy" },
+      { _id: "pp-taxonomy", type: "post-process-handler", version: 3, autoBackfill: false, dependsOn: ["pp-atif"], queue: "post", selector: "taxonomy" },
       { _id: "dag-report-cutover", finishedAtFrom: new Date(1) },
     ]);
     const send = vi.fn(async (_body: string) => undefined);
@@ -208,7 +139,7 @@ describe("published exact Taxonome targets", () => {
       await worker.deliver("skip", b);
       expect((await requests.findOne({ _id: "skip" }))?.run).toMatchObject({
         taxonomyNotEvaluable: { taxonomyRevisionId: "pin", reason: "no-atif" },
-        handlerStatus: { "pp-taxonomy": { status: "done", version: 2, taxonomyExecutionId: "b-exec" } },
+        handlerStatus: { "pp-taxonomy": { status: "done", version: 3, taxonomyExecutionId: "b-exec" } },
       });
     } finally { vi.unstubAllEnvs(); }
   });

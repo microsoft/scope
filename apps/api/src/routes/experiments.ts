@@ -4,19 +4,19 @@
 import { createHash } from "node:crypto";
 import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
-import { normalizePinnedAgentBehaviorTaxonomy } from "ax-taxonomy";
 import type { Document } from "mongodb";
 import type { Response } from "express";
 import {
   ExperimentStore,
   ExperimentRevisionSchema,
-  supportsPinnedTaxonomy,
+  ExperimentBaselineSchema,
+  experimentSelections,
+  taxonomyOutputEligibility,
   fingerprintExperimentPayload,
   ReportResponseSchema,
   type ExperimentDocument,
   type ExperimentExecution,
   type ExperimentExecutionHistoryDocument,
-  type HandlerServiceDocument,
 } from "shared";
 import { creationIntents, publishExperimentCreation } from "../experiment-creation.js";
 import type { RequestDocument, RouteContext } from "../route-context.js";
@@ -25,6 +25,7 @@ import { executionProjection, readMemberPage } from "./experiment-members.js";
 import { sendStructuredReport } from "./structured-report.js";
 import { ExperimentRequestInputSchema, MAX_EXPERIMENT_MEMBERS, expandedMemberCount, prepareExperimentRequests } from "./experiment-composition.js";
 import { SubmissionError } from "./requests/submission-profile.js";
+import { resolveExperimentTaxonomy, TaxonomyRefSchema } from "../experiment-selections.js";
 import {
   ProjectIdQuerySchema,
   getQueryProjectId,
@@ -53,52 +54,34 @@ const ExperimentMetadataInputSchema = z.object({
   description: z.string().max(4_096).optional(),
 }).strict();
 
-const CreateExperimentInputSchema = z
-  .object({
-    mode: z.enum(["compose", "empty", "existing"]),
-    metadata: ExperimentMetadataInputSchema,
-    requests: z.array(ExperimentRequestInputSchema).max(MAX_EXPERIMENT_MEMBERS).default([]),
-    requestIds: z.array(z.string().min(1)).max(MAX_EXPERIMENT_MEMBERS).default([]),
-    reportTemplateIds: z.array(z.string().min(1)).max(1_000).default([]),
-    taxonomyRevisionId: z.string().min(1).optional(),
-  })
-  .superRefine((value, ctx) => {
-    const total = expandedMemberCount(value.requests);
-    if (total > MAX_EXPERIMENT_MEMBERS) {
-      ctx.addIssue({ code: "custom", path: ["requests"], message: `Composition exceeds ${MAX_EXPERIMENT_MEMBERS} expanded requests.` });
-    }
-    if (
-      value.mode === "empty" &&
-      (value.requests.length !== 0 || value.requestIds.length !== 0)
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["requests"],
-        message: "empty mode requires no requests or requestIds",
-      });
-    }
-    if (
-      value.mode === "compose" &&
-      (value.requests.length === 0 || value.requestIds.length !== 0)
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["requests"],
-        message: "compose mode requires new requests and no requestIds",
-      });
-    }
-    if (
-      value.mode === "existing" &&
-      (value.requestIds.length === 0 || value.requests.length !== 0)
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["requestIds"],
-        message: "existing mode requires requestIds and no new requests",
-      });
-    }
-  })
-  .openapi("CreateExperimentInput");
+const PopulationConfig = ExperimentRequestInputSchema.openapi("ExperimentRequestConfiguration");
+const createPopulation = {
+  mode: z.literal("create"),
+  requests: z.array(PopulationConfig).min(1).max(MAX_EXPERIMENT_MEMBERS)
+    .refine(entries => expandedMemberCount(entries) <= MAX_EXPERIMENT_MEMBERS, `Composition exceeds ${MAX_EXPERIMENT_MEMBERS} expanded requests.`),
+  requestIds: z.array(z.string()).max(0).optional(),
+};
+const attachPopulation = {
+  mode: z.literal("attach"),
+  requestIds: z.array(z.string().min(1)).min(1).max(MAX_EXPERIMENT_MEMBERS),
+  requests: z.array(PopulationConfig).max(0).optional(),
+};
+const definitionFields = {
+  metadata: ExperimentMetadataInputSchema,
+  reportTemplateIds: z.array(z.string().min(1)).max(1_000).default([]),
+  taxonomyRef: TaxonomyRefSchema.optional(),
+};
+const CreateExperimentInputSchema = z.discriminatedUnion("mode", [
+  z.object({ ...definitionFields, ...createPopulation, baseline: ExperimentBaselineSchema.optional() }).strict(),
+  z.object({ ...definitionFields, ...attachPopulation, baseline: ExperimentBaselineSchema.optional() }).strict(),
+  z.object({ ...definitionFields, mode: z.literal("empty"),
+    requests: z.array(PopulationConfig).max(0).optional(), requestIds: z.array(z.string()).max(0).optional() }).strict(),
+]).openapi("CreateExperimentInput");
+const guarded = { expectedExperimentRevisionId: z.string().min(1) };
+const AddExperimentInputSchema = z.discriminatedUnion("mode", [
+  z.object({ ...guarded, ...createPopulation }).strict(),
+  z.object({ ...guarded, ...attachPopulation }).strict(),
+]).openapi("AddExperimentInput");
 
 const HandlerProgressSchema = z.record(
   z.string(),
@@ -158,6 +141,7 @@ const ExperimentRequestSummarySchema = z.object({
   skillRevisions: z.array(z.string()).optional(),
   extensions: z.array(z.string()).optional(),
   profileId: z.string().optional(),
+  profileVersionId: z.string().optional(),
   priority: z.number().optional(),
   attemptNumber: z.number().int().positive().optional(),
   worker: z.object({
@@ -176,6 +160,8 @@ const ExperimentRequestSummarySchema = z.object({
 
 const MemberFields = {
   taxonomy: ExperimentRevisionSchema.shape.taxonomy,
+  baseline: ExperimentBaselineSchema.optional(),
+  taxonomyOutputs: z.object({ summary: z.boolean(), comparison: z.boolean() }).describe("Output eligibility; artifacts become available after assessment and publication."),
   requestCount: z.number().int().nonnegative(), requestOffset: z.number().int().nonnegative().optional(),
   requests: z.array(ExperimentRequestSummarySchema).max(100).optional(),
 };
@@ -227,6 +213,7 @@ const ExperimentResponseSchema = z
       memberCount: z.number().int(),
       reportTemplateIds: z.array(z.string()),
       taxonomy: ExperimentRevisionSchema.shape.taxonomy,
+      baseline: ExperimentBaselineSchema.optional(),
       createdAt: z.coerce.date(),
     }),
     currentExecution: z.object({
@@ -349,7 +336,7 @@ const ExecutionResponseSchema = z
     discardReason: z.string().optional(),
     supersededAt: z.coerce.date().optional(),
     supersededByExperimentExecutionId: z.string().optional(),
-    supersededReason: z.enum(["rollover", "retry", "membership", "templates"]).optional(),
+    supersededReason: z.enum(["rollover", "retry", "membership", "templates", "taxonomy", "baseline"]).optional(),
     report: ExperimentReportReferenceSchema.optional(),
   })
   .openapi("ExperimentExecutionResponse");
@@ -556,7 +543,8 @@ function readiness(execution: ExperimentExecution): Readiness {
 
 function executionResponse(execution: ExperimentExecution) {
   return {
-    ...(execution.taxonomy && { taxonomy: execution.taxonomy }),
+    ...experimentSelections(execution),
+    taxonomyOutputs: taxonomyOutputEligibility(execution),
     experimentExecutionId: execution.experimentExecutionId,
     attemptNumber: execution.attemptNumber,
     version: execution.version,
@@ -760,7 +748,7 @@ function experimentResponse(experiment: ExperimentDocument) {
       revisionNumber: experiment.revision.revisionNumber,
       memberCount: experiment.revision.memberCount,
       reportTemplateIds: experiment.revision.reportTemplateIds,
-      taxonomy: experiment.revision.taxonomy,
+      ...experimentSelections(experiment.revision),
       createdAt: experiment.revision.createdAt,
     },
     currentExecution: executionResponse(experiment.execution),
@@ -795,29 +783,30 @@ async function resolvedExperimentResponse(ctx: RouteContext, experiment: Experim
   return { ...response, currentExecution: { ...response.currentExecution, ...page } };
 }
 
-function encodeExecutionCursor(attemptNumber: number): string {
-  return Buffer.from(JSON.stringify({ v: 1, attemptNumber }), "utf8").toString(
+function encodeExecutionCursor(revisionNumber: number, attemptNumber: number): string {
+  return Buffer.from(JSON.stringify({ v: 2, revisionNumber, attemptNumber }), "utf8").toString(
     "base64url",
   );
 }
 
-function decodeExecutionCursor(cursor: string): number | undefined {
+function decodeExecutionCursor(cursor: string, headRevision: number): { revisionNumber: number; attemptNumber: number } | undefined {
   if (!cursor) return undefined;
   try {
     const parsed: unknown = JSON.parse(
       Buffer.from(cursor, "base64url").toString("utf8"),
     );
-    const result = z
-      .object({
+    const result = z.discriminatedUnion("v", [
+      z.object({
         v: z.literal(1),
         attemptNumber: z.number().int().positive(),
         // Accept cursors issued before attemptNumber became the sole sort key.
         experimentExecutionId: z.string().min(1).optional(),
-      })
-      .strict()
+      }).strict(),
+      z.object({ v: z.literal(2), revisionNumber: z.number().int().positive().max(headRevision), attemptNumber: z.number().int().positive() }).strict(),
+    ])
       .safeParse(parsed);
     if (result.success) {
-      return result.data.attemptNumber;
+      return { revisionNumber: result.data.v === 1 ? headRevision : result.data.revisionNumber, attemptNumber: result.data.attemptNumber };
     }
   } catch {
     // Converted to the route's standard 400 below.
@@ -847,56 +836,12 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
       const reportTemplateIds = canonicalTemplateIds(
         req.body.reportTemplateIds,
       );
-      let taxonomy:
-        | {
-            taxonomyRevisionId: string;
-            ref: string;
-            contentSha256: string;
-            baseline?: { profileId: string; profileVersionId: string };
-          }
-        | undefined;
-      if (req.body.taxonomyRevisionId) {
-        const enabled = await ctx.featureFlagCollection.findOne({
-          key: "taxonome",
-          enabled: true,
-        });
-        if (!enabled) {
-          res.status(404).json({ error: "Taxonome is not enabled" });
-          return;
-        }
-        const revision = await ctx.taxonomyRevisionStore.get(
-          req.body.taxonomyRevisionId,
-        );
-        if (!revision) {
-          res.status(400).json({ error: "Taxonomy revision not found" });
-          return;
-        }
-        if (revision.projectId !== projectId) {
-          res.status(400).json({ error: "Taxonomy revision project mismatch" });
-          return;
-        }
-        const producers = await ctx.db.collection<HandlerServiceDocument>("services").find({
-          _id: { $in: ["pp-taxonomy", "pp-atif"] }, type: "post-process-handler",
-        }).toArray();
-        if (!supportsPinnedTaxonomy(producers)) {
-          res.status(409).json({ error: "Cannot pin a taxonomy without a registered pp-taxonomy v2+ opt-in handler and pp-atif prerequisite" });
-          return;
-        }
-        // Resolve and validate before acquiring any request claims. A database
-        // outage is a server error, not a permanently invalid user selection.
-        const refs = revision.elements.flatMap(element => "ref" in element ? [element.ref] : []);
-        const elements = await ctx.taxonomyElementRevisionStore.getByRefs(projectId, refs);
-        try {
-          normalizePinnedAgentBehaviorTaxonomy(revision, elements);
-        } catch (error) {
-          res.status(400).json({ error: `Taxonomy revision is not executable: ${error instanceof Error ? error.message : String(error)}`.slice(0, 2048) });
-          return;
-        }
-        taxonomy = {
-          taxonomyRevisionId: revision._id,
-          ref: revision.ref,
-          contentSha256: revision.contentSha256,
-        };
+      let taxonomy: ExperimentDocument["revision"]["taxonomy"];
+      try {
+        if (req.body.taxonomyRef) taxonomy = await resolveExperimentTaxonomy(ctx, projectId, req.body.taxonomyRef);
+      } catch (error) {
+        if (!sendMembershipError(res, error)) throw error;
+        return;
       }
       const invalidReportTemplateIds =
         await invalidManualExperimentTemplateIds(
@@ -915,11 +860,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
       const experimentExecutionId = uuidv4();
       const experimentRevisionId = uuidv4();
       const now = new Date();
-      if (req.body.mode === "existing") {
-        if (taxonomy) {
-          res.status(400).json({ error: "Taxonomy comparisons require an explicit base profile from a new composition; existing members do not designate one." });
-          return;
-        }
+      if (req.body.mode === "attach") {
         try {
           const result = await membership(ctx).createFromExisting({
             intents: creationIntents(ctx.db),
@@ -931,6 +872,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
             requestIds: req.body.requestIds,
             reportTemplateIds,
             taxonomy,
+            baseline: req.body.baseline,
             now,
           });
           res.status(201).json({
@@ -946,19 +888,22 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         return;
       }
       let requestDocs: RequestDocument[];
+      let baseline: ExperimentDocument["revision"]["baseline"];
       try {
-        const prepared = await prepareExperimentRequests(ctx, projectId, experimentId, req.body.requests, now, Boolean(taxonomy));
+        const prepared = await prepareExperimentRequests(ctx, projectId, experimentId, req.body.requests ?? [], now,
+          { deriveBaseline: true, baseline: req.body.mode === "create" ? req.body.baseline : undefined });
         requestDocs = prepared.requests;
-        if (taxonomy) taxonomy = { ...taxonomy, baseline: prepared.baseline! };
+        baseline = prepared.baseline;
       } catch (error) {
+        if (sendMembershipError(res, error)) return;
         if (!(error instanceof SubmissionError)) throw error;
         res.status(error.status).json(error.payload);
         return;
       }
       const { metadata } = req.body;
       const finalized = await publishExperimentCreation({
-        experimentId, projectId, experimentRevisionId, experimentExecutionId, metadata, reportTemplateIds, taxonomy, now, requestDocs,
-        definitionFingerprint: fingerprintExperimentPayload({ metadata, requests: req.body.requests, reportTemplateIds, taxonomy }),
+        experimentId, projectId, experimentRevisionId, experimentExecutionId, metadata, reportTemplateIds, taxonomy, baseline, now, requestDocs,
+        definitionFingerprint: fingerprintExperimentPayload({ metadata, requests: req.body.requests ?? [], reportTemplateIds, taxonomy, baseline }),
         intents: creationIntents(ctx.db), requests: ctx.requestCollection, store: store(ctx),
       });
       if (!finalized) {
@@ -976,10 +921,10 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
     method: "post",
     path: "/api/v1/experiments/:id/requests",
     tags: ["Experiments"],
-    summary: "Move standalone requests into an Experiment",
+    summary: "Attach existing attempts or create new requests in this Experiment",
     params: z.object({ id: z.string().min(1) }),
     query: ProjectIdQuerySchema,
-    body: MembershipInputSchema,
+    body: AddExperimentInputSchema,
     response: MembershipResponseSchema,
     errorResponses: {
       404: { description: "Experiment or request not found" },
@@ -987,17 +932,54 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
     },
     handler: async (req, res) => {
       try {
-        const result = await membership(ctx).add({
+        const input = {
           projectId: getQueryProjectId(req),
           experimentId: req.params.id,
           expectedExperimentRevisionId:
             req.body.expectedExperimentRevisionId,
-          requestIds: req.body.requestIds,
-        });
+        };
+        const coordinator = membership(ctx);
+        const body = req.body;
+        const result = body.mode === "attach"
+          ? await coordinator.add({ ...input, requestIds: body.requestIds })
+          : await coordinator.createMembers(input, body.requests, ctx);
         res.status(201).json(await membershipResponse(ctx, result));
       } catch (error) {
+        if (error instanceof SubmissionError) { res.status(error.status).json(error.payload); return; }
         if (!sendMembershipError(res, error)) throw error;
       }
+    },
+  });
+
+  apiRoute(ctx.app, ctx.registry, {
+    method: "put", path: "/api/v1/experiments/:id/taxonomy", tags: ["Experiments"],
+    summary: "Select an exact taxonomy revision without restarting member runs",
+    params: z.object({ id: z.string().min(1) }), query: ProjectIdQuerySchema,
+    body: z.object({ ...guarded, taxonomyRef: TaxonomyRefSchema }).strict(), response: ExperimentResponseSchema,
+    errorResponses: { 400: { description: "Invalid taxonomy" }, 409: { description: "Stale revision or unavailable producer" } },
+    handler: async (req, res) => {
+      try {
+        const projectId = getQueryProjectId(req);
+        const experiment = await membership(ctx).editSelection({ projectId, experimentId: req.params.id,
+          expectedExperimentRevisionId: req.body.expectedExperimentRevisionId }, async () => ({
+          type: "taxonomy", taxonomy: await resolveExperimentTaxonomy(ctx, projectId, req.body.taxonomyRef),
+        }));
+        res.json(await resolvedExperimentResponse(ctx, experiment));
+      } catch (error) { if (!sendMembershipError(res, error)) throw error; }
+    },
+  });
+  apiRoute(ctx.app, ctx.registry, {
+    method: "put", path: "/api/v1/experiments/:id/baseline", tags: ["Experiments"],
+    summary: "Select an exact member profile version without restarting assessments",
+    params: z.object({ id: z.string().min(1) }), query: ProjectIdQuerySchema,
+    body: z.object({ ...guarded, baseline: ExperimentBaselineSchema }).strict(), response: ExperimentResponseSchema,
+    errorResponses: { 400: { description: "Baseline not represented" }, 409: { description: "Stale revision" } },
+    handler: async (req, res) => {
+      try {
+        const experiment = await membership(ctx).editSelection({ projectId: getQueryProjectId(req), experimentId: req.params.id,
+          expectedExperimentRevisionId: req.body.expectedExperimentRevisionId }, async () => ({ type: "baseline", baseline: req.body.baseline }));
+        res.json(await resolvedExperimentResponse(ctx, experiment));
+      } catch (error) { if (!sendMembershipError(res, error)) throw error; }
     },
   });
 
@@ -1291,33 +1273,34 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
         res.status(404).json({ error: "Experiment not found" });
         return;
       }
-      const after = req.query.after ? decodeExecutionCursor(req.query.after) : undefined;
+      const headRevision = experiment.revision.revisionNumber;
+      const after = req.query.after ? decodeExecutionCursor(req.query.after, headRevision) : undefined;
       if (req.query.after && after === undefined) {
         res.status(400).json({ error: "Invalid experiment cursor" });
         return;
       }
-      // Publication advances attemptNumber by one under the source execution CAS.
-      // Exclude the selected current attempt even if it archives between these reads.
-      const historyFilter: Document = {
-        projectId: experiment.projectId,
-        experimentId: req.params.id,
-        attemptNumber: { $lt: Math.min(after ?? Infinity, experiment.execution.attemptNumber) },
-      };
-      const raw = await ctx.experimentExecutionsCollection
-        .find(historyFilter, { projection: executionProjection(false) })
-        .sort({ attemptNumber: -1 })
-        .limit(req.query.limit + 1)
-        .toArray();
-      const executions: ExperimentExecution[] =
-        after ? raw : [experiment.execution, ...raw];
-      const data = executions.slice(0, req.query.limit).map(executionResponse);
+      // Attempts restart at 1 on every definition change. Read contiguous revision ranges
+      // newest-first, retaining the indexed single-field attempt sort within each range.
+      const executions = after ? [] : [{ execution: experiment.execution, revision: headRevision }];
+      for (let revision = after?.revisionNumber ?? headRevision; revision >= 1 && executions.length <= req.query.limit; revision--) {
+        const upper = revision === after?.revisionNumber ? after.attemptNumber :
+          revision === headRevision ? experiment.execution.attemptNumber : undefined;
+        if (upper === 1) continue;
+        const rows = await ctx.experimentExecutionsCollection.find({
+          projectId: experiment.projectId, experimentId: req.params.id, "revision.revisionNumber": revision,
+          ...(upper && { attemptNumber: { $lt: upper } }),
+        }, { projection: executionProjection(false) }).sort({ attemptNumber: -1 }).limit(req.query.limit + 1 - executions.length).toArray();
+        if (!upper && !rows.length) throw new Error("Missing archived Experiment revision");
+        executions.push(...rows.map(execution => ({ execution, revision })));
+      }
+      const data = executions.slice(0, req.query.limit).map(row => executionResponse(row.execution));
       const hasMore = executions.length > req.query.limit;
       const last = executions[Math.min(data.length, executions.length) - 1];
       res.json({
         data,
         ...(hasMore && last
           ? {
-              nextCursor: encodeExecutionCursor(last.attemptNumber),
+              nextCursor: encodeExecutionCursor(last.revision, last.execution.attemptNumber),
             }
           : {}),
       });

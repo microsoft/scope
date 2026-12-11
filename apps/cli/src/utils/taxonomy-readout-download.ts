@@ -122,17 +122,26 @@ function completeReference(value: unknown) {
 
 /** Download the same complete generation as Portal, never arbitrary artifact-selected URLs. */
 export async function downloadCompleteTaxonomyReadout(
-  url: string, path: string, projectId: string, output?: string,
+  url: string, path: string, projectId: string, output?: string, executionId?: string, html = false,
 ): Promise<void> {
-  const statusResponse = await apiFetch(url, path, { projectId });
+  const statusResponse = await apiFetch(url, executionId ? `${path}?executionId=${encodeURIComponent(executionId)}` : path, { projectId });
   if (!statusResponse.ok) throw await readApiError(statusResponse);
   const status: unknown = await statusResponse.json();
   const reference = completeReference(status);
+  if (executionId && reference.experimentExecutionId !== executionId) throw new Error("Readout execution mismatch");
   const params = new URLSearchParams({ executionId: reference.experimentExecutionId,
     taxonomyRevisionId: reference.taxonomyRevisionId, generation: reference.generation });
-  const completePath = `${path}/interactive/json?${params}`;
+  const completePath = `${path}/interactive/${html ? "html" : "json"}?${params}`;
   const response = await apiFetch(url, completePath, { projectId });
   if (!response.ok) throw await readApiError(response);
+  if (html) {
+    if (!output) throw new Error("Offline HTML requires an output file");
+    if (response.headers.get("content-type")?.split(";")[0] !== "text/html") throw new Error("Invalid offline HTML response");
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of responseBytes(response, 128 * 1024 * 1024)) chunks.push(chunk);
+    writeFileSync(resolve(output), Buffer.concat(chunks));
+    return;
+  }
   if (response.headers.has("X-Taxonome-Parts")) {
     await downloadPartitionedReadout(response, url, completePath, projectId, output, reference);
     return;

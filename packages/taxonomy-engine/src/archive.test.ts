@@ -7,18 +7,20 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pack } from "tar-stream";
-import { stringify as yamlStringify } from "yaml";
+import { parse as parseYaml, stringify as yamlStringify } from "yaml";
+import { RunStateSchema } from "shared/schemas/request";
 import { describe, expect, it } from "vitest";
 import { createHandlerRegistry } from "./handlers.js";
 import {
   normalizeScopeArchive,
   normalizeScopeArchiveRoots,
+  normalizeScopeRunAtif,
   loadAtifInputResult,
   loadAtifInputs,
   scanScopeArchive,
 } from "./archive.js";
 import { loadTaxonomy } from "./taxonomy.js";
-import { originalAtifPath } from "./atif/index.js";
+import { ingestAtifJson, originalAtifPath } from "./atif/index.js";
 import { createInputIdentity } from "./input-identity.js";
 
 /** Builds one gzip/tar buffer from explicit test entries. */
@@ -238,6 +240,26 @@ async function taxonomy() {
 }
 
 describe("Scope run archive normalization", () => {
+  it("hashes the same enriched iterations from archive and worker storage without hashing their locators", async () => {
+    const rules = await taxonomy();
+    const manifest = runYaml("done", [2, 1], { mcpRegistered: true });
+    const request = parseYaml(manifest) as Parameters<typeof normalizeScopeRunAtif>[0] & { run: unknown };
+    const run = RunStateSchema.parse(request.run);
+    const calls = '{"id":"duplicate-call","name":"account/query","arguments":{},"response":"recorded"}';
+    const parts = [1, 2].map(n => ({ iteration: n, ...ingestAtifJson(iterationAtif(n), { file: `blob-${n}` }),
+      ...(n === 1 && { toolCalls: { bytes: Buffer.from(calls), source: { file: "calls-1" } } }) }));
+    const entries = [{ name: "fixture/run.yaml", body: manifest }, { name: "fixture/iteration-1.tool-calls.jsonl", body: calls },
+      ...[1, 2].map(n => ({ name: `fixture/iteration-${n}.atif.trajectory.json`, body: iterationAtif(n) }))];
+    const archived = await normalizeScopeArchive(await archive(entries), rules);
+
+    expect(() => normalizeScopeRunAtif(request, run, parts.slice(0, 1), rules, {})).toThrow("Incomplete ATIF");
+    const live = normalizeScopeRunAtif(request, run, parts, rules, { label: "mongo" });
+    expect(createInputIdentity(live.atif).sha256).toBe(createInputIdentity(archived).sha256);
+    expect(originalAtifPath(live.provenance, "$.steps[1].tool_calls[0].function_name")).toMatchObject({
+      path: "$.steps[0].tool_calls[0].function_name", source: { file: "blob-2" },
+    });
+  });
+
   it("distinguishes plain input from an archive root literally named input", async () => {
     const directory = await mkdtemp(join(tmpdir(), "taxonome-input-kind-"));
     const plainPath = join(directory, "plain.json");

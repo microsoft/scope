@@ -7,6 +7,7 @@ import { OpenAPIRegistry, OpenApiGeneratorV31 } from "@asteasolutions/zod-to-ope
 import supertest from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ExperimentStore, TAXONOMY_LIMITS, taxonomySha256, type ExperimentDocument } from "shared";
+import { buildInteractiveReport, createHandlerRegistry, normalizeTaxonomyDocuments } from "taxonomy-engine";
 import type { RouteContext } from "../route-context.js";
 import { useTestServer } from "../test-server.js";
 import { registerTaxonomyReadoutRoutes } from "./taxonomy-readout.js";
@@ -16,11 +17,12 @@ describe("typed Taxonome readout routes", () => {
   const server = useTestServer(app);
   const updateOne = vi.fn();
   const findOne = vi.fn();
+  const archived = vi.fn();
   const openBlobReadStream = vi.fn();
   const registry = new OpenAPIRegistry();
   registerTaxonomyReadoutRoutes({
     app, registry, featureFlagCollection: { findOne },
-    experimentCollection: { updateOne }, blobStorage: { openBlobReadStream },
+    experimentCollection: { updateOne }, experimentExecutionsCollection: { findOne: archived }, blobStorage: { openBlobReadStream },
   } as unknown as RouteContext);
   const route = "/api/v1/experiments/exp/taxonomy-readout";
   const project = "?projectId=project";
@@ -34,6 +36,7 @@ describe("typed Taxonome readout routes", () => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
     findOne.mockResolvedValue({ enabled: true });
+    archived.mockResolvedValue(null);
     updateOne.mockResolvedValue({ matchedCount: 1 });
     mockHead();
   });
@@ -147,10 +150,31 @@ describe("typed Taxonome readout routes", () => {
     expect((await supertest(server()).get(url)).status).toBe(409);
   });
 
+  it("serves the archived summary and complete generation without substituting current bytes", async () => {
+    const bytes = Buffer.from('{"schema_version":"taxonome/interactive-report/v1"}');
+    const integrity = { sizeBytes: bytes.length, sha256: taxonomySha256(bytes) };
+    const ref = { experimentExecutionId: "archived", taxonomyRevisionId: "prior-taxonomy", vectorFingerprint: "old-vector",
+      status: "done", updatedAt: new Date(), jsonUrl: "old-summary", jsonIntegrity: integrity,
+      markdownUrl: "old-markdown", markdownIntegrity: integrity, interactive: { status: "done",
+        schemaVersion: "taxonome/interactive-report/v1", generation: "old-generation", memberCount: 1,
+        contentIntegrity: integrity, jsonUrl: "old-interactive", jsonIntegrity: integrity } };
+    archived.mockImplementation(async (filter: { _id: string; projectId: string; experimentId: string }) =>
+      filter._id === "archived" && filter.projectId === "project" && filter.experimentId === "exp"
+      ? { experimentExecutionId: "archived", requests: { entryCount: 1 },
+        vectorFingerprint: "old-vector", taxonomy: { taxonomyRevisionId: "prior-taxonomy" }, taxonomyReadout: ref } : null);
+    openBlobReadStream.mockImplementation(async () => ({ body: Readable.from([bytes]) }));
+    const query = `${project}&executionId=archived`;
+    expect((await supertest(server()).get(route + query)).body.experimentExecutionId).toBe("archived");
+    for (const [path, url] of [["json", "old-summary"], ["markdown", "old-markdown"], ["interactive/json", "old-interactive"]]) {
+      const selected = path === "interactive/json" ? "&generation=old-generation&taxonomyRevisionId=prior-taxonomy" : "";
+      expect((await supertest(server()).get(`${route}/${path}${query}${selected}`)).status).toBe(200);
+      expect(openBlobReadStream).toHaveBeenLastCalledWith(url, expect.any(AbortSignal));
+    }
+    expect((await supertest(server()).get(`${route}/json?projectId=foreign&executionId=archived`)).status).toBe(404);
+  });
+
   /** Stage two authenticated descriptor levels as they would be published by the winning worker. */
-  function multipart() {
-    const bytes = Buffer.from('{"members":[\n{"request_id":"🌍"},\n{"request_id":"β"}\n]}');
-    const partBytes = 17;
+  function multipart(bytes = Buffer.from('{"members":[\n{"request_id":"🌍"},\n{"request_id":"β"}\n]}'), partBytes = 17) {
     const blobs = new Map<string, Buffer>();
     const integrity = (b: Buffer) => ({ sizeBytes: b.length, sha256: taxonomySha256(b) });
     const descriptors = [];
@@ -237,5 +261,93 @@ describe("typed Taxonome readout routes", () => {
     const { ref } = multipart();
     mockHead({ taxonomyReadout: { ...ref, status: "processing" } });
     expect((await supertest(server()).get(`${url}&part=0&generation=g1`)).status).toBe(409);
+  });
+
+  /** Stage a previously published execution without modifying the live Experiment. */
+  function archivedReadout(ref: NonNullable<ExperimentDocument["execution"]["taxonomyReadout"]>) {
+    const now = new Date(0);
+    const taxonomy = { taxonomyRevisionId: "rev", ref: "catalog@r1", contentSha256: "a".repeat(64) };
+    const doc = {
+      _id: "previous", experimentExecutionId: "previous", projectId: "project", experimentId: "exp",
+      attemptNumber: 1, version: 1, storageProfileVersion: "cosmos-mongo-2mb-v1", archivedAt: now,
+      taxonomyReadout: { ...ref, experimentExecutionId: "previous" }, vectorFingerprint: "vector", taxonomy,
+      createdAt: now, updatedAt: now, handlerSummary: {}, blocking: [],
+      requests: { storage: "inline", entryCount: 2, payloadFingerprint: "f", payloadVersion: 1,
+        entries: ["a", "b"].map(id => ({ requestId: id, runId: id, dependencies: [], blockers: [] })) },
+      revision: { experimentRevisionId: "revision-1", revisionNumber: 1, memberCount: 2,
+        membershipFingerprint: "m", definitionFingerprint: "d", createdAt: now, taxonomy },
+    };
+    archived.mockImplementation(async (filter: Record<string, unknown>) => filter.projectId === doc.projectId &&
+      filter.experimentId === doc.experimentId && filter._id === doc._id && filter.experimentExecutionId === doc._id ? doc : null);
+  }
+
+  it("reads summary status, exact JSON fragments and Markdown from a past execution, without allowing retries", async () => {
+    const { bytes, blobs, ref } = multipart();
+    blobs.set("preview.md", Buffer.from("preview"));
+    archivedReadout({ ...ref, status: "done" });
+    const q = `${project}&executionId=previous`;
+    const status = await supertest(server()).get(route + q).expect(200);
+    expect(status.body.experimentExecutionId).toBe("previous");
+    expect(status.body.markdownUrl).toContain("executionId=previous");
+    expect((await supertest(server()).get(`${route}/markdown${q}`).expect(200)).text).toBe("preview");
+    const part = await supertest(server()).get(`${route}/json${q}&generation=g1&part=0`).expect(200);
+    expect(part.body).toEqual(bytes.subarray(0, 17));
+    await supertest(server()).post(`${route}/retry${q}`).expect(409);
+    expect(updateOne).not.toHaveBeenCalled();
+
+    // Archive data may outlive deletion. An invisible root never permits a history lookup.
+    vi.spyOn(ExperimentStore.prototype, "get").mockResolvedValue(null);
+    archived.mockClear();
+    await supertest(server()).get(route + q).expect(404);
+    expect(archived).not.toHaveBeenCalled();
+  });
+
+  it("exports the exact archived interactive generation as an offline HTML attachment", async () => {
+    // Use real engine and worker export contracts, not marker HTML returned by a route stub.
+    const element = { id: "seen", label: "Seen", implementation: { type: "prompt", prompt: "Unused" },
+      output: { evidence_roles: { step: { type: "atif.step", description: "Recorded step" } } } };
+    const taxonomy = normalizeTaxonomyDocuments({ schema_version: "scope/taxonomy/v1", id: "catalog", version: "1.0.0",
+      surfaces: [], elements: [element] }, [element], { handlers: createHandlerRegistry() });
+    const run = { id: "a", scenario: { id: "task", label: "Task" }, profile: { id: "p", label: "Profile" } };
+    const report = buildInteractiveReport({ title: "Archived comparison", taxonomy, results: [], profiles: [run.profile],
+      baselineProfileId: "p", members: [{ id: "a", run, input: { kind: "invalid", root: "a", source: "fixture", error: "No ATIF" } }] });
+    const bytes = Buffer.from(JSON.stringify(report));
+    const { ref, summary, blobs } = multipart(bytes, Math.ceil(bytes.length / 2));
+    const contentIntegrity = { sizeBytes: bytes.length, sha256: taxonomySha256(bytes) };
+    const artifact = { status: "done" as const, schemaVersion: "taxonome/interactive-report/v1" as const, generation: "g1",
+      memberCount: 2, jsonUrl: ref.jsonUrl, jsonIntegrity: ref.jsonIntegrity, jsonGeneration: ref.jsonGeneration,
+      partCount: summary.partCount, contentIntegrity };
+    archivedReadout({ ...ref, status: "done", interactive: artifact });
+    const url = `${route}/interactive/html${project}&executionId=previous&taxonomyRevisionId=rev&generation=g1`;
+
+    const html = await supertest(server()).get(url).expect(200);
+    expect(html.headers["content-disposition"]).toContain("attachment;");
+    expect(html.headers["content-security-policy"]).toMatch(/^sandbox/);
+    expect(html.headers["x-content-type-options"]).toBe("nosniff");
+    expect(html.headers["cache-control"]).toContain("no-store");
+    const embedded = html.text.match(/id="report-json" type="application\/octet-stream">([^<]+)<\/script>/)?.[1];
+    expect(Buffer.from(embedded ?? "", "base64")).toEqual(bytes);
+
+    // The usual single-blob route must embed the same canonical bytes without opening an index.
+    const single = { ...artifact, jsonUrl: "one.json", jsonIntegrity: contentIntegrity,
+      partCount: undefined, jsonGeneration: undefined };
+    blobs.set("one.json", bytes);
+    archivedReadout({ ...ref, status: "done", interactive: single });
+    openBlobReadStream.mockClear();
+    const ordinary = await supertest(server()).get(url).expect(200);
+    expect(ordinary.text).toBe(html.text);
+    expect(openBlobReadStream.mock.calls.map(([url]) => url)).toEqual(["one.json"]);
+
+    // Reject stale selectors and oversized source declarations before reading any bytes.
+    openBlobReadStream.mockClear();
+    await supertest(server()).get(url.replace("generation=g1", "generation=later")).expect(409);
+    await supertest(server()).get(url.replace("taxonomyRevisionId=rev", "taxonomyRevisionId=other")).expect(409);
+    archivedReadout({ ...ref, status: "done", interactive: { ...artifact,
+      contentIntegrity: { ...contentIntegrity, sizeBytes: 32 * 1024 * 1024 + 1 } } });
+    await supertest(server()).get(url).expect(413);
+    expect(openBlobReadStream).not.toHaveBeenCalled();
+    archivedReadout({ ...ref, status: "done", interactive: artifact });
+    blobs.set("root/readout.json", Buffer.alloc(blobs.get("root/readout.json")!.length));
+    expect((await supertest(server()).get(url).expect(409)).headers["content-disposition"]).toBeUndefined();
   });
 });

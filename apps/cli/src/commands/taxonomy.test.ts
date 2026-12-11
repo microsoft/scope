@@ -95,6 +95,22 @@ describe("Scope taxonomy CLI", () => {
     ]);
   });
 
+  it("uses exact project, attempt and opaque selectors for history browsing and downloads", async () => {
+    const fetch = vi.fn<(r: Request) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json({ data: [], nextCursor: "cursor" }))
+      .mockResolvedValueOnce(Response.json({ assessment: { outcome: "not-evaluable" } }))
+      .mockResolvedValueOnce(Response.json({ results: [] }));
+    vi.stubGlobal("fetch", fetch);
+    await run(["run", "taxonomy-history", "req", "old", "--limit", "10", "--after", "a/b", "--project", "p"]);
+    await run(["run", "taxonomy-history", "req", "old", "assessment", "--project", "p"]);
+    await run(["run", "taxonomy", "req", "old", "--assessment-id", "assessment", "--project", "p"]);
+    expect(fetch.mock.calls.map(([r]) => r.url)).toEqual([
+      `${url}/alternate/requests/req/runs/old/taxonomy-assessments?limit=10&after=a%2Fb&projectId=p`,
+      `${url}/alternate/requests/req/runs/old/taxonomy-assessments/assessment?projectId=p`,
+      `${url}/alternate/requests/req/runs/old/taxonomy-evaluation/json?assessmentId=assessment&projectId=p`,
+    ]);
+  });
+
   it.each(["complete", "corrupt"])("downloads generation-pinned complete interactive JSON (%s)", async mode => {
     const body = Buffer.from('{"schema_version":"taxonome/interactive-report/v1","title":"Complete"}');
     const fetch = vi.fn<(r: Request) => Promise<Response>>()

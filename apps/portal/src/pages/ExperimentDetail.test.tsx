@@ -549,7 +549,7 @@ describe("ExperimentDetail", { timeout: 30_000 }, () => {
     if (state === "selected") {
       expect(await screen.findByText("Taxonome readout")).toBeTruthy();
       expect((await screen.findByRole("button", { name: /^Retry$/ })).hasAttribute("disabled")).toBe(true);
-      expect(api.getTaxonomyReadout).toHaveBeenCalledWith("experiment-1", expect.any(AbortSignal));
+      expect(api.getTaxonomyReadout).toHaveBeenCalledWith("experiment-1", expect.any(AbortSignal), "execution-current");
     } else if (state === "rolled") {
       expect(await screen.findByText(/current Taxonome execution has changed/)).toBeTruthy();
       expect(screen.queryByRole("link", { name: "JSON" })).toBeNull();
@@ -580,7 +580,7 @@ describe("ExperimentDetail", { timeout: 30_000 }, () => {
       ...experiment, execution: { ...currentExecution, taxonomy },
     });
     const link = await screen.findByRole("link", { name: partCount ? "JSON index (3 parts)" : "JSON" });
-    expect(link.getAttribute("href")).toBe("/api/v1/experiments/experiment-1/taxonomy-readout/json?projectId=project-1");
+    expect(link.getAttribute("href")).toBe("/api/v1/experiments/experiment-1/taxonomy-readout/json?projectId=project-1&executionId=execution-current");
     expect(Boolean(screen.queryByText(/To save the complete JSON file/))).toBe(Boolean(partCount));
   });
 

@@ -57,7 +57,7 @@ describe("Experiment create API adapter", () => {
   it("maps worker to workerType and preserves the count and taxonomy pin for the API", async () => {
     await api.createExperiment({
       metadata: { name: "Manual" },
-      taxonomyRevisionId: "taxonomy-revision",
+      taxonomyRef: "ax-taxonomy@r2",
       request: {
         scenario: { task: "Build it", criteria: [] },
         worker: "coder-acp-copilot",
@@ -71,7 +71,7 @@ describe("Experiment create API adapter", () => {
       expect.objectContaining({ method: "POST" }),
     );
     expect(postedBody()).toEqual({
-      mode: "compose",
+      mode: "create",
       metadata: { name: "Manual" },
       requests: [
         {
@@ -82,7 +82,7 @@ describe("Experiment create API adapter", () => {
         },
       ],
       reportTemplateIds: [],
-      taxonomyRevisionId: "taxonomy-revision",
+      taxonomyRef: "ax-taxonomy@r2",
     });
   });
 

@@ -65,8 +65,8 @@ Membership publication (and its repair pass) arms the exact request/run with
 the selected revision. Registration alone does not opt ordinary runs into
 backfill. A matching artifact or recorded `no-atif` outcome can be reused;
 a legacy `done` marker without that evidence cannot satisfy a new pin.
-Roll out the opt-in scheduler and post-processor before enabling new pins.
-Admission rejects the legacy v1 always-backfill registration, missing ATIF
+Roll out history-capable readers first, drain incompatible workers, and register
+`pp-taxonomy` v3 before enabling new pins. Admission rejects v1 and v2, missing ATIF
 registration, or a Taxonome registration that does not declare `pp-atif`.
 
 ### Resolution and integrity
@@ -115,7 +115,7 @@ uploaded to a claim-specific path:
 {requestId}/runs/{runId}/taxonomy-evaluation/{claimId}/result.json.gz
 ```
 
-The exact run stores only:
+The active pointer stays small and directly downloadable:
 
 ```typescript
 taxonomyEvaluation?: {
@@ -134,7 +134,30 @@ Experiment even when both select the same taxonomy revision. If ATIF completed
 without producing a trajectory, the worker stores
 `taxonomyNotEvaluable: { taxonomyRevisionId, reason: "no-atif" }` instead of a
 blob reference.
-Historical run attempts retain their own references.
+Each exact attempt also owns an append-only `taxonomyAssessmentHistory` array in
+the same document. New attempts start empty. Before replacing a legacy pointer
+the producer anchors it by checksum; plain reads never adopt or mutate it.
+There is no history collection, index, separate index blob, or migration. To roll
+back, stop new producers without deleting history or blobs.
+
+The worker verifies the uploaded gzip with the same compressed/expanded limits
+and checksum as downloads. A single target-, dependency- and claim-guarded update
+appends the stable assessment ID, publishes the reference or explicit terminal
+reason, completes the handler, and removes its private checkpoint. A duplicate
+delivery cannot append twice. A BSON budget failure does not evict prior entries.
+
+`metadata.assessment` indexes the complete bundle's envelopes by immutable element
+revision, result ID, reuse key and original assessment ID. A reused envelope is
+copied unchanged, with the original bundle checksum; there is no per-element blob.
+Only successful envelopes (including negatives, indeterminate and inapplicable)
+with the same normalized evidence and effective element/evaluator inputs are
+reusable. Candidate bundles are read newest first on that exact attempt; an
+unreadable candidate is an error, not permission to silently re-evaluate it.
+Evaluations with more than eight missing elements checkpoint after each nonfinal
+batch into one work bundle and replace a single run pointer. A takeover resumes
+only the matching target, parent generation, input and evaluation plan. An
+unknown evaluator identity (such as provider `auto`) is not checkpointed or
+reused; its original envelope still appears in the completed bundle.
 
 ## Typed Experiment readout
 
@@ -146,6 +169,14 @@ readout under the exact execution/version/pin/vector CAS, so concurrent scans
 admit one generation. Failed generations are not automatically replaced;
 manual retry remains recovery. Pending or retryable live producers wait, while
 terminal failures, no-ATIF members and unavailable exact attempts stay visible.
+
+Reconciliation binds the execution member to one exact run-history assessment
+ID or a terminal outcome using the existing execution-version CAS. Changing the
+active result cannot redirect that selection. Readout checks the producing
+execution, exact membership, selected taxonomy, input hash, source origins and
+evidence; the producer and consumer need not be the same Experiment. Empty
+executions start no readout. Without a baseline, eligible JSON and Markdown
+summaries still publish; only comparison waits (`waiting/baseline-required`).
 
 `POST …/taxonomy-readout/retry` returns HTTP 202 `processing` after recording
 durable intent on the current pinned execution. Poll `GET …/taxonomy-readout`

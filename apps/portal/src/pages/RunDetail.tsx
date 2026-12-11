@@ -21,6 +21,7 @@ import { StatusBadge, OutcomeBadge } from "@/components/StatusBadge";
 import { EnrichmentBadge } from "@/components/EnrichmentBadge";
 import { TaxonomyStatus } from "@/components/TaxonomyStatus";
 import { TaxonomeResultView } from "@/components/TaxonomeResultView";
+import { AssessmentHistory } from "@/components/AssessmentHistory";
 import { ReportStatusBadge } from "@/components/ReportStatusBadge";
 import { LogViewer } from "@/components/LogViewer";
 import { TurnTimeline } from "@/components/TurnTimeline";
@@ -1108,6 +1109,8 @@ export function RunDetail() {
 
         {showTaxonomy && (
           <TabsContent value="taxonomy" className="mt-4 space-y-6">
+            {id && activeRun?._id && run.projectId && <AssessmentHistory key={`${id}:${activeRun._id}`}
+              requestId={id} runId={activeRun._id} projectId={run.projectId} />}
             <section className="space-y-3 rounded-lg border p-4">
               <div>
                 <h3 className="text-lg font-medium">Taxonome evaluation</h3>

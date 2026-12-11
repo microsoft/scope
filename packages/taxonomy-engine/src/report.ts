@@ -2,10 +2,12 @@
 // Licensed under the MIT License.
 
 import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
 import { ingestAtif, type AtifSourceMapping } from "./atif/index.js";
-import { loadAtifInputs, type AtifInputOrigin } from "./archive.js";
+import { loadAtifInputs, stitchAtifParts, type AtifInputOrigin } from "./archive.js";
 import { loadBytes } from "./input.js";
 import { createInputIdentity } from "./input-identity.js";
+import { canonicalJsonSha256 } from "./canonical-json.js";
 import {
   buildReadoutV2, loadReadoutCollection, loadReadoutInputs, readoutMarkdownV2,
   taxonomyRunResultSchema, type ReadoutInput, type ReadoutRunV2,
@@ -56,37 +58,50 @@ export interface TaxonomyReportOptions {
   readResource?: (location: string, signal?: AbortSignal) => Promise<Buffer>;
 }
 
-/** Merge the same exact-turn documents for both evaluation and report validation. */
-export function mergeAtifDocuments(values: readonly unknown[]): unknown {
-  if (!values.length) throw new Error("At least one ATIF document is required");
-  if (values.length === 1) return values[0];
-  const documents = values.map(value => {
-    if (!value || typeof value !== "object" || Array.isArray(value) ||
-        !("steps" in value) || !Array.isArray(value.steps)) {
-      throw new Error("ATIF artifact must be a JSON object with steps");
-    }
-    return value;
-  });
-  return { ...structuredClone(documents[0]), steps: documents.flatMap(document => document.steps) };
+/** Merge loose ATIF documents without inventing request metadata. */
+export function mergeAtifDocuments(documents: readonly unknown[]) {
+  return ingestReportTurns(documents, []).atif;
 }
 
-/** Keep the established merged value/hash, but map each step back to its actual turn. */
+/** Ingest each turn before stitching so an invalid iteration cannot be hidden by renumbering. */
 function ingestReportTurns(documents: readonly unknown[], locations: readonly string[]) {
+  if (!documents.length) throw new Error("At least one ATIF document is required");
   if (documents.length === 1) return ingestAtif(documents[0], { file: locations[0] });
-  const merged = mergeAtifDocuments(documents);
-  const mappings: AtifSourceMapping[] = [];
-  let offset = 0;
-  for (const [index, document] of documents.entries()) {
-    if (!document || typeof document !== "object" || !("steps" in document) || !Array.isArray(document.steps)) {
-      throw new Error("ATIF artifact must be a JSON object with steps");
-    }
-    for (let step = 0; step < document.steps.length; step++) {
-      mappings.push({ normalized_prefix: `$.steps[${offset++}]`, original_prefix: `$.steps[${step}]`,
-        source: { file: locations[index] } });
-    }
-  }
-  return ingestAtif(merged, { file: locations[0] }, mappings);
+  const parts = documents.map((doc, i) => ({ iteration: i + 1, ...ingestAtif(doc, { file: locations[i] }) }));
+  const first = parts[0].atif;
+  const merged = stitchAtifParts(parts, [], parts[0].provenance.source);
+  const result = ingestAtif({ ...first, steps: merged.steps, extra: { ...first.extra, scope: {
+    ...first.extra?.scope, schema_version: "scope.atif-extension.v1", available_sources: merged.availableSources,
+    trajectory_state: merged.state,
+  } } }, parts[0].provenance.source, merged.mappings);
+  result.provenance.components = merged.components;
+  return result;
 }
+
+/** Re-open pre-stitch results only when their original normalized input matches exactly. */
+function legacyReportTurns(documents: readonly unknown[], locations: readonly string[], expectedHash: string) {
+  const parts = documents.map((raw, i) => ingestAtif(raw, { file: locations[i] }));
+  const mappings: AtifSourceMapping[] = [];
+  const steps = parts.flatMap(({ atif, provenance }) => atif.steps.map((step, i) => {
+    mappings.push({ normalized_prefix: `$.steps[${mappings.length}]`,
+      original_prefix: `${provenance.container_prefix}.steps[${i}]`, source: provenance.source });
+    return step;
+  }));
+  const result = ingestAtif({ ...parts[0].atif, steps }, { file: locations[0] }, mappings);
+  if (createInputIdentity(result.atif).sha256 !== expectedHash) throw new Error("Stored ATIF input hash mismatch");
+  return result;
+}
+
+const sourceSchema = z.object({ file: z.string().optional(), archive_entry: z.string().optional(),
+  jsonl_line: z.number().int().positive().optional(), json_path_prefix: z.string().optional(), label: z.string().optional() });
+const version = z.enum(["ATIF-v1.6", "ATIF-v1.7", "ATIF-v1.8"]);
+const component = z.object({ source: sourceSchema, source_version: version,
+  upcasters: z.array(z.object({ name: z.enum(["v1.6-to-v1.7", "v1.7-to-v1.8"]), source_version: version, target_version: version })) });
+const digest = z.string().regex(/^[0-9a-f]{64}$/);
+const wholeRunInput = z.object({ sha256: digest, provenanceSha256: digest, atif: z.unknown(),
+  provenance: component.extend({ container_prefix: z.string(), components: z.array(component).optional(),
+    mappings: z.array(z.object({ normalized_prefix: z.string(), original_prefix: z.string(), source: sourceSchema.optional(),
+      generated_by: z.string().optional(), mode: z.enum(["prefix", "anchor"]).optional() })) }) });
 
 /** Shared exact-source loading; complete reports also retain available unassessed evidence. */
 export async function prepareTaxonomyReportSources(options: TaxonomyReportOptions, retainUnassessedInputs = false) {
@@ -126,15 +141,24 @@ export async function prepareTaxonomyReportSources(options: TaxonomyReportOption
       if (member.state === "completed" && loadedResults.length !== 1) throw new Error("Exact report member must have one evaluation result");
       const result = loadedResults.length ? taxonomyRunResultSchema.parse(loadedResults[0]) : undefined;
       if (result && !isDeepStrictEqual(result.run, member.run)) throw new Error("Report result member identity mismatch");
-      const metadata = result?.metadata as { requestId?: unknown; runId?: unknown } | undefined;
+      const metadata = result?.metadata as { requestId?: unknown; runId?: unknown; wholeRunInput?: unknown } | undefined;
       if ((metadata?.requestId !== undefined && metadata.requestId !== member.requestId) ||
           (metadata?.runId !== undefined && metadata.runId !== member.run.id)) {
         throw new Error("Report result exact member metadata mismatch");
       }
       if (result) retain(Buffer.byteLength(JSON.stringify(result)));
-      if (!member.trajectories?.length) throw new Error("Completed report member has no exact trajectory references");
       let evidence: ReadoutInput;
-      if (!options.readResource && member.trajectories.length === 1) {
+      if (metadata?.wholeRunInput !== undefined) {
+        const saved = wholeRunInput.parse(metadata.wholeRunInput);
+        const { atif } = ingestAtif(saved.atif);
+        if (createInputIdentity(atif).sha256 !== saved.sha256) throw new Error("Stored ATIF input hash mismatch");
+        if (canonicalJsonSha256(saved.provenance) !== saved.provenanceSha256) throw new Error("Stored ATIF source map hash mismatch");
+        validateScopeAtif(atif, taxonomy, saved.provenance);
+        evidence = { atif, atif_provenance: saved.provenance, source: `sha256:${saved.sha256}`,
+          context: { requestId: member.requestId, runId: member.run.id } };
+      } else if (!member.trajectories?.length) {
+        throw new Error("Completed report member has no exact trajectory references");
+      } else if (!options.readResource && member.trajectories.length === 1) {
         const loaded = await loadAtifInputs(member.trajectories[0], taxonomy, {
           maxCompressedBytes: REPORT_LIMITS.resourceBytes,
           maxRetainedBytes: REPORT_LIMITS.resourceBytes,
@@ -159,7 +183,11 @@ export async function prepareTaxonomyReportSources(options: TaxonomyReportOption
           const document: unknown = JSON.parse(bytes.toString("utf8"));
           documents.push(document);
         }
-        const loaded = ingestReportTurns(documents, member.trajectories);
+        let loaded = ingestReportTurns(documents, member.trajectories);
+        const expected = result?.results[0]?.input.sha256;
+        if (documents.length > 1 && expected && expected !== createInputIdentity(loaded.atif).sha256) {
+          loaded = legacyReportTurns(documents, member.trajectories, expected);
+        }
         validateScopeAtif(loaded.atif, taxonomy, loaded.provenance);
         evidence = { atif: loaded.atif, atif_provenance: loaded.provenance,
           source: member.trajectories.join(","), context: { requestId: member.requestId, runId: member.run.id } };

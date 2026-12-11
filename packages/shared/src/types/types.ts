@@ -7,6 +7,7 @@ import type { ExtensionConfig } from './extension.js';
 import type { ResourceBinding, ResourceConfig, ResourceRunOutcome } from './resource.js';
 import type { ToolCall } from '../har/types.js';
 import type { ExperimentTaxonomySelection } from '../experiments/types.js';
+import type { TaxonomyAssessmentHistoryEntry, TaxonomyEvaluationRef } from './taxonomy.js';
 
 // Re-export ToolCall so consumers can import from types
 export type { ToolCall } from '../har/types.js';
@@ -511,13 +512,15 @@ export interface RunState {
   /** A completed ATIF producer with no trajectories has no input to evaluate. */
   taxonomyNotEvaluable?: { taxonomyRevisionId: string; reason: "no-atif" };
   /** Immutable compressed Taxonome SDK result for this exact run attempt. */
-  taxonomyEvaluation?: {
-    /** Absent on legacy artifacts, which cannot satisfy a new pin without reevaluation. */
-    taxonomyRevisionId?: string;
-    url: string;
-    schemaVersion: string;
-    contentSha256: string;
-    sizeBytes: number;
+  taxonomyEvaluation?: TaxonomyEvaluationRef;
+  /** Append order is publication order. The latest download does not require this array. */
+  taxonomyAssessmentHistory?: TaxonomyAssessmentHistoryEntry[];
+  /** Private, replaceable worker checkpoint for this generation and evaluation plan. Never a published assessment. */
+  taxonomyAssessmentCheckpoint?: {
+    assessmentId: string;
+    inputSha256: string;
+    planSha256: string;
+    result: TaxonomyEvaluationRef;
   };
   /** Durable DAG-drain intent. Delivery can be retried after the current lease expires. */
   reportTriggerClaim?: { claimId: string; leaseExpiresAt: Date };
@@ -832,6 +835,12 @@ export interface StructuredReportArtifact {
   schemaVersion: string;
   contentType: "application/json";
   url: string;
+  /** Optional integrity and non-executable presentation for retained complete reports. */
+  contentIntegrity?: { sizeBytes: number; sha256: string };
+  presentation?: {
+    schema_version: "taxonome/report-presentation/v1";
+    primary_outcome?: { kind: "taxonomy" | "imported-criterion" | "imported-gate"; metric_key: string; label: string };
+  };
 }
 
 /** Report document stored in MongoDB */

@@ -23,6 +23,7 @@ import {
   type SucceededEvaluation,
 } from "./engine.js";
 import { createInputIdentity } from "./input-identity.js";
+import { validateAssessmentManifest } from "./assessment-reuse.js";
 import type { InputIdentity } from "./assessment.js";
 import type { InputIdentityContext } from "./input-identity.js";
 import {
@@ -575,9 +576,10 @@ export function buildReadoutV2(
       throw new Error(`Run '${run.run.id}' contains duplicate element results`);
     }
     const matchedInputs = new Map<string, ScopeAtif>();
-    for (const evaluation of run.results) {
-      if (evaluation.taxonomy.digest !== taxonomy.digest || evaluation.taxonomy.id !== taxonomy.id ||
-          evaluation.taxonomy.version !== taxonomy.version) {
+    const manifest = validateAssessmentManifest(run.metadata, run.results, taxonomy);
+    for (const [index, evaluation] of run.results.entries()) {
+      if (!manifest?.elements[index].reused && (evaluation.taxonomy.digest !== taxonomy.digest || evaluation.taxonomy.id !== taxonomy.id ||
+          evaluation.taxonomy.version !== taxonomy.version)) {
         throw new Error(
           `Readout result taxonomy digest '${evaluation.taxonomy.digest}' does not match '${taxonomy.digest}'`,
         );

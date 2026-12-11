@@ -2,11 +2,15 @@
 // Licensed under the MIT License.
 
 import type { Collection, Document } from "mongodb";
+import { randomUUID } from "node:crypto";
 import {
   ExperimentStore,
   FixedPayloadStore,
   fingerprintExperimentPayload,
   fingerprintExperimentRequestVector,
+  experimentSelections,
+  type ExperimentBaseline,
+  type ReplaceExperimentMembershipInput,
   type ExperimentDocument,
   type ExperimentExecutionHistoryDocument,
   type ExperimentMetadata,
@@ -15,6 +19,9 @@ import {
 } from "shared";
 import { publishExistingCreation, type ExperimentCreationIntents } from "./experiment-creation.js";
 import { armPublishedTaxonomyRuns } from "./experiment-taxonomy-targets.js";
+import { assertMemberBaseline, matchesBaseline } from "./experiment-selections.js";
+import { MAX_EXPERIMENT_MEMBERS, expandedMemberCount, prepareExperimentRequests, type CompositionEntry } from "./routes/experiment-composition.js";
+import type { RouteContext } from "./route-context.js";
 import { CLAIM_BATCH_SIZE, ExperimentMembershipError, claimBatch, memberProjection, releaseClaim } from "./experiment-request-claims.js";
 export { ExperimentMembershipError } from "./experiment-request-claims.js";
 
@@ -29,6 +36,28 @@ export interface ReplaceMembershipResult {
   experiment: ExperimentDocument;
   attachedRequestIds: string[];
   detachedRequestIds: string[];
+}
+
+interface GuardedEdit {
+  projectId: string;
+  experimentId: string;
+  expectedExperimentRevisionId: string;
+}
+
+/** Private native request plans share the existing chunk collection, not the scheduler's requests queue. */
+interface NativeRequestPlan {
+  _id: string;
+  projectId: string;
+  experimentId: string;
+  ownerId: string;
+  kind: "native-request";
+  request: RequestDocument;
+}
+
+function assertMemberLimit(count: number) {
+  if (count > MAX_EXPERIMENT_MEMBERS) {
+    throw new ExperimentMembershipError(`Composition exceeds ${MAX_EXPERIMENT_MEMBERS} expanded requests.`, 400, "experiment-member-limit");
+  }
 }
 
 function uniqueCanonicalRequestIds(requestIds: readonly string[]): string[] {
@@ -70,6 +99,7 @@ export class ExperimentMembershipCoordinator {
     requestIds: readonly string[];
     reportTemplateIds?: readonly string[];
     taxonomy?: import("shared").ExperimentTaxonomySelection;
+    baseline?: ExperimentBaseline;
     now?: Date;
   }): Promise<ReplaceMembershipResult> {
     const requestIds = uniqueCanonicalRequestIds(input.requestIds);
@@ -79,6 +109,7 @@ export class ExperimentMembershipCoordinator {
       requestIds,
     );
     const now = input.now ?? new Date();
+    assertMemberBaseline(input.baseline, documents.values());
     const requests = requestIds.map((requestId) => {
       const document = documents.get(requestId)!;
       return {
@@ -97,8 +128,9 @@ export class ExperimentMembershipCoordinator {
           experimentRevisionId: input.experimentRevisionId, revisionNumber: 1, memberCount: requests.length,
           membershipFingerprint: fingerprintExperimentRequestVector(requests),
           reportTemplateIds,
-          definitionFingerprint: fingerprintExperimentPayload({ metadata: input.metadata, requestIds, reportTemplateIds, taxonomy: input.taxonomy }),
+          definitionFingerprint: fingerprintExperimentPayload({ metadata: input.metadata, requestIds, reportTemplateIds, taxonomy: input.taxonomy, baseline: input.baseline }),
           ...(input.taxonomy ? { taxonomy: input.taxonomy } : {}), createdAt: now,
+          ...(input.baseline && { baseline: input.baseline }),
         },
       },
     });
@@ -109,6 +141,89 @@ export class ExperimentMembershipCoordinator {
     };
   }
 
+  /** Reuse the same archive/install protocol for definition-only edits. No request claims or coding dispatch. */
+  async editSelection(input: GuardedEdit, resolve: () => Promise<NonNullable<ReplaceExperimentMembershipInput["selectionEdit"]>>) {
+    const current = await this.guardedCurrent(input);
+    const edit = await resolve();
+    const { taxonomy, baseline } = experimentSelections(current.revision);
+    const members = await this.store.readExecutionRequests({ ...input, experimentExecutionId: current.execution.experimentExecutionId });
+    if (!members) throw new Error("Missing published membership vector");
+    if (edit.type === "baseline") {
+      if (!await this.representsBaseline(input.projectId, members, edit.baseline)) {
+        throw new ExperimentMembershipError("Baseline must match an exact member profileId and profileVersionId", 400, "baseline-not-represented");
+      }
+      if (baseline && matchesBaseline(edit.baseline, baseline)) return current;
+    } else if (taxonomy?.taxonomyRevisionId === edit.taxonomy.taxonomyRevisionId) {
+      return current;
+    }
+    const updated = await this.store.replaceMembership({ ...input, expectedRevisionNumber: current.revision.revisionNumber,
+      expectedExperimentExecutionId: current.execution.experimentExecutionId, expectedExecutionVersion: current.execution.version,
+      nextExperimentRevisionId: randomUUID(), nextExperimentExecutionId: randomUUID(), requests: members, selectionEdit: edit });
+    if (!updated) throw new ExperimentMembershipError("Experiment changed during selection edit", 409, "selection-contention");
+    return updated;
+  }
+
+  /** Resolve the complete addition first, then journal its exact IDs and immutable native request plans. */
+  async createMembers(input: GuardedEdit, entries: readonly CompositionEntry[], ctx: RouteContext) {
+    const nativeAddition = fingerprintExperimentPayload({ ...input, entries });
+    const current = await this.store.get(input.projectId, input.experimentId);
+    if (!current) throw new ExperimentMembershipError("Experiment not found", 404, "experiment-not-found");
+    // Installation may have succeeded before a child mark was acknowledged. Only THIS exact
+    // still-open receipt permits a stale HTTP replay to finish the operation it initiated.
+    if (current.membershipCleanup?.nativeAddition === nativeAddition) return this.finishCleanup(current);
+    this.requireExpectedRevision(current, input);
+    const active = current.execution.rollover;
+    if (active?.nativeAddition === nativeAddition) {
+      const before = await this.store.readExecutionRequests({ ...input, experimentExecutionId: current.execution.experimentExecutionId });
+      if (!before) throw new Error("Missing membership source vector");
+      const previous = new Set(before.map(member => member.requestId));
+      const next = await this.payloads.readRequests({ ...input, ownerId: active.nextExecution.experimentExecutionId,
+        generation: active.nextExecution.attemptNumber }, active.nextExecution.requests);
+      const repaired = await this.repair(input.projectId, input.experimentId, false, active.nextRevision!.experimentRevisionId);
+      return { ...repaired, attachedRequestIds: next.filter(member => !previous.has(member.requestId)).map(member => member.requestId) };
+    }
+    if (active || current.execution.frozenAt || current.membershipCleanup) {
+      throw new ExperimentMembershipError("Another publication is in progress", 409, "membership-contention");
+    }
+    assertMemberLimit(current.revision.memberCount + expandedMemberCount(entries));
+    const { requests } = await prepareExperimentRequests(ctx, input.projectId, input.experimentId, entries, new Date(), { deriveBaseline: false });
+    const retained = await this.store.readExecutionRequests({ ...input, experimentExecutionId: current.execution.experimentExecutionId });
+    if (!retained) throw new Error("Missing current membership");
+    const ownerId = randomUUID();
+    const revisionId = randomUUID();
+    const plans = this.collections.chunks as unknown as Collection<NativeRequestPlan>;
+    // Prepare private rows before the reservation. After CAS the exact same inputs survive writer loss.
+    const planScope = { projectId: input.projectId, experimentId: input.experimentId, ownerId, kind: "native-request" as const };
+    for (let offset = 0; offset < requests.length; offset += CLAIM_BATCH_SIZE) {
+      await plans.insertMany(requests.slice(offset, offset + CLAIM_BATCH_SIZE).map(request => ({
+        ...planScope, _id: `native:${ownerId}:${request._id}`, request,
+      })));
+    }
+    const reserved = await this.store.replaceMembership({
+      ...input, expectedRevisionNumber: current.revision.revisionNumber, expectedExperimentExecutionId: current.execution.experimentExecutionId,
+      expectedExecutionVersion: current.execution.version, nextExperimentRevisionId: revisionId, nextExperimentExecutionId: ownerId,
+      deferPublication: true, membershipFence: 1, nativeAddition, requests: [...retained, ...requests.map(request => ({
+        requestId: request._id, runId: request.run!._id, dependencies: [], blockers: [],
+      }))],
+    });
+    if (!reserved) {
+      // Only a definitive lost CAS is safe to clean up. An uncertain write is left for repair.
+      await plans.deleteMany(planScope);
+      throw new ExperimentMembershipError("Experiment changed during native addition", 409, "membership-contention");
+    }
+    const repaired = await this.repair(input.projectId, input.experimentId, false, revisionId);
+    return { ...repaired, attachedRequestIds: requests.map(request => request._id) };
+  }
+
+  /** Membership, not registration/current catalog version, determines whether a baseline is selectable. */
+  private async representsBaseline(projectId: string, members: readonly Pick<ExperimentRequestState, "requestId">[], baseline: ExperimentBaseline) {
+    for (let offset = 0; offset < members.length; offset += CLAIM_BATCH_SIZE) {
+      if (await this.collections.requests.findOne({ projectId, _id: { $in: members.slice(offset, offset + CLAIM_BATCH_SIZE).map(m => m.requestId) },
+        profileId: baseline.profileId, profileVersionId: baseline.profileVersionId, deletedAt: { $exists: false } }, { projection: { _id: 1 } })) return true;
+    }
+    return false;
+  }
+
   async replace(input: {
     projectId: string;
     experimentId: string;
@@ -116,6 +231,7 @@ export class ExperimentMembershipCoordinator {
     requestIds: readonly string[];
   }, allowReplan = true): Promise<ReplaceMembershipResult> {
     const requestIds = uniqueCanonicalRequestIds(input.requestIds);
+    assertMemberLimit(requestIds.length);
     let current = await this.store.get(input.projectId, input.experimentId);
     if (current?.membershipCleanup) current = (await this.finishCleanup(current)).experiment;
     if (!current) {
@@ -203,6 +319,10 @@ export class ExperimentMembershipCoordinator {
       })),
     });
     const nextExperimentRevisionId = `er_v1_${nextFingerprint}`;
+    const { baseline } = experimentSelections(current.revision);
+    const requestIdsSet = new Set(requestIds);
+    const hasRemoval = currentRequests.some(member => !requestIdsSet.has(member.requestId));
+    const clearBaseline = Boolean(baseline && hasRemoval && !await this.representsBaseline(input.projectId, nextRequests, baseline));
     // Replays share a revision. A new reservation after abort must not share chunks or a request token.
     const active = current.execution.rollover;
     const nextExperimentExecutionId = active?.nextRevision?.experimentRevisionId === nextExperimentRevisionId
@@ -225,6 +345,7 @@ export class ExperimentMembershipCoordinator {
       requests: nextRequests,
       deferPublication: true,
       membershipFence,
+      ...(clearBaseline && { clearBaseline }),
     });
     if (!claimed) {
       const latest = await this.store.get(
@@ -274,10 +395,11 @@ export class ExperimentMembershipCoordinator {
         conflicts,
       );
     }
-    return this.replace({
+    const result = await this.replace({
       ...input,
       requestIds: [...current.requestIds, ...selected],
     });
+    return { ...result, attachedRequestIds: selected };
   }
 
   async remove(input: {
@@ -301,12 +423,13 @@ export class ExperimentMembershipCoordinator {
         conflicts,
       );
     }
-    return this.replace({
+    const result = await this.replace({
       ...input,
       requestIds: current.requestIds.filter(
         (requestId) => !selectedIds.has(requestId),
       ),
     });
+    return { ...result, detachedRequestIds: selected };
   }
 
   async repair(
@@ -395,6 +518,28 @@ export class ExperimentMembershipCoordinator {
         const added = nextRequests.filter(request => !currentIds.has(request.requestId));
         for (let offset = 0; offset < added.length; offset += CLAIM_BATCH_SIZE) {
           const batch = added.slice(offset, offset + CLAIM_BATCH_SIZE);
+          if (claim.nativeAddition) {
+            const plans = this.collections.chunks as unknown as Collection<NativeRequestPlan>;
+            const stages = await plans.find({ projectId, experimentId, ownerId: operationId, kind: "native-request",
+              _id: { $in: batch.map(member => `native:${operationId}:${member.requestId}`) } }).toArray();
+            const byId = new Map(stages.map(stage => [stage.request._id, stage.request]));
+            if (byId.size !== batch.length) {
+              const latest = await this.store.get(projectId, experimentId);
+              if (latest?.revision.experimentRevisionId === revisionId) return this.finishCleanup(latest, { attachedRequestIds, detachedRequestIds });
+              throw new Error("Missing native Experiment request plan");
+            }
+            // Write-once, non-dispatchable rows. A replay after a partial bulk success does not replace coding state.
+            await this.collections.requests.bulkWrite(batch.map(({ requestId, runId }) => {
+              const plan = byId.get(requestId);
+              if (plan?.run?._id !== runId || plan.projectId !== projectId || plan.experimentId !== experimentId) {
+                throw new Error("Native Experiment request plan identity mismatch");
+              }
+              const { experimentRequestIndex: _initialPosition, experimentInitialRunId: _initialRun, ...request } = plan;
+              return { updateOne: { filter: { _id: requestId, projectId }, upsert: true, update: { $setOnInsert: {
+                ...request, experimentMembershipOperationId: operationId, experimentMembershipRevisionNumber: revisionNumber,
+              } } } };
+            }), { ordered: false });
+          }
           await claimBatch(this.collections.requests, { projectId, experimentId, operationId }, batch, batch.map(request => ({
             updateOne: {
               filter: {
@@ -422,7 +567,9 @@ export class ExperimentMembershipCoordinator {
         }
       } catch (error) {
         // Unknown bulk outcomes remain repairable. Only a proven predicate miss can abort the rollover.
-        if (!(error instanceof ExperimentMembershipError)) throw error;
+        // Native IDs were minted by this reservation. Never release a partially created native
+        // request to standalone dispatch: an inconsistent native plan is an operator-visible error.
+        if (claim.nativeAddition || !(error instanceof ExperimentMembershipError)) throw error;
         if (!await this.store.decideMembership({ ...reservation, decision: "abort" })) throw error;
         const aborted = await abort();
         if (allowReplan && aborted && error.code === "request-membership-conflict" &&
@@ -495,6 +642,9 @@ export class ExperimentMembershipCoordinator {
             experimentMembershipRevisionId: "",
             experimentMembershipRevisionNumber: "",
             experimentFinalizedAt: "",
+            experimentExpectedRequestCount: "",
+            experimentInitialRunId: "",
+            experimentRequestIndex: "",
             // Withdraw dispatch eligibility and fence any pending worker. Keep the
             // immutable outcome for historical reads and same-pin reattachment.
             "run.taxonomyTarget": "",
@@ -528,6 +678,9 @@ export class ExperimentMembershipCoordinator {
       const attached = new Set(attachedRequestIds);
       await armPublishedTaxonomyRuns(this.collections.requests, experiment, members.filter(member => attached.has(member.requestId)));
     }
+    if (receipt.nativeAddition) {
+      await this.collections.chunks.deleteMany({ projectId, experimentId, ownerId: operationId, kind: "native-request" });
+    }
     await this.collections.experiments.updateOne({
       _id: experimentId, projectId, "revision.experimentRevisionId": revisionId, "membershipCleanup.operationId": operationId,
     }, { $unset: { membershipCleanup: "" }, $inc: { stateVersion: 1 } });
@@ -540,7 +693,7 @@ export class ExperimentMembershipCoordinator {
     projectId: string,
     requestIds: readonly string[],
   ) {
-    type Selection = Pick<RequestDocument, "_id" | "projectId" | "experimentId" | "experimentClaimFence"> & { run?: { _id: string } };
+    type Selection = Pick<RequestDocument, "_id" | "projectId" | "experimentId" | "experimentClaimFence" | "profileId" | "profileVersionId"> & { run?: { _id: string } };
     const byId = new Map<string, Selection>();
     for (let offset = 0; offset < requestIds.length; offset += CLAIM_BATCH_SIZE) {
       const documents = await this.collections.requests.find<Selection>({
@@ -573,11 +726,7 @@ export class ExperimentMembershipCoordinator {
     return byId;
   }
 
-  private async currentMembership(input: {
-    projectId: string;
-    experimentId: string;
-    expectedExperimentRevisionId: string;
-  }): Promise<{ requestIds: string[] }> {
+  private async guardedCurrent(input: GuardedEdit): Promise<ExperimentDocument> {
     const current = await this.store.get(input.projectId, input.experimentId);
     if (!current) {
       throw new ExperimentMembershipError(
@@ -586,16 +735,22 @@ export class ExperimentMembershipCoordinator {
         "experiment-not-found",
       );
     }
-    if (
-      current.revision.experimentRevisionId !==
-      input.expectedExperimentRevisionId
-    ) {
+    this.requireExpectedRevision(current, input);
+    return current;
+  }
+
+  private requireExpectedRevision(current: ExperimentDocument, input: GuardedEdit) {
+    if (current.revision.experimentRevisionId !== input.expectedExperimentRevisionId) {
       throw new ExperimentMembershipError(
         `Experiment revision is stale; current revision is ${current.revision.experimentRevisionId}`,
         409,
         "stale-experiment-revision",
       );
     }
+  }
+
+  private async currentMembership(input: GuardedEdit): Promise<{ requestIds: string[] }> {
+    const current = await this.guardedCurrent(input);
     const requests =
       (await this.store.readExecutionRequests({
         projectId: input.projectId,

@@ -37,25 +37,18 @@ export function agentBehaviorFixturePath(name: string): string {
 export function registerAgentBehaviorHandlers(
   registry: HandlerRegistry,
 ): HandlerRegistry {
-  registry.register(
-    {
-      "scope/discovered-v1": discoveredHandler,
-      "scope/malformed-invocation-v1": malformedInvocationHandler,
-      "scope/timeout-v1": timeoutHandler,
-    },
-    {
+  for (const [id, handler] of Object.entries({
+    "scope/discovered-v1": discoveredHandler,
+    "scope/malformed-invocation-v1": malformedInvocationHandler,
+    "scope/timeout-v1": timeoutHandler,
+  })) {
+    registry.register({ [id]: { ...handler, elementScopedInput: true } }, {
       name: "ax-taxonomy",
       version: "0.1.0",
       origin: "builtin",
-      integrity: createHash("sha256")
-        .update([
-          "scope/discovered-v1",
-          "scope/malformed-invocation-v1",
-          "scope/timeout-v1",
-        ].join("\n"))
-        .digest("hex"),
-    },
-  );
+      integrity: createHash("sha256").update(handler.evaluate.toString()).digest("hex"),
+    });
+  }
   return registry;
 }
 

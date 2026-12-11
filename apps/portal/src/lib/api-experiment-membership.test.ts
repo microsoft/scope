@@ -63,12 +63,24 @@ describe("Experiment membership API", () => {
     );
     const init = apiClientMock.mock.calls[0][1] as RequestInit;
     expect(JSON.parse(String(init.body))).toEqual({
-      mode: "existing",
+      mode: "attach",
       metadata: { name: "Existing runs" },
       requests: [],
       requestIds: ["request-1", "request-2"],
       reportTemplateIds: [],
     });
+  });
+
+  it("adds a newly composed request with one scoped membership POST", async () => {
+    apiClientMock.mockResolvedValue(Response.json({ experiment, attachedRequestIds: ["new-1", "new-2"] }));
+    await api.createExperimentMembers("experiment-1", "revision-1", {
+      scenario: { task: "Compare", criteria: [] }, worker: "coder-acp-copilot", count: 2,
+    });
+    expect(apiClientMock).toHaveBeenCalledOnce();
+    expect(apiClientMock).toHaveBeenCalledWith("/api/v1/experiments/experiment-1/requests?projectId=project-1",
+      expect.objectContaining({ method: "POST" }));
+    expect(JSON.parse(apiClientMock.mock.calls[0][1].body)).toEqual({ mode: "create", expectedExperimentRevisionId: "revision-1",
+      requests: [{ scenario: { task: "Compare", criteria: [] }, workerType: "coder-acp-copilot", count: 2 }] });
   });
 
   it("does not split oversized bulk deletes into partial revisions", async () => {

@@ -5,7 +5,7 @@ import type { RunState, RequestDocument } from "../types/types.js";
 import type { ExperimentTaxonomySelection } from "../experiments/types.js";
 import { computeTaskPromptId } from "../task-prompts/task-prompt-id.js";
 
-export type TaxonomyAttempt = Pick<RunState, "_id" | "status" | "outcome" | "error" |
+export type TaxonomyAttempt = Pick<RunState, "_id" | "status" | "outcome" | "error" | "errorCode" |
   "taxonomyTarget" | "taxonomyEvaluation" | "taxonomyNotEvaluable" | "handlerStatus" | "turns">;
 
 /** Readiness uses only exact-attempt metadata; live/retryable producers are not missing evidence. */
@@ -29,6 +29,10 @@ export function inspectTaxonomyMember(
   }
   const atif = run.handlerStatus?.["pp-atif"];
   if (atif?.status === "failed") return { state: "runtime-failure", error: atif.error?.slice(0, 2048) ?? "ATIF failed" } as const;
+  // The scheduler deliberately excludes cancelled paused attempts from post-processing.
+  if (run.status === "done" && run.errorCode === "cancelled-while-paused") {
+    return { state: "runtime-failure", error: run.error?.slice(0, 2048) ?? "Coding attempt cancelled while paused" } as const;
+  }
   // A completed producer without its published result cannot produce one without explicit recovery.
   if (handler?.status === "done" && target?.taxonomyRevisionId === pin.taxonomyRevisionId &&
       target.experimentId === experimentId && handler.taxonomyExecutionId === target.experimentExecutionId) {

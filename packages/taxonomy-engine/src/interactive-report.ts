@@ -6,6 +6,7 @@ import { canonicalJsonSha256 } from "./canonical-json.js";
 import { createInputIdentity } from "./input-identity.js";
 import { buildEvidenceIndex, parseDefiniteJsonPath } from "./evidence.js";
 import { buildReadoutV2, taxonomyRunResultSchema, type ReadoutInput } from "./readout-v2.js";
+import { validateAssessmentManifest } from "./assessment-reuse.js";
 import type { Evaluation } from "./engine.js";
 import type { NormalizedTaxonomy } from "./taxonomy.js";
 import { buildRunMetricData, retainMetricSource } from "./interactive-report-metrics.js";
@@ -181,6 +182,7 @@ export function buildInteractiveReport(options: {
     resolved_evidence: Array<{ path: string; role: string; occurrence: number; node: unknown }>;
   }> = [];
   const memberResults = new Map(members.map(member => [member.id, [] as Evaluation[]]));
+  const memberMetadata = new Map<string, Record<string, unknown>>();
 
   for (const [envelopeIndex, envelope] of envelopes.entries()) {
     if (!members.some(member => member.run.id === envelope.run.id &&
@@ -188,10 +190,14 @@ export function buildInteractiveReport(options: {
       member.run.scenario.id === envelope.run.scenario.id)) {
       throw new Error(`Result envelope '${envelope.run.id}' has no compatible selected member`);
     }
-    for (const evaluation of envelope.results) {
-      buildReadoutV2([{ ...envelope, results: [evaluation] }], taxonomy, validInputs);
+    // Validate the complete manifest before evaluating coverage; extracting single
+    // rows would lose the proof of which catalog selected each preserved result.
+    const assessment = validateAssessmentManifest(envelope.metadata, envelope.results, taxonomy);
+    if (assessment) buildReadoutV2([envelope], taxonomy, validInputs);
+    for (const [index, evaluation] of envelope.results.entries()) {
+      if (!assessment) buildReadoutV2([{ ...envelope, results: [evaluation] }], taxonomy, validInputs);
       const element = taxonomy.elementById.get(evaluation.element.id)!;
-      if (evaluation.taxonomy.id !== taxonomy.id || evaluation.taxonomy.version !== taxonomy.version ||
+      if ((!assessment?.elements[index].reused && (evaluation.taxonomy.id !== taxonomy.id || evaluation.taxonomy.version !== taxonomy.version)) ||
         evaluation.element.label !== element.label || evaluation.element.category_id !== element.category_id) {
         throw new Error(`Evaluation '${envelope.run.id}/${element.id}' identity metadata differs from the pinned taxonomy`);
       }
@@ -208,6 +214,7 @@ export function buildInteractiveReport(options: {
         throw new Error(`Evaluation '${envelope.run.id}/${evaluation.element.id}' must identify exactly one selected member (found ${candidates.length})`);
       }
       const member = candidates[0];
+      if (assessment) memberMetadata.set(member.id, envelope.metadata as Record<string, unknown>);
       if (member.run.profile.id !== envelope.run.profile.id ||
         member.run.scenario.id !== envelope.run.scenario.id) {
         throw new Error(`Evaluation '${envelope.run.id}' has incompatible scenario/profile metadata`);
@@ -260,7 +267,7 @@ export function buildInteractiveReport(options: {
   const aggregate = buildReadoutV2(members.map(member => ({
     run: { ...member.run, id: member.id },
     results: memberResults.get(member.id),
-    metadata: { source: { input_origin: member.input.origin } },
+    metadata: { ...memberMetadata.get(member.id), source: { input_origin: member.input.origin } },
   })), taxonomy, validInputs);
   const imported = (options.importedRuns ?? []).map(run => {
     const parsed = importedRunSchema.parse(run);

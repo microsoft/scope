@@ -8,7 +8,7 @@ import type { RouteContext } from "../route-context.js";
 
 type Member = Pick<ExperimentRequestState, "requestId" | "runId">;
 type ExecutionIdentity = Pick<ExperimentExecution, "experimentExecutionId" | "attemptNumber" | "requests" | "taxonomy">;
-type RequestPreview = Pick<RequestDocument, "workerType" | "model" | "profileId" | "priority" | "extensions" |
+type RequestPreview = Pick<RequestDocument, "workerType" | "model" | "profileId" | "profileVersionId" | "priority" | "extensions" |
   "taskPromptId" | "reasoningEffort" | "agentVersion" | "mcpServers" | "skillRevisions"> & {
   _id: string;
   task: string;
@@ -42,7 +42,7 @@ export function executionProjection(root: boolean, page?: MemberPage): Document 
         "lifecycle.deleteCompletedAt": 1, "lifecycle.restoreRequestedAt": 1, "lifecycle.restoreCompletedAt": 1 }
     : {};
   for (const field of [
-    "experimentExecutionId", "attemptNumber", "blocking", "handlerSummary", "report", "reportTemplates", "reportTemplateOverflow", "taxonomy",
+    "experimentExecutionId", "attemptNumber", "blocking", "handlerSummary", "report", "reportTemplates", "reportTemplateOverflow", "taxonomy", "baseline",
     "createdAt", "updatedAt", "startedAt", "finishedAt", "discardedAt", "discardReason",
     "supersededAt", "supersededByExperimentExecutionId", "supersededReason", "requests.entryCount", "requests.storage", "requests.bucketCount",
   ]) projection[prefix + field] = 1;
@@ -103,7 +103,7 @@ export async function readMemberPage(
   const requests = await ctx.requestCollection.aggregate<RequestPreview>([
     { $match: { projectId, _id: { $in: members.map((m) => m.requestId) } } },
     { $project: {
-      _id: 1, workerType: 1, model: 1, profileId: 1, deletedAt: 1, criteria: "$scenario.criteria",
+      _id: 1, workerType: 1, model: 1, profileId: 1, profileVersionId: 1, deletedAt: 1, criteria: "$scenario.criteria",
       taskPromptId: 1, reasoningEffort: 1, agentVersion: 1, mcpServers: 1, skillRevisions: 1, extensions: 1, priority: 1,
       "run._id": 1, "run.status": 1, "run.outcome": 1, "run.attemptNumber": 1, "run.os": 1, "run.worker": 1,
       "run.lastHeartbeatAt": 1, "run.startedAt": 1, "run.handlerStatus.pp-taxonomy": 1, "run.taxonomyEvaluation": 1,
@@ -139,7 +139,7 @@ export async function readMemberPage(
       const taxonomyHandler = execution.taxonomy && taxonomyHandlerSummary(run, execution.taxonomy.taxonomyRevisionId);
       return {
         requestId, runId, status: request.deletedAt ? "deleted" : run?.status ?? "missing", outcome: run?.outcome,
-        task: request.task || undefined, workerType: request.workerType, model: request.model, profileId: request.profileId,
+        task: request.task || undefined, workerType: request.workerType, model: request.model, profileId: request.profileId, profileVersionId: request.profileVersionId,
         criteria: request.criteria, taskPromptId: request.taskPromptId, reasoningEffort: request.reasoningEffort,
         agentVersion: request.agentVersion, mcpServers: request.mcpServers, skillRevisions: request.skillRevisions,
         extensions: request.extensions, priority: request.priority, attemptNumber: run?.attemptNumber,

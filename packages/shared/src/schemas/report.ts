@@ -39,6 +39,17 @@ export const StructuredReportArtifactSchema = z
     schemaVersion: z.string(),
     contentType: z.literal("application/json"),
     url: z.string(),
+    contentIntegrity: z.object({
+      sizeBytes: z.number().int().positive().max(128 * 1024 * 1024),
+      sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    }).strict().optional(),
+    presentation: z.object({
+      schema_version: z.literal("taxonome/report-presentation/v1"),
+      primary_outcome: z.object({
+        kind: z.enum(["taxonomy", "imported-criterion", "imported-gate"]),
+        metric_key: z.string().min(1), label: z.string(),
+      }).strict().optional(),
+    }).strict().optional(),
   })
   .openapi("StructuredReportArtifact");
 

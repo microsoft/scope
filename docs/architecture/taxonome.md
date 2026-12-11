@@ -111,7 +111,74 @@ The worker publishes the complete bounded run reference atomically only while
 the exact run and `pp-taxonomy` claim still match. Duplicate queue delivery,
 stale claims, and historical attempts therefore cannot overwrite one another.
 
+The archive loader and worker normalize the same ordered set of iterations.
+Each trajectory is validated before its steps are renumbered and colliding
+tool-call IDs and observations are remapped. Original iteration, step, call,
+and optional tool-call JSONL locations remain in the source map. An absent
+trajectory among otherwise present iterations is an incomplete input, not a
+successful assessment of the whole run. The gzip bundle's `metadata.wholeRunInput`
+retains the normalized ATIF and source map with separate SHA-256 hashes.
+Report generation checks both and needs no mutable trajectory URL to reopen a
+published assessment. Pre-snapshot results still require their matching inputs.
+Importing a terminal run archive restores each `iteration-N.atif.trajectory.json`
+into the destination storage and binds the turn to those bytes. A turn claiming
+an ATIF that is missing from its archive is rejected rather than reading a
+source-environment URL.
+
+The latest `taxonomy-evaluation` reference, `/json` and `/content` downloads
+read the exact run's `taxonomyEvaluation` pointer without retrieving its history.
+Run history is a separate, read-only view. For current and archived attempts alike,
+`GET /api/v1/requests/:id/runs/:runId/taxonomy-assessments?projectId=…` lists
+published assessments newest first. The default page size is 50 (maximum 100);
+pass `after=<nextCursor>` to continue. Listing never opens a result blob.
+Select `…/taxonomy-assessments/:assessmentId?projectId=…` for the outcome and,
+when present, its verified result. An unknown ID returns 404, never the latest
+assessment. The download routes also accept `assessmentId` to select an earlier
+bundle; a known terminal outcome without a bundle returns 409 on download.
+A pre-history result is readable as `legacy-<contentSha256>` without backfilling
+on GET or inventing a missing taxonomy revision or date.
+
 ### Shared report generation
+
+An existing retained report can also be associated with an exact project,
+Experiment and execution through an ordinary completed `ReportDocument`. Its
+`structuredArtifact` references the unchanged complete JSON. The standalone
+report page and Experiment Reports panel use the shared trusted interactive
+Taxonome renderer when recorded integrity metadata is available; stored Markdown
+remains downloadable. This association
+does not create a taxonomy pin, assert merged-run evaluation compatibility, or
+run a model. Retained provenance and original assessment coverage must remain
+explicit in the report. `GET /api/v1/reports/:id/markdown` downloads the stored
+Markdown verbatim without regeneration; the existing structured download
+proxies the original JSON bytes.
+The report detail page uses the immutable report-ID download route, just like
+its detail fetch, so direct links render and download correctly even when no
+project (or a different project) is selected in the Portal.
+
+Completed Taxonome report attachments also expose **Download HTML** in both
+views. `GET /api/v1/reports/:id/html` resolves the immutable report UUID, loads
+the stored JSON through the existing blob client, checks recorded size/SHA-256
+when supplied, validates the canonical complete-report schema, and preserves
+the original bytes and optional `structuredArtifact.presentation` settings.
+It calls `taxonome-report/export`, not a model or a new aggregation pipeline.
+The package's `exportTaxonomeHtml()` and memory-bounded
+`exportTaxonomeHtmlInWorker()` are reusable by Node consumers without a running
+Scope instance. A build-time bundle of the existing trusted renderer, Vega and
+styles is embedded alongside inert base64 JSON/presentation data.
+
+The attachment opens directly via `file://` in a JavaScript-enabled modern
+browser, with charts, filters, evidence and a byte-identical original-JSON
+download available offline. External original-source links still require
+network access when followed. It contains the full retained evidence: review
+the data before sharing. API responses force an HTML attachment with a safe
+filename, `nosniff`, sandbox CSP and private/no-store caching; downloaded HTML
+also blocks network connections through its own CSP. Exports admit one request
+per API process (otherwise `429` with `Retry-After`), bound original input at
+32 MiB for this single-file export (independent of the larger interactive-loader
+boundary), and isolate validation/render packaging in a 256 MiB worker heap.
+Unsupported sizes/working sets return actionable `413` responses; invalid
+source data/integrity returns `422`. Disconnects cancel work. No compiler,
+Scope login, CDN, AI call, or background processing is needed after download.
 
 The CLI and Scope use `taxonomy-engine.generateTaxonomyReport()` for one
 loading/validation/aggregation/JSON/Markdown pipeline. Scope only selects exact
@@ -812,6 +879,17 @@ Historical-read schemas deliberately accept missing completed reasons without
 inventing an explanation; fresh output and resume validation remain strict.
 
 ## Prompt execution, inputs, optimization, and readout
+
+The `taxonome/element-context/v2` request includes normalized ATIF, its identity
+and declared surfaces, alongside the element's actual instructions and output
+contract. The enclosing catalog ID, version, digest and sibling definitions are
+provenance, not model inputs. This allows Scope to reuse one exact element
+revision across taxonomy edits without changing its original result envelope.
+Prompt reuse also requires a known model (not `auto`) and matching adapter,
+provider and contract fingerprints. Third-party deterministic handlers retain
+their public taxonomy-aware API and are never treated as taxonomy-independent.
+See [artifact publication](post-processing.md#artifact-publication) for the
+run-owned history, checkpoint and stale-worker fences.
 
 The prompt element's YAML instructions and canonical assessment schema are
 wrapped in a generic immutable trust boundary. The Ax signature is
@@ -1917,6 +1995,10 @@ The workspace's `source` export lets Vitest resolve mocked host imports before
 generated output exists on a clean checkout. Actual browser mounting still
 requires the explicit template build; the source condition does not compile
 templates at runtime.
+
+The template compiler resolves shared projection imports through its own
+workspace dependencies. Portal's isolated container build therefore needs the
+trusted CLI source wrappers, but not an installed Taxonome CLI workspace.
 
 Browser-safe metric summaries use the
 `taxonomy-engine/interactive-report-metrics` subpath. Its `source` condition

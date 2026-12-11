@@ -16,6 +16,7 @@ export class ExperimentMembershipError extends Error {
 export const CLAIM_BATCH_SIZE = 100;
 export const memberProjection = {
   _id: 1, projectId: 1, "run._id": 1, deletedAt: 1, experimentId: 1,
+  profileId: 1, profileVersionId: 1,
   experimentMembershipOperationId: 1, experimentClaimFence: 1,
 };
 

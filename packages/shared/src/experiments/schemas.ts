@@ -46,6 +46,10 @@ export const ExperimentRequestStateSchema = z
     runId: IdSchema,
     dependencies: z.array(ExperimentDependencyProjectionSchema).max(32),
     blockers: z.array(ExperimentBlockerSchema).max(32),
+    taxonomyOutcome: z.union([
+      z.object({ taxonomyRevisionId: IdSchema, assessmentId: IdSchema }).strict(),
+      z.object({ taxonomyRevisionId: IdSchema, outcome: z.enum(["missing", "not-evaluable", "failed"]), reason: ErrorSchema.optional() }).strict(),
+    ]).optional(),
   })
   .strict();
 
@@ -57,6 +61,7 @@ export const ExperimentMetadataSchema = z
   })
   .strict();
 
+export const ExperimentBaselineSchema = z.object({ profileId: IdSchema, profileVersionId: IdSchema }).strict();
 export const ExperimentRevisionSchema = z
   .object({
     experimentRevisionId: IdSchema,
@@ -69,10 +74,11 @@ export const ExperimentRevisionSchema = z
         taxonomyRevisionId: IdSchema,
         ref: IdSchema,
         contentSha256: z.string().regex(/^[a-f0-9]{64}$/),
-        baseline: z.object({ profileId: IdSchema, profileVersionId: IdSchema }).strict().optional(),
+        baseline: ExperimentBaselineSchema.optional(),
       })
       .strict()
       .optional(),
+    baseline: ExperimentBaselineSchema.optional(),
     definitionFingerprint: IdSchema,
     createdAt: z.coerce.date(),
   })
@@ -132,6 +138,7 @@ const ExperimentExecutionBaseSchema = z
     requests: ExperimentFixedRequestPayloadSchema,
     vectorFingerprint: IdSchema,
     taxonomy: ExperimentRevisionSchema.shape.taxonomy,
+    baseline: ExperimentBaselineSchema.optional(),
     handlerSummary: z
       .record(IdSchema, ExperimentHandlerSummarySchema)
       .refine((value) => Object.keys(value).length <= 64, {
@@ -232,6 +239,7 @@ const ExperimentExecutionBaseSchema = z
             jsonIntegrity: ArtifactIntegritySchema, jsonGeneration: IdSchema.optional(),
             partCount: z.number().int().min(2).optional(),
           }).strict(),
+          z.object({ status: z.literal("waiting"), reason: z.literal("baseline-required") }).strict(),
           z.object({ status: z.literal("unavailable"), reason: z.literal("population-limit"),
             memberCount: z.number().int().nonnegative(), limit: z.number().int().positive() }).strict(),
           z.object({ status: z.literal("failed"), error: ErrorSchema }).strict(),
@@ -251,7 +259,7 @@ const ExperimentExecutionBaseSchema = z
     supersededAt: z.coerce.date().optional(),
     supersededByExperimentExecutionId: IdSchema.optional(),
     supersededReason: z
-      .enum(["rollover", "retry", "membership", "templates"])
+      .enum(["rollover", "retry", "membership", "templates", "taxonomy", "baseline"])
       .optional(),
     requestStateUpdate: z
       .object({
@@ -275,7 +283,8 @@ export const ExperimentExecutionSchema: z.ZodType = ExperimentExecutionBaseSchem
         nextRevision: ExperimentRevisionSchema.optional(),
         membershipFence: z.number().int().positive().optional(),
         membershipDecision: z.enum(["publish", "abort"]).optional(),
-        reason: z.enum(["rollover", "retry", "membership", "templates"]),
+        nativeAddition: IdSchema.optional(),
+        reason: z.enum(["rollover", "retry", "membership", "templates", "taxonomy", "baseline"]),
         claimedAt: z.coerce.date(),
       })
       .strict()
@@ -335,7 +344,7 @@ export const ExperimentDocumentSchema = z
       })
       .strict()
       .optional(),
-    membershipCleanup: z.object({ previousExecutionId: IdSchema, operationId: IdSchema }).strict().optional(),
+    membershipCleanup: z.object({ previousExecutionId: IdSchema, operationId: IdSchema, nativeAddition: IdSchema.optional() }).strict().optional(),
   })
   .strict();
 

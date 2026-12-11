@@ -2,6 +2,8 @@
 // Licensed under the MIT License.
 
 import { z } from "zod";
+import type { ExperimentBaseline } from "shared";
+import { assertMemberBaseline, matchesBaseline } from "../experiment-selections.js";
 import type { RequestDocument, RouteContext } from "../route-context.js";
 import { SubmissionError } from "./requests/submission-profile.js";
 import { newPendingRequest, resolveSubmissionConfig, SubmissionInputSchema } from "./requests/submission-config.js";
@@ -34,15 +36,15 @@ export const ExperimentRequestInputSchema = SubmissionInputSchema.pick({
   }
 });
 
-type CompositionEntry = z.infer<typeof ExperimentRequestInputSchema>;
+export type CompositionEntry = z.infer<typeof ExperimentRequestInputSchema>;
 
 /** Resolve all configurations before the caller writes any member or publication journal. */
 export async function prepareExperimentRequests(
   ctx: RouteContext, projectId: string, experimentId: string, entries: readonly CompositionEntry[], now: Date,
-  requireBaseline = false,
-): Promise<{ requests: RequestDocument[]; baseline?: { profileId: string; profileVersionId: string } }> {
+  selection: { deriveBaseline: boolean; baseline?: ExperimentBaseline } = { deriveBaseline: true },
+): Promise<{ requests: RequestDocument[]; baseline?: ExperimentBaseline }> {
   const plans = [];
-  let baseline: { profileId: string; profileVersionId: string } | undefined;
+  let baseline: ExperimentBaseline | undefined;
   for (const entry of entries) {
     const materialize = await prepareSubmissionHarness(ctx, projectId, entry);
     // Keep the base and alternatives independent. Do not copy resolved fields from one to the next.
@@ -53,10 +55,10 @@ export async function prepareExperimentRequests(
       );
       configs.push(fields);
     }
-    if (requireBaseline) {
+    if (selection.deriveBaseline && entry.profileId) {
       const base = configs[0];
       if (!base?.profileId || !base.profileVersionId) {
-        throw new SubmissionError(400, { error: "Taxonomy comparisons require an explicitly selected base profileId for every configuration." });
+        throw new SubmissionError(400, { error: "Selected base profile has no immutable version." });
       }
       if (baseline && (baseline.profileId !== base.profileId || baseline.profileVersionId !== base.profileVersionId)) {
         throw new SubmissionError(400, { error: "Taxonomy comparison configurations designate distinct resolved base profiles; select one exact base profile." });
@@ -65,9 +67,13 @@ export async function prepareExperimentRequests(
     }
     plans.push({ count: entry.count, configs, materialize, reportTemplateIds: entry.reportTemplateIds });
   }
-  if (requireBaseline && !baseline) {
-    throw new SubmissionError(400, { error: "Taxonomy comparisons require a nonempty composition with an explicitly selected base profileId." });
+  if (baseline && selection.baseline && !matchesBaseline(selection.baseline, baseline)) {
+    throw new SubmissionError(400, { error: "Explicit baseline conflicts with the designated composition base." });
   }
+  // An inline configuration has no designated base; it does not implicitly opt a mixed
+  // composition into comparison. An explicit matching member remains selectable.
+  baseline = selection.baseline ?? (entries.every(entry => entry.profileId) ? baseline : undefined);
+  assertMemberBaseline(baseline, plans.flatMap(plan => plan.configs));
 
   // Only fully validated configurations get task/AGENTS.md records and exact request/run identities.
   const docs: RequestDocument[] = [];

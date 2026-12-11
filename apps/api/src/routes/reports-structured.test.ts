@@ -6,11 +6,22 @@ import express from "express";
 import { PassThrough, Readable } from "node:stream";
 import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
+import type { ReportDocument } from "shared";
+import { exportTaxonomeHtmlInWorker as exportTaxonomeHtml, MAX_OFFLINE_REPORT_BYTES } from "taxonome-report/export";
 import type { RouteContext } from "../route-context.js";
 import { registerReportsRoutes } from "./reports.js";
 
+vi.mock("taxonome-report/export", async importOriginal => ({
+  ...await importOriginal<typeof import("taxonome-report/export")>(),
+  exportTaxonomeHtmlInWorker: vi.fn(),
+}));
+
 /** Only the report lookup supplies the internal blob location; the client never receives it. */
-function downloadApp(openBlobReadStream: RouteContext["blobStorage"]["openBlobReadStream"]) {
+function downloadApp(
+  openBlobReadStream: RouteContext["blobStorage"]["openBlobReadStream"],
+  content?: string,
+  overrides: Partial<ReportDocument> = {},
+) {
   const app = express();
   const ctx = {
     app,
@@ -22,6 +33,7 @@ function downloadApp(openBlobReadStream: RouteContext["blobStorage"]["openBlobRe
         experimentId: "experiment-1",
         experimentExecutionId: "execution-1",
         status: "completed",
+        ...(content !== undefined ? { content } : {}),
         structuredArtifact: {
           schemaId: "scope.experiment-readout",
           schemaVersion: "1.0",
@@ -29,6 +41,7 @@ function downloadApp(openBlobReadStream: RouteContext["blobStorage"]["openBlobRe
           url: "https://storage.example/snapshots/structured.json",
         },
         createdAt: new Date(),
+        ...overrides,
       }),
     },
     blobStorage: { openBlobReadStream },
@@ -38,6 +51,96 @@ function downloadApp(openBlobReadStream: RouteContext["blobStorage"]["openBlobRe
 }
 
 const downloadPath = "/api/v1/reports/report-1/structured";
+
+describe("offline Taxonome HTML download", () => {
+  const structuredArtifact = {
+    schemaId: "taxonome/interactive-report", schemaVersion: "1",
+    contentType: "application/json" as const, url: "https://storage.example/frozen.json",
+    contentIntegrity: { sizeBytes: 2, sha256: "a".repeat(64) },
+    presentation: { schema_version: "taxonome/report-presentation/v1" as const },
+  };
+
+  it("exports original bytes and presentation as a sandboxed attachment without a selected project", async () => {
+    const bytes = Buffer.from("{}");
+    const open = vi.fn().mockResolvedValue({ body: Readable.from([bytes]), contentLength: bytes.length });
+    vi.mocked(exportTaxonomeHtml).mockResolvedValueOnce("<!doctype html><title>Offline</title>");
+    const response = await request(downloadApp(open, undefined, { structuredArtifact }))
+      .get("/api/v1/reports/report-1/html");
+    expect(response.status).toBe(200);
+    expect(response.headers["content-disposition"]).toContain('attachment; filename="report-1.html"');
+    expect(response.headers["content-type"]).toContain("text/html");
+    expect(response.headers["x-content-type-options"]).toBe("nosniff");
+    expect(response.headers["content-security-policy"]).toContain("sandbox");
+    expect(response.headers["cache-control"]).toContain("no-store");
+    expect(exportTaxonomeHtml).toHaveBeenLastCalledWith({
+      content: bytes, contentIntegrity: structuredArtifact.contentIntegrity,
+      presentation: structuredArtifact.presentation, signal: expect.any(AbortSignal),
+    });
+  });
+
+  it("does not export non-Taxonome or incomplete reports", async () => {
+    const open = vi.fn();
+    expect((await request(downloadApp(open)).get("/api/v1/reports/report-1/html")).status).toBe(404);
+    expect((await request(downloadApp(open, undefined, { structuredArtifact, status: "running" }))
+      .get("/api/v1/reports/report-1/html")).status).toBe(404);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("rejects integrity failures before sending HTML", async () => {
+    vi.mocked(exportTaxonomeHtml).mockRejectedValueOnce(new Error("Integrity mismatch"));
+    const response = await request(downloadApp(
+      async () => ({ body: Readable.from(["{}"]) }), undefined, { structuredArtifact },
+    )).get("/api/v1/reports/report-1/html");
+    expect(response.status).toBe(422);
+    expect(response.headers).not.toHaveProperty("content-disposition");
+    expect(response.body.error).toContain("validation or integrity");
+  });
+
+  it("rejects oversized storage before reading or exporting it", async () => {
+    const body = Readable.from(["{}"]);
+    const response = await request(downloadApp(
+      async () => ({ body, contentLength: MAX_OFFLINE_REPORT_BYTES + 1 }), undefined, { structuredArtifact },
+    )).get("/api/v1/reports/report-1/html");
+    expect(response.status).toBe(413);
+    expect(body.destroyed).toBe(true);
+    expect(response.headers).not.toHaveProperty("content-disposition");
+  });
+
+  it("limits simultaneous exports and aborts storage when the downloading client leaves", async () => {
+    const body = new PassThrough();
+    const open = vi.fn(async () => ({ body }));
+    const app = downloadApp(open, undefined, { structuredArtifact });
+    const first = request(app).get("/api/v1/reports/report-1/html");
+    const ended = first.then(() => undefined, () => undefined);
+    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+    const second = await request(app).get("/api/v1/reports/report-1/html");
+    expect(second.status).toBe(429);
+    expect(second.headers["retry-after"]).toBe("2");
+    first.abort();
+    await ended;
+    await vi.waitFor(() => expect(body.destroyed).toBe(true));
+  });
+});
+
+describe("stored report Markdown download", () => {
+  it("downloads exact UTF-8 content without opening storage or generating a report", async () => {
+    const markdown = "# Retained report\n\nOriginal evidence: caf\u00e9.\n";
+    const open = vi.fn();
+    const response = await request(downloadApp(open, markdown)).get("/api/v1/reports/report-1/markdown");
+    expect(response.status).toBe(200);
+    expect(response.headers["content-disposition"]).toContain("report-1.md");
+    expect(response.headers["content-type"]).toContain("text/markdown");
+    expect(response.text).toBe(markdown);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("does not fabricate Markdown for a report without stored content", async () => {
+    const response = await request(downloadApp(vi.fn())).get("/api/v1/reports/report-1/markdown");
+    expect(response.status).toBe(404);
+    expect(response.body.error).toBe("Report Markdown not found");
+    expect(response.headers).not.toHaveProperty("content-disposition");
+  });
+});
 
 describe("structured report download", () => {
   it("proxies ordinary stored JSON as a parseable attachment", async () => {

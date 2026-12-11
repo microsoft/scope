@@ -121,6 +121,8 @@ export interface NormalizedElement {
 
 /** Immutable normalized taxonomy used by the engine and result envelopes. */
 export interface NormalizedTaxonomy {
+  /** Available only when resolving a Scope catalog pin. Not part of its portable semantic digest. */
+  elementRevisionIds?: ReadonlyMap<string, string>;
   /** Exact authored schema identifier. */
   schema_version: typeof TAXONOMY_SCHEMA_VERSION;
   /** Taxonomy identity. */

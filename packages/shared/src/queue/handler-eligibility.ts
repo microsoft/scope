@@ -8,12 +8,12 @@ import { isSafeHandlerId } from "../handler-document.js";
 /** Snapshot of the immediate parents that permitted this delivery (null = legacy done row). */
 export type DependencyClaims = Record<string, string | null>;
 
-/** V1 marked ordinary runs done. Do not admit or dispatch pinned work until the
- * opt-in producer and its actual ATIF prerequisite are registered together. */
+/** V2 published only a replaceable pointer. Readers must precede the history-capable
+ * producer; older workers defer a delivery explicitly requesting this version. */
 export function supportsPinnedTaxonomy(handlers: readonly HandlerServiceDocument[]): boolean {
   const producer = handlers.find(service => service._id === "pp-taxonomy");
   const atif = handlers.find(service => service._id === "pp-atif");
-  return Boolean(producer?.selector === "taxonomy" && Number.isSafeInteger(producer.version) && producer.version >= 2 &&
+  return Boolean(producer?.selector === "taxonomy" && Number.isSafeInteger(producer.version) && producer.version >= 3 &&
     producer.autoBackfill === false && Array.isArray(producer.dependsOn) &&
     producer.dependsOn.length === 1 && producer.dependsOn[0] === "pp-atif" &&
     atif?.selector === "atif" && Number.isSafeInteger(atif.version) && atif.version >= 1 &&

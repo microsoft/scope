@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   getRun: vi.fn(),
   listRunAttempts: vi.fn(),
   getTaxonomyEvaluationJson: vi.fn(),
+  listTaxonomyAssessments: vi.fn(),
+  getTaxonomyAssessment: vi.fn(),
   getRunReports: vi.fn(),
   listReportTemplates: vi.fn(),
   flagEnabled: vi.fn(),
@@ -32,6 +34,8 @@ vi.mock("@/lib/api", async (importOriginal) => {
       getRun: mocks.getRun,
       listRunAttempts: mocks.listRunAttempts,
       getTaxonomyEvaluationJson: mocks.getTaxonomyEvaluationJson,
+      listTaxonomyAssessments: mocks.listTaxonomyAssessments,
+      getTaxonomyAssessment: mocks.getTaxonomyAssessment,
       getRunReports: mocks.getRunReports,
       listReportTemplates: mocks.listReportTemplates,
     },
@@ -77,6 +81,7 @@ const taxonomyResult = {
 function runDocument(resultAvailable = true) {
   return {
     _id: "request-1",
+    projectId: "owner-project",
     scenario: { task: "Test task", criteria: [] },
     workerType: "coder-acp-copilot",
     model: "model",
@@ -182,6 +187,22 @@ describe("RunDetail Taxonomy tab", () => {
     expect(mocks.getTaxonomyEvaluationJson).not.toHaveBeenCalled();
   });
 
+  it("opens exact-attempt history on demand and displays a terminal entry without downloading a result", async () => {
+    const user = userEvent.setup();
+    const entry = { assessmentId: "old", taxonomyRevisionId: "catalog-r1", outcome: "not-evaluable",
+      resultAvailable: false, reason: "no-atif" };
+    mocks.listTaxonomyAssessments.mockResolvedValue({ data: [entry] });
+    mocks.getTaxonomyAssessment.mockResolvedValue({ assessment: entry });
+    renderDetail();
+    await screen.findByText("Observed behavior");
+    expect(mocks.listTaxonomyAssessments).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Assessment history" }));
+    await user.click(await screen.findByRole("button", { name: /catalog-r1/ }));
+    expect(await screen.findByText("no-atif")).toBeTruthy();
+    expect(mocks.getTaxonomyAssessment).toHaveBeenCalledWith("request-1", "run-1", "owner-project", "old");
+    expect(screen.queryByText("Download selected result (.json.gz)")).toBeNull();
+  });
+
   it("hides generic handler bookkeeping on an unassessed attempt", async () => {
     const request = runDocument(false);
     mocks.getRun.mockResolvedValue({ ...request, taxonomyHandler: undefined });
@@ -190,6 +211,18 @@ describe("RunDetail Taxonomy tab", () => {
     expect(screen.queryByRole("tab", { name: "Taxonomy" })).toBeNull();
     expect(screen.queryByText("Result unavailable")).toBeNull();
     expect(mocks.getTaxonomyEvaluationJson).not.toHaveBeenCalled();
+  });
+
+  it("downloads selected history using the owning project on a direct link", async () => {
+    const user = userEvent.setup();
+    const entry = { assessmentId: "older-success", taxonomyRevisionId: "catalog-r1", outcome: "completed", resultAvailable: true };
+    mocks.listTaxonomyAssessments.mockResolvedValue({ data: [entry] });
+    mocks.getTaxonomyAssessment.mockResolvedValue({ assessment: entry, result: taxonomyResult });
+    renderDetail();
+    await user.click(await screen.findByRole("button", { name: "Assessment history" }));
+    await user.click(await screen.findByRole("button", { name: /catalog-r1/ }));
+    expect((await screen.findByRole("link", { name: /Download selected result/ })).getAttribute("href"))
+      .toContain("projectId=owner-project&assessmentId=older-success");
   });
 
   it("does not fetch an existing result from a bookmarked tab while the flag is off or unknown", async () => {
