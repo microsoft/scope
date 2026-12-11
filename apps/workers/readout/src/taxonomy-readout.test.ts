@@ -23,7 +23,7 @@ const taxonomy = normalizeTaxonomyDocuments({
   elements: [element],
 }, [element], { handlers: createHandlerRegistry() });
 
-type Pair = Pick<ExperimentRequestState, "requestId" | "runId">;
+type Pair = Pick<ExperimentRequestState, "requestId" | "runId" | "taxonomyOutcome">;
 const job: TaxonomyReadoutJob = { type: "taxonomy-readout", projectId: "p", experimentId: "exp",
   experimentExecutionId: "exec", claimToken: "generation", vectorFingerprint: "vector", taxonomyRevisionId: "rev" };
 const pin = { taxonomyRevisionId: "rev", ref: "catalog@r1", contentSha256: "a".repeat(64) };
@@ -110,11 +110,14 @@ describe("typed Taxonome worker", () => {
     await processTaxonomyReadout(f.reader, job);
     const ref = f.terminal();
     expect(ref.status).toBe("done");
+    expect(ref.interactive).toEqual({ status: "waiting", reason: "baseline-required" });
+    expect([...f.blobs.keys()].some(path => path.includes("/interactive/"))).toBe(false);
     expect(ref).not.toHaveProperty("partCount");
     expect(JSON.parse(f.blobs.get(ref.jsonUrl)!.toString())).toMatchObject({
       schema_version: "scope/taxonomy-readout/v1", taxonomy_digest: taxonomy.digest,
       members: [{ run_id: "r0", request_id: "q0", state: "completed" }, { run_id: "r1", request_id: "q1", state: "missing" }],
     });
+
     expect(f.blobs.get(ref.markdownUrl)!.toString()).toContain("missing: 1");
     const delegated = await generateTaxonomyReport({ taxonomy, members: [
       { requestId: "q0", run: completed.result.run, state: "completed", result: completed.result, trajectories: ["atif/r0"] },
@@ -123,6 +126,24 @@ describe("typed Taxonome worker", () => {
     ], readResource: async () => atifBytes });
     expect(f.blobs.get(ref.jsonUrl)!.toString()).toBe(delegated.json);
     expect(f.blobs.get(ref.markdownUrl)!.toString()).toBe(delegated.markdown);
+  });
+
+  it("reads a bound historical assessment after a new active pin and preserves the original producer", async () => {
+    const member = { requestId: "q", runId: "r" };
+    const source = artifact(member, { experimentId: "original-producer" });
+    const f = setup([{ ...member, taxonomyOutcome: { taxonomyRevisionId: "rev", assessmentId: `legacy-${source.ref.contentSha256}` } }]);
+    f.blobs.set(source.ref.url, source.compressed);
+    // Neither the new live attempt nor the later pin on the archived run was selected.
+    f.requests.mockResolvedValue([{ _id: member.requestId, run: { ...source.run, _id: "new" } }]);
+    f.history.mockResolvedValue([{ ...source.run, projectId: "p", requestId: member.requestId,
+      taxonomyEvaluation: { ...source.ref, url: "unrelated", taxonomyRevisionId: "later" },
+      taxonomyAssessmentHistory: [{ assessmentId: `legacy-${source.ref.contentSha256}`, taxonomyRevisionId: "rev", legacy: true,
+        outcome: "completed", result: source.ref }] }]);
+    await processTaxonomyReadout(f.reader, job);
+    const ref = f.terminal();
+    expect(ref.status).toBe("done");
+    expect(JSON.parse(f.blobs.get(ref.jsonUrl)!.toString()).members).toMatchObject([{ run_id: "r", state: "completed" }]);
+    expect(f.storage.openBlobReadStream.mock.calls.map(([url]) => url)).not.toContain("unrelated");
   });
 
   it("pages project-scoped exact lookup keys, never substitutes a newer attempt, and verifies both staged artifacts", async () => {
@@ -148,7 +169,7 @@ describe("typed Taxonome worker", () => {
     }]);
     await processTaxonomyReadout(f.reader, job);
 
-    expect(f.vector).toHaveBeenCalledWith(job, L.page);
+    expect(f.vector).toHaveBeenCalledWith(job, L.page, true);
     expect(f.requests.mock.calls.map(([project, ids]) => [project, ids.length])).toEqual([
       ["p", L.page], ["p", 1], ["p", L.page], ["p", 1],
     ]);

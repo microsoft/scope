@@ -19,6 +19,7 @@ import {
 } from "./routing.js";
 import {
   EXPERIMENT_STORAGE_PROFILE_VERSION,
+  experimentSelections,
   type ExperimentDocument,
   type ExperimentExecution,
   type ExperimentExecutionHistoryDocument,
@@ -122,6 +123,12 @@ export interface ReplaceExperimentMembershipInput {
   requests: readonly ExperimentRequestState[];
   deferPublication?: boolean;
   membershipFence?: number;
+  nativeAddition?: string;
+  /** Clear the baseline atomically when its last representative leaves. */
+  clearBaseline?: boolean;
+  /** Selection edits use the same archive/install CAS without request ownership claims. */
+  selectionEdit?: { type: "taxonomy"; taxonomy: NonNullable<ExperimentRevision["taxonomy"]> }
+    | { type: "baseline"; baseline: NonNullable<ExperimentRevision["baseline"]> };
   now?: Date;
 }
 
@@ -214,7 +221,7 @@ export class ExperimentStore {
         version: 1,
         requests: payload,
         vectorFingerprint: fingerprintExperimentRequestVector(requests),
-        ...(revision.taxonomy ? { taxonomy: revision.taxonomy } : {}),
+        ...experimentSelections(revision),
         handlerSummary: input.handlerSummary ?? {},
         blocking: input.blocking ?? [],
         createdAt: now,
@@ -445,7 +452,7 @@ export class ExperimentStore {
     projectId: string;
     experimentId: string;
     experimentExecutionId: string;
-  }, pageSize: number): AsyncIterable<readonly Pick<ExperimentRequestState, "requestId" | "runId">[]> {
+  }, pageSize: number, includeTaxonomyOutcome = false): AsyncIterable<readonly Pick<ExperimentRequestState, "requestId" | "runId" | "taxonomyOutcome">[]> {
     const execution = await this.getExecution(input);
     if (!execution || execution.experimentExecutionId !== input.experimentExecutionId) {
       throw new Error(`Experiment execution ${input.experimentExecutionId} not found`);
@@ -455,7 +462,7 @@ export class ExperimentStore {
       experimentId: input.experimentId,
       ownerId: input.experimentExecutionId,
       generation: execution.attemptNumber,
-    }, execution.requests, execution.vectorFingerprint, pageSize);
+    }, execution.requests, execution.vectorFingerprint, pageSize, includeTaxonomyOutcome);
   }
 
   async listExecutionHistory(input: {
@@ -1157,11 +1164,16 @@ export class ExperimentStore {
   ): Promise<ExperimentDocument | null> {
     const experiment = await this.getRaw(input.projectId, input.experimentId);
     if (!experiment || experiment.membershipCleanup) return null;
-    const canonicalRequests = input.requests
-      .map((request) => ExperimentRequestStateSchema.parse(request))
-      .sort((left, right) =>
-        left.requestId.localeCompare(right.requestId),
-      ) as ExperimentRequestState[];
+    const selections = experimentSelections(experiment.revision);
+    if (input.clearBaseline) delete selections.baseline;
+    if (input.selectionEdit?.type === "baseline") selections.baseline = input.selectionEdit.baseline;
+    if (input.selectionEdit?.type === "taxonomy") selections.taxonomy = experimentSelections(input.selectionEdit).taxonomy;
+    const canonicalRequests = input.requests.map(request => ExperimentRequestStateSchema.parse(request)) as ExperimentRequestState[];
+    // Definition edits retain the exact order. A new pin cannot inherit an old member selection.
+    if (input.selectionEdit?.type === "taxonomy") {
+      for (const request of canonicalRequests) delete request.taxonomyOutcome;
+    }
+    if (!input.selectionEdit) canonicalRequests.sort((left, right) => left.requestId.localeCompare(right.requestId));
     const membershipFingerprint =
       fingerprintExperimentRequestVector(canonicalRequests);
     const nextRevision = ExperimentRevisionSchema.parse({
@@ -1174,11 +1186,9 @@ export class ExperimentStore {
         metadata: experiment.metadata,
         requestIds: canonicalRequests.map(({ requestId }) => requestId),
         reportTemplateIds: experiment.revision.reportTemplateIds,
-        taxonomy: experiment.revision.taxonomy,
+        ...selections,
       }),
-      ...(experiment.revision.taxonomy
-        ? { taxonomy: experiment.revision.taxonomy }
-        : {}),
+      ...selections,
       createdAt: input.now ?? new Date(),
     }) as ExperimentRevision;
 
@@ -1227,7 +1237,7 @@ export class ExperimentStore {
           candidate,
           canonicalRequests,
           now,
-          nextRevision.taxonomy,
+          selections,
         ),
       }),
       now,
@@ -1237,7 +1247,7 @@ export class ExperimentStore {
       payload,
       canonicalRequests,
       now,
-      nextRevision.taxonomy,
+      selections,
     );
     const claimed = await this.collections.experiments.findOneAndUpdate(
       {
@@ -1250,6 +1260,10 @@ export class ExperimentStore {
         "execution.experimentExecutionId":
           input.expectedExperimentExecutionId,
         "execution.version": input.expectedExecutionVersion,
+        "execution.frozenAt": { $exists: false },
+        "execution.requestStateUpdate": { $exists: false },
+        lifecycle: { $exists: false },
+        deletedAt: { $exists: false },
         "execution.rollover": { $exists: false },
       } as Document,
       {
@@ -1258,7 +1272,8 @@ export class ExperimentStore {
           "execution.rollover": {
             nextExecution,
             nextRevision,
-            reason: "membership",
+            reason: input.selectionEdit?.type ?? "membership",
+            ...(input.nativeAddition && { nativeAddition: input.nativeAddition }),
             ...(input.membershipFence !== undefined ? { membershipFence: input.membershipFence } : {}),
             claimedAt: now,
           },
@@ -1273,9 +1288,9 @@ export class ExperimentStore {
       if (payload.storage === "chunked") await this.discardLosingRollover(input, payload);
       return null;
     }
-    return input.deferPublication
-      ? parseExperiment(claimed)
-      : this.repairRollover(input.projectId, input.experimentId);
+    if (input.deferPublication) return parseExperiment(claimed);
+    const repaired = await this.repairRollover(input.projectId, input.experimentId);
+    return repaired?.execution.experimentExecutionId === input.nextExperimentExecutionId ? repaired : null;
   }
 
   async replaceReportTemplates(
@@ -1316,11 +1331,9 @@ export class ExperimentStore {
         metadata: experiment.metadata,
         requestIds: requests.map(({ requestId }) => requestId).sort(),
         reportTemplateIds,
-        taxonomy: experiment.revision.taxonomy,
+        ...experimentSelections(experiment.revision),
       }),
-      ...(experiment.revision.taxonomy
-        ? { taxonomy: experiment.revision.taxonomy }
-        : {}),
+      ...experimentSelections(experiment.revision),
       createdAt: now,
     }) as ExperimentRevision;
     const reusableHandlerSummary: ExperimentExecution["handlerSummary"] =
@@ -1346,9 +1359,7 @@ export class ExperimentStore {
       version: 1,
       requests: payload,
       vectorFingerprint: experiment.execution.vectorFingerprint,
-      ...(experiment.revision.taxonomy
-        ? { taxonomy: experiment.revision.taxonomy }
-        : {}),
+      ...experimentSelections(experiment.revision),
       handlerSummary: reusableHandlerSummary,
       reportTemplates: reusableReportTemplates,
       blocking: [],
@@ -1564,6 +1575,7 @@ export class ExperimentStore {
             membershipCleanup: {
               previousExecutionId: experiment.execution.experimentExecutionId,
               operationId: rollover.membershipFence === undefined ? nextRevision.experimentRevisionId : next.experimentExecutionId,
+              ...(rollover.nativeAddition && { nativeAddition: rollover.nativeAddition }),
             },
           } : {}),
           updatedAt: now,
@@ -1609,7 +1621,7 @@ export class ExperimentStore {
       version: 1,
       requests,
       vectorFingerprint: fingerprintExperimentRequestVector(entries),
-      ...(current.taxonomy ? { taxonomy: current.taxonomy } : {}),
+      ...experimentSelections(current),
       handlerSummary: {},
       reportTemplates: {},
       blocking: [],
@@ -1623,7 +1635,7 @@ export class ExperimentStore {
     requests: FixedPayload<ExperimentRequestState>,
     entries: ExperimentRequestState[],
     now: Date,
-    taxonomy?: ExperimentRevision["taxonomy"],
+    selections: Pick<ExperimentRevision, "baseline" | "taxonomy">,
   ): ExperimentExecution {
     return {
       experimentExecutionId,
@@ -1631,7 +1643,7 @@ export class ExperimentStore {
       version: 1,
       requests,
       vectorFingerprint: fingerprintExperimentRequestVector(entries),
-      ...(taxonomy ? { taxonomy } : {}),
+      ...selections,
       handlerSummary: {},
       reportTemplates: {},
       blocking: [],

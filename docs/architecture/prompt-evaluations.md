@@ -69,7 +69,10 @@ the production path uses `trajectory_context:string -> observation:json`, Ax
 parsing, and a forward-scoped client-side Taxonome assertion. The input field
 name intentionally does not overlap assessment property names; composition
 tests ensure Ax rendering preserves the exact lower-case nested key
-`evidence`.
+`evidence`. The `taxonome/element-context/v2` composition case also changes the
+enclosing catalog ID, version and digest while keeping the element and evidence
+fixed: the resulting model context must be identical. Changing declared
+surfaces must change it. Catalog provenance remains in the result envelope.
 
 All five standalone targets now require the shared assessment-level `reason`
 on every fresh output (1–2000 characters, non-whitespace). Positive explanations

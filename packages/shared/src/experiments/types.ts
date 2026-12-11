@@ -104,9 +104,15 @@ export interface ExperimentBlocker {
 export interface ExperimentRequestState {
   requestId: string;
   runId: string;
+  /** Write-once assessment selection; not part of the immutable request/run vector identity. */
+  taxonomyOutcome?: ExperimentTaxonomyOutcome;
   dependencies: ExperimentDependencyProjection[];
   blockers: ExperimentBlocker[];
 }
+
+export type ExperimentTaxonomyOutcome =
+  | { taxonomyRevisionId: string; assessmentId: string }
+  | { taxonomyRevisionId: string; outcome: "missing" | "not-evaluable" | "failed"; reason?: string };
 
 export interface ExperimentMetadata {
   name: string;
@@ -114,12 +120,33 @@ export interface ExperimentMetadata {
   createdBy?: string;
 }
 
+/** Exact member profile identity, independent of any taxonomy. */
+export interface ExperimentBaseline {
+  profileId: string;
+  profileVersionId: string;
+}
+
 export interface ExperimentTaxonomySelection {
   taxonomyRevisionId: string;
   ref: string;
   contentSha256: string;
-  /** Original composition's designated base, resolved once before profile fan-out. */
-  baseline?: { profileId: string; profileVersionId: string };
+  /** Read compatibility for snapshots created before baselines became independent. */
+  baseline?: ExperimentBaseline;
+}
+
+/** Lift the old nested baseline when copying a snapshot. Never mutate archived snapshots. */
+export function experimentSelections(snapshot: { taxonomy?: ExperimentTaxonomySelection; baseline?: ExperimentBaseline }) {
+  const baseline = snapshot.baseline ?? snapshot.taxonomy?.baseline;
+  const taxonomy = snapshot.taxonomy && {
+    taxonomyRevisionId: snapshot.taxonomy.taxonomyRevisionId, ref: snapshot.taxonomy.ref, contentSha256: snapshot.taxonomy.contentSha256,
+  };
+  return { ...(taxonomy && { taxonomy }), ...(baseline && { baseline }) };
+}
+
+/** Prerequisites for each output, before inspecting individual member outcomes. */
+export function taxonomyOutputEligibility(execution: Pick<ExperimentExecution, "requests" | "taxonomy" | "baseline">) {
+  const summary = Boolean(execution.taxonomy && execution.requests.entryCount > 0);
+  return { summary, comparison: summary && Boolean(experimentSelections(execution).baseline) };
 }
 
 /** A separately versioned complete document; summary JSON/Markdown are independent. */
@@ -135,6 +162,7 @@ export type TaxonomyInteractiveArtifact =
       jsonGeneration?: string;
       partCount?: number;
     }
+  | { status: "waiting"; reason: "baseline-required" }
   | { status: "unavailable"; reason: "population-limit"; memberCount: number; limit: number }
   | { status: "failed"; error: string };
 
@@ -145,6 +173,7 @@ export interface ExperimentRevision {
   membershipFingerprint: string;
   reportTemplateIds: string[];
   taxonomy?: ExperimentTaxonomySelection;
+  baseline?: ExperimentBaseline;
   definitionFingerprint: string;
   createdAt: Date;
 }
@@ -174,7 +203,9 @@ export interface ExperimentRolloverClaim {
   membershipFence?: number;
   /** Irreversible decision precedes archive or release of claimed requests. */
   membershipDecision?: "publish" | "abort";
-  reason: "rollover" | "retry" | "membership" | "templates";
+  /** Resolve native additions from the immutable request staging records for this successor. */
+  nativeAddition?: string;
+  reason: "rollover" | "retry" | "membership" | "templates" | "taxonomy" | "baseline";
   claimedAt: Date;
 }
 
@@ -237,6 +268,7 @@ export interface ExperimentExecution {
   requests: FixedPayload<ExperimentRequestState>;
   vectorFingerprint: string;
   taxonomy?: ExperimentTaxonomySelection;
+  baseline?: ExperimentBaseline;
   handlerSummary: Record<string, ExperimentHandlerSummary>;
   reportTemplates: Record<string, ExperimentTemplateReportSummary>;
   /** Number of distinct candidates when the execution's 64 slots would overflow. */
@@ -272,7 +304,7 @@ export interface ExperimentExecution {
   discardReason?: string;
   supersededAt?: Date;
   supersededByExperimentExecutionId?: string;
-  supersededReason?: "rollover" | "retry" | "membership" | "templates";
+  supersededReason?: ExperimentRolloverClaim["reason"];
   requestStateUpdate?: ExperimentRequestStateUpdateClaim;
   rollover?: ExperimentRolloverClaim;
 }
@@ -292,7 +324,7 @@ export interface ExperimentDocument {
   deletedAt?: Date;
   lifecycle?: ExperimentLifecycleState;
   /** Compact, post-publication receipt; derive the delta from the old archive and current membership. */
-  membershipCleanup?: { previousExecutionId: string; operationId: string };
+  membershipCleanup?: { previousExecutionId: string; operationId: string; nativeAddition?: string };
 }
 
 export interface ExperimentExecutionHistoryDocument

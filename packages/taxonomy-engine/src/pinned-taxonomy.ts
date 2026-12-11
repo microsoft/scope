@@ -20,5 +20,6 @@ export function normalizePinnedTaxonomy(
     return { schema_version, id, label, description, category_id, implementation, preconditions, output };
   });
   const { schema_version, id, version, surfaces } = revision;
-  return normalizeTaxonomyDocuments({ schema_version, id, version, surfaces, elements }, elements, { handlers });
+  const normalized = normalizeTaxonomyDocuments({ schema_version, id, version, surfaces, elements }, elements, { handlers });
+  return Object.freeze({ ...normalized, elementRevisionIds: new Map([...byRef.values()].map(row => [row.id, row._id])) });
 }

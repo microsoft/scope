@@ -1,14 +1,12 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { createHash } from "node:crypto";
-import { promisify } from "node:util";
-import { gzip } from "node:zlib";
 import { normalizePinnedAgentBehaviorTaxonomy } from "ax-taxonomy";
 import {
   evaluate,
   createInputIdentity,
   canonicalJsonSha256,
+  elementReuseKey,
   taxonomyRunResultSchema,
   type PromptExecutor,
 } from "taxonomy-engine";
@@ -32,17 +30,20 @@ import { readHandlerDocument, taxonomyReportRun } from "shared";
 import { resolveTaxonomeModel } from "../taxonomy-config.js";
 import { loadWholeRunAtif } from "../whole-run-atif.js";
 
-const gzipAsync = promisify(gzip);
-const RUN_RESULT_SCHEMA_VERSION = "scope/taxonomy-run-result/v1";
+import { finishPublishedReplay, publicationIdentity, publishAssessment, uploadAssessment } from "../assessment-publication.js";
+import { assembleAssessment } from "../assessment-assembly.js";
 
 interface PromptExecutorLease {
   executor?: PromptExecutor;
   close(): Promise<void>;
 }
 
-export type PromptExecutorFactory = (
+export type PromptExecutorFactory = ((
   hasPromptElements: boolean,
-) => Promise<PromptExecutorLease>;
+) => Promise<PromptExecutorLease>) & {
+  /** Omit for custom executors whose effective production inputs cannot be fingerprinted. */
+  reuseModel?: () => string;
+};
 
 export interface PromptExecutorFactoryDependencies {
   /** Environment containing only dedicated post-processor configuration. */
@@ -58,7 +59,7 @@ export interface PromptExecutorFactoryDependencies {
 export function createPromptExecutorFactory(
   dependencies: PromptExecutorFactoryDependencies = {},
 ): PromptExecutorFactory {
-  return async (hasPromptElements): Promise<PromptExecutorLease> => {
+  const factory = async (hasPromptElements: boolean): Promise<PromptExecutorLease> => {
     if (!hasPromptElements) {
       return { close: async () => undefined };
     }
@@ -74,6 +75,7 @@ export function createPromptExecutorFactory(
       close: () => transport.close(),
     };
   };
+  return Object.assign(factory, { reuseModel: () => resolveTaxonomeModel(dependencies.environment) });
 }
 
 const defaultPromptExecutorFactory = createPromptExecutorFactory();
@@ -114,13 +116,11 @@ export class TaxonomeHandler implements PostProcessHandler {
       .map((turn) => turn.atifUrl)
       .filter((url): url is string => Boolean(url));
     if (atifUrls.length === 0) {
+      const generation = publicationIdentity(request, message, this.version, "no-atif");
+      if (await finishPublishedReplay(ctx, request, generation.assessmentId, this.version)) return;
       // ATIF completed without a trajectory (e.g. auth_failed). This is
       // terminal for this pin, not a model failure or a missing blob.
-      const publication = await ctx.collection.updateOne(ctx.ownerFilter, {
-        $set: { "run.taxonomyNotEvaluable": { taxonomyRevisionId: selection.taxonomyRevisionId, reason: "no-atif" } },
-        $unset: { "run.taxonomyEvaluation": "" },
-      });
-      if (!publication.matchedCount) throw new Error("Taxonomy evaluation claim became stale before publication");
+      await publishAssessment(ctx, request, { ...generation, assessedAt: new Date(), outcome: "not-evaluable", reason: "no-atif" }, this.version);
       return;
     }
     const taxonomyRevision = await ctx.db
@@ -141,22 +141,33 @@ export class TaxonomeHandler implements PostProcessHandler {
     const taxonomy = normalizePinnedAgentBehaviorTaxonomy(taxonomyRevision, elements);
     const { atif, provenance } = await loadWholeRunAtif(request, request.run, taxonomy, ctx.blobStorage);
 
-    const lease = await this.executorFactory(
-      taxonomy.elements.some((element) => element.implementation.type === "prompt"),
-    );
+    const inputSha256 = createInputIdentity(atif).sha256;
+    const model = this.executorFactory.reuseModel?.();
+    const keys = new Map(taxonomy.elements.map(element => [element.id, elementReuseKey(taxonomy, element,
+      taxonomy.elementRevisionIds.get(element.id)!, inputSha256, model)]));
+    const generation = publicationIdentity(request, message, this.version, canonicalJsonSha256([inputSha256, [...keys]]));
+    if (await finishPublishedReplay(ctx, request, generation.assessmentId, this.version)) return;
+    const prefix = `${message.requestId}/runs/${message.runId}/taxonomy-evaluation/${ctx.claimId}`;
+    let lease: PromptExecutorLease | undefined;
     try {
-      const results = await evaluate(
-        { atif, taxonomy, atif_provenance: provenance },
-        taxonomy.elements.map((element) => element.id),
-        lease.executor,
-        undefined,
-        { requestId: message.requestId, runId: message.runId },
-      );
+      const { results, assessment } = await assembleAssessment({ request, ctx, generation, taxonomy, atif, inputSha256, prefix,
+        keys, model, execute: async ids => {
+          const needsPrompt = ids.some(id => taxonomy.elementById.get(id)?.implementation.type === "prompt");
+          if (!lease || (needsPrompt && !lease.executor)) {
+            await lease?.close();
+            lease = await this.executorFactory(needsPrompt);
+          }
+          return evaluate({ atif, taxonomy, atif_provenance: provenance }, ids, lease.executor, undefined,
+            { requestId: message.requestId, runId: message.runId });
+        } });
       const result = taxonomyRunResultSchema.parse({
         run: taxonomyReportRun(message.runId, message.requestId, request),
         results,
         metadata: {
-          wholeRunInput: { sha256: createInputIdentity(atif).sha256, provenanceSha256: canonicalJsonSha256(provenance), atif, provenance },
+          assessment, projectId: request.projectId,
+          producer: { handlerId: "pp-taxonomy", version: this.version,
+            ...(model && { promptProvider: "copilot-sdk", requestedModel: model }) },
+          wholeRunInput: { sha256: inputSha256, provenanceSha256: canonicalJsonSha256(provenance), atif, provenance },
           requestId: message.requestId,
           runId: message.runId,
           experimentId: request.experimentId,
@@ -165,38 +176,10 @@ export class TaxonomeHandler implements PostProcessHandler {
           taxonomyRef: taxonomyRevision.ref,
         },
       });
-      const json = Buffer.from(JSON.stringify(result), "utf8");
-      const compressed = await gzipAsync(json);
-      const contentSha256 = createHash("sha256").update(json).digest("hex");
-      const blobName =
-        `${message.requestId}/runs/${message.runId}/taxonomy-evaluation/` +
-        `${ctx.claimId}/result.json.gz`;
-      const url = await ctx.blobStorage.uploadBuffer(
-        blobName,
-        compressed,
-        "application/json",
-        "gzip",
-      );
-      const publication = await ctx.collection.updateOne(
-        ctx.ownerFilter,
-        {
-          $set: {
-            "run.taxonomyEvaluation": {
-              taxonomyRevisionId: selection.taxonomyRevisionId,
-              url,
-              schemaVersion: RUN_RESULT_SCHEMA_VERSION,
-              contentSha256,
-              sizeBytes: json.byteLength,
-            },
-          },
-          $unset: { "run.taxonomyNotEvaluable": "" },
-        },
-      );
-      if (publication.matchedCount !== 1) {
-        throw new Error("Taxonomy evaluation claim became stale before publication");
-      }
+      const resultRef = await uploadAssessment(ctx, `${prefix}/result.json.gz`, result, selection.taxonomyRevisionId);
+      await publishAssessment(ctx, request, { ...generation, assessedAt: new Date(), outcome: "completed", result: resultRef, inputSha256 }, this.version);
     } finally {
-      await lease.close();
+      await lease?.close();
     }
   }
 }

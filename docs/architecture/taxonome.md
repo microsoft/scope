@@ -876,6 +876,17 @@ inventing an explanation; fresh output and resume validation remain strict.
 
 ## Prompt execution, inputs, optimization, and readout
 
+The `taxonome/element-context/v2` request includes normalized ATIF, its identity
+and declared surfaces, alongside the element's actual instructions and output
+contract. The enclosing catalog ID, version, digest and sibling definitions are
+provenance, not model inputs. This allows Scope to reuse one exact element
+revision across taxonomy edits without changing its original result envelope.
+Prompt reuse also requires a known model (not `auto`) and matching adapter,
+provider and contract fingerprints. Third-party deterministic handlers retain
+their public taxonomy-aware API and are never treated as taxonomy-independent.
+See [artifact publication](post-processing.md#artifact-publication) for the
+run-owned history, checkpoint and stale-worker fences.
+
 The prompt element's YAML instructions and canonical assessment schema are
 wrapped in a generic immutable trust boundary. The Ax signature is
 `trajectory_context:string -> observation:json`: the input field deliberately

@@ -2,12 +2,13 @@
 // Licensed under the MIT License.
 
 import { randomUUID } from "node:crypto";
-import { generateTaxonomyReport, generateScopeInteractiveReport, INTERACTIVE_REPORT_LIMITS, REPORT_LIMITS,
+import { generateTaxonomyReport, generateScopeInteractiveReport, INTERACTIVE_REPORT_LIMITS, REPORT_LIMITS, validateAssessmentManifest,
   type ImportedReportRun, type TaxonomyReportOptions, type TaxonomyReportMember } from "taxonomy-engine";
 import {
   PROCESSING_LEASE_MS, TAXONOMY_LIMITS as L, TaxonomyArtifactError, parseTaxonomyEvaluation,
   readTaxonomyEvaluation, startClaimRenewal, taxonomyExecutionFilter, taxonomySha256, withRetry,
-  inspectTaxonomyMember, taxonomyReportRun, readTaxonomyBytes, type TaxonomyAttempt,
+  inspectExecutionAssessment, taxonomyReportRun, readTaxonomyBytes, taxonomyOutputEligibility, experimentSelections,
+  type TaxonomyAttempt, type TaxonomyAssessmentHistoryEntry,
   type BlobStorage, type ExperimentCollections, type ExperimentDocument, type ExperimentRequestState,
   type ExperimentStore, type ExperimentTaxonomySelection, type RequestDocument, type RunHistoryDocument,
   type TaxonomyReadoutJob, type TaxonomyInteractiveArtifact,
@@ -15,7 +16,7 @@ import {
 import { writeTaxonomyParts } from "./taxonomy-part-writer.js";
 import { interactiveAttempt } from "./taxonomy-interactive-source.js";
 
-type Member = Pick<ExperimentRequestState, "requestId" | "runId">;
+type Member = Pick<ExperimentRequestState, "requestId" | "runId" | "taxonomyOutcome">;
 type Storage = Pick<BlobStorage, "openBlobReadStream" | "uploadJsonStream" | "uploadText">;
 
 interface Reader {
@@ -35,8 +36,9 @@ class AwaitingTaxonomy extends Error {}
 const DEPENDENCY_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
 /** Only live attempts can be (re)armed. Never snapshot a pre-attach skip or an active producer as missing. */
-function inspectMember(run: TaxonomyAttempt | undefined, live: boolean, pin: ExperimentTaxonomySelection, experimentId: string) {
-  const outcome = inspectTaxonomyMember(run, live, pin, experimentId);
+function inspectMember(run: (TaxonomyAttempt & { taxonomyAssessmentHistory?: TaxonomyAssessmentHistoryEntry[] }) | undefined,
+  live: boolean, pin: ExperimentTaxonomySelection, job: TaxonomyReadoutJob, pair: Member) {
+  const outcome = inspectExecutionAssessment(run, live, pin, job.experimentId, job.experimentExecutionId, pair.taxonomyOutcome);
   if (outcome.state === "pending") throw new AwaitingTaxonomy("Waiting for pinned Taxonome evaluations");
   return outcome;
 }
@@ -44,7 +46,7 @@ function inspectMember(run: TaxonomyAttempt | undefined, live: boolean, pin: Exp
 /** Reused immutable evaluations need the same request, run and taxonomy, not the original execution ID. */
 async function memberOutcome(
   storage: Storage, pair: Member, inspected: ReturnType<typeof inspectMember>, pin: ExperimentTaxonomySelection,
-  experimentId: string,
+  experimentId: string, history: readonly TaxonomyAssessmentHistoryEntry[],
 ) {
   if (inspected.state !== "completed") return inspected;
   try {
@@ -59,8 +61,21 @@ async function memberOutcome(
         !("runId" in metadata) || metadata.runId !== pair.runId ||
         !("taxonomyRevisionId" in metadata) || metadata.taxonomyRevisionId !== pin.taxonomyRevisionId ||
         !("taxonomyRef" in metadata) || metadata.taxonomyRef !== pin.ref ||
-        !("experimentId" in metadata) || metadata.experimentId !== experimentId) {
+        !("experimentId" in metadata) || typeof metadata.experimentId !== "string" ||
+        (!("entry" in inspected) && metadata.experimentId !== experimentId)) {
       throw new TaxonomyArtifactError(409, "Taxonomy evaluation does not match the pinned member");
+    }
+    if ("entry" in inspected && !inspected.entry.legacy) {
+      const selected = inspected.entry;
+      const manifest = validateAssessmentManifest(metadata, result.results);
+      if (!manifest || manifest.assessmentId !== selected.assessmentId || manifest.inputSha256 !== selected.inputSha256 ||
+          selected.experimentId !== metadata.experimentId || !("experimentExecutionId" in metadata) ||
+          selected.experimentExecutionId !== metadata.experimentExecutionId ||
+          manifest.elements.some(({ reused, origin, originContentSha256 }) => reused && !history.some(row =>
+            row.assessmentId === origin.assessmentId && row.taxonomyRevisionId === origin.taxonomyRevisionId &&
+            row.result?.contentSha256 === originContentSha256))) {
+        throw new TaxonomyArtifactError(409, "Assessment selection or source provenance does not match run history");
+      }
     }
     return { state: "completed", result } as const;
   } catch (error) {
@@ -83,7 +98,7 @@ async function stageReadout(
 
   async function* inspectedMembers(pin: ExperimentTaxonomySelection) {
     let seen = 0;
-    for await (const page of reader.store.iterateExecutionRequestPages(job, L.page)) {
+    for await (const page of reader.store.iterateExecutionRequestPages(job, L.page, true)) {
       await assertOwned();
       seen += page.length;
       if (!page.length || page.length > L.page || seen > execution.requests.entryCount) {
@@ -98,9 +113,10 @@ async function stageReadout(
       for (const pair of page) {
         const run = current.get(pair.requestId)?.run;
         const live = run?._id === pair.runId;
-        const exact = live ? run : history.get(pair.runId);
+        const archivedAttempt = history.get(pair.runId);
+        const exact = live ? run : archivedAttempt?.requestId === pair.requestId ? archivedAttempt : undefined;
         yield { pair, request: current.get(pair.requestId), exact: exact?._id === pair.runId ? exact : undefined,
-          inspected: inspectMember(exact?._id === pair.runId ? exact : undefined, live, pin, experimentId) };
+          inspected: inspectMember(exact?._id === pair.runId ? exact : undefined, live, pin, job, pair) };
       }
     }
     if (seen !== execution.requests.entryCount) throw new Error("Incomplete typed readout vector");
@@ -114,11 +130,13 @@ async function stageReadout(
   const contextVariants = new Map<string, Map<string, unknown>>();
   const recordedSources: unknown[] = [];
   let retainedBytes = 0;
+  const { baseline } = experimentSelections(execution);
+  const comparisonEligible = taxonomyOutputEligibility(execution).comparison;
   for await (const { pair, request, exact, inspected } of inspectedMembers(taxonomy)) {
-    const outcome = await memberOutcome(reader.storage, pair, inspected, taxonomy, experimentId);
+    const outcome = await memberOutcome(reader.storage, pair, inspected, taxonomy, experimentId, exact?.taxonomyAssessmentHistory ?? []);
     const run = outcome.state === "completed" && !request?.scenario
       ? outcome.result.run : taxonomyReportRun(pair.runId, pair.requestId, request);
-    if (members.length < INTERACTIVE_REPORT_LIMITS.members) {
+    if (comparisonEligible && members.length < INTERACTIVE_REPORT_LIMITS.members) {
       if (exact) importedRuns.push(interactiveAttempt(exact, run.profile.id, run.scenario.id));
       if (exact) recordedSources.push({
         request: { _id: pair.requestId, scenario: request?.scenario, profileId: request?.profileId,
@@ -180,17 +198,18 @@ async function stageReadout(
   if (bytes.length > L.markdownBytes) throw new Error("Typed readout Markdown exceeds the output byte limit");
   const markdownUrl = await reader.storage.uploadText(`${prefix}/readout.md`, markdown, "text/markdown; charset=utf-8");
   let interactive: TaxonomyInteractiveArtifact;
-  if (members.length > INTERACTIVE_REPORT_LIMITS.members) {
+  if (!comparisonEligible || !baseline) {
+    interactive = { status: "waiting", reason: "baseline-required" };
+  } else if (members.length > INTERACTIVE_REPORT_LIMITS.members) {
     interactive = { status: "unavailable", reason: "population-limit", memberCount: members.length, limit: INTERACTIVE_REPORT_LIMITS.members };
   } else {
     try {
-      if (!taxonomy.baseline) throw new Error("A designated exact baseline is required for a taxonomy interactive report");
       const complete = await generateScopeInteractiveReport({
-        ...sourceOptions, title: "Scope taxonomy comparison", baselineProfileId: taxonomy.baseline.profileVersionId,
+        ...sourceOptions, title: "Scope taxonomy comparison", baselineProfileId: baseline.profileVersionId,
         importedRuns, comparisonContexts,
         provenance: { projectId, experimentId, experimentExecutionId: job.experimentExecutionId,
           taxonomyRevisionId: taxonomy.taxonomyRevisionId, vectorFingerprint: job.vectorFingerprint,
-          baseline: taxonomy.baseline, source_snapshot: { requests: recordedSources },
+          baseline, source_snapshot: { requests: recordedSources },
           source_contract: "Scope exact request/run vector; no inferred telemetry" },
       });
       const completeBytes = Buffer.from(complete.json);
