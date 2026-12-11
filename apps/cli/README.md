@@ -87,12 +87,15 @@ scope run logs -i <run-id>
 scope experiment create --name "Comparison" \
   --request-id <request-id> --request-id <request-id>
 
-# Move standalone runs into one new Experiment revision
-scope experiment add <experiment-id> --revision <revision-id> \
+# Submit a new profile-backed member directly, without a separate attach
+scope run submit --experiment <experiment-id> --profile base@1 --message "Check tool usage" --max-iterations 1
+
+# Attach existing profile-backed standalone runs in one revision
+scope experiment add <experiment-id> --expected-revision <revision-id> \
   --request-id <request-id> --request-id <request-id>
 
 # Remove members to standalone status in one new revision
-scope experiment remove <experiment-id> --revision <revision-id> \
+scope experiment remove <experiment-id> --expected-revision <revision-id> \
   --request-id <request-id>
 
 # List criteria

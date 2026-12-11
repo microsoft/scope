@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import { Command, Option } from "commander";
+import { expectedRevisionOption, submitExperimentRuns } from "./experiment.js";
 import { registerRunTaxonomyCommand } from "./taxonomy.js";
 import EventSource from "eventsource";
 import { execSync } from "child_process";
@@ -41,6 +42,23 @@ interface ApiErrorBody {
   error?: unknown;
   errors?: unknown;
   conflicts?: unknown;
+}
+
+/** Standalone POST /requests returns either a single request or a legacy batch. */
+interface StandaloneSubmitResult {
+  id?: string;
+  ids?: string[];
+  count?: number;
+  variationCount?: number;
+  variations?: { ids?: string[]; id?: string; label?: string; profileName?: string; profileId?: string }[];
+  submissionId?: string;
+  experimentId?: string;
+  workerType?: string;
+  model?: string;
+  reasoningEffort?: string;
+  mode?: string;
+  status: string;
+  warnings?: string[];
 }
 
 function formatApiErrorBody(body: ApiErrorBody): string {
@@ -92,6 +110,10 @@ run
   .option("--extensions <ids...>", "VS Code extension IDs to install for this run (e.g. ms-python.python)")
   .option("--agent-version <version>", "Agent version to target (e.g. copilot-0.0.415); defaults to latest active")
   .option("--profile <id>", "Saved profile to apply (supplies worker, model, extensions, etc.)")
+  .option("--experiment <id>", "Submit new profile-backed runs directly into an existing Experiment")
+  .addOption(expectedRevisionOption())
+  .option("--preview", "Preview the --experiment addition without looking up the revision or submitting runs")
+  .addOption(new Option("-o, --output <format>", "Output for an Experiment submission or preview (machine formats do not stream logs)").choices(["table", "tsv", "json", "yaml"]))
   .addOption(new Option("--base-profile <id>", "Deprecated alias for --profile.").hideHelp())
   .option("--profile-variations-file <path>", "Path to JSON file containing profile variation entries")
   .option("--agents-md <text|@file>", "AGENTS.md content delivered to the workspace (prefix with @ to read from a file)")
@@ -109,6 +131,18 @@ run
     const projectId = requireProjectId(options.project);
 
     try {
+      if (options.expectedRevision !== undefined && options.experiment === undefined) {
+        throw new Error("--expected-revision requires --experiment <id>");
+      }
+      if (options.experiment !== undefined && !options.experiment.trim()) {
+        throw new Error("--experiment requires a nonempty Experiment ID");
+      }
+      if (options.experiment !== undefined && !profileId) {
+        throw new Error("--profile is required to submit runs into an Experiment");
+      }
+      if (options.preview && options.experiment === undefined) throw new Error("--preview requires --experiment <id>");
+      if (options.output && options.experiment === undefined) throw new Error("--output requires --experiment <id>");
+      const machineOutput = isMachineReadable(options.output ?? "table");
       // Resolve scenario + persona YAML if provided
       let message = options.message;
       let criteria = options.criteria;
@@ -123,11 +157,13 @@ run
         personaInstructions = resolved.personaInstructions;
         personaObj = resolved.persona;
 
-        console.log(`${label('Scenario:')} ${value(scenario)}`);
-        if (persona) console.log(`${label('Persona:')} ${value(persona)}`);
-        console.log(`${label('Task:')} ${message.substring(0, 100)}${message.length > 100 ? '...' : ''}`);
-        console.log(`${label('Criteria:')} ${value(String(criteria.length))} items`);
-        console.log();
+        if (!options.preview && !machineOutput) {
+          console.log(`${label('Scenario:')} ${value(scenario)}`);
+          if (persona) console.log(`${label('Persona:')} ${value(persona)}`);
+          console.log(`${label('Task:')} ${message.substring(0, 100)}${message.length > 100 ? '...' : ''}`);
+          console.log(`${label('Criteria:')} ${value(String(criteria.length))} items`);
+          console.log();
+        }
       }
 
       if (!message) {
@@ -210,27 +246,22 @@ run
           console.error(errorText("Error: profile variations file must be a JSON array"));
           process.exit(1);
         }
+        if (options.experiment !== undefined && !parsed.every(ref => typeof ref === "string" && ref.length > 0)) {
+          throw new Error("Experiment profile variations must be a JSON array of profile references");
+        }
 
         body.profileVariations = parsed;
       }
 
-
-      if (
-        (typeof body.count === "number" && body.count > 1) ||
-        (Array.isArray(body.profileVariations) && body.profileVariations.length > 0)
-      ) {
+      const isVariationSubmit = Array.isArray(body.profileVariations) && body.profileVariations.length > 0;
+      if (options.experiment === undefined && (count > 1 || isVariationSubmit)) {
         console.warn(
           `${label("Deprecation:")} [${LEGACY_REQUEST_COMPOSITION_DEPRECATION}] ` +
-            "Use `scope experiment create` for composed benchmarks. " +
+            "Create an Experiment, then use `scope run submit --experiment <id>` for composed benchmarks. " +
             "`scope run submit` remains permanent for a single request.",
         );
       }
 
-      // In variation mode the API derives the worker per-variation from each
-      // profile's workerType, and explicitly rejects `?worker=`. Skip the
-      // query param so the request isn't 400'd, and warn if --worker was
-      // explicitly passed (default values are silently ignored).
-      const isVariationSubmit = Array.isArray(body.profileVariations) && body.profileVariations.length > 0;
       if (isVariationSubmit) {
         // Keep the CLI a thin client, but fail before the network call when the
         // user supplies fields that the API resolves independently per profile.
@@ -262,74 +293,80 @@ run
         );
         process.exit(1);
       }
-      const submitPath =
-        isVariationSubmit || !worker
-          ? `/requests`
-          : `/requests?worker=${encodeURIComponent(worker)}`;
+      let requestId: string;
+      if (options.experiment !== undefined) {
+        // The API expands this one configuration as a single guarded addition;
+        // unlike standalone submit, the worker is an entry field, not a query.
+        const requestIds = await submitExperimentRuns(
+          { url, projectId, experimentId: options.experiment, expectedRevision: options.expectedRevision },
+          { ...body, ...(worker && { workerType: worker }) }, options.preview, options.output,
+        );
+        if (!requestIds) return;
+        if (requestIds.length !== 1) {
+          if (requestIds.length) printFollowUpCommands(requestIds[0]);
+          return;
+        }
+        requestId = requestIds[0];
+      } else {
+        const submitPath = !worker || isVariationSubmit
+          ? "/requests" : `/requests?worker=${encodeURIComponent(worker)}`;
+        const response = await apiFetch(url, submitPath, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          projectId,
+        });
 
-      const response = await apiFetch(url, submitPath, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-        projectId,
-      });
+        if (!response.ok) {
+          const error = (await response.json().catch(() => ({ error: response.statusText }))) as ApiErrorBody;
+          console.error(errorText("Error:"), formatApiErrorBody(error));
+          process.exit(1);
+        }
+        const result: StandaloneSubmitResult = await response.json();
 
-      if (!response.ok) {
-        const error = (await response.json().catch(() => ({ error: response.statusText }))) as ApiErrorBody;
-        console.error(errorText("Error:"), formatApiErrorBody(error));
-        process.exit(1);
-      }
+        // Expanded standalone submissions have `ids`, not a single request to stream.
+        if (Array.isArray(result.ids) && result.ids.length > 0 && !result.id) {
+          const across = result.variationCount === undefined ? "" : ` across ${value(String(result.variationCount))} profile(s)`;
+          console.log(`${successText('Submitted:')} ${value(String(result.count ?? result.ids.length))} request(s)${across}`);
+          if (result.submissionId) console.log(`${label('Submission:')} ${value(result.submissionId)}`);
+          if (result.experimentId) console.log(`${label('Experiment:')} ${value(result.experimentId)}`);
+          for (const variation of (result.variations ?? [])) {
+            const ids: string[] = variation.ids ?? (variation.id ? [variation.id] : []);
+            const name = variation.label ?? variation.profileName ?? variation.profileId ?? 'variation';
+            console.log(`  ${label(String(name))} ${value(ids.join(', '))}`);
+          }
+          console.log(`${label('Status:')} ${value(result.status)}`);
+          for (const warning of (Array.isArray(result.warnings) ? result.warnings : [])) {
+            console.log(`${errorText('⚠ Warning:')} ${warning}`);
+          }
+          printFollowUpCommands(result.ids[0]);
+          return;
+        }
 
-      const result = await response.json();
-
-      // A variation submit creates one request per profile and returns
-      // { ids, variations, submissionId, ... } with no `id` or `workerType`.
-      // Printing it through the single-request path rendered `undefined` and
-      // then crashed in chalk, so the whole request expansion looked like it failed
-      // when in fact every request had been created.
-      if (Array.isArray(result.ids) && result.ids.length > 0 && !result.id) {
-        console.log(`${successText('Submitted:')} ${value(String(result.count ?? result.ids.length))} request(s) across ${value(String(result.variationCount ?? result.ids.length))} profile(s)`);
+        if (!result.id || !result.workerType) throw new Error("Missing request ID or worker type in submission response");
+        requestId = result.id;
+        console.log(`${successText('Request submitted:')} ${value(requestId)}`);
         if (result.submissionId) console.log(`${label('Submission:')} ${value(result.submissionId)}`);
         if (result.experimentId) console.log(`${label('Experiment:')} ${value(result.experimentId)}`);
-        for (const variation of (result.variations ?? [])) {
-          const ids: string[] = variation.ids ?? (variation.id ? [variation.id] : []);
-          const name = variation.label ?? variation.profileName ?? variation.profileId ?? 'variation';
-          console.log(`  ${label(String(name))} ${value(ids.join(', '))}`);
-        }
+        console.log(`${label('Worker:')} ${value(result.workerType)}`);
+        if (result.model) console.log(`${label('Model:')} ${value(result.model)}`);
+        if (result.reasoningEffort) console.log(`${label('Reasoning Effort:')} ${value(result.reasoningEffort)}`);
+        console.log(`${label('Mode:')} ${value(result.mode || 'one-shot')}`);
+        if (Array.isArray(body.gates)) console.log(`${label('Gates:')} ${value(String(body.gates.length))}`);
         console.log(`${label('Status:')} ${value(result.status)}`);
         for (const warning of (Array.isArray(result.warnings) ? result.warnings : [])) {
           console.log(`${errorText('⚠ Warning:')} ${warning}`);
         }
-        // Streaming follows a single request; an expanded composition has several.
-        printFollowUpCommands(result.ids[0]);
-        return;
-      }
-
-      console.log(`${successText('Request submitted:')} ${value(result.id)}`);
-      if (result.submissionId) console.log(`${label('Submission:')} ${value(result.submissionId)}`);
-      if (result.experimentId) console.log(`${label('Experiment:')} ${value(result.experimentId)}`);
-      console.log(`${label('Worker:')} ${value(result.workerType)}`);
-      if (result.model) console.log(`${label('Model:')} ${value(result.model)}`);
-      if (result.reasoningEffort) console.log(`${label('Reasoning Effort:')} ${value(result.reasoningEffort)}`);
-      console.log(`${label('Mode:')} ${value(result.mode || 'one-shot')}`);
-      if (Array.isArray(body.gates)) console.log(`${label('Gates:')} ${value(String(body.gates.length))}`);
-      console.log(`${label('Status:')} ${value(result.status)}`);
-
-      // Display warnings (e.g. model effort compatibility)
-      if (result.warnings && Array.isArray(result.warnings)) {
-        for (const warning of result.warnings) {
-          console.log(`${errorText('⚠ Warning:')} ${warning}`);
-        }
       }
       if (!stream) {
-        printFollowUpCommands(result.id);
+        printFollowUpCommands(requestId);
         return;
       }
 
       // Stream logs
       console.log(`\n${banner('--- Streaming logs ---')}\n`);
 
-      const eventSource = new EventSource(`${normalizeUrl(url)}${getApiBasePath()}/requests/${result.id}/logs`);
+      const eventSource = new EventSource(`${normalizeUrl(url)}${getApiBasePath()}/requests/${requestId}/logs`);
 
       eventSource.onmessage = (event) => {
         try {
@@ -385,7 +422,7 @@ run
         } catch {
           console.log(`\n${successText('--- Done ---')}`);
         }
-        printFollowUpCommands(result.id);
+        printFollowUpCommands(requestId);
         eventSource.close();
         process.exit(0);
       });
@@ -544,6 +581,7 @@ run
   .option("--created-after <iso>", "Only runs created at/after this ISO-8601 datetime")
   .option("--created-before <iso>", "Only runs created at/before this ISO-8601 datetime")
   .option("--experiment-id <id>", "Filter by experiment ID")
+  .option("--experiment-eligible", "Only standalone requests eligible to attach to an Experiment")
   .option("--submission-id <id>", "Filter by legacy submission ID")
   .option("--turns <expr>", "Filter by actual turns (e.g. '>=5', '<=10', '=3')")
   .option("--max-iterations <expr>", "Filter by configured maxIterations (e.g. '>=5', '<=10', '=3')")
@@ -588,6 +626,7 @@ run
       if (options.experimentId) {
         params.set("experimentId", options.experimentId);
       }
+      if (options.experimentEligible) params.set("experimentEligible", "true");
       if (options.submissionId) params.set("submissionId", options.submissionId);
       const parseIterExpr = (raw: string, name: string): { op: "eq" | "gte" | "lte"; value: number } => {
         const m = /^(>=|<=|=)?\s*(\d+)$/.exec(String(raw).trim());
