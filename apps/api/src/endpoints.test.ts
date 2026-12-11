@@ -3039,6 +3039,7 @@ describe("API Endpoints", () => {
     // contract in variation mode.
     it.each([
       ["model", "m1"],
+      ["modelRouting", { engine: "fusion", tier: "high" }],
       ["reasoningEffort", "high"],
       ["agentVersion", "v1"],
       ["mcpServers", ["server-a"]],

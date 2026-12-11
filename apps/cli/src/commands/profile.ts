@@ -10,7 +10,7 @@ import { withOutputOption, withProjectOption, getDefaultApiUrl } from "../utils/
 import { requireProjectId } from "../utils/config.js";
 import { apiFetch } from "../utils/api-client.js";
 import { buildResourceBindingSpecs, collectRepeatable, formatResourceBindings } from "../utils/resources.js";
-import { formatModelRouting, type ModelRouting } from "shared";
+import { formatModelRouting, type ModelRouting } from "shared/model-routing";
 
 function modelSelection(value: {
   model?: string;

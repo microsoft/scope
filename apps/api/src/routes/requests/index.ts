@@ -356,23 +356,25 @@ function emitLegacyCompositionHeaders(
 }
 
 // Submit a request
+const CreateRequestInputSchema = SubmissionInputSchema.extend({
+  count: z
+    .number()
+    .min(1)
+    .max(10)
+    .default(1)
+    .openapi({
+      deprecated: true,
+      description:
+        "Deprecated for composition. Use POST /api/v1/experiments and its requests array.",
+    }),
+}).openapi("CreateRequestInput");
+
 apiRoute(ctx.app, ctx.registry, {
   method: "post",
   path: "/api/v1/requests",
   tags: ["Requests"],
   summary: "Submit request(s)",
-  body: SubmissionInputSchema.extend({
-    count: z
-      .number()
-      .min(1)
-      .max(10)
-      .default(1)
-      .openapi({
-        deprecated: true,
-        description:
-          "Deprecated for composition. Use POST /api/v1/experiments and its requests array.",
-      }),
-  }),
+  body: CreateRequestInputSchema,
   query: ProjectIdQuerySchema.extend({ worker: z.string().trim().min(1).optional() }),
   response: z.union([RequestResponseSchema, z.array(RequestResponseSchema)]),
   successStatus: 201,
@@ -396,6 +398,7 @@ apiRoute(ctx.app, ctx.registry, {
       // value must be resolved independently from each profile.
       const requestControlledFields: Array<[string, unknown]> = [
         ["model", requestedModel],
+        ["modelRouting", req.body.modelRouting],
         ["reasoningEffort", requestedReasoningEffort],
         ["agentVersion", requestedAgentVersion],
         ["mcpServers", mcpServerSlugs],

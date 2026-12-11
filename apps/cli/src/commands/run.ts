@@ -21,7 +21,7 @@ import { requireProjectId } from "../utils/config.js";
 import { apiFetch, getApiBasePath } from "../utils/api-client.js";
 import { parseGatesOption } from "../utils/gates.js";
 import { buildResourceBindingSpecs, collectRepeatable } from "../utils/resources.js";
-import { formatModelRouting, type ModelRouting } from "shared";
+import { formatModelRouting, type ModelRouting } from "shared/model-routing";
 
 const LEGACY_REQUEST_COMPOSITION_DEPRECATION =
   "legacy-request-composition" as const;

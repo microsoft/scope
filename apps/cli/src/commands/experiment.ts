@@ -23,7 +23,7 @@ import {
 import { errorText, label, successText, value } from "../utils/style.js";
 import { printStructuredReport } from "../utils/structured-report.js";
 import type { DisplayField, OutputFormat } from "../utils/types.js";
-import { formatModelRouting, type ModelRouting } from "shared";
+import { formatModelRouting, type ModelRouting } from "shared/model-routing";
 
 interface ExperimentMetadata {
   name: string;
