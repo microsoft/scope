@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   getRun: vi.fn(),
   listRunAttempts: vi.fn(),
   getTaxonomyEvaluationJson: vi.fn(),
+  listTaxonomyAssessments: vi.fn(),
+  getTaxonomyAssessment: vi.fn(),
   getRunReports: vi.fn(),
   listReportTemplates: vi.fn(),
   flagEnabled: vi.fn(),
@@ -32,6 +34,8 @@ vi.mock("@/lib/api", async (importOriginal) => {
       getRun: mocks.getRun,
       listRunAttempts: mocks.listRunAttempts,
       getTaxonomyEvaluationJson: mocks.getTaxonomyEvaluationJson,
+      listTaxonomyAssessments: mocks.listTaxonomyAssessments,
+      getTaxonomyAssessment: mocks.getTaxonomyAssessment,
       getRunReports: mocks.getRunReports,
       listReportTemplates: mocks.listReportTemplates,
     },
@@ -180,6 +184,22 @@ describe("RunDetail Taxonomy tab", () => {
 
     expect(await screen.findByText("Result unavailable")).toBeTruthy();
     expect(mocks.getTaxonomyEvaluationJson).not.toHaveBeenCalled();
+  });
+
+  it("opens exact-attempt history on demand and displays a terminal entry without downloading a result", async () => {
+    const user = userEvent.setup();
+    const entry = { assessmentId: "old", taxonomyRevisionId: "catalog-r1", outcome: "not-evaluable",
+      resultAvailable: false, reason: "no-atif" };
+    mocks.listTaxonomyAssessments.mockResolvedValue({ data: [entry] });
+    mocks.getTaxonomyAssessment.mockResolvedValue({ assessment: entry });
+    renderDetail();
+    await screen.findByText("Observed behavior");
+    expect(mocks.listTaxonomyAssessments).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Assessment history" }));
+    await user.click(await screen.findByRole("button", { name: /catalog-r1/ }));
+    expect(await screen.findByText("no-atif")).toBeTruthy();
+    expect(mocks.getTaxonomyAssessment).toHaveBeenCalledWith("request-1", "run-1", "old");
+    expect(screen.queryByText("Download selected result (.json.gz)")).toBeNull();
   });
 
   it("hides generic handler bookkeeping on an unassessed attempt", async () => {

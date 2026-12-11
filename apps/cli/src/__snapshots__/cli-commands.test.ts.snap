@@ -199,16 +199,39 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
     "subcommands": {
       "add": {
         "options": [
+          "--agent-version",
+          "--agents-md",
+          "--codebase",
+          "--count",
+          "--criteria",
+          "--extensions",
+          "--gates",
+          "--max-iterations",
+          "--mcp-servers",
+          "--message",
+          "--model",
+          "--persona",
+          "--profile",
+          "--profile-variations-file",
           "--project",
+          "--reasoning-effort",
           "--request-id",
+          "--resource-param",
+          "--resources",
           "--revision",
+          "--scenario",
+          "--skills",
+          "--traits",
           "--url",
+          "--worker",
         ],
       },
       "create": {
         "options": [
           "--agent-version",
           "--agents-md",
+          "--baseline-profile",
+          "--baseline-version",
           "--codebase",
           "--count",
           "--criteria",
@@ -234,7 +257,7 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
           "--resources",
           "--scenario",
           "--skills",
-          "--taxonomy-revision",
+          "--taxonomy-ref",
           "--traits",
           "--url",
           "--worker",
@@ -335,6 +358,23 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
           "--url",
         ],
       },
+      "set-baseline": {
+        "options": [
+          "--baseline-profile",
+          "--baseline-version",
+          "--project",
+          "--revision",
+          "--url",
+        ],
+      },
+      "set-taxonomy": {
+        "options": [
+          "--project",
+          "--revision",
+          "--taxonomy-ref",
+          "--url",
+        ],
+      },
       "status": {
         "options": [
           "--output",
@@ -344,6 +384,7 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
       },
       "taxonomy-readout": {
         "options": [
+          "--execution",
           "--format",
           "--output",
           "--project",
@@ -1029,7 +1070,17 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
       },
       "taxonomy": {
         "options": [
+          "--assessment-id",
           "--output",
+          "--project",
+          "--url",
+        ],
+      },
+      "taxonomy-history": {
+        "options": [
+          "--after",
+          "--limit",
+          "--project",
           "--url",
         ],
       },

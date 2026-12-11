@@ -46,7 +46,10 @@ the header selector to open a historical attempt, whose URL can be shared
 directly. The compact header is followed by three tabs:
 
 - **Runs** shows the selected attempt's exact linked runs in a sortable,
-  customizable, paginated table.
+  customizable, paginated table. On the current execution, **Create runs**
+  submits only newly configured runs; **Attach existing runs** keeps the
+  selected attempts and their coding status. Both actions keep the same
+  Experiment and publish one membership revision.
 - **Reports** shows one report at a time. The latest report is the default.
   When retries have created previous versions, use the compact version selector
   to open one historical version. A report-type selector appears only when the
@@ -157,21 +160,34 @@ scope experiment create \
   --preview --output json
 ```
 
-With Taxonome enabled, pass `--taxonomy-revision "$REVISION_ID"` to
-`scope experiment create` to pin an exact taxonomy revision by database ID.
-Use `scope taxonomy list --project "$SCOPE_PROJECT"` to find one.
+With Taxonome enabled, pass `--taxonomy-ref ax-taxonomy@r1` to pin an exact
+revision from this project, including when you start empty. A baseline is
+optional and must be an exact profile version in the membership. When a new
+composition designates a common base, Scope uses that version. It never picks
+an arbitrary attached member. Without a baseline you still get assessments
+and summary JSON/Markdown; only the interactive comparison waits.
 
-The existing `--profile` selection also designates the report baseline. Scope
-resolves and pins that exact profile version before expanding variations; it
-does not choose the first expanded member or the best result. Multiple taxonomy
-composition entries must agree on one resolved base. A taxonomy composition
-without an explicit base, or an arbitrary from-existing membership, is rejected
-rather than given a guessed comparison reference.
+```bash
+scope experiment create --project "$SCOPE_PROJECT" --name "Recorded runs" \
+  --request-id "$REQUEST_ID" --taxonomy-ref ax-taxonomy@r1
+scope experiment set-baseline "$EXPERIMENT_ID" --project "$SCOPE_PROJECT" \
+  --revision "$REVISION_ID" --baseline-profile "$PROFILE_ID" --baseline-version "$PROFILE_VERSION_ID"
+```
+
+In the current **Runs** tab, **Select/Change taxonomy** and **Select/Change
+baseline** publish new executions while preserving old reports. A baseline
+edit does not rerun coding or behavioral evaluations. Removing the last
+member of the baseline version clears the current selection. The matching
+CLI commands are `scope experiment set-taxonomy` and `scope experiment set-baseline`.
+Read the current revision ID after each successful edit; a stale edit returns `409`.
 
 The Taxonome readout is separate from the generic Experiment report:
 
 ```bash
 scope run taxonomy "$REQUEST_ID" "$RUN_ID" -o result.json.gz
+scope run taxonomy-history "$REQUEST_ID" "$RUN_ID" --project "$SCOPE_PROJECT"
+scope run taxonomy "$REQUEST_ID" "$RUN_ID" --project "$SCOPE_PROJECT" \
+  --assessment-id "$ASSESSMENT_ID" -o earlier-result.json.gz
 scope experiment taxonomy-readout "$EXPERIMENT_ID" --project "$SCOPE_PROJECT" --retry
 scope experiment taxonomy-readout "$EXPERIMENT_ID" --project "$SCOPE_PROJECT"
 scope experiment taxonomy-readout "$EXPERIMENT_ID" --project "$SCOPE_PROJECT" \
@@ -235,7 +251,7 @@ POST /api/v1/experiments?projectId=project-123
 Content-Type: application/json
 
 {
-  "mode": "compose",
+  "mode": "create",
   "metadata": {
     "name": "Copilot authentication benchmark",
     "description": "Five independent occurrences"
@@ -255,6 +271,13 @@ Content-Type: application/json
 
 The response contains the public Experiment view in `experiment` and
 the created request identifiers in `requestIds`.
+
+Use `mode: "attach"` with a nonempty `requestIds` list to keep existing exact
+attempts instead. To add members later, post `mode: "create"` plus `requests`,
+or `mode: "attach"` plus `requestIds`, to the same Experiment's `/requests`
+endpoint. Include its `expectedExperimentRevisionId`. The CLI equivalent is
+`scope experiment add "$EXPERIMENT_ID" --revision "$REVISION_ID"` with run
+configuration flags or repeatable `--request-id` flags.
 
 Create an empty Experiment with the explicit `empty` mode and an empty
 request vector:

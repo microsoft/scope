@@ -109,6 +109,15 @@ export const ArtifactUnavailable: Story = {
 export const Historical: Story = {
   args: { result: base, readOnlyLabel: "Historical" },
 };
+export const ReusedElement: Story = {
+  args: { result: { ...base, assessment: { assessmentId: "assessment-2", taxonomyRevisionId: "taxonomy-r2",
+    elements: [{ elementId: "observed", resultId: "a".repeat(64), reused: true,
+      originAssessmentId: "assessment-1", originRevisionId: "taxonomy-r1" }] } } },
+  play: async ({ canvas }) => {
+    await expect(canvas.getByText("Reused assessment")).toBeVisible();
+    await expect(canvas.getByText("assessment-1")).toBeVisible();
+  },
+};
 export const Deleted: Story = {
   args: { result: base, readOnlyLabel: "Deleted" },
 };

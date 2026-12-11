@@ -161,8 +161,6 @@ describe("experiment commands", () => {
       body: JSON.stringify({
         mode: "empty",
         metadata: { name: "Empty" },
-        requests: [],
-        requestIds: [],
         reportTemplateIds: [],
       }),
     });
@@ -202,9 +200,8 @@ describe("experiment commands", () => {
       expect(requests[0]).toMatchObject({
         method: "POST",
         body: JSON.stringify({
-          mode: "existing",
+          mode: "attach",
           metadata: { name: "Existing" },
-          requests: [],
           requestIds: ["request-1", "request-2"],
           reportTemplateIds: [],
         }),
@@ -255,6 +252,7 @@ describe("experiment commands", () => {
           method,
           body: JSON.stringify({
             expectedExperimentRevisionId: "revision-1",
+            ...(command === "add" ? { mode: "attach" } : {}),
             requestIds: ["request-1", "request-2"],
           }),
         });
@@ -290,6 +288,30 @@ describe("experiment commands", () => {
     expect(JSON.parse(String(log.mock.calls[0][0]))).toMatchObject([{
       requestCount: 21, requestOffset: 20, requests: [{ requestId: "last", runId: "old-attempt" }],
     }]);
+  });
+
+  it("adds a configuration to the captured Experiment revision without a standalone submission", async () => {
+    const { requests } = mockFetchWith({ experiment, attachedRequestIds: ["new-1", "new-2"] });
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    await makeProgram().parseAsync(["experiment", "add", "exp", "--revision", "r1", "--count", "2",
+      "--message", "Implement it", "--project", "p", "--url", "http://localhost:3100"], { from: "user" });
+    expect(requests).toHaveLength(1);
+    expect(requests[0].url).toContain("/experiments/exp/requests?projectId=p");
+    expect(JSON.parse(requests[0].body)).toEqual({ mode: "create", expectedExperimentRevisionId: "r1",
+      requests: [{ scenario: { task: "Implement it", criteria: [] }, count: 2 }] });
+  });
+
+  it.each([
+    ["set-taxonomy", ["--taxonomy-ref", "catalog@r3"], { taxonomyRef: "catalog@r3" }],
+    ["set-baseline", ["--baseline-profile", "p", "--baseline-version", "p@2"], { baseline: { profileId: "p", profileVersionId: "p@2" } }],
+  ] as const)("sends %s with the revision guard", async (command, args, expected) => {
+    const { requests } = mockFetchWith(experiment);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    await makeProgram().parseAsync(["experiment", command, "exp", "--revision", "r2", ...args,
+      "--project", "p", "--url", "http://localhost:3100"], { from: "user" });
+    expect(requests).toHaveLength(1);
+    expect(requests[0].method).toBe("PUT");
+    expect(JSON.parse(requests[0].body)).toEqual({ expectedExperimentRevisionId: "r2", ...expected });
   });
 
   it("can request current metadata without printing a non-advancing member cursor", async () => {

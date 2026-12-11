@@ -5,7 +5,8 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type RunCreateInput } from "@/lib/api";
-import type { ExperimentView } from "@/lib/experiments";
+import type { ExperimentBaseline, ExperimentView } from "@/lib/experiments";
+import { MemberBaselineField } from "@/components/ExperimentSelectionFields";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -221,8 +222,11 @@ function CollapsibleCard({
 
 export function SubmitRun({
   mode = "run",
+  targetExperiment,
 }: {
   mode?: "run" | "experiment";
+  /** Existing Experiment revision captured when its Create runs form opened. */
+  targetExperiment?: { id: string; revision: string; onClose: () => void; onCreated: (updated: ExperimentView) => void };
 }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -257,7 +261,8 @@ export function SubmitRun({
   const [experimentDescription, setExperimentDescription] = useState("");
   const [experimentReportTemplateIds, setExperimentReportTemplateIds] =
     useState<string[]>([]);
-  const [taxonomyRevisionId, setTaxonomyRevisionId] = useState("");
+  const [taxonomyRef, setTaxonomyRef] = useState("");
+  const [requestedBaseline, setRequestedBaseline] = useState<ExperimentBaseline>();
   const [experimentDescriptionOpen, setExperimentDescriptionOpen] =
     useState(false);
 
@@ -743,13 +748,23 @@ export function SubmitRun({
     | ExperimentView
     | Awaited<ReturnType<typeof api.submitRun>>;
 
+  // An explicit choice is valid only for the exact base version currently displayed.
+  const baseVersion = selectedProfileVersion && selectedBaseProfileVersion?.version !== selectedProfileVersion
+    ? undefined : selectedBaseProfileVersion;
+  const explicitBaseline = hasScenario && baseVersion && requestedBaseline?.profileVersionId === baseVersion._id
+    ? requestedBaseline : undefined;
+
   const submitMutation = useMutation<
     SubmitResult,
     Error,
     { request?: RunCreateInput }
   >({
-    mutationFn: ({ request }: { request?: RunCreateInput }) =>
-      mode === "experiment"
+    mutationFn: ({ request }: { request?: RunCreateInput }) => {
+      if (targetExperiment) {
+        if (!request) throw new Error("Configure at least one new run");
+        return api.createExperimentMembers(targetExperiment.id, targetExperiment.revision, request);
+      }
+      return mode === "experiment"
         ? api.createExperiment({
             metadata: {
               name: experimentName.trim(),
@@ -758,11 +773,17 @@ export function SubmitRun({
                 : {}),
             },
             reportTemplateIds: experimentReportTemplateIds,
-            ...(taxonomyRevisionId ? { taxonomyRevisionId } : {}),
+            ...(taxonomyRef ? { taxonomyRef } : {}),
+            ...(explicitBaseline && { baseline: explicitBaseline }),
             ...(request ? { request } : { empty: true }),
           })
-        : api.submitRun(request!),
+        : api.submitRun(request!);
+    },
     onSuccess: (data) => {
+      if (targetExperiment && "revision" in data) {
+        targetExperiment.onCreated(data);
+        return;
+      }
       if (mode === "experiment" && "experimentId" in data) {
         navigate(`/experiments/${data.experimentId}`);
         return;
@@ -856,7 +877,7 @@ export function SubmitRun({
   const expandedRunCount = compositionProfileCount > 0 ? compositionProfileCount * occurrences : occurrences;
   const submitRunCount = expandedRunCount;
   const usesLegacyComposition =
-    mode === "run" && (occurrences > 1 || selectedVariationCount > 0);
+    !targetExperiment && mode === "run" && (occurrences > 1 || selectedVariationCount > 0);
   const lastVariationDraft = variationDrafts.length > 0 ? variationDrafts[variationDrafts.length - 1] : null;
 
   const lastVariationName = lastVariationDraft
@@ -944,14 +965,14 @@ export function SubmitRun({
           type="button"
           variant="ghost"
           size="icon"
-          onClick={() => navigate(mode === "experiment" ? "/experiments" : "/runs")}
+          onClick={() => targetExperiment ? targetExperiment.onClose() : navigate(mode === "experiment" ? "/experiments" : "/runs")}
           aria-label={mode === "experiment" ? "Back to experiments" : "Back to runs"}
         >
           <ArrowLeft className="h-4 w-4" />
         </Button>
         <div>
           <h1 className="text-3xl font-bold tracking-tight">
-            {mode === "experiment" ? "New Experiment" : "New Run"}
+            {targetExperiment ? "Create runs in this Experiment" : mode === "experiment" ? "New Experiment" : "New Run"}
           </h1>
           <p className="text-muted-foreground">
             {mode === "experiment"
@@ -984,9 +1005,9 @@ export function SubmitRun({
                 <>
                   <Label htmlFor="taxonomyRevision">Taxonomy</Label>
                   <Select
-                    value={taxonomyRevisionId || "none"}
+                    value={taxonomyRef || "none"}
                     onValueChange={(value) =>
-                      setTaxonomyRevisionId(value === "none" ? "" : value)
+                      setTaxonomyRef(value === "none" ? "" : value)
                     }
                   >
                     <SelectTrigger id="taxonomyRevision">
@@ -999,7 +1020,7 @@ export function SubmitRun({
                         .map((taxonomy) => (
                           <SelectItem
                             key={taxonomy._id}
-                            value={taxonomy.latestRevisionId!}
+                            value={`${taxonomy.id}@r${taxonomy.latestRevision}`}
                           >
                             {taxonomy.name} · {taxonomy.id}@r{taxonomy.latestRevision}
                           </SelectItem>
@@ -1011,6 +1032,10 @@ export function SubmitRun({
                   </p>
                 </>
               )}
+              {hasScenario && baseVersion && <MemberBaselineField members={[{ profileId: baseVersion.profileId,
+                profileVersionId: baseVersion._id }]} value={explicitBaseline} onChange={setRequestedBaseline}
+                optional defaultLabel="Use composition default" />}
+              {!hasScenario && <p className="text-xs text-muted-foreground">Add runs before selecting a baseline.</p>}
             </div>
             <div className="space-y-2 sm:col-span-2">
               <Label htmlFor="experimentName">Name *</Label>
@@ -2288,7 +2313,7 @@ export function SubmitRun({
               ) : (
                 <Send className="h-4 w-4" />
               )}
-              {mode === "experiment"
+              {targetExperiment ? `Create ${submitRunCount} ${submitRunCount === 1 ? "run" : "runs"}` : mode === "experiment"
                 ? hasScenario
                   ? `Create experiment with ${submitRunCount} ${
                       submitRunCount === 1 ? "run" : "runs"

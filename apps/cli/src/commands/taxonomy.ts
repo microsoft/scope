@@ -35,18 +35,41 @@ function contentFromFile(path: string): unknown {
 
 /** Fetch the validated exact-run JSON, or save the compressed artifact without text conversion. */
 export function registerRunTaxonomyCommand(run: Command): void {
-  run.command("taxonomy <requestId> <runId>")
+  withProjectOption(run.command("taxonomy <requestId> <runId>")
     .description("Show the exact run's Taxonome result, or save its .json.gz artifact")
     .option("-o, --output <path>", "Destination .json.gz file")
-    .option("-u, --url <url>", "API base URL", getDefaultApiUrl())
+    .option("--assessment-id <id>", "Open a previously published assessment for this exact attempt")
+    .option("-u, --url <url>", "API base URL", getDefaultApiUrl()))
     .action(async (requestId, runId, options) => {
       try {
         const path = `/requests/${encodeURIComponent(requestId)}/runs/${encodeURIComponent(runId)}/taxonomy-evaluation`;
-        if (!options.output) { print(await request(options.url, `${path}/json`)); return; }
-        const response = await apiFetch(options.url, `${path}/content`);
+        const selector = options.assessmentId ? `?assessmentId=${encodeURIComponent(options.assessmentId)}` : "";
+        const scoped = options.assessmentId || options.project ? { projectId: requireProjectId(options.project) } : undefined;
+        if (!options.output) { print(await request(options.url, `${path}/json${selector}`, scoped)); return; }
+        const response = await apiFetch(options.url, `${path}/content${selector}`, scoped);
         if (!response.ok) throw await readApiError(response);
         writeFileSync(resolve(options.output), Buffer.from(await response.arrayBuffer()));
         console.log(successText(`Saved Taxonome result to ${options.output}`));
+      } catch (error) {
+        console.error(errorText("Error:"), error instanceof Error ? error.message : error);
+        process.exitCode = 1;
+      }
+    });
+
+  withProjectOption(run.command("taxonomy-history <requestId> <runId> [assessmentId]")
+    .description("List assessment metadata, or inspect a published assessment and its origin")
+    .option("--limit <count>", "Number of entries per page (maximum 100)")
+    .option("--after <cursor>", "Opaque cursor returned by the previous page")
+    .option("-u, --url <url>", "API base URL", getDefaultApiUrl()))
+    .action(async (requestId, runId, assessmentId, options) => {
+      try {
+        const path = `/requests/${encodeURIComponent(requestId)}/runs/${encodeURIComponent(runId)}/taxonomy-assessments`;
+        const params = new URLSearchParams();
+        if (options.limit) params.set("limit", options.limit);
+        if (options.after) params.set("after", options.after);
+        if (assessmentId && params.size) throw new Error("Paging options apply only to history lists");
+        const suffix = assessmentId ? `/${encodeURIComponent(assessmentId)}` : params.size ? `?${params}` : "";
+        print(await request(options.url, path + suffix, { projectId: requireProjectId(options.project) }));
       } catch (error) {
         console.error(errorText("Error:"), error instanceof Error ? error.message : error);
         process.exitCode = 1;
@@ -59,18 +82,20 @@ export function registerExperimentTaxonomyReadout(experiment: Command): void {
   withProjectOption(experiment.command("taxonomy-readout <id>")
     .description("Inspect, generate, or download the pinned Experiment's typed Taxonome readout")
     .addOption(new Option("--retry", "Queue generation or regeneration").conflicts("format"))
-    .addOption(new Option("--format <format>", "Download the completed artifact instead of status").choices(["json", "markdown", "interactive-json"]))
+    .addOption(new Option("--format <format>", "Download the completed artifact instead of status").choices(["json", "markdown", "interactive-json", "interactive-html"]))
+    .addOption(new Option("--execution <id>", "Read the immutable published outcome of a specific execution").conflicts("retry"))
     .option("-o, --output <path>", "Write the response to a file instead of stdout")
     .option("-u, --url <url>", "API base URL", getDefaultApiUrl()))
     .action(async (id, options) => {
       try {
-        if (options.format === "interactive-json") {
+        if (options.format === "interactive-json" || options.format === "interactive-html") {
+          if (options.format === "interactive-html" && !options.output) throw new Error("Offline HTML requires -o <path>");
           await downloadCompleteTaxonomyReadout(options.url, `/experiments/${encodeURIComponent(id)}/taxonomy-readout`,
-            requireProjectId(options.project), options.output);
+            requireProjectId(options.project), options.output, options.execution, options.format === "interactive-html");
           return;
         }
         const suffix = options.retry ? "/retry" : options.format ? `/${options.format}` : "";
-        const path = `/experiments/${encodeURIComponent(id)}/taxonomy-readout${suffix}`;
+        const path = `/experiments/${encodeURIComponent(id)}/taxonomy-readout${suffix}${options.execution ? `?executionId=${encodeURIComponent(options.execution)}` : ""}`;
         const projectId = requireProjectId(options.project);
         const response = await apiFetch(options.url, path, {
           projectId,

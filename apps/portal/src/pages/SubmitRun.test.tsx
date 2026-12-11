@@ -245,7 +245,7 @@ describe("SubmitRun Experiment composition", () => {
       expect(api.createExperiment).toHaveBeenCalledWith({
         metadata: { name: "Copilot comparison" },
         reportTemplateIds: [],
-        taxonomyRevisionId: "revision-2",
+        taxonomyRef: "ax-taxonomy@r2",
         request: expect.objectContaining({
           scenario: {
             task: "Build a hello-world CLI",

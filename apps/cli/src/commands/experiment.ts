@@ -48,6 +48,9 @@ interface ExperimentLifecycle {
 }
 
 interface ExperimentExecution {
+  taxonomyOutputs?: { summary: boolean; comparison: boolean };
+  taxonomy?: TaxonomyPin;
+  baseline?: Baseline;
   experimentExecutionId: string;
   attemptNumber: number;
   version?: number;
@@ -71,7 +74,7 @@ interface ExperimentExecution {
   discardReason?: string;
   supersededAt?: string;
   supersededByExperimentExecutionId?: string;
-  supersededReason?: "rollover" | "retry" | "membership" | "templates";
+  supersededReason?: "rollover" | "retry" | "membership" | "templates" | "taxonomy" | "baseline";
   archivedAt?: string;
 }
 
@@ -92,7 +95,11 @@ interface ExperimentRequestSummary {
   workerType?: string;
   model?: string;
   profileId?: string;
+  profileVersionId?: string;
 }
+
+interface TaxonomyPin { taxonomyRevisionId: string; ref: string; contentSha256: string }
+interface Baseline { profileId: string; profileVersionId: string }
 
 interface ExperimentView {
   experimentId: string;
@@ -103,6 +110,8 @@ interface ExperimentView {
     revisionNumber: number;
     memberCount: number;
     reportTemplateIds: string[];
+    taxonomy?: TaxonomyPin;
+    baseline?: Baseline;
     membershipFingerprint?: string;
     definitionFingerprint?: string;
     createdAt?: string;
@@ -159,6 +168,18 @@ function numberField(value: JsonRecord, key: string, name: string): number {
   return field;
 }
 
+function selections(item: JsonRecord): { taxonomy?: TaxonomyPin; baseline?: Baseline } {
+  const pin = item.taxonomy === undefined ? undefined : asRecord(item.taxonomy, "taxonomy selection");
+  const raw = item.baseline ?? pin?.baseline;
+  const base = raw === undefined ? undefined : asRecord(raw, "baseline selection");
+  return {
+    ...(pin && { taxonomy: { taxonomyRevisionId: stringField(pin, "taxonomyRevisionId", "taxonomy")!,
+      ref: stringField(pin, "ref", "taxonomy")!, contentSha256: stringField(pin, "contentSha256", "taxonomy")! } }),
+    ...(base && { baseline: { profileId: stringField(base, "profileId", "baseline")!,
+      profileVersionId: stringField(base, "profileVersionId", "baseline")! } }),
+  };
+}
+
 function parseBlocker(value: unknown): ExperimentBlocker {
   const blocker = asRecord(value, "experiment blocker");
   return {
@@ -181,6 +202,7 @@ function parseRequestSummary(value: unknown): ExperimentRequestSummary {
     workerType: stringField(request, "workerType", "experiment request", true),
     model: stringField(request, "model", "experiment request", true),
     profileId: stringField(request, "profileId", "experiment request", true),
+    profileVersionId: stringField(request, "profileVersionId", "experiment request", true),
   };
 }
 
@@ -218,7 +240,12 @@ function parseExecution(value: unknown): ExperimentExecution {
   const report = execution.report === undefined
     ? undefined
     : asRecord(execution.report, "experiment report");
+  const outputs = execution.taxonomyOutputs === undefined ? undefined : asRecord(execution.taxonomyOutputs, "taxonomy outputs");
+  if (outputs && (typeof outputs.summary !== "boolean" || typeof outputs.comparison !== "boolean")) {
+    throw new Error("Invalid experiment taxonomy output eligibility");
+  }
   return {
+    ...(outputs && { taxonomyOutputs: { summary: outputs.summary === true, comparison: outputs.comparison === true } }),
     experimentExecutionId: stringField(
       execution,
       "experimentExecutionId",
@@ -240,6 +267,7 @@ function parseExecution(value: unknown): ExperimentExecution {
     requestCount: typeof execution.requestCount === "number" ? execution.requestCount : requestVector.requestCount,
     requestOffset: typeof execution.requestOffset === "number" ? execution.requestOffset : undefined,
     requests: requestVector.requests,
+    ...selections(execution),
     handlerProgress: progress,
     reportTemplates: asRecord(
       execution.reportTemplates ?? {},
@@ -274,7 +302,8 @@ function parseExecution(value: unknown): ExperimentExecution {
       execution.supersededReason === "rollover" ||
       execution.supersededReason === "retry" ||
       execution.supersededReason === "membership" ||
-      execution.supersededReason === "templates"
+      execution.supersededReason === "templates" ||
+      execution.supersededReason === "taxonomy" || execution.supersededReason === "baseline"
         ? execution.supersededReason
         : undefined,
     archivedAt: stringField(execution, "archivedAt", "experiment execution", true),
@@ -313,6 +342,7 @@ function parseExperiment(value: unknown): ExperimentView {
       ),
     },
     revision: {
+      ...selections(revision),
       experimentRevisionId: stringField(
         revision,
         "experimentRevisionId",
@@ -596,6 +626,20 @@ function addRunConfigurationOptions(command: Command): Command {
     );
 }
 
+/** A baseline is an exact lineage/version pair, never a floating profile alias. */
+function baselineFromOptions(options: { baselineProfile?: string; baselineVersion?: string }) {
+  if (!options.baselineProfile && !options.baselineVersion) return undefined;
+  if (!options.baselineProfile || !options.baselineVersion) throw new Error("Specify both --baseline-profile and --baseline-version");
+  return { profileId: options.baselineProfile, profileVersionId: options.baselineVersion };
+}
+
+/** Reject ignored configuration flags, including flags whose defaults are nonempty. */
+function rejectConfiguration(command: Command, intent: string) {
+  const keys = addRunConfigurationOptions(new Command()).options.map(option => option.attributeName());
+  const conflicts = keys.filter(key => command.getOptionValueSource(key) === "cli");
+  if (conflicts.length) throw new Error(`${intent} cannot be combined with run configuration options: ${conflicts.join(", ")}`);
+}
+
 function buildRequest(options: Record<string, unknown>): {
   request: JsonRecord;
   profileCount: number;
@@ -728,9 +772,11 @@ export function registerExperimentCommands(program: Command): void {
             [],
           )
           .option(
-            "--taxonomy-revision <id>",
-            "Pin one exact taxonomy revision database ID",
+            "--taxonomy-ref <ref>",
+            "Pin a project-scoped exact taxonomy revision (e.g. ax-taxonomy@r1)",
           )
+          .option("--baseline-profile <id>", "Exact member profile lineage ID")
+          .option("--baseline-version <id>", "Exact member profile version ID")
           .option("--empty", "Create an explicit empty experiment")
           .option(
             "--request-id <id>",
@@ -754,80 +800,26 @@ export function registerExperimentCommands(program: Command): void {
         name: options.name,
         ...(options.description ? { description: options.description } : {}),
       };
-      if (options.empty) {
-        const conflicting = [
-          "scenario",
-          "message",
-          "worker",
-          "criteria",
-          "profile",
-          "profileVariationsFile",
-          "count",
-        ].filter((key) => options[key] !== undefined);
-        if (conflicting.length > 0) {
-          throw new Error(
-            `--empty cannot be combined with run configuration options: ${conflicting.join(", ")}`,
-          );
-        }
-      }
+      const baseline = baselineFromOptions(options);
+      if (options.empty && baseline) throw new Error("Add runs before selecting a baseline");
+      if (options.empty) rejectConfiguration(create, "--empty");
       const requestIds = Array.isArray(options.requestId)
         ? options.requestId as string[]
         : [];
       if (options.empty && requestIds.length > 0) {
         throw new Error("--empty cannot be combined with --request-id");
       }
-      if (requestIds.length > 0) {
-        const conflicting = [
-          "scenario",
-          "message",
-          "worker",
-          "criteria",
-          "profile",
-          "profileVariationsFile",
-          "count",
-        ].filter((key) => options[key] !== undefined);
-        if (conflicting.length > 0) {
-          throw new Error(
-            `--request-id cannot be combined with run configuration options: ${conflicting.join(", ")}`,
-          );
-        }
-      }
+      if (requestIds.length) rejectConfiguration(create, "--request-id");
       const built =
         options.empty || requestIds.length > 0
           ? undefined
           : buildRequest(options);
-      const body = options.empty
-        ? {
-            mode: "empty" as const,
-            metadata,
-            requests: [],
-            requestIds: [],
-            reportTemplateIds: options.reportTemplate as string[],
-            ...(options.taxonomyRevision
-              ? { taxonomyRevisionId: options.taxonomyRevision as string }
-              : {}),
-          }
-        : requestIds.length > 0
-          ? {
-              mode: "existing" as const,
-              metadata,
-              requests: [],
-              requestIds,
-              reportTemplateIds: options.reportTemplate as string[],
-              ...(options.taxonomyRevision
-                ? { taxonomyRevisionId: options.taxonomyRevision as string }
-                : {}),
-            }
-          : {
-            mode: "compose" as const,
-            metadata,
-            requests: [built!.request],
-            requestIds: [],
-            reportTemplateIds: options.reportTemplate as string[],
-            ...(options.taxonomyRevision
-              ? { taxonomyRevisionId: options.taxonomyRevision as string }
-              : {}),
-          };
+      const body = {
+        mode: options.empty ? "empty" : requestIds.length ? "attach" : "create",
+        metadata, ...(built ? { requests: [built.request] } : {}), ...(requestIds.length ? { requestIds } : {}),
+        reportTemplateIds: options.reportTemplate as string[],
+        ...(options.taxonomyRef && { taxonomyRef: options.taxonomyRef }), ...(baseline && { baseline }),
+      };
       const expandedRunCount = built
         ? built.profileCount * built.occurrences
         : 0;
@@ -910,7 +902,7 @@ export function registerExperimentCommands(program: Command): void {
           "--revision <id>",
           "Expected current Experiment revision ID",
         )
-        .requiredOption(
+        .option(
           "--request-id <id>",
           "Request ID (repeatable)",
           collectRepeatable,
@@ -921,6 +913,10 @@ export function registerExperimentCommands(program: Command): void {
       try {
         const projectId = requireProjectId(options.project);
         const requestIds = options.requestId as string[];
+        if (requestIds.length && method === "POST") rejectConfiguration(command, "--request-id");
+        if (!requestIds.length && method === "DELETE") throw new Error("--request-id is required to remove runs");
+        const intent = method === "DELETE" ? { requestIds } : requestIds.length
+          ? { mode: "attach", requestIds } : { mode: "create", requests: [buildRequest(options).request] };
         const response = await apiFetch(
           options.url,
           `/experiments/${encodeURIComponent(id)}/requests`,
@@ -929,7 +925,7 @@ export function registerExperimentCommands(program: Command): void {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               expectedExperimentRevisionId: options.revision,
-              requestIds,
+              ...intent,
             }),
             projectId,
           },
@@ -940,9 +936,11 @@ export function registerExperimentCommands(program: Command): void {
           `experiment membership ${verb}`,
         );
         const updated = parseExperiment(result.experiment);
+        const ids = method === "DELETE" ? result.detachedRequestIds : result.requestIds ?? result.attachedRequestIds;
+        if (!Array.isArray(ids) || !ids.every(id => typeof id === "string")) throw new Error("Invalid experiment membership request IDs");
         console.log(
           successText(
-            `${requestIds.length} request${requestIds.length === 1 ? "" : "s"} ${verb}`,
+            `${ids.length} request${ids.length === 1 ? "" : "s"} ${verb}`,
           ),
         );
         console.log(
@@ -962,10 +960,10 @@ export function registerExperimentCommands(program: Command): void {
   };
 
   membershipAction(
-    experiment
+    addRunConfigurationOptions(experiment
       .command("add")
       .alias("move")
-      .description("Move standalone requests into an Experiment"),
+      .description("Add newly configured runs or attach existing standalone requests")),
     "POST",
     "added",
   );
@@ -976,6 +974,30 @@ export function registerExperimentCommands(program: Command): void {
     "DELETE",
     "removed",
   );
+
+  for (const field of ["taxonomy", "baseline"] as const) {
+    const edit = withProjectOption(experiment.command(`set-${field} <id>`)
+      .description(`Select or change the current Experiment ${field}`)
+      .requiredOption("--revision <id>", "Expected current Experiment revision ID")
+      .option("-u, --url <url>", "API base URL", getDefaultApiUrl()));
+    if (field === "taxonomy") edit.requiredOption("--taxonomy-ref <ref>", "Exact taxonomy ref (slug@rN)");
+    else edit.requiredOption("--baseline-profile <id>", "Member profile lineage ID")
+      .requiredOption("--baseline-version <id>", "Member profile version ID");
+    edit.action(async (id, options) => {
+      try {
+        const response = await apiFetch(options.url, `/experiments/${encodeURIComponent(id)}/${field}`, {
+          method: "PUT", projectId: requireProjectId(options.project), headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ expectedExperimentRevisionId: options.revision,
+            ...(field === "taxonomy" ? { taxonomyRef: options.taxonomyRef } : { baseline: baselineFromOptions(options) }) }),
+        });
+        if (!response.ok) await throwApiError(response);
+        console.log(JSON.stringify(await json(response), null, 2));
+      } catch (error) {
+        console.error(errorText("Error:"), error instanceof Error ? error.message : error);
+        process.exitCode = 1;
+      }
+    });
+  }
 
   withProjectOption(
     experiment

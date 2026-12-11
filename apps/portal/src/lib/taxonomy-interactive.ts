@@ -15,6 +15,7 @@ const integritySchema = z.object({
 
 /** Public metadata only; storage paths, leases and claim credentials are never accepted. */
 export const interactiveReferenceSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("waiting"), reason: z.literal("baseline-required") }).strict(),
   z.object({
     status: z.literal("done"), schemaVersion: z.literal("taxonome/interactive-report/v1"),
     generation: z.string().min(1), memberCount: z.number().int().positive().max(MAX_MEMBERS),

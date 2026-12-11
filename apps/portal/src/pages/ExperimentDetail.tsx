@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArchiveRestore,
   ArrowLeft,
@@ -22,6 +22,7 @@ import {
 } from "react-router-dom";
 import { toast } from "sonner";
 import { ExperimentReportCard } from "@/components/ExperimentReportCard";
+import { ExperimentRunActions } from "@/components/ExperimentRunActions";
 import { ExperimentStatusCard } from "@/components/ExperimentStatusCard";
 import { TaxonomyInteractiveReport } from "@/components/TaxonomyInteractiveReport";
 import { ShortId } from "@/components/ShortId";
@@ -312,6 +313,16 @@ function ExecutionSummary({
             <div className="font-medium">{execution.version}</div>
           </div>
         )}
+        {execution.taxonomy && <div>
+          <div className="text-muted-foreground">Taxonomy revision</div><div>{execution.taxonomy.ref}</div>
+        </div>}
+        {execution.baseline && <div>
+          <div className="text-muted-foreground">Baseline version</div><div>{execution.baseline.profileVersionId}</div>
+        </div>}
+        {execution.taxonomy && execution.taxonomyOutputs && <div>
+          <div className="text-muted-foreground">Eligible outputs</div>
+          <div>{execution.taxonomyOutputs.comparison ? "Summary and comparison" : execution.taxonomyOutputs.summary ? "Summary only" : "Waiting for members"}</div>
+        </div>}
         {execution.startedAt && (
           <div>
             <div className="text-muted-foreground">Started</div>
@@ -458,13 +469,16 @@ export function ExperimentDetail() {
         : 5_000;
     },
   });
-  const executionsQuery = useQuery({
+  const executionsQuery = useInfiniteQuery({
     queryKey: ["experiment-executions", id],
-    queryFn: () =>
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
       api.listExperimentExecutions(id!, {
+        cursor: pageParam,
         limit: 100,
         includeDeleted: Boolean(experimentQuery.data?.lifecycle),
       }),
+    getNextPageParam: page => page.nextCursor,
     enabled: Boolean(id) && experimentQuery.isSuccess,
   });
   const templatesQuery = useQuery({
@@ -694,7 +708,7 @@ export function ExperimentDetail() {
         experimentQuery.data.execution,
       );
     }
-    for (const execution of executionsQuery.data?.items ?? []) {
+    for (const execution of executionsQuery.data?.pages.flatMap(page => page.items) ?? []) {
       byId.set(execution.experimentExecutionId, execution);
     }
     if (selectedExecutionQuery.data) {
@@ -703,16 +717,23 @@ export function ExperimentDetail() {
         selectedExecutionQuery.data,
       );
     }
-    return [...byId.values()].sort(
-      (left, right) => right.attemptNumber - left.attemptNumber,
-    );
+    // The API orders by revision first. Different revisions may each have an attempt 1.
+    return [...byId.values()];
   }, [
-    executionsQuery.data?.items,
+    executionsQuery.data,
     experimentQuery.data?.execution,
     selectedExecutionQuery.data,
   ]);
 
   const activeExecution = selectedExecutionQuery.data;
+  const repeatedAttempts = useMemo(() => {
+    const seen = new Set<number>(), duplicates = new Set<number>();
+    for (const { attemptNumber } of attemptOptions) {
+      if (seen.has(attemptNumber)) duplicates.add(attemptNumber);
+      seen.add(attemptNumber);
+    }
+    return duplicates;
+  }, [attemptOptions]);
   const activeExperiment =
     experimentQuery.data && activeExecution
       ? selectedExperimentView(experimentQuery.data, activeExecution)
@@ -746,14 +767,13 @@ export function ExperimentDetail() {
     ? (requestedTab as ExperimentDetailTab)
     : defaultTab;
 
-  // Readout routes address only the current execution. Never substitute the revision's pin.
+  // Select the execution's own pin, never a later pin from the root Experiment.
   const selectedTaxonomy = activeExecution?.taxonomy;
-  const showTaxonomyReadout = Boolean(taxonomeEnabled && selectedTaxonomy && !isViewingHistorical &&
-    activeExecution?.experimentExecutionId === currentExecutionId);
+  const showTaxonomyReadout = Boolean(taxonomeEnabled && selectedTaxonomy && activeExecution?.experimentExecutionId === activeExecutionId);
   const taxonomyReadoutQuery = useQuery({
     queryKey: ["experiment-taxonomy-readout", id, experimentQuery.data?.projectId, activeExecutionId, selectedTaxonomy?.taxonomyRevisionId],
     queryFn: async ({ signal }) => {
-      const readout = await api.getTaxonomyReadout(id!, signal);
+      const readout = await api.getTaxonomyReadout(id!, signal, activeExecutionId);
       if (readout.experimentExecutionId !== activeExecutionId ||
           readout.taxonomyRevisionId !== selectedTaxonomy?.taxonomyRevisionId) {
         throw new Error("The current Taxonome execution has changed. Refresh the experiment.");
@@ -1259,11 +1279,15 @@ export function ExperimentDetail() {
                     >
                       Attempt {execution.attemptNumber}
                       {current ? " · current" : " · historical"}
+                      {repeatedAttempts.has(execution.attemptNumber)
+                        ? ` · ${execution.experimentExecutionId.slice(0, 8)}` : ""}
                     </SelectItem>
                   );
                 })}
               </SelectContent>
             </Select>
+            {executionsQuery.hasNextPage && <Button size="sm" variant="link" disabled={executionsQuery.isFetchingNextPage}
+              onClick={() => void executionsQuery.fetchNextPage()}>Load older executions</Button>}
           </div>
         </div>
       </header>
@@ -1340,6 +1364,15 @@ export function ExperimentDetail() {
                   }
                   actions={
                     <div className="flex flex-wrap items-center gap-2">
+                      {!isViewingHistorical && !lifecycleActive && <ExperimentRunActions experiment={experiment}
+                        taxonomeEnabled={taxonomeEnabled} onSuccess={updated => {
+                          queryClient.setQueryData(["experiment", id], updated);
+                          void queryClient.invalidateQueries({ queryKey: ["experiment-executions", id] });
+                          void queryClient.invalidateQueries({ queryKey: ["experiment-attach-candidates"] });
+                          void queryClient.invalidateQueries({ queryKey: ["experiments"] });
+                          void queryClient.invalidateQueries({ queryKey: ["runs"] });
+                          setSelectedRequestIds(new Set()); setPage(1); setSearchParams({ tab: "runs" });
+                        }} />}
                       {!isViewingHistorical && (
                         <Button
                           variant="outline"
@@ -1499,15 +1532,15 @@ export function ExperimentDetail() {
                 <CardHeader>
                   <CardTitle className="flex items-center justify-between gap-4">
                     <span>Taxonome readout</span>
-                    <Button
+                    {!isViewingHistorical && <Button
                       size="sm"
                       variant="outline"
-                      disabled={retryTaxonomyReadout.isPending || taxonomyReadoutQuery.isLoading || Boolean(readoutError) || selectedReadout?.status === "processing"}
+                      disabled={!activeExecution.requestCount || retryTaxonomyReadout.isPending || taxonomyReadoutQuery.isLoading || Boolean(readoutError) || selectedReadout?.status === "processing"}
                       onClick={() => retryTaxonomyReadout.mutate()}
                     >
                       <RotateCcw className="mr-2 h-4 w-4" />
                       Retry
-                    </Button>
+                    </Button>}
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3 text-sm">
@@ -1522,15 +1555,21 @@ export function ExperimentDetail() {
                       {selectedReadout.status === "done" && (
                         <div className="flex gap-2">
                           <Button asChild size="sm" variant="outline">
-                            <a href={`/api/v1/experiments/${encodeURIComponent(id!)}/taxonomy-readout/json?projectId=${encodeURIComponent(experiment.projectId)}`}>
+                            <a href={`/api/v1/experiments/${encodeURIComponent(id!)}/taxonomy-readout/json?${new URLSearchParams({ projectId: experiment.projectId, executionId: activeExecution.experimentExecutionId })}`}>
                               {selectedReadout.partCount ? `JSON index (${selectedReadout.partCount} parts)` : "JSON"}
                             </a>
                           </Button>
                           <Button asChild size="sm" variant="outline">
-                            <a href={`/api/v1/experiments/${encodeURIComponent(id!)}/taxonomy-readout/markdown?projectId=${encodeURIComponent(experiment.projectId)}`}>
+                            <a href={`/api/v1/experiments/${encodeURIComponent(id!)}/taxonomy-readout/markdown?${new URLSearchParams({ projectId: experiment.projectId, executionId: activeExecution.experimentExecutionId })}`}>
                               Markdown
                             </a>
                           </Button>
+                          {selectedReadout.interactive?.status === "done" && <Button asChild size="sm" variant="outline">
+                            <a download href={`/api/v1/experiments/${encodeURIComponent(id!)}/taxonomy-readout/interactive/html?${new URLSearchParams({
+                              projectId: experiment.projectId, executionId: activeExecution.experimentExecutionId,
+                              taxonomyRevisionId: selectedReadout.taxonomyRevisionId, generation: selectedReadout.interactive.generation,
+                            })}`}>Download HTML</a>
+                          </Button>}
                         </div>
                       )}
                       {selectedReadout.status === "done" && selectedReadout.partCount && (
@@ -1549,6 +1588,9 @@ export function ExperimentDetail() {
                           reference={selectedReadout.interactive}
                         />
                       )}
+                      {selectedReadout.interactive?.status === "waiting" && (
+                        <p>Select a member baseline to generate the interactive comparison. Summary downloads are available.</p>
+                      )}
                       {selectedReadout.interactive?.status === "unavailable" && (
                         <p className="text-muted-foreground">
                           Interactive view unavailable: {selectedReadout.interactive.memberCount.toLocaleString()} members exceeds the
@@ -1561,7 +1603,8 @@ export function ExperimentDetail() {
                     </>
                   ) : (
                     <p className="text-muted-foreground">
-                      The report is generated automatically when every exact member's pinned evaluation is ready. Retry is available for recovery.
+                      {isViewingHistorical ? "No typed report was published for this historical execution." :
+                        "The report is generated automatically when every exact member's pinned evaluation is ready. Retry is available for recovery."}
                     </p>
                   )}
                 </CardContent>
