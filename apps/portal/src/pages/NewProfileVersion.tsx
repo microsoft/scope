@@ -264,6 +264,7 @@ export function NewProfileVersion() {
               setModelRouting(routing);
               if (routing) setReasoningEffort("");
             }}
+            agentSupportResolved={agentsLoaded}
           />
 
           {!modelRouting && (

@@ -54,6 +54,8 @@ interface ModelRoutingSelectProps {
   modelRouting?: ModelRouting;
   onModelChange: (model: string) => void;
   onModelRoutingChange: (modelRouting: ModelRouting | undefined) => void;
+  /** Whether agent/version support has finished loading and is authoritative. */
+  agentSupportResolved?: boolean;
   disabled?: boolean;
   historicalModel?: boolean;
 }
@@ -68,6 +70,7 @@ export function ModelRoutingSelect({
   modelRouting,
   onModelChange,
   onModelRoutingChange,
+  agentSupportResolved = true,
   disabled = false,
   historicalModel = false,
 }: ModelRoutingSelectProps) {
@@ -77,24 +80,36 @@ export function ModelRoutingSelect({
     selectedAgentVersion
   );
   const routingSupported =
-    verifiedRoutingSupport || (disabled && !!modelRouting);
+    verifiedRoutingSupport ||
+    (!!modelRouting && (disabled || !agentSupportResolved));
   const selectableTiers =
     catalog?.status === "available"
       ? catalog.tiers.filter((tier) => tier.enabled && tier.pickerVisible)
       : [];
   const routingSelectable = routingSupported && selectableTiers.length > 0;
   const historicalTier =
+    agentSupportResolved &&
+    modelRouting &&
+    !selectableTiers.some((entry) => entry.tier === modelRouting.tier);
+  const unresolvedTier =
+    !agentSupportResolved &&
     modelRouting &&
     !selectableTiers.some((entry) => entry.tier === modelRouting.tier);
   const mode = modelRouting ? "routing" : "fixed";
 
   useEffect(() => {
-    if (!disabled && modelRouting && !verifiedRoutingSupport) {
+    if (
+      agentSupportResolved &&
+      !disabled &&
+      modelRouting &&
+      !verifiedRoutingSupport
+    ) {
       onModelRoutingChange(undefined);
       if (!model) onModelChange(agent?.defaultModel ?? models[0] ?? "");
     }
   }, [
     agent?.defaultModel,
+    agentSupportResolved,
     disabled,
     model,
     modelRouting,
@@ -188,6 +203,11 @@ export function ModelRoutingSelect({
               <SelectValue placeholder="Select a concrete Fusion tier" />
             </SelectTrigger>
             <SelectContent>
+              {unresolvedTier && (
+                <SelectItem value={modelRouting.tier} disabled>
+                  {modelRouting.tier[0].toUpperCase() + modelRouting.tier.slice(1)}
+                </SelectItem>
+              )}
               {historicalTier && modelRouting && (
                 <SelectItem value={modelRouting.tier} disabled>
                   {modelRouting.tier} (unavailable)

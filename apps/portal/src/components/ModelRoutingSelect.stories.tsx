@@ -97,6 +97,31 @@ export const AutomaticRouting: Story = {
   ),
 };
 
+export const SavedRoutingWhileAgentLoads: Story = {
+  args: {
+    models: [],
+    capabilitiesMap: new Map(),
+    model: "",
+    modelRouting: { engine: "fusion", tier: "high" },
+    onModelChange: () => {},
+    onModelRoutingChange: () => {},
+    agentSupportResolved: false,
+  },
+  render: () => (
+    <div className="max-w-md p-4">
+      <ModelRoutingSelect
+        models={[]}
+        capabilitiesMap={new Map()}
+        model=""
+        modelRouting={{ engine: "fusion", tier: "high" }}
+        onModelChange={() => {}}
+        onModelRoutingChange={() => {}}
+        agentSupportResolved={false}
+      />
+    </div>
+  ),
+};
+
 export const HistoricalUnavailableTier: Story = {
   args: {
     models: copilotAgent.supportedModels,

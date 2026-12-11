@@ -67,7 +67,12 @@ import { normalizeResourceBindingSpecs, resolveResourceBindings } from "./submis
 import {
   validateGatesForSubmit, prepareSubmissionHarness,
 } from "./submission-harness.js";
-import { resolveSubmissionConfig, newPendingRequest, SubmissionInputSchema } from "./submission-config.js";
+import {
+  assertValidResolvedModelSelection,
+  resolveSubmissionConfig,
+  newPendingRequest,
+  SubmissionInputSchema,
+} from "./submission-config.js";
 import { SubmissionError } from "./submission-profile.js";
 import {
   packRunIntoTar,
@@ -1335,9 +1340,30 @@ apiRoute(ctx.app, ctx.registry, {
           : overrides?.model !== undefined
             ? undefined
             : original.modelRouting;
-        const effectiveReasoningEffort = activeProfileVersion?.reasoningEffort
+        const requestedReasoningEffort = activeProfileVersion?.reasoningEffort
           ? activeProfileVersion.reasoningEffort
           : (overrides?.reasoningEffort !== undefined ? overrides.reasoningEffort : original.reasoningEffort);
+        const explicitReasoningEffort = overrides?.reasoningEffort ?? undefined;
+        const effectiveReasoningEffort = effectiveModelRouting
+          ? undefined
+          : requestedReasoningEffort ?? undefined;
+        const validatedReasoningEffort = effectiveModelRouting
+          ? activeProfileVersion?.reasoningEffort ?? explicitReasoningEffort
+          : effectiveReasoningEffort;
+        try {
+          assertValidResolvedModelSelection({
+            model: effectiveModel ?? undefined,
+            modelRouting: effectiveModelRouting,
+            reasoningEffort: validatedReasoningEffort,
+          });
+        } catch (error) {
+          if (!(error instanceof SubmissionError)) throw error;
+          res.status(error.status).json({
+            ...error.payload,
+            originalRequestId: original._id,
+          });
+          return;
+        }
         const effectiveMcpServers = activeProfileVersion
           ? (activeProfileVersion.mcpServers ?? null)
           : (overrides?.mcpServers !== undefined ? overrides.mcpServers : original.mcpServers);

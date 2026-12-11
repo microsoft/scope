@@ -64,7 +64,7 @@ export function ProfileCreateForm({
   const [selectedExtensions, setSelectedExtensions] = useState<string[]>([]);
   const strictAgentCapabilities = useStrictAgentCapabilities();
 
-  const { data: agents = [] } = useQuery({
+  const { data: agents = [], isSuccess: agentsLoaded } = useQuery({
     queryKey: ["agents"],
     queryFn: () => api.listAgents(),
   });
@@ -294,6 +294,7 @@ export function ProfileCreateForm({
               setModelRouting(routing);
               if (routing) setReasoningEffort("");
             }}
+            agentSupportResolved={agentsLoaded}
           />
 
           {!modelRouting && (

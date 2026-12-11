@@ -2007,6 +2007,7 @@ export function SubmitRun({
                 setModelRouting(routing);
                 if (routing) setReasoningEffort("");
               }}
+              agentSupportResolved={agentsLoaded}
               disabled={profileLocked}
               historicalModel={profileLocked && modelIsHistorical}
             />

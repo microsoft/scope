@@ -2673,6 +2673,54 @@ describe("API Endpoints", () => {
       expect(doc).toHaveProperty("reasoningEffort", "low");
     });
 
+    it("rejects request effort after merging a Fusion profile", async () => {
+      (mocks.profileCollection.findOne as any).mockResolvedValue({
+        _id: "fusion-profile",
+        name: "Fusion Profile",
+        latestVersion: 1,
+      });
+      (mocks.profileVersionCollection.findOne as any).mockResolvedValue({
+        _id: "fusion-profile-v1",
+        profileId: "fusion-profile",
+        version: 1,
+        workerType: "coder-acp-copilot",
+        modelRouting: { engine: "fusion", tier: "high" },
+        mcpServers: [],
+        skillRevisions: [],
+        extensions: [],
+      });
+      (mocks.agentCollection.findOne as any).mockResolvedValue({
+        _id: "coder-acp-copilot",
+        available: true,
+        versions: [{
+          agentVersion: "copilot-1.0.124",
+          queueName: "queue-coder-acp-copilot",
+          status: "active",
+          createdAt: new Date(),
+          components: { COPILOT_CLI_VERSION: "1.0.124" },
+        }],
+        modelRoutingCatalog: {
+          engine: "fusion",
+          status: "available",
+          tiers: [{ tier: "high", enabled: true, pickerVisible: true }],
+        },
+      });
+
+      const res = await request(testServer())
+        .post(`/api/v1/requests?worker=coder-acp-copilot&projectId=${TEST_PROJECT_ID}`)
+        .send({
+          scenario: { task: "Build something", criteria: ["works"] },
+          profileId: "fusion-profile",
+          reasoningEffort: "high",
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe(
+        "reasoningEffort cannot be combined with modelRouting",
+      );
+      expect(mocks.collection.insertOne).not.toHaveBeenCalled();
+    });
+
     it("returns warnings for models with limited effort support when no effort is specified", async () => {
       (mocks.agentCollection.findOne as any).mockResolvedValue({
         _id: "coder-acp-copilot",
@@ -3226,6 +3274,106 @@ describe("API Endpoints", () => {
       expect(res.status).toBe(201);
       const insertCall = (mocks.collection.insertMany as any).mock.calls[0][0];
       expect(insertCall[0].reasoningEffort).toBeUndefined();
+    });
+
+    it("rejects explicit effort when a Fusion profile is selected", async () => {
+      const originalRun = {
+        _id: "run-original",
+        projectId: TEST_PROJECT_ID,
+        scenario: { task: "Build a form", criteria: ["has_react"] },
+        workerType: "coder-acp-copilot",
+        model: "gpt-4o",
+        reasoningEffort: "low",
+        createdAt: new Date(),
+      };
+      (mocks.collection.find as any).mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([originalRun]),
+      });
+      (mocks.profileCollection.findOne as any).mockResolvedValue({
+        _id: "fusion-profile",
+        name: "Fusion Profile",
+        latestVersion: 1,
+      });
+      (mocks.profileVersionCollection.findOne as any).mockResolvedValue({
+        _id: "fusion-profile-v1",
+        profileId: "fusion-profile",
+        version: 1,
+        workerType: "coder-acp-copilot",
+        modelRouting: { engine: "fusion", tier: "high" },
+      });
+
+      const res = await request(testServer())
+        .post("/api/v1/requests/bulk-resubmit")
+        .send({
+          ids: ["run-original"],
+          overrides: {
+            profileId: "fusion-profile",
+            reasoningEffort: "high",
+          },
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({
+        error: "reasoningEffort cannot be combined with modelRouting",
+        originalRequestId: "run-original",
+      });
+      expect(mocks.collection.insertMany).not.toHaveBeenCalled();
+    });
+
+    it("drops inherited fixed-model effort when a Fusion profile is selected", async () => {
+      const originalRun = {
+        _id: "run-original",
+        projectId: TEST_PROJECT_ID,
+        scenario: { task: "Build a form", criteria: ["has_react"] },
+        workerType: "coder-acp-copilot",
+        model: "gpt-4o",
+        reasoningEffort: "high",
+        createdAt: new Date(),
+      };
+      (mocks.collection.find as any).mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([originalRun]),
+      });
+      (mocks.profileCollection.findOne as any).mockResolvedValue({
+        _id: "fusion-profile",
+        name: "Fusion Profile",
+        latestVersion: 1,
+      });
+      (mocks.profileVersionCollection.findOne as any).mockResolvedValue({
+        _id: "fusion-profile-v1",
+        profileId: "fusion-profile",
+        version: 1,
+        workerType: "coder-acp-copilot",
+        modelRouting: { engine: "fusion", tier: "high" },
+      });
+      (mocks.agentCollection.findOne as any).mockResolvedValue({
+        _id: "coder-acp-copilot",
+        available: true,
+        versions: [{
+          agentVersion: "copilot-1.0.124",
+          queueName: "queue-coder-acp-copilot",
+          status: "active",
+          createdAt: new Date(),
+          components: { COPILOT_CLI_VERSION: "1.0.124" },
+        }],
+        modelRoutingCatalog: {
+          engine: "fusion",
+          status: "available",
+          tiers: [{ tier: "high", enabled: true, pickerVisible: true }],
+        },
+      });
+
+      const res = await request(testServer())
+        .post("/api/v1/requests/bulk-resubmit")
+        .send({
+          ids: ["run-original"],
+          overrides: { profileId: "fusion-profile" },
+        });
+
+      expect(res.status).toBe(201);
+      const inserted = (mocks.collection.insertMany as any).mock.calls[0][0][0];
+      expect(inserted.modelRouting).toEqual({ engine: "fusion", tier: "high" });
+      expect(inserted.model).toBeUndefined();
+      expect(inserted.reasoningEffort).toBeUndefined();
     });
   });
 

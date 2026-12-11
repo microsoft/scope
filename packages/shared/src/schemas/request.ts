@@ -163,35 +163,59 @@ export const CreateRequestInputBaseSchema = z.object({
   reportTemplateIds: z.array(z.string().min(1)).optional(),
 });
 
-/** Enforce the fixed-model versus automatic-routing request contract. */
-export function validateRequestModelSelection(
-  value: {
-    model?: string;
-    modelRouting?: z.infer<typeof ModelRoutingSchema>;
-    reasoningEffort?: string;
-  },
-  ctx: z.RefinementCtx
-): void {
+export interface RequestModelSelection {
+  /** Fixed model identifier. Mutually exclusive with `modelRouting`. */
+  model?: string;
+  /** Persisted automatic-routing intent. Mutually exclusive with `model`. */
+  modelRouting?: z.infer<typeof ModelRoutingSchema>;
+  /** Fixed-model reasoning effort. Automatic routing controls effort itself. */
+  reasoningEffort?: string;
+}
+
+export interface RequestModelSelectionIssue {
+  /** Field that violates the model-selection contract. */
+  path: "model" | "modelRouting" | "reasoningEffort";
+  /** Stable user-facing validation message. */
+  message: string;
+}
+
+/** Return every fixed-model versus automatic-routing contract violation. */
+export function getRequestModelSelectionIssues(
+  value: RequestModelSelection
+): RequestModelSelectionIssue[] {
+  const issues: RequestModelSelectionIssue[] = [];
   if (value.model && value.modelRouting) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["modelRouting"],
+    issues.push({
+      path: "modelRouting",
       message: "model and modelRouting are mutually exclusive",
     });
   }
   if (value.model === "auto") {
-    ctx.addIssue({
-      code: "custom",
-      path: ["model"],
+    issues.push({
+      path: "model",
       message:
         'Use modelRouting for automatic routing; model "auto" is not persisted',
     });
   }
   if (value.modelRouting && value.reasoningEffort) {
+    issues.push({
+      path: "reasoningEffort",
+      message: "reasoningEffort cannot be combined with modelRouting",
+    });
+  }
+  return issues;
+}
+
+/** Enforce the fixed-model versus automatic-routing request contract. */
+export function validateRequestModelSelection(
+  value: RequestModelSelection,
+  ctx: z.RefinementCtx
+): void {
+  for (const issue of getRequestModelSelectionIssues(value)) {
     ctx.addIssue({
       code: "custom",
-      path: ["reasoningEffort"],
-      message: "reasoningEffort cannot be combined with modelRouting",
+      path: [issue.path],
+      message: issue.message,
     });
   }
 }
