@@ -3,14 +3,15 @@
 
 import {
   glob,
-  readFile,
   readdir,
   realpath,
   stat,
 } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { gunzipSync } from "node:zlib";
 import { z } from "zod";
+import { loadBytes } from "./input.js";
 import {
   buildEvidenceIndex,
   parseDefiniteJsonPath,
@@ -26,6 +27,7 @@ import type { InputIdentity } from "./assessment.js";
 import type { InputIdentityContext } from "./input-identity.js";
 import {
   atifInputOriginKey,
+  sourceScopedRunId,
   loadAtifInputs,
   createAtifInputOrigin,
   type AtifInputOrigin,
@@ -104,6 +106,55 @@ const readoutErrorSchema = z.object({
 export type ReadoutRunV2 = z.infer<typeof taxonomyRunResultSchema>;
 export type ReadoutErrorV1 = z.infer<typeof readoutErrorSchema>;
 
+export const reportMemberOutcomeSchema = z.object({
+  schema_version: z.literal("scope/taxonome-member-outcome/v1"),
+  request_id: z.string().min(1),
+  run: taxonomyRunResultSchema.shape.run,
+  state: z.enum(["runtime-failure", "missing", "not-evaluable"]),
+  error: z.string().optional(),
+  reason: z.literal("no-atif").optional(),
+}).strict();
+
+const countSchema = z.number().int().nonnegative();
+const behaviorCoverageSchema = z.object({
+  total: countSchema, assessed: countSchema, negative: countSchema, unknown: countSchema,
+  inapplicable: countSchema, error: countSchema, missing: countSchema, not_evaluable: countSchema,
+}).strict();
+const occurrenceEvidenceSchema = z.object({ run_id: z.string(), occurrence: countSchema,
+  references: z.array(z.object({ role: z.string(), path: z.string() }).strict()) }).strict();
+
+/** The complete unreleased shared report contract; transport indices are not reports. */
+export const taxonomyReportSchema = z.object({
+  schema_version: z.literal("scope/taxonomy-readout/v1"),
+  taxonomy_digest: z.string().regex(/^[a-f0-9]{64}$/),
+  failed_runs: z.array(readoutErrorSchema),
+  members: z.array(z.object({
+    run_id: z.string().min(1), request_id: z.string().min(1).optional(),
+    scenario: taxonomyRunResultSchema.shape.run.shape.scenario,
+    profile: taxonomyRunResultSchema.shape.run.shape.profile,
+    state: z.enum(["completed", "runtime-failure", "missing", "not-evaluable"]),
+    error: z.string().optional(), reason: z.literal("no-atif").optional(),
+  }).strict()),
+  coverage: z.object({ total: countSchema, completed: countSchema, runtime_failure: countSchema,
+    missing: countSchema, not_evaluable: countSchema }).strict(),
+  groups: z.array(z.object({
+    scenario: taxonomyRunResultSchema.shape.run.shape.scenario,
+    profile: taxonomyRunResultSchema.shape.run.shape.profile,
+    behaviors: z.array(z.object({
+      element_id: z.string(), label: z.string(), category_id: z.string().optional(),
+      coverage: behaviorCoverageSchema, distinct_runs: countSchema, occurrences: countSchema,
+      evidence: z.array(occurrenceEvidenceSchema),
+      sources: z.array(z.object({
+        source: z.record(z.string(), z.unknown()), distinct_runs: countSchema, occurrences: countSchema,
+        evidence: z.array(occurrenceEvidenceSchema),
+      }).strict()),
+    }).strict()),
+  }).strict()),
+}).strict();
+
+/** OpenAPI 3.1 consumers can use the shared contract without sharing a Zod runtime instance. */
+export const taxonomyReportJsonSchema = z.toJSONSchema(taxonomyReportSchema);
+
 export interface ValidReadoutInput {
   kind?: "valid";
   atif: ScopeAtif;
@@ -150,10 +201,14 @@ function recognizableResult(value: unknown): boolean {
 async function readResultFile(
   path: string,
   requireRecognizable: boolean,
+  signal?: AbortSignal,
 ): Promise<unknown | undefined> {
   let value: unknown;
   try {
-    value = JSON.parse(await readFile(path, "utf8")) as unknown;
+    const bytes = await loadBytes(path, { maxBytes: 32 * 1024 * 1024, signal });
+    const expanded = bytes[0] === 0x1f && bytes[1] === 0x8b
+      ? gunzipSync(bytes, { maxOutputLength: 32 * 1024 * 1024 }) : bytes;
+    value = JSON.parse(expanded.toString("utf8")) as unknown;
   } catch (error) {
     throw new Error(
       `Readout result '${path}' is malformed JSON: ${
@@ -173,7 +228,8 @@ async function readResultFile(
   for (const item of items) {
     if (
       !taxonomyRunResultSchema.safeParse(item).success &&
-      !readoutErrorSchema.safeParse(item).success
+      !readoutErrorSchema.safeParse(item).success &&
+      !reportMemberOutcomeSchema.safeParse(item).success
     ) {
       throw new Error(
         `Readout result '${path}' uses a stale or invalid Taxonome result shape; recompute it with taxonome run --force.`,
@@ -192,7 +248,9 @@ export async function resolveReadoutFiles(
   const resolved = new Set<string>();
   for (const pattern of patterns) {
     const matches: string[] = [];
-    if (hasGlobMagic(pattern)) {
+    if (/^https?:\/\//i.test(pattern)) {
+      matches.push(pattern);
+    } else if (hasGlobMagic(pattern)) {
       for await (const match of glob(pattern, { cwd })) {
         const path = isAbsolute(match) ? match : resolve(cwd, match);
         if ((await stat(path)).isFile()) matches.push(path);
@@ -231,13 +289,18 @@ export async function resolveReadoutFiles(
 export async function loadReadoutCollection(
   patterns: readonly string[],
   cwd = process.cwd(),
+  signal?: AbortSignal,
 ): Promise<unknown[]> {
   const files = await resolveReadoutFiles(patterns, cwd);
   const values: unknown[] = [];
+  let retainedBytes = 0;
   for (const file of files) {
-    const value = await readResultFile(file, true);
+    const value = await readResultFile(file, true, signal);
+    retainedBytes += Buffer.byteLength(JSON.stringify(value));
+    if (retainedBytes > 128 * 1024 * 1024) throw new Error("Report exceeds the retained input byte limit");
     if (Array.isArray(value)) values.push(...value);
     else values.push(value);
+    if (values.length > 250_000) throw new Error("Report exceeds the in-memory member limit");
   }
   return values;
 }
@@ -247,6 +310,7 @@ export async function loadReadoutInputs(
   patterns: readonly string[],
   taxonomy: NormalizedTaxonomy,
   cwd = process.cwd(),
+  signal?: AbortSignal,
 ): Promise<ReadoutInput[]> {
   if (!patterns.length) {
     throw new Error("At least one --inputs pattern is required");
@@ -254,7 +318,9 @@ export async function loadReadoutInputs(
   const files = new Set<string>();
   for (const pattern of patterns) {
     const matches: string[] = [];
-    if (hasGlobMagic(pattern)) {
+    if (/^https?:\/\//i.test(pattern)) {
+      matches.push(pattern);
+    } else if (hasGlobMagic(pattern)) {
       for await (const match of glob(pattern, { cwd })) {
         const path = isAbsolute(match) ? match : resolve(cwd, match);
         if ((await stat(path)).isFile()) matches.push(path);
@@ -276,17 +342,21 @@ export async function loadReadoutInputs(
   }
 
   const inputs: ReadoutInput[] = [];
+  let retainedBytes = 0;
   for (const file of [...files].sort()) {
     let canonicalFile = file;
     try {
-      canonicalFile = await realpath(file);
+      canonicalFile = /^https?:\/\//i.test(file) ? file : await realpath(file);
     } catch {
       // Stable lexical locator is authoritative for unavailable evidence.
     }
     let loaded;
     try {
-      loaded = await loadAtifInputs(file, taxonomy);
+      loaded = await loadAtifInputs(file, taxonomy, {
+        maxCompressedBytes: 32 * 1024 * 1024, maxRetainedBytes: 32 * 1024 * 1024,
+      }, { signal });
     } catch (error) {
+      signal?.throwIfAborted();
       inputs.push({
         kind: "invalid",
         source: `${file}#input`,
@@ -327,6 +397,8 @@ export async function loadReadoutInputs(
           `Readout evidence '${file}' root '${source.root}' has no ATIF`,
         );
       }
+      retainedBytes += Buffer.byteLength(JSON.stringify(source.atif));
+      if (retainedBytes > 128 * 1024 * 1024) throw new Error("Report exceeds the retained input byte limit");
       inputs.push({
         kind: "valid",
         atif: source.atif,
@@ -404,7 +476,15 @@ export function buildReadoutV2(
   const values = Array.isArray(value) ? value : [value];
   const runs: ReadoutRunV2[] = [];
   const failedRuns: ReadoutErrorV1[] = [];
+  const outcomes = new Map<string, z.infer<typeof reportMemberOutcomeSchema>>();
   for (const item of values) {
+    const outcome = reportMemberOutcomeSchema.safeParse(item);
+    if (outcome.success) {
+      if (outcomes.has(outcome.data.run.id)) throw new Error("Duplicate report outcome");
+      outcomes.set(outcome.data.run.id, outcome.data);
+      runs.push({ run: outcome.data.run, results: [], metadata: { requestId: outcome.data.request_id } });
+      continue;
+    }
     const failed = readoutErrorSchema.safeParse(item);
     if (failed.success) {
       failedRuns.push(failed.data);
@@ -445,7 +525,7 @@ export function buildReadoutV2(
     inputsByHash.set(hash, sameHash);
     const key = input.origin
       ? `${atifInputOriginKey(input.origin)}\0${hash}`
-      : hash;
+      : `${hash}\0${recomputed.request_id ?? ""}\0${recomputed.run_id ?? ""}`;
     const existing = inputsByKey.get(key);
     if (existing && existing.source !== input.source) {
       throw new Error(
@@ -496,7 +576,8 @@ export function buildReadoutV2(
     }
     const matchedInputs = new Map<string, ScopeAtif>();
     for (const evaluation of run.results) {
-      if (evaluation.taxonomy.digest !== taxonomy.digest) {
+      if (evaluation.taxonomy.digest !== taxonomy.digest || evaluation.taxonomy.id !== taxonomy.id ||
+          evaluation.taxonomy.version !== taxonomy.version) {
         throw new Error(
           `Readout result taxonomy digest '${evaluation.taxonomy.digest}' does not match '${taxonomy.digest}'`,
         );
@@ -518,7 +599,22 @@ export function buildReadoutV2(
       const origin = originResult.success
         ? originResult.data
         : undefined;
-      const candidates = inputsByHash.get(evaluation.input.sha256) ?? [];
+      if (sourceMetadata?.input_origin !== undefined && !originResult.success) throw new Error("Invalid readout source origin");
+      // CLI batch wrappers are source-scoped; the retained assessment still belongs
+      // to the physical run, which is independently checked against matched ATIF below.
+      if (evaluation.input.run_id !== undefined && evaluation.input.run_id !== run.run.id &&
+          (!origin || sourceScopedRunId(evaluation.input.run_id, origin) !== run.run.id)) {
+        throw new Error("Readout evaluation does not belong to its exact run");
+      }
+      if (typeof metadata?.requestId === "string" && evaluation.input.request_id !== undefined &&
+          evaluation.input.request_id !== metadata.requestId) {
+        throw new Error("Readout evaluation does not belong to its exact request");
+      }
+      const candidates = (inputsByHash.get(evaluation.input.sha256) ?? []).filter(input => {
+        const identity = createInputIdentity(input.atif, input.context);
+        return (["request_id", "run_id", "archive_root"] as const).every(field =>
+          evaluation.input[field] === undefined || evaluation.input[field] === identity[field]);
+      });
       const matched = origin
         ? inputsByKey.get(
           `${atifInputOriginKey(origin)}\0${evaluation.input.sha256}`,
@@ -626,6 +722,17 @@ export function buildReadoutV2(
     schema_version: "scope/taxonomy-readout/v1",
     taxonomy_digest: taxonomy.digest,
     failed_runs: failedRuns,
+    members: runs.map(run => {
+      const outcome = outcomes.get(run.run.id);
+      const metadata = run.metadata as { requestId?: string } | undefined;
+      return { run_id: run.run.id, ...(metadata?.requestId ? { request_id: metadata.requestId } : {}),
+        scenario: run.run.scenario, profile: run.run.profile, state: outcome?.state ?? "completed",
+        ...(outcome?.error ? { error: outcome.error } : {}), ...(outcome?.reason ? { reason: outcome.reason } : {}) };
+    }),
+    coverage: { total: runs.length + failedRuns.length, completed: runs.length - outcomes.size,
+      runtime_failure: [...outcomes.values()].filter(item => item.state === "runtime-failure").length + failedRuns.length,
+      missing: [...outcomes.values()].filter(item => item.state === "missing").length,
+      not_evaluable: [...outcomes.values()].filter(item => item.state === "not-evaluable").length },
     groups: [...groups.values()].map(group => ({
       scenario: group[0].run.run.scenario,
       profile: group[0].run.run.profile,
@@ -638,6 +745,7 @@ export function buildReadoutV2(
           inapplicable: 0,
           error: 0,
           missing: 0,
+          not_evaluable: 0,
         };
         const sourceCounts = new Map<string, {
           source: Record<string, unknown>;
@@ -647,8 +755,16 @@ export function buildReadoutV2(
         }>();
         let distinctRuns = 0;
         let occurrenceCount = 0;
+        const evidence: z.infer<typeof occurrenceEvidenceSchema>[] = [];
 
         for (const item of group) {
+          const outcome = outcomes.get(item.run.run.id);
+          if (outcome) {
+            if (outcome.state === "runtime-failure") coverage.error++;
+            else if (outcome.state === "not-evaluable") coverage.not_evaluable++;
+            else coverage.missing++;
+            continue;
+          }
           const evaluation = item.run.results.find(result =>
             result.element.id === element.id
           );
@@ -677,6 +793,7 @@ export function buildReadoutV2(
           occurrenceCount += result.occurrences.length;
           const atif = item.inputs.get(element.id)!;
           result.occurrences.forEach((occurrence, occurrenceIndex) => {
+            evidence.push({ run_id: item.run.run.id, occurrence: occurrenceIndex, references: occurrence.evidence });
             const sources = sourceAttribution(
               atif,
               evaluation,
@@ -714,6 +831,7 @@ export function buildReadoutV2(
           coverage,
           distinct_runs: distinctRuns,
           occurrences: occurrenceCount,
+          evidence,
           sources: [...sourceCounts.values()].map(count => ({
             source: count.source,
             distinct_runs: count.runs.size,
@@ -730,10 +848,11 @@ export function buildReadoutV2(
 export function readoutMarkdownV2(
   report: ReturnType<typeof buildReadoutV2>,
 ): string {
-  const lines = ["# Taxonome behavior preview", ""];
+  const lines = ["# Taxonome behavior report", "",
+    `Runs: ${report.coverage.total}; completed: ${report.coverage.completed}; runtime-failure: ${report.coverage.runtime_failure}; missing: ${report.coverage.missing}; not-evaluable: ${report.coverage.not_evaluable}`, ""];
   for (const group of report.groups) {
     lines.push(
-      `## ${group.scenario.label} / ${group.profile.label}`,
+      `## ${markdownText(group.scenario.label)} / ${markdownText(group.profile.label)}`,
       "",
       "| Behavior / source | Distinct runs / total | Occurrences | Assessed | Negative | Unknown | Inapplicable | Error |",
       "|---|---:|---:|---:|---:|---:|---:|---:|",
@@ -741,29 +860,32 @@ export function readoutMarkdownV2(
     for (const behavior of group.behaviors) {
       const coverage = behavior.coverage;
       lines.push(
-        `| ${behavior.label} | ${behavior.distinct_runs}/${coverage.total} | ${behavior.occurrences} | ${coverage.assessed} | ${coverage.negative} | ${coverage.unknown} | ${coverage.inapplicable} | ${coverage.error} |`,
+        `| ${markdownText(behavior.label)} | ${behavior.distinct_runs}/${coverage.total} | ${behavior.occurrences} | ${coverage.assessed} | ${coverage.negative} | ${coverage.unknown} | ${coverage.inapplicable} | ${coverage.error} |`,
       );
       for (const source of behavior.sources) {
-        const label = String(source.source.label ?? "(unattributed)")
-          .replaceAll("|", "\\|")
-          .replaceAll("\n", " ");
+        const label = markdownText(String(source.source.label ?? "(unattributed)"));
         lines.push(
-          `| ${behavior.label} / ${label} | ${source.distinct_runs}/${coverage.total} | ${source.occurrences} | ${coverage.assessed} | ${coverage.negative} | ${coverage.unknown} | ${coverage.inapplicable} | ${coverage.error} |`,
+          `| ${markdownText(behavior.label)} / ${label} | ${source.distinct_runs}/${coverage.total} | ${source.occurrences} | ${coverage.assessed} | ${coverage.negative} | ${coverage.unknown} | ${coverage.inapplicable} | ${coverage.error} |`,
         );
       }
     }
     lines.push("");
     for (const behavior of group.behaviors) {
-      if (!behavior.sources.length) continue;
+      if (behavior.coverage.missing || behavior.coverage.not_evaluable) {
+        lines.push(`${markdownText(behavior.label)}: missing ${behavior.coverage.missing}; not-evaluable ${behavior.coverage.not_evaluable}.`, "");
+      }
+    }
+    for (const behavior of group.behaviors) {
+      if (!behavior.evidence.length) continue;
       lines.push(
-        `### ${behavior.label} evidence`,
+        `### ${markdownText(behavior.label)} evidence`,
         "",
         "```json",
         JSON.stringify(
-          behavior.sources.flatMap(source => source.evidence),
+          behavior.evidence,
           null,
           2,
-        ),
+        ).replaceAll("`", "\\u0060").replaceAll("<", "\\u003c"),
         "```",
         "",
       );
@@ -773,9 +895,20 @@ export function readoutMarkdownV2(
     lines.push("## Failed runs", "");
     for (const failure of report.failed_runs) {
       const identity = failure.run_id ?? failure.request_id ?? failure.root;
-      lines.push(`- \`${identity}\` (${failure.stage}): ${failure.error}`);
+      lines.push(`- ${markdownText(identity)} (${failure.stage}): ${markdownText(failure.error)}`);
     }
     lines.push("");
   }
+  const terminal = report.members.filter(member => member.state !== "completed");
+  if (terminal.length) {
+    lines.push("## Non-success members", "");
+    for (const member of terminal) lines.push(`- ${markdownText(member.request_id ?? "")} / ${markdownText(member.run_id)}: ${member.state}${member.error ? `: ${markdownText(member.error)}` : ""}${member.reason ? `: ${member.reason}` : ""}`);
+    lines.push("");
+  }
   return lines.join("\n");
+}
+
+/** Keep user-authored labels/errors as inert text in reports. */
+function markdownText(value: string): string {
+  return value.replace(/[^\p{L}\p{N} ._/-]/gu, character => `&#${character.codePointAt(0)};`);
 }

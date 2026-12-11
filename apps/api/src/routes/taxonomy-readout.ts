@@ -3,8 +3,9 @@
 
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { taxonomyReportJsonSchema } from "taxonomy-engine";
 import {
-  ExperimentStore, TAXONOMY_LIMITS, TaxonomyArtifactError, TaxonomyPartsSummarySchema, TaxonomyRunResultResponseSchema, taxonomyExecutionFilter,
+  ExperimentStore, TAXONOMY_LIMITS, TaxonomyArtifactError, TaxonomyPartsSummarySchema, taxonomyExecutionFilter,
   type TaxonomyReadoutJob,
 } from "shared";
 import { apiRoute } from "../openapi/api-route.js";
@@ -24,20 +25,10 @@ const TaxonomyReadoutReferenceSchema = z.object({
   error: z.string().max(2048).optional(),
 }).openapi("TaxonomyReadoutReference");
 
-/** A part is a byte slice of this document, not independently parseable JSON. */
-const TaxonomyReadoutSchema = z.object({
-  schemaVersion: z.literal("scope/taxonomy-experiment-readout/v1"),
-  projectId: z.string(), experimentId: z.string(), experimentExecutionId: z.string(),
-  taxonomy: z.object({ taxonomyRevisionId: z.string(), ref: z.string(), contentSha256: z.string() }),
-  generatedAt: z.string().datetime(),
-  runs: z.array(z.object({ requestId: z.string(), runId: z.string() }).and(z.discriminatedUnion("state", [
-    z.object({ state: z.literal("completed"), result: TaxonomyRunResultResponseSchema }),
-    z.object({ state: z.literal("runtime-failure"), error: z.string().optional() }),
-    z.object({ state: z.literal("not-evaluable"), reason: z.literal("no-atif") }),
-    z.object({ state: z.literal("missing") }),
-  ]))),
-}).openapi("TaxonomyExperimentReadout");
-
+// Rehydrate the engine-owned contract into this package's Zod instance for OpenAPI.
+// The engine and API can pin different Zod runtimes; only JSON Schema crosses that boundary.
+const reportJsonSchema: Parameters<typeof z.fromJSONSchema>[0] = JSON.parse(JSON.stringify(taxonomyReportJsonSchema));
+const TaxonomyExperimentReadoutSchema = z.fromJSONSchema(reportJsonSchema).openapi("TaxonomyExperimentReadout");
 function experimentStore(ctx: RouteContext) {
   return new ExperimentStore({
     experiments: ctx.experimentCollection, executions: ctx.experimentExecutionsCollection, chunks: ctx.experimentChunksCollection,
@@ -47,6 +38,7 @@ function experimentStore(ctx: RouteContext) {
 /** Registers the user-facing boundary; hiding the feature never interrupts accepted work. */
 export function registerTaxonomyReadoutRoutes(ctx: RouteContext): void {
   const enabled = () => ctx.featureFlagCollection.findOne({ key: "taxonome", enabled: true });
+  ctx.registry.register("TaxonomyExperimentReadout", TaxonomyExperimentReadoutSchema);
 
   apiRoute(ctx.app, ctx.registry, {
     method: "get",
@@ -147,7 +139,7 @@ export function registerTaxonomyReadoutRoutes(ctx: RouteContext): void {
         headers: { "X-Taxonome-Parts": { description: "Present only on a multipart index; equals partCount.",
           schema: { type: "integer", minimum: 2 } } },
         content: {
-          "application/json": { schema: z.union([TaxonomyReadoutSchema, TaxonomyPartsSummarySchema.openapi("TaxonomyReadoutPartsIndex")]) },
+          "application/json": { schema: z.union([TaxonomyExperimentReadoutSchema, TaxonomyPartsSummarySchema]) },
           "application/octet-stream": { schema: { type: "string", format: "binary" } },
         },
       } : true,

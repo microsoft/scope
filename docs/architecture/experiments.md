@@ -101,16 +101,24 @@ taxonomyEvaluation?: {
 }
 ```
 
-The typed Experiment readout traverses the immutable request/run vector and
+The typed Experiment readout is automatically scheduled once every exact
+member's pinned evaluation or terminal outcome is ready. A durable dispatcher
+poll recovers missed events and restarts; an absent-job CAS prevents duplicate
+initial generations. Manual retry is recovery, not an initial generation
+requirement. The readout traverses the immutable request/run vector and
 keeps `completed`, `not-evaluable` (no ATIF), `runtime-failure`, and `missing`
 states distinct. Successful
 run bodies retain Taxonome's passed/negative and unknown/indeterminate
 assessment semantics. Readout generation emits structured JSON and deterministic
-Markdown without an additional generic LLM synthesis call. Publication is
+Markdown through Taxonome's sole shared `generateTaxonomyReport()` pipeline,
+reusing stored evaluations without any AI call. Downloads contain Taxonome's
+`scope/taxonomy-readout/v1` report directly, not a Scope compatibility envelope.
+Publication is
 guarded by the exact execution ID and a readout claim token so a stale attempt
-cannot replace a newer execution's result. The bounded worker and
+cannot replace a newer execution's result. The in-memory builder and explicit
 [artifact limits](post-processing.md#typed-experiment-readout) apply only to
-this typed readout. Generic readouts and template reports do not wait for
+this typed readout; there is no bounded-memory large-population guarantee.
+Generic readouts and template reports do not wait for
 Taxonome unless their own registrations declare it.
 
 Retry creates a new execution attempt over the same stored request vector. It

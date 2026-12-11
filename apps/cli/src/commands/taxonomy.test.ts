@@ -96,7 +96,7 @@ describe("Scope taxonomy CLI", () => {
   });
 
   it.each(["complete", "corrupt", "superseded"])("verifies and atomically saves multipart JSON (%s)", async mode => {
-    const body = Buffer.from('{"runs":[{"requestId":"été","runId":"b"}]}');
+    const body = Buffer.from('{"schema_version":"scope/taxonomy-readout/v1","members":[{"request_id":"été","run_id":"b","state":"missing"}]}');
     // The part boundary is inside a UTF-8 character, not a row or character boundary.
     const split = body.indexOf("é") + 1;
     const index = {

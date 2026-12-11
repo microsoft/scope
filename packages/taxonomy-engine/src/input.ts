@@ -25,20 +25,23 @@ class HttpFailure extends Error {
  * @param timeoutMs - Deadline in milliseconds covering redirects and body reads.
  * @returns UTF-8 response text.
  */
-async function downloadAttempt(location: string, byteLimit: number, timeoutMs: number): Promise<Buffer> {
+async function downloadAttempt(location: string, byteLimit: number, timeoutMs: number, options: ResourceLoadOptions): Promise<Buffer> {
   let url = new URL(location);
   if (url.username || url.password) {
     throw new Error("ATIF URL userinfo is not supported");
   }
 
   const controller = new AbortController();
+  const cancel = () => controller.abort(options.signal?.reason);
+  options.signal?.throwIfAborted();
+  options.signal?.addEventListener("abort", cancel, { once: true });
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   // The same deadline covers redirects and body reads, not just response headers.
   try {
     let response: Response;
     for (let redirects = 0; ; redirects++) {
-      response = await fetch(url, { redirect: "manual", signal: controller.signal, headers: { Accept: "application/json" } });
+      response = await fetch(url, { redirect: "manual", signal: controller.signal, headers: { Accept: "application/json, application/yaml, text/yaml" } });
       if (![301, 302, 303, 307, 308].includes(response.status)) {
         break;
       }
@@ -94,19 +97,32 @@ async function downloadAttempt(location: string, byteLimit: number, timeoutMs: n
         chunks.push(item.value);
       }
 
+      options.onResolved?.(url.href);
       return Buffer.concat(chunks);
     } finally {
       reader.releaseLock();
     }
   } catch (error) {
+    options.signal?.throwIfAborted();
     if (controller.signal.aborted) {
       throw new TypeError("ATIF download attempt timed out");
     }
     throw error;
   } finally {
     clearTimeout(timer);
+    options.signal?.removeEventListener("abort", cancel);
     controller.abort();
   }
+}
+
+/** Bounded, unauthenticated resource acquisition shared by taxonomy, ATIF and reports. */
+export interface ResourceLoadOptions {
+  maxBytes?: number;
+  timeoutMs?: number;
+  attempts?: number;
+  signal?: AbortSignal;
+  /** Actual resource after safe redirects, used as the base for relative references. */
+  onResolved?: (location: string) => void;
 }
 
 /**
@@ -138,15 +154,16 @@ function retryDelay(header: string | null, attempt: number): number {
  * One retry layer covers complete downloads; invalid input and permanent HTTP failures throw.
  *
  * @param location - Local path or HTTP(S) URL.
- * @param options.maxBytes - Maximum bytes to read; defaults to 2 MiB and cannot exceed it.
+ * @param options.maxBytes - Maximum bytes to read; defaults to 2 MiB and is capped at 64 MiB.
  * @param options.timeoutMs - Per-attempt network deadline in milliseconds; defaults to 10000.
  * @param options.attempts - Total network attempts from 1 through 3; defaults to 3.
  * @returns Parsed JSON as unknown for caller-specific validation.
  */
 export async function loadBytes(
   location: string,
-  options: { maxBytes?: number; timeoutMs?: number; attempts?: number } = {},
+  options: ResourceLoadOptions = {},
 ): Promise<Buffer> {
+  options.signal?.throwIfAborted();
   const byteLimit = options.maxBytes ?? MAX_BYTES;
   if (!Number.isInteger(byteLimit) || byteLimit < 1 || byteLimit > 64 * 1024 * 1024) {
     throw new Error("Input byte limit must be 1..67108864");
@@ -173,6 +190,7 @@ export async function loadBytes(
       const bytes = Buffer.alloc(byteLimit + 1);
       let bytesRead = 0;
       while (bytesRead < bytes.length) {
+        options.signal?.throwIfAborted();
         const read = await file.read(bytes, bytesRead, bytes.length - bytesRead, bytesRead);
         if (!read.bytesRead) {
           break;
@@ -200,9 +218,10 @@ export async function loadBytes(
     let body: Buffer | undefined;
     for (let attempt = 0; attempt < attempts; attempt++) {
       try {
-        body = await downloadAttempt(location, byteLimit, timeoutMs);
+        body = await downloadAttempt(location, byteLimit, timeoutMs, options);
         break;
       } catch (error) {
+        options.signal?.throwIfAborted();
         if (error instanceof HttpFailure) {
           if (!TRANSIENT.has(error.status) || attempt + 1 >= attempts) {
             throw error;
@@ -213,7 +232,8 @@ export async function loadBytes(
           throw new Error("ATIF download failed after bounded network attempts");
         }
 
-        await new Promise(resolve => setTimeout(resolve, retryDelay(error instanceof HttpFailure ? error.retryAfter : null, attempt)));
+        const { setTimeout: delay } = await import("node:timers/promises");
+        await delay(retryDelay(error instanceof HttpFailure ? error.retryAfter : null, attempt), undefined, { signal: options.signal });
       }
     }
 
