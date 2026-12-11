@@ -7,9 +7,11 @@ Use this guide to run your own local Scope stack. If your organization already
 provides a deployment, start with [Access](/getting-started/access/) instead.
 The default local workflow uses the GitHub Copilot worker.
 
-Prefer local Kubernetes? Follow [Local Kubernetes (Kind)](/getting-started/local-kind/)
-for an Azure-free Helm deployment with local backing services. That profile
-starts the core application without importing provider credentials.
+Prefer local Kubernetes? Follow
+[Local Kubernetes (Kind)](/getting-started/local-kind/) for an Azure-free
+Helm deployment with local backing services, optional local sign-in and
+the full Linux pipeline, served on stable loopback URLs. It never imports
+provider credentials.
 
 ## Prerequisites
 

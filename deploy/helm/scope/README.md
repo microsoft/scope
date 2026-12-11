@@ -161,7 +161,8 @@ Portal before running real AI tasks. The emulators are unauthenticated
 development services, so never enable local mode on a shared cluster or
 switch an existing Azure release to it. See the
 [local Kind guide](../../../website/src/content/docs/getting-started/local-kind.md)
-for prerequisites, verification, upgrades, persistence and cleanup.
+for prerequisites, verification (including a smoke test without provider
+keys), upgrades, persistence, troubleshooting and cleanup.
 
 ## Chart regression checks
 

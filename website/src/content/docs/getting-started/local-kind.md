@@ -90,7 +90,8 @@ token-manager, scheduler and report-generator retain their normal enabled
 defaults; coding-agent workers remain opt-in. The migration Job and all
 backends receive the **same** Mongo URI/database from the local Secret.
 `--wait --wait-for-jobs` waits for API migration readiness and Job
-completion, not just resource creation.
+completion, not just resource creation. When it finishes, the helper
+prints the loopback URLs to [open Scope](#open-and-verify-scope).
 
 ## Deploy again to an existing cluster
 
@@ -110,6 +111,9 @@ kubeconfig's API endpoint and certificate authority match Kind's own
 configuration. It then waits for the nodes to be Ready **before
 building**. A similarly named context pointing elsewhere is rejected;
 the helper never silently creates a missing cluster in reuse mode.
+Reuse keeps the cluster's access mode: a cluster created before the
+loopback port mappings keeps using port-forwards (see
+[Open and verify Scope](#open-and-verify-scope)).
 
 Each invocation builds a new timestamp-tagged revision by default.
 Helm's `--reset-then-reuse-values` preserves earlier worker settings
@@ -164,19 +168,21 @@ CONTAINER_CONNECTION=podman-machine-default \
   --name "$CLUSTER" --kubeconfig "$KUBECONFIG_FILE"
 ```
 
-This adds local Entra sign-in, both Linux ACP coding workers, their loopback MCP sidecars,
-the shared HAR-capture gateway, post-processing with version
-registration, and model-scanner CronJobs. It registers the agents through
-the normal API with the pinned versions from this checkout, without
-reading account credentials. Gateway and worker images are built
-locally; no ACR or Azure cloud resource is involved. Subsequent helper
-runs preserve an already-enabled full pipeline.
+This adds local Entra sign-in, both Linux ACP coding workers, their
+loopback MCP sidecars, the shared HAR-capture gateway, post-processing
+with version registration, and model-scanner CronJobs. It registers the
+agents through the normal API with the pinned versions from this
+checkout, without reading account credentials. Gateway and worker images
+are built locally; no ACR or Azure cloud resource is involved.
+Subsequent helper runs preserve an already-enabled full pipeline.
 
 In chart terms, `--full` passes `--set` flags for
 `workers.coderAcpCopilot` and `workers.coderAcpClaudeCode`, `gateway`,
 `workers.postProcessor`, `modelScanners.copilot` and
 `modelScanners.anthropic`, plus `local.entra` and `portal.authEnabled`.
-The chart keeps a single `values.yaml`; see the
+The chart keeps a single
+[values.yaml](https://github.com/microsoft/scope/blob/main/deploy/helm/scope/values.yaml);
+see the
 [configuration reference](https://github.com/microsoft/scope/blob/main/deploy/helm/scope/CONFIGURATION.md#local-profile)
 for each section.
 
@@ -188,8 +194,10 @@ normal gateway build defaults are unchanged.
 ### Local Entra sign-in
 
 The full profile reuses `entra-local` **0.1.1**, the seeded tenant/apps
-and `scripts/ensure-dev-certs.sh` already used by Compose. It does not
-contact Entra cloud or require a Microsoft account.
+and the
+[certificate helper](https://github.com/microsoft/scope/blob/main/scripts/ensure-dev-certs.sh)
+already used by Compose. It does not contact Entra cloud or require a
+Microsoft account.
 
 The helper stages a generated **leaf** TLS key/certificate in a local
 Kubernetes Secret and the **public CA only** in a ConfigMap. The API
@@ -205,9 +213,10 @@ exact, digest-pinned JavaScript/server/admin assets and uses native Node
 for the Kind architecture. A build-time guard rejects native addons or
 ELF dependencies instead of silently running incompatible code.
 
-After starting the port-forwards below, click **Log in** and select the
-seeded **Alice Example** or **Bob Example** account. These are fake local
-accounts: never enter a real password or provider key into the emulator.
+Open the Portal (see [Open and verify Scope](#open-and-verify-scope)),
+click **Log in** and select the seeded **Alice Example** or
+**Bob Example** account. These are fake local accounts: never enter a
+real password or provider key into the emulator.
 
 **Provider credentials remain yours to register.** The workers can wait
 for tasks without keys, but they cannot execute AI tasks or discover
@@ -257,9 +266,11 @@ access survives pod replacement and container runtime restarts:
 
 Kind cannot add port mappings to an existing cluster. If the helper
 printed port-forward commands instead, the cluster was created before
-these mappings: recreate it for stable URLs, or keep its name and
-kubeconfig path and start each port-forward in its own terminal. Do not
-switch your global Kubernetes context.
+these mappings. Recreating it with the helper gives stable URLs but
+deletes its local data: MongoDB, Azurite, Lowkey Vault and sign-in state
+are not migrated. Otherwise keep its name and kubeconfig path and start
+each port-forward in its own terminal. Do not switch your global
+Kubernetes context.
 
 ```bash
 kubectl --kubeconfig "$KUBECONFIG_FILE" --context "kind-$CLUSTER" \
@@ -304,8 +315,11 @@ inspect pod events and migration logs with the same explicit kubeconfig,
 context and namespace before retrying.
 
 For CLI access, follow [Install the CLI](/getting-started/install-cli/)
-and set `SCOPE_API_URL=http://127.0.0.1:3100`. No new Portal-only API is
-introduced by this deployment profile.
+and set `SCOPE_API_URL=http://127.0.0.1:3100`. From this checkout, run
+`pnpm --filter shared build` once; `pnpm cli` then accepts
+`--url http://127.0.0.1:3100`, and project-scoped commands also take
+`--project <id>`. No new Portal-only API is introduced by this
+deployment profile.
 
 ### What works without provider credentials
 
@@ -321,7 +335,35 @@ token-manager container receives Lowkey's mock identity endpoints and
 `NODE_TLS_REJECT_UNAUTHORIZED=0` for the emulator certificate. The setting
 is not shared with API, workers or Azure deployments.
 
+### Smoke-test the pipeline without provider keys
+
+With the full profile, one single-iteration request exercises the API,
+scheduler, Azurite queue, a coding worker, the shared gateway and
+post-processing without any provider key. Create a project in the
+Portal if you have none (it asks on first use), find its ID, and submit
+through the CLI:
+
+```bash
+pnpm cli project list --url http://127.0.0.1:3100
+pnpm cli run submit --url http://127.0.0.1:3100 --project "<project-id>" \
+  -w coder-acp-copilot --max-iterations 1 --no-stream \
+  -m "Create hello.txt containing: local setup smoke test"
+```
+
+Without registered keys, the run is expected to finish as **done** with
+outcome **failed** and the error `Key acquisition failed for capability
+'copilot-cli' … No valid keys available`. Reaching that error shows the
+request was scheduled, queued, picked up by the worker and recorded. Its
+logs appear in the Portal's run **Logs** tab and through
+`pnpm cli run logs -i <run-id> --from-start`. Use
+`-w coder-acp-claude-code` to check the other worker; register a key to
+turn the same request into a real run.
+
 ## Optional coding-agent workers
+
+`--full` already builds, enables and registers both workers. Use the
+manual steps below only to add workers to a core-only cluster without the
+rest of the full pipeline.
 
 Do **not** use the Azure worker-bootstrap script for Kind: it builds
 through ACR. Build/load local images instead. These larger images need
@@ -358,9 +400,9 @@ kind load docker-image --name "$CLUSTER" \
   "localhost/scope/scope-coder-acp-claude-code:$TAG"
 ```
 
-With the API port-forward running, register the agents and development
-version manifests using the existing helper (`curl` and Mike Farah `yq`
-are required):
+With the API reachable at `http://127.0.0.1:3100`, register the agents
+and development version manifests using the existing helper (`curl` and
+Mike Farah `yq` are required):
 
 ```bash
 ./scripts/register-agent.sh http://127.0.0.1:3100 \
@@ -420,11 +462,37 @@ Do not convert an Azure release in place by toggling `local.enabled`.
 Use an isolated local cluster/release, and never put actual provider
 secrets in committed Helm values or the generated kubeconfig directory.
 
+## Troubleshooting
+
+- **`host port 5100 is already in use`** (or 3100, 8443) while creating
+  a cluster: the helper stopped before creating anything. Stop whatever
+  holds the port, often an old `kubectl port-forward`, and rerun.
+- **`error: lost connection to pod`** from a port-forward on an older
+  cluster: its pod was replaced, or the Kind node's container runtime
+  restarted. The application keeps running; start the port-forward
+  again, or recreate the cluster for stable URLs, which don't depend on
+  port-forwards. To look for runtime restarts, run
+  `podman exec "$CLUSTER-control-plane" journalctl -u containerd` (or
+  `docker exec`). If containerd keeps crashing, try recreating the
+  cluster with a newer Kind node image.
+- **Restarts right after the first install**: report-generator,
+  scheduler and token-manager can exit once while MongoDB is still
+  starting. Kubernetes restarts them and they become Ready on their own.
+- **Not enough disk in the container VM**: builds and Kind's second
+  image store both use the VM's disk, so check the VM rather than the
+  host, for example with
+  `podman machine ssh podman-machine-default df -h /var`. The helper
+  never prunes or resizes anything. You can remove the build cache with
+  `podman image prune --build-cache`, remove every image no container
+  uses with `podman image prune --all`, or grow the disk of a stopped
+  machine with `podman machine set --disk-size <GiB>`. Each of these
+  affects everything else that uses the same VM.
+
 ## Cleanup
 
-Stop only your own port-forward processes. Once you no longer need
-**this cluster and its data**, explicitly delete that named cluster with
-the same provider/connection:
+If you use port-forwards (older clusters), stop only your own processes.
+Once you no longer need **this cluster and its data**, explicitly delete
+that named cluster with the same provider/connection:
 
 ```bash
 KIND_EXPERIMENTAL_PROVIDER=podman \
