@@ -2,6 +2,9 @@
 // Licensed under the MIT License.
 
 import { CopilotClient } from "@github/copilot-sdk";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   FUSION_TIERS,
   type FusionTier,
@@ -39,6 +42,7 @@ interface FusionCatalogClient {
 
 type FusionCatalogClientFactory = (
   token: string | null,
+  sessionDirectory: string,
 ) => FusionCatalogClient;
 
 const publicTiers = new Set<string>(FUSION_TIERS);
@@ -104,12 +108,22 @@ export function parseFusionRoutingCatalog(
   };
 }
 
-function defaultClientFactory(token: string | null): FusionCatalogClient {
+function defaultClientFactory(
+  token: string | null,
+  sessionDirectory: string,
+): FusionCatalogClient {
   return new CopilotClient({
     ...(token ? { gitHubToken: token } : {}),
     useLoggedInUser: false,
     mode: "empty",
+    baseDirectory: sessionDirectory,
+    workingDirectory: sessionDirectory,
     logLevel: "error",
+    env: {
+      HOME: sessionDirectory,
+      PATH: process.env.PATH,
+      TMPDIR: process.env.TMPDIR,
+    },
   }) as FusionCatalogClient;
 }
 
@@ -124,8 +138,13 @@ export async function scanFusionRoutingCatalog(
   createClient: FusionCatalogClientFactory = defaultClientFactory,
 ): Promise<ModelRoutingCatalog> {
   const discoveredAt = new Date();
-  const client = createClient(token);
+  const sessionDirectory = await mkdtemp(
+    join(tmpdir(), "scope-fusion-catalog-"),
+  );
+  let client: FusionCatalogClient | undefined;
+
   try {
+    client = createClient(token, sessionDirectory);
     await client.start();
     const result = await client.rpc.models.list({});
     return parseFusionRoutingCatalog(result as ModelsListResult, discoveredAt);
@@ -138,6 +157,9 @@ export async function scanFusionRoutingCatalog(
       error: error instanceof Error ? error.message : String(error),
     };
   } finally {
-    await client.forceStop().catch(() => undefined);
+    await client?.forceStop().catch(() => undefined);
+    await rm(sessionDirectory, { recursive: true, force: true }).catch(
+      () => undefined,
+    );
   }
 }

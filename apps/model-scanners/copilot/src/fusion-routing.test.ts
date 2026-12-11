@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+import { access } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 import {
   parseFusionRoutingCatalog,
@@ -70,11 +71,18 @@ describe("Fusion routing discovery", () => {
 
   it("surfaces discovery failures as unavailable catalog state", async () => {
     const forceStop = vi.fn().mockResolvedValue(undefined);
-    const catalog = await scanFusionRoutingCatalog("token", () => ({
-      start: vi.fn().mockRejectedValue(new Error("catalog offline")),
-      forceStop,
-      rpc: { models: { list: vi.fn() } },
-    }));
+    let sessionDirectory = "";
+    const catalog = await scanFusionRoutingCatalog(
+      "token",
+      (_token, directory) => {
+        sessionDirectory = directory;
+        return {
+          start: vi.fn().mockRejectedValue(new Error("catalog offline")),
+          forceStop,
+          rpc: { models: { list: vi.fn() } },
+        };
+      },
+    );
 
     expect(catalog).toMatchObject({
       engine: "fusion",
@@ -83,5 +91,9 @@ describe("Fusion routing discovery", () => {
       error: "catalog offline",
     });
     expect(forceStop).toHaveBeenCalledOnce();
+    expect(sessionDirectory).toContain("scope-fusion-catalog-");
+    await expect(access(sessionDirectory)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 });
