@@ -52,5 +52,5 @@ it("offers the exact queued member version without waiting for assessment", asyn
   await user.click(await screen.findByRole("option", { name: "P@2" }));
   await user.click(screen.getByRole("button", { name: "Save selection" }));
   await waitFor(() => expect(onSuccess).toHaveBeenCalledWith(experiment));
-  expect(save).toHaveBeenCalledWith("e", "revision-1", { baseline: { profileId: "P", profileVersionId: "P@2" } });
+  expect(save).toHaveBeenCalledWith("e", "revision-1", { baseline: "P@2" });
 });

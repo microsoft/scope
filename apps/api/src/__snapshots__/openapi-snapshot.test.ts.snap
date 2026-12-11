@@ -804,24 +804,10 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "additionalProperties": false,
             "properties": {
               "baseline": {
-                "additionalProperties": false,
-                "properties": {
-                  "profileId": {
-                    "maxLength": 200,
-                    "minLength": 1,
-                    "type": "string",
-                  },
-                  "profileVersionId": {
-                    "maxLength": 200,
-                    "minLength": 1,
-                    "type": "string",
-                  },
-                },
-                "required": [
-                  "profileId",
-                  "profileVersionId",
-                ],
-                "type": "object",
+                "description": "Exact member profile version ID (for example base@1); never a floating profile alias",
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string",
               },
               "metadata": {
                 "additionalProperties": false,
@@ -888,24 +874,10 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "additionalProperties": false,
             "properties": {
               "baseline": {
-                "additionalProperties": false,
-                "properties": {
-                  "profileId": {
-                    "maxLength": 200,
-                    "minLength": 1,
-                    "type": "string",
-                  },
-                  "profileVersionId": {
-                    "maxLength": 200,
-                    "minLength": 1,
-                    "type": "string",
-                  },
-                },
-                "required": [
-                  "profileId",
-                  "profileVersionId",
-                ],
-                "type": "object",
+                "description": "Exact member profile version ID (for example base@1); never a floating profile alias",
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string",
               },
               "metadata": {
                 "additionalProperties": false,
@@ -10804,24 +10776,10 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                 "additionalProperties": false,
                 "properties": {
                   "baseline": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "profileId": {
-                        "maxLength": 200,
-                        "minLength": 1,
-                        "type": "string",
-                      },
-                      "profileVersionId": {
-                        "maxLength": 200,
-                        "minLength": 1,
-                        "type": "string",
-                      },
-                    },
-                    "required": [
-                      "profileId",
-                      "profileVersionId",
-                    ],
-                    "type": "object",
+                    "description": "Exact member profile version ID (for example base@1); never a floating profile alias",
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string",
                   },
                   "expectedExperimentRevisionId": {
                     "minLength": 1,
@@ -10849,7 +10807,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "description": "Success",
           },
           "400": {
-            "description": "Baseline not represented",
+            "description": "Baseline not represented or does not identify one member profile",
           },
           "409": {
             "description": "Stale revision",

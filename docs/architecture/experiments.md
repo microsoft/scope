@@ -89,8 +89,13 @@ It stores the canonical ref and content SHA alongside the database ID. Membershi
 report-template, and execution retries preserve that pin; no execution
 duplicates the taxonomy's element vector.
 
-A baseline must identify an exact profile version represented by a member;
-queued members count. For native creation the API resolves every configuration,
+A baseline selector is one exact member profile version ID: send
+`"baseline": "base@1"` on create or on the revision-guarded baseline `PUT`.
+The API looks for that ID verbatim among represented members, including queued
+members. It reads the lineage from the member rather than parsing the ID or
+resolving a catalog alias. Repeated matches for the same lineage are valid;
+a missing or conflicting owner is rejected before publication. Opaque legacy
+version IDs work the same way. For native creation the API resolves every configuration,
 including its variations, before allocating or inserting requests. If all
 entries designate the same base profile, it becomes the default baseline.
 Conflicting designated bases, a conflicting explicit baseline, or an

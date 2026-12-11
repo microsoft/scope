@@ -230,8 +230,7 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
         "options": [
           "--agent-version",
           "--agents-md",
-          "--baseline-profile",
-          "--baseline-version",
+          "--baseline",
           "--codebase",
           "--count",
           "--criteria",
@@ -360,8 +359,7 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
       },
       "set-baseline": {
         "options": [
-          "--baseline-profile",
-          "--baseline-version",
+          "--baseline",
           "--project",
           "--revision",
           "--url",

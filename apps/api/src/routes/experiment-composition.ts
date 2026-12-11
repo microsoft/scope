@@ -3,7 +3,7 @@
 
 import { z } from "zod";
 import type { ExperimentBaseline } from "shared";
-import { assertMemberBaseline, matchesBaseline } from "../experiment-selections.js";
+import { resolveMemberBaseline, matchesBaseline } from "../experiment-selections.js";
 import type { RequestDocument, RouteContext } from "../route-context.js";
 import { SubmissionError } from "./requests/submission-profile.js";
 import { newPendingRequest, resolveSubmissionConfig, SubmissionInputSchema } from "./requests/submission-config.js";
@@ -41,7 +41,7 @@ export type CompositionEntry = z.infer<typeof ExperimentRequestInputSchema>;
 /** Resolve all configurations before the caller writes any member or publication journal. */
 export async function prepareExperimentRequests(
   ctx: RouteContext, projectId: string, experimentId: string, entries: readonly CompositionEntry[], now: Date,
-  selection: { deriveBaseline: boolean; baseline?: ExperimentBaseline } = { deriveBaseline: true },
+  selection: { deriveBaseline: boolean; baseline?: string } = { deriveBaseline: true },
 ): Promise<{ requests: RequestDocument[]; baseline?: ExperimentBaseline }> {
   const plans = [];
   let baseline: ExperimentBaseline | undefined;
@@ -67,13 +67,14 @@ export async function prepareExperimentRequests(
     }
     plans.push({ count: entry.count, configs, materialize, reportTemplateIds: entry.reportTemplateIds });
   }
-  if (baseline && selection.baseline && !matchesBaseline(selection.baseline, baseline)) {
+  const explicit = selection.baseline === undefined ? undefined
+    : await resolveMemberBaseline(selection.baseline, plans.flatMap(plan => plan.configs));
+  if (baseline && explicit && !matchesBaseline(explicit, baseline)) {
     throw new SubmissionError(400, { error: "Explicit baseline conflicts with the designated composition base." });
   }
   // An inline configuration has no designated base; it does not implicitly opt a mixed
   // composition into comparison. An explicit matching member remains selectable.
-  baseline = selection.baseline ?? (entries.every(entry => entry.profileId) ? baseline : undefined);
-  assertMemberBaseline(baseline, plans.flatMap(plan => plan.configs));
+  baseline = explicit ?? (entries.every(entry => entry.profileId) ? baseline : undefined);
 
   // Only fully validated configurations get task/AGENTS.md records and exact request/run identities.
   const docs: RequestDocument[] = [];

@@ -46,6 +46,15 @@ describe("taxonomy composition baseline designation", () => {
     expect(newPendingRequest).not.toHaveBeenCalled();
   });
 
+  it("takes the canonical lineage from the resolved configuration, not the spelling of an explicit version", async () => {
+    vi.mocked(resolveSubmissionConfig).mockResolvedValue({
+      fields: { profileId: "base", profileVersionId: "opaque@imported@123" },
+    } as Awaited<ReturnType<typeof resolveSubmissionConfig>>);
+    const output = await prepareExperimentRequests(context, "p", "e", [entry("base")], now,
+      { deriveBaseline: true, baseline: "opaque@imported@123" });
+    expect(output.baseline).toEqual({ profileId: "base", profileVersionId: "opaque@imported@123" });
+  });
+
   it("does not derive a baseline for an addition or an empty composition", async () => {
     const output = await prepareExperimentRequests(context, "p", "e", [entry("base"), entry("other")], now, { deriveBaseline: false });
     expect(output.requests).toHaveLength(2);

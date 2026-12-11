@@ -42,8 +42,24 @@ export function matchesBaseline(candidate: Partial<ExperimentBaseline>, baseline
   return candidate.profileId === baseline.profileId && candidate.profileVersionId === baseline.profileVersionId;
 }
 
-export function assertMemberBaseline(baseline: ExperimentBaseline | undefined, members: Iterable<Partial<ExperimentBaseline>>) {
-  if (!baseline) return;
-  for (const member of members) if (matchesBaseline(member, baseline)) return;
-  throw new ExperimentMembershipError("Baseline must match an exact member profileId and profileVersionId", 400, "baseline-not-represented");
+/** Resolve the supplied version as an opaque key. A repeated member version is fine; two owners are not. */
+export async function resolveMemberBaseline(
+  profileVersionId: string,
+  members: Iterable<Partial<ExperimentBaseline>> | AsyncIterable<Partial<ExperimentBaseline>>,
+): Promise<ExperimentBaseline> {
+  let profileId: string | undefined;
+  for await (const member of members) {
+    if (member.profileVersionId !== profileVersionId) continue;
+    if (!member.profileId) {
+      throw new ExperimentMembershipError("Baseline version has a member with no recorded profile ID", 400, "baseline-missing-profile");
+    }
+    if (profileId !== undefined && member.profileId !== profileId) {
+      throw new ExperimentMembershipError("Baseline version belongs to multiple member profiles", 400, "baseline-ambiguous");
+    }
+    profileId = member.profileId;
+  }
+  if (profileId === undefined) {
+    throw new ExperimentMembershipError("Baseline must be an exact profile version represented by a member", 400, "baseline-not-represented");
+  }
+  return { profileId, profileVersionId };
 }

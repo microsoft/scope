@@ -9,7 +9,6 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useFeatureFlags } from "@/contexts/FeatureFlagContext";
 import { ExactTaxonomyField, MemberBaselineField } from "@/components/ExperimentSelectionFields";
-import type { ExperimentBaseline } from "@/lib/experiments";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -483,7 +482,7 @@ export function RunsList() {
   const [moveExperimentDialogOpen, setMoveExperimentDialogOpen] = useState(false);
   const [experimentName, setExperimentName] = useState("");
   const [attachTaxonomy, setAttachTaxonomy] = useState("");
-  const [attachBaseline, setAttachBaseline] = useState<ExperimentBaseline>();
+  const [attachBaseline, setAttachBaseline] = useState<string>();
   const [targetExperimentId, setTargetExperimentId] = useState("");
 
   // Reset stack whenever filters or page size change.

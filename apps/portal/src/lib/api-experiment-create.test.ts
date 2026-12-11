@@ -89,6 +89,7 @@ describe("Experiment create API adapter", () => {
   it("preserves each profile version and leaves resolution and expansion to the API", async () => {
     await api.createExperiment({
       metadata: { name: "Profiles" },
+      baseline: "base@2",
       request: {
         scenario: { task: "Compare", criteria: [] },
         profileId: "base@2",
@@ -106,6 +107,7 @@ describe("Experiment create API adapter", () => {
       },
     ]);
     expect(JSON.stringify(postedBody())).not.toContain('"worker":');
+    expect(postedBody().baseline).toBe("base@2");
   });
 
   it("sends an explicit empty Experiment without requests", async () => {

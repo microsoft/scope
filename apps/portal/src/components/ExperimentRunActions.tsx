@@ -5,7 +5,7 @@ import { useState } from "react";
 import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
 import { SubmitRun } from "@/pages/SubmitRun";
 import { api } from "@/lib/api";
-import type { ExperimentBaseline, ExperimentView } from "@/lib/experiments";
+import type { ExperimentView } from "@/lib/experiments";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ExactTaxonomyField, MemberBaselineField } from "./ExperimentSelectionFields";
@@ -51,7 +51,7 @@ function RunActionForm({ action, experiment, onClose, onSuccess }: {
   const execution = experiment.execution.experimentExecutionId;
   const [selected, setSelected] = useState<string[]>([]);
   const [taxonomyRef, setTaxonomy] = useState(experiment.revision.taxonomy?.ref ?? "");
-  const [baseline, setBaseline] = useState<ExperimentBaseline | undefined>(experiment.revision.baseline);
+  const [baseline, setBaseline] = useState(experiment.revision.baseline?.profileVersionId);
   const standalone = useInfiniteQuery({
     queryKey: ["experiment-attach-candidates", experiment.projectId], enabled: action === "attach",
     initialPageParam: undefined as string | undefined, queryFn: ({ pageParam }) => api.listRuns({ after: pageParam, limit: 50 }),

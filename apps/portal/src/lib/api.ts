@@ -25,7 +25,6 @@ import {
   type ExperimentPageView,
   type ExperimentRevisionIdentityView,
   type ExperimentView,
-  type ExperimentBaseline,
   type AssessmentSummary,
 } from "./experiments";
 import {
@@ -296,7 +295,7 @@ export const api = {
   },
 
   createExperiment: async (
-    body: { metadata: ExperimentMetadataView; reportTemplateIds?: string[]; taxonomyRef?: string; baseline?: ExperimentBaseline } & (
+    body: { metadata: ExperimentMetadataView; reportTemplateIds?: string[]; taxonomyRef?: string; baseline?: string } & (
       | { request: RunCreateInput; empty?: never }
       | { empty: true; request?: never }
     ),
@@ -329,7 +328,7 @@ export const api = {
     requestIds: string[];
     reportTemplateIds?: string[];
     taxonomyRef?: string;
-    baseline?: ExperimentBaseline;
+    baseline?: string;
   }): Promise<ExistingRunExperimentCreateView> => {
     const value = await request<unknown>(
       "/experiments",
@@ -403,7 +402,7 @@ export const api = {
   },
 
   setExperimentSelection: async (id: string, expectedExperimentRevisionId: string,
-    selection: { taxonomyRef: string } | { baseline: ExperimentBaseline }) => {
+    selection: { taxonomyRef: string } | { baseline: string }) => {
     const field = "baseline" in selection ? "baseline" : "taxonomy";
     return parseExperiment(await request<unknown>(`/experiments/${encodeURIComponent(id)}/${field}`, {
       method: "PUT", body: JSON.stringify({ expectedExperimentRevisionId, ...selection }),

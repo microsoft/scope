@@ -27,9 +27,11 @@ describe("Experiment admission and selection isolation", () => {
     ["bare slug", { mode: "empty", taxonomyRef: "ax-taxonomy" }],
     ["moving latest revision", { mode: "empty", taxonomyRef: "ax-taxonomy@latest" }],
     ["unknown exact ref", { mode: "empty", taxonomyRef: "missing@r1" }],
-    ["wrong attached version", { mode: "attach", requestIds: ["old-P"], baseline: { profileId: "P", profileVersionId: "P@2" } }],
-    ["wrong created version", { mode: "create", requests: [config("P")], baseline: { profileId: "P", profileVersionId: "P@2" } }],
-    ["represented variation conflicting with base", { mode: "create", requests: [{ ...config("P"), profileVariations: ["Q"] }], baseline: profile("Q") }],
+    ["wrong attached version", { mode: "attach", requestIds: ["old-P"], baseline: "P@2" }],
+    ["wrong created version", { mode: "create", requests: [config("P")], baseline: "P@2" }],
+    ["unrepresented floating profile ID", { mode: "attach", requestIds: ["old-P"], baseline: "P" }],
+    ["client-supplied lineage/version pair", { mode: "attach", requestIds: ["old-P"], baseline: profile("P") }],
+    ["represented variation conflicting with base", { mode: "create", requests: [{ ...config("P"), profileVariations: ["Q"] }], baseline: "Q@1" }],
   ])("rejects %s before minting or writing members", async (_label, input) => {
     const f = lifecycleFixture();
     const before = structuredClone(f.requests.rows);
@@ -49,6 +51,56 @@ describe("Experiment admission and selection isolation", () => {
     expect(f.requests.rows.every(r => !r.experimentId)).toBe(true);
   });
 
+  it("resolves opaque versions from members, ignoring unrelated requests with the same version ID", async () => {
+    const f = lifecycleFixture();
+    const version = "legacy-revision-42";
+    const baseline = { profileId: "Q", profileVersionId: version };
+    // Both selected members belong to Q. The unselected P member must not introduce ambiguity.
+    for (const row of f.requests.rows) row.profileVersionId = version;
+    const start = await f.api("post", "", { metadata, mode: "attach", requestIds: ["old-Q", "extra"], baseline: version });
+    expect(start.status).toBe(201);
+    expect(start.body.experiment.revision.baseline).toEqual(baseline);
+    expect(start.body.experiment.currentExecution.baseline).toEqual(baseline);
+
+    const writes = f.writes();
+    const edit = await f.api("put", "/:id/baseline", { expectedExperimentRevisionId: f.root().revision.experimentRevisionId,
+      baseline: version }, f.root().experimentId);
+    expect(edit.status).toBe(200);
+    expect(edit.body.revision.baseline).toEqual(baseline);
+    expect(f.writes()).toBe(writes);
+  });
+
+  it("does not infer a missing lineage from the spelling of a version ID", async () => {
+    const f = lifecycleFixture();
+    delete f.requests.rows[0].profileId;
+    expect(await f.api("post", "", { metadata, mode: "attach", requestIds: ["old-P"], baseline: "P@1" }))
+      .toMatchObject({ status: 400, body: { code: "baseline-missing-profile" } });
+    expect(f.writes()).toBe(0);
+  });
+
+  it("rejects ambiguous versions before attach or edit, including a conflicting lineage on the next page", async () => {
+    const f = lifecycleFixture();
+    const version = "opaque@not-a-lineage@v1";
+    const requestIds = Array.from({ length: 101 }, (_, index) => {
+      const id = `member-${index.toString().padStart(3, "0")}`;
+      f.requests.rows.push({ _id: id, projectId: "p", profileVersionId: version, profileId: index === 100 ? "Q" : "P",
+        run: { _id: `attempt-${id}`, status: "done" } });
+      return id;
+    });
+    const input = { metadata, mode: "attach", requestIds };
+    expect(await f.api("post", "", { ...input, baseline: version }))
+      .toMatchObject({ status: 400, body: { code: "baseline-ambiguous" } });
+    expect(f.writes()).toBe(0);
+
+    // The Experiment is valid without a baseline. Resolving one must scan past the first matching page.
+    expect((await f.api("post", "", input)).status).toBe(201);
+    const writes = f.writes();
+    expect(await f.api("put", "/:id/baseline", { expectedExperimentRevisionId: f.root().revision.experimentRevisionId,
+      baseline: version }, f.root().experimentId)).toMatchObject({ status: 400, body: { code: "baseline-ambiguous" } });
+    expect(f.writes()).toBe(writes);
+    expect(f.root().revision.baseline).toBeUndefined();
+  });
+
   it("attaches queued, processing, completed and failed attempts without restarting any of them", async () => {
     const f = lifecycleFixture();
     const states = ["queued", "processing", "done", "done"];
@@ -58,7 +110,7 @@ describe("Experiment admission and selection isolation", () => {
         ...(i === 3 && { outcome: "failed" }) } });
       return id;
     });
-    const { body, status } = await f.api("post", "", { mode: "attach", metadata, requestIds: ids, ...pin, baseline: profile("P") });
+    const { body, status } = await f.api("post", "", { mode: "attach", metadata, requestIds: ids, ...pin, baseline: "P@1" });
     expect(status, JSON.stringify(body)).toBe(201);
     expect(body.experiment.currentExecution.requests.map((m: { runId: string; status: string }) => [m.runId, m.status]))
       .toEqual(states.map((state, i) => [`attempt-${i}`, state]));
@@ -68,24 +120,24 @@ describe("Experiment admission and selection isolation", () => {
 
   it("makes current reselections no-ops, rejects stale and unrepresented edits, and retains the original execution's reports", async () => {
     const f = lifecycleFixture();
-    const start = await f.api("post", "", { mode: "attach", metadata, requestIds: ["old-P", "old-Q"], ...pin, baseline: profile("P") });
+    const start = await f.api("post", "", { mode: "attach", metadata, requestIds: ["old-P", "old-Q"], ...pin, baseline: "P@1" });
     const id = start.body.experiment.experimentId;
     await f.runWork();
     const original = structuredClone(f.root().execution);
     const initialRevision = f.root().revision.experimentRevisionId;
     const edit = (name: string, value: object, guard = f.root().revision.experimentRevisionId) =>
       f.api("put", `/:id/${name}`, { expectedExperimentRevisionId: guard, ...value }, id);
-    expect((await edit("baseline", { baseline: profile("Q") })).status).toBe(200);
+    expect((await edit("baseline", { baseline: "Q@1" })).status).toBe(200);
     const archived = f.stores.executions.rows.find(row => row._id === original.experimentExecutionId)!;
     expect(archived.baseline).toEqual(profile("P"));
     expect(archived.taxonomyReadout).toEqual(original.taxonomyReadout);
     const counts = f.writes();
     for (const [name, value, guard, status] of [
-      ["baseline", { baseline: profile("Q") }, undefined, 200],
+      ["baseline", { baseline: "Q@1" }, undefined, 200],
       ["taxonomy", pin, undefined, 200],
-      ["baseline", { baseline: profile("Q") }, initialRevision, 409],
+      ["baseline", { baseline: "Q@1" }, initialRevision, 409],
       ["taxonomy", { taxonomyRef: "ax-taxonomy@r2" }, initialRevision, 409],
-      ["baseline", { baseline: { ...profile("Q"), profileVersionId: "Q@2" } }, undefined, 400],
+      ["baseline", { baseline: "Q@2" }, undefined, 400],
       ["taxonomy", { taxonomyRef: "unknown@r1" }, undefined, 400],
     ] as const) {
       expect((await edit(name, value, guard)).status).toBe(status);
@@ -123,7 +175,7 @@ describe("Experiment admission and selection isolation", () => {
     row.run.handlerStatus["pp-taxonomy"] = claim;
     const reconcile = () => new ExperimentCoordinator(f.stores as never).reconcile("p", id);
     const edit = (name: string, value: object) => f.api("put", `/:id/${name}`, { expectedExperimentRevisionId: f.root().revision.experimentRevisionId, ...value }, id);
-    await edit("baseline", { baseline: profile("P") });
+    await edit("baseline", { baseline: "P@1" });
     await reconcile();
     expect(row.run.taxonomyTarget).toEqual(earlier);
     expect(row.run.handlerStatus["pp-taxonomy"]).toEqual(claim);
@@ -139,7 +191,7 @@ describe("Experiment admission and selection isolation", () => {
 
 it("switches between unrelated taxonomy roots while reusing only the compatible element", async () => {
   const f = lifecycleFixture();
-  const first = await f.api("post", "", { metadata, mode: "attach", requestIds: ["old-P"], ...pin, baseline: profile("P") });
+  const first = await f.api("post", "", { metadata, mode: "attach", requestIds: ["old-P"], ...pin, baseline: "P@1" });
   expect((await f.runWork()).assessed.sort()).toEqual(["old-P:changing", "old-P:shared"]);
   const initial = structuredClone(f.root().execution.taxonomyReadout);
   const changed = await f.api("put", "/:id/taxonomy", { expectedExperimentRevisionId: f.root().revision.experimentRevisionId,

@@ -54,6 +54,7 @@ describe("Experiment membership API", () => {
     const result = await api.createExperimentFromRuns({
       metadata: { name: "Existing runs" },
       requestIds: ["request-1", "request-2"],
+      baseline: "legacy-version-id",
     });
 
     expect(result.experiment.revision.revisionNumber).toBe(2);
@@ -68,6 +69,7 @@ describe("Experiment membership API", () => {
       requests: [],
       requestIds: ["request-1", "request-2"],
       reportTemplateIds: [],
+      baseline: "legacy-version-id",
     });
   });
 

@@ -626,13 +626,6 @@ function addRunConfigurationOptions(command: Command): Command {
     );
 }
 
-/** A baseline is an exact lineage/version pair, never a floating profile alias. */
-function baselineFromOptions(options: { baselineProfile?: string; baselineVersion?: string }) {
-  if (!options.baselineProfile && !options.baselineVersion) return undefined;
-  if (!options.baselineProfile || !options.baselineVersion) throw new Error("Specify both --baseline-profile and --baseline-version");
-  return { profileId: options.baselineProfile, profileVersionId: options.baselineVersion };
-}
-
 /** Reject ignored configuration flags, including flags whose defaults are nonempty. */
 function rejectConfiguration(command: Command, intent: string) {
   const keys = addRunConfigurationOptions(new Command()).options.map(option => option.attributeName());
@@ -775,8 +768,7 @@ export function registerExperimentCommands(program: Command): void {
             "--taxonomy-ref <ref>",
             "Pin a project-scoped exact taxonomy revision (e.g. ax-taxonomy@r1)",
           )
-          .option("--baseline-profile <id>", "Exact member profile lineage ID")
-          .option("--baseline-version <id>", "Exact member profile version ID")
+          .option("--baseline <version-id>", "Exact member profile version ID (e.g. base@1)")
           .option("--empty", "Create an explicit empty experiment")
           .option(
             "--request-id <id>",
@@ -800,8 +792,7 @@ export function registerExperimentCommands(program: Command): void {
         name: options.name,
         ...(options.description ? { description: options.description } : {}),
       };
-      const baseline = baselineFromOptions(options);
-      if (options.empty && baseline) throw new Error("Add runs before selecting a baseline");
+      if (options.empty && options.baseline !== undefined) throw new Error("Add runs before selecting a baseline");
       if (options.empty) rejectConfiguration(create, "--empty");
       const requestIds = Array.isArray(options.requestId)
         ? options.requestId as string[]
@@ -818,7 +809,7 @@ export function registerExperimentCommands(program: Command): void {
         mode: options.empty ? "empty" : requestIds.length ? "attach" : "create",
         metadata, ...(built ? { requests: [built.request] } : {}), ...(requestIds.length ? { requestIds } : {}),
         reportTemplateIds: options.reportTemplate as string[],
-        ...(options.taxonomyRef && { taxonomyRef: options.taxonomyRef }), ...(baseline && { baseline }),
+        ...(options.taxonomyRef && { taxonomyRef: options.taxonomyRef }), ...(options.baseline !== undefined && { baseline: options.baseline }),
       };
       const expandedRunCount = built
         ? built.profileCount * built.occurrences
@@ -981,14 +972,13 @@ export function registerExperimentCommands(program: Command): void {
       .requiredOption("--revision <id>", "Expected current Experiment revision ID")
       .option("-u, --url <url>", "API base URL", getDefaultApiUrl()));
     if (field === "taxonomy") edit.requiredOption("--taxonomy-ref <ref>", "Exact taxonomy ref (slug@rN)");
-    else edit.requiredOption("--baseline-profile <id>", "Member profile lineage ID")
-      .requiredOption("--baseline-version <id>", "Member profile version ID");
+    else edit.requiredOption("--baseline <version-id>", "Exact member profile version ID (e.g. base@1)");
     edit.action(async (id, options) => {
       try {
         const response = await apiFetch(options.url, `/experiments/${encodeURIComponent(id)}/${field}`, {
           method: "PUT", projectId: requireProjectId(options.project), headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ expectedExperimentRevisionId: options.revision,
-            ...(field === "taxonomy" ? { taxonomyRef: options.taxonomyRef } : { baseline: baselineFromOptions(options) }) }),
+            ...(field === "taxonomy" ? { taxonomyRef: options.taxonomyRef } : { baseline: options.baseline }) }),
         });
         if (!response.ok) await throwApiError(response);
         console.log(JSON.stringify(await json(response), null, 2));

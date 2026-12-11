@@ -71,9 +71,10 @@ const definitionFields = {
   reportTemplateIds: z.array(z.string().min(1)).max(1_000).default([]),
   taxonomyRef: TaxonomyRefSchema.optional(),
 };
+const BaselineVersionInput = z.string().min(1).max(200).describe("Exact member profile version ID (for example base@1); never a floating profile alias");
 const CreateExperimentInputSchema = z.discriminatedUnion("mode", [
-  z.object({ ...definitionFields, ...createPopulation, baseline: ExperimentBaselineSchema.optional() }).strict(),
-  z.object({ ...definitionFields, ...attachPopulation, baseline: ExperimentBaselineSchema.optional() }).strict(),
+  z.object({ ...definitionFields, ...createPopulation, baseline: BaselineVersionInput.optional() }).strict(),
+  z.object({ ...definitionFields, ...attachPopulation, baseline: BaselineVersionInput.optional() }).strict(),
   z.object({ ...definitionFields, mode: z.literal("empty"),
     requests: z.array(PopulationConfig).max(0).optional(), requestIds: z.array(z.string()).max(0).optional() }).strict(),
 ]).openapi("CreateExperimentInput");
@@ -972,12 +973,12 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
     method: "put", path: "/api/v1/experiments/:id/baseline", tags: ["Experiments"],
     summary: "Select an exact member profile version without restarting assessments",
     params: z.object({ id: z.string().min(1) }), query: ProjectIdQuerySchema,
-    body: z.object({ ...guarded, baseline: ExperimentBaselineSchema }).strict(), response: ExperimentResponseSchema,
-    errorResponses: { 400: { description: "Baseline not represented" }, 409: { description: "Stale revision" } },
+    body: z.object({ ...guarded, baseline: BaselineVersionInput }).strict(), response: ExperimentResponseSchema,
+    errorResponses: { 400: { description: "Baseline not represented or does not identify one member profile" }, 409: { description: "Stale revision" } },
     handler: async (req, res) => {
       try {
         const experiment = await membership(ctx).editSelection({ projectId: getQueryProjectId(req), experimentId: req.params.id,
-          expectedExperimentRevisionId: req.body.expectedExperimentRevisionId }, async () => ({ type: "baseline", baseline: req.body.baseline }));
+          expectedExperimentRevisionId: req.body.expectedExperimentRevisionId }, async () => ({ type: "baseline", profileVersionId: req.body.baseline }));
         res.json(await resolvedExperimentResponse(ctx, experiment));
       } catch (error) { if (!sendMembershipError(res, error)) throw error; }
     },

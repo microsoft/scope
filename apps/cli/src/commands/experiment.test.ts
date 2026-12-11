@@ -185,6 +185,8 @@ describe("experiment commands", () => {
           "create",
           "--name",
           "Existing",
+          "--baseline",
+          "legacy-version-id",
           "--request-id",
           "request-1",
           "--request-id",
@@ -204,6 +206,7 @@ describe("experiment commands", () => {
           metadata: { name: "Existing" },
           requestIds: ["request-1", "request-2"],
           reportTemplateIds: [],
+          baseline: "legacy-version-id",
         }),
       });
   });
@@ -303,7 +306,7 @@ describe("experiment commands", () => {
 
   it.each([
     ["set-taxonomy", ["--taxonomy-ref", "catalog@r3"], { taxonomyRef: "catalog@r3" }],
-    ["set-baseline", ["--baseline-profile", "p", "--baseline-version", "p@2"], { baseline: { profileId: "p", profileVersionId: "p@2" } }],
+    ["set-baseline", ["--baseline", "p@2"], { baseline: "p@2" }],
   ] as const)("sends %s with the revision guard", async (command, args, expected) => {
     const { requests } = mockFetchWith(experiment);
     vi.spyOn(console, "log").mockImplementation(() => {});

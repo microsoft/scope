@@ -19,7 +19,7 @@ import {
 } from "shared";
 import { publishExistingCreation, type ExperimentCreationIntents } from "./experiment-creation.js";
 import { armPublishedTaxonomyRuns } from "./experiment-taxonomy-targets.js";
-import { assertMemberBaseline, matchesBaseline } from "./experiment-selections.js";
+import { resolveMemberBaseline, matchesBaseline } from "./experiment-selections.js";
 import { MAX_EXPERIMENT_MEMBERS, expandedMemberCount, prepareExperimentRequests, type CompositionEntry } from "./routes/experiment-composition.js";
 import type { RouteContext } from "./route-context.js";
 import { CLAIM_BATCH_SIZE, ExperimentMembershipError, claimBatch, memberProjection, releaseClaim } from "./experiment-request-claims.js";
@@ -43,6 +43,11 @@ interface GuardedEdit {
   experimentId: string;
   expectedExperimentRevisionId: string;
 }
+
+type SelectionEdit = NonNullable<ReplaceExperimentMembershipInput["selectionEdit"]>;
+type SelectionIntent =
+  | Extract<SelectionEdit, { type: "taxonomy" }>
+  | { type: "baseline"; profileVersionId: string };
 
 /** Private native request plans share the existing chunk collection, not the scheduler's requests queue. */
 interface NativeRequestPlan {
@@ -99,7 +104,7 @@ export class ExperimentMembershipCoordinator {
     requestIds: readonly string[];
     reportTemplateIds?: readonly string[];
     taxonomy?: import("shared").ExperimentTaxonomySelection;
-    baseline?: ExperimentBaseline;
+    baseline?: string;
     now?: Date;
   }): Promise<ReplaceMembershipResult> {
     const requestIds = uniqueCanonicalRequestIds(input.requestIds);
@@ -109,7 +114,7 @@ export class ExperimentMembershipCoordinator {
       requestIds,
     );
     const now = input.now ?? new Date();
-    assertMemberBaseline(input.baseline, documents.values());
+    const baseline = input.baseline === undefined ? undefined : await resolveMemberBaseline(input.baseline, documents.values());
     const requests = requestIds.map((requestId) => {
       const document = documents.get(requestId)!;
       return {
@@ -128,9 +133,9 @@ export class ExperimentMembershipCoordinator {
           experimentRevisionId: input.experimentRevisionId, revisionNumber: 1, memberCount: requests.length,
           membershipFingerprint: fingerprintExperimentRequestVector(requests),
           reportTemplateIds,
-          definitionFingerprint: fingerprintExperimentPayload({ metadata: input.metadata, requestIds, reportTemplateIds, taxonomy: input.taxonomy, baseline: input.baseline }),
+          definitionFingerprint: fingerprintExperimentPayload({ metadata: input.metadata, requestIds, reportTemplateIds, taxonomy: input.taxonomy, baseline }),
           ...(input.taxonomy ? { taxonomy: input.taxonomy } : {}), createdAt: now,
-          ...(input.baseline && { baseline: input.baseline }),
+          ...(baseline && { baseline }),
         },
       },
     });
@@ -142,19 +147,21 @@ export class ExperimentMembershipCoordinator {
   }
 
   /** Reuse the same archive/install protocol for definition-only edits. No request claims or coding dispatch. */
-  async editSelection(input: GuardedEdit, resolve: () => Promise<NonNullable<ReplaceExperimentMembershipInput["selectionEdit"]>>) {
+  async editSelection(input: GuardedEdit, resolve: () => Promise<SelectionIntent>) {
     const current = await this.guardedCurrent(input);
-    const edit = await resolve();
+    const intent = await resolve();
     const { taxonomy, baseline } = experimentSelections(current.revision);
     const members = await this.store.readExecutionRequests({ ...input, experimentExecutionId: current.execution.experimentExecutionId });
     if (!members) throw new Error("Missing published membership vector");
-    if (edit.type === "baseline") {
-      if (!await this.representsBaseline(input.projectId, members, edit.baseline)) {
-        throw new ExperimentMembershipError("Baseline must match an exact member profileId and profileVersionId", 400, "baseline-not-represented");
-      }
-      if (baseline && matchesBaseline(edit.baseline, baseline)) return current;
-    } else if (taxonomy?.taxonomyRevisionId === edit.taxonomy.taxonomyRevisionId) {
-      return current;
+    let edit: SelectionEdit;
+    if (intent.type === "baseline") {
+      const candidates = this.membersWithVersion(input.projectId, members, intent.profileVersionId);
+      const selected = await resolveMemberBaseline(intent.profileVersionId, candidates);
+      if (baseline && matchesBaseline(selected, baseline)) return current;
+      edit = { type: "baseline", baseline: selected };
+    } else {
+      if (taxonomy?.taxonomyRevisionId === intent.taxonomy.taxonomyRevisionId) return current;
+      edit = intent;
     }
     const updated = await this.store.replaceMembership({ ...input, expectedRevisionNumber: current.revision.revisionNumber,
       expectedExperimentExecutionId: current.execution.experimentExecutionId, expectedExecutionVersion: current.execution.version,
@@ -215,7 +222,19 @@ export class ExperimentMembershipCoordinator {
     return { ...repaired, attachedRequestIds: requests.map(request => request._id) };
   }
 
-  /** Membership, not registration/current catalog version, determines whether a baseline is selectable. */
+  /** Inspect all matching published members in bounded pages so a later conflicting owner cannot be missed. */
+  private async *membersWithVersion(projectId: string, members: readonly Pick<ExperimentRequestState, "requestId">[], profileVersionId: string) {
+    for (let offset = 0; offset < members.length; offset += CLAIM_BATCH_SIZE) {
+      const requestIds = members.slice(offset, offset + CLAIM_BATCH_SIZE).map(member => member.requestId);
+      const page = await this.collections.requests.find<Partial<ExperimentBaseline>>(
+        { projectId, _id: { $in: requestIds }, profileVersionId, deletedAt: { $exists: false } },
+        { projection: { _id: 0, profileId: 1, profileVersionId: 1 } },
+      ).toArray();
+      yield* page;
+    }
+  }
+
+  /** Removal already has the stored pair; it only needs one remaining representative. */
   private async representsBaseline(projectId: string, members: readonly Pick<ExperimentRequestState, "requestId">[], baseline: ExperimentBaseline) {
     for (let offset = 0; offset < members.length; offset += CLAIM_BATCH_SIZE) {
       if (await this.collections.requests.findOne({ projectId, _id: { $in: members.slice(offset, offset + CLAIM_BATCH_SIZE).map(m => m.requestId) },

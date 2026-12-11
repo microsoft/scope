@@ -169,10 +169,16 @@ and summary JSON/Markdown; only the interactive comparison waits.
 
 ```bash
 scope experiment create --project "$SCOPE_PROJECT" --name "Recorded runs" \
-  --request-id "$REQUEST_ID" --taxonomy-ref ax-taxonomy@r1
+  --request-id "$REQUEST_ID" --taxonomy-ref ax-taxonomy@r1 --baseline base@1
 scope experiment set-baseline "$EXPERIMENT_ID" --project "$SCOPE_PROJECT" \
-  --revision "$REVISION_ID" --baseline-profile "$PROFILE_ID" --baseline-version "$PROFILE_VERSION_ID"
+  --revision "$REVISION_ID" --baseline "$PROFILE_VERSION_ID"
 ```
+
+Pass the member's exact profile version ID, such as `base@1` or an opaque
+legacy ID. You do not need the profile lineage ID. REST accepts the same
+string in `baseline`; the response includes both the resolved `profileId`
+and `profileVersionId`. A version absent from the membership, or recorded
+under different lineages in it, is rejected.
 
 In the current **Runs** tab, **Select/Change taxonomy** and **Select/Change
 baseline** publish new executions while preserving old reports. A baseline

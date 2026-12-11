@@ -26,7 +26,7 @@ const both = ["shared", "changing"];
 const old = [pair("old-P"), pair("old-Q")];
 const metadata = { name: "Fixture experiment" };
 const createBody = (start: Start) => ({ mode: start.mode, metadata,
-  ...(start.pin && { taxonomyRef: "ax-taxonomy@r1" }), ...(start.base && { baseline: profile("P") }),
+  ...(start.pin && { taxonomyRef: "ax-taxonomy@r1" }), ...(start.base && { baseline: "P@1" }),
   ...(start.mode === "attach" && { requestIds: old.map(p => p.requestId) }),
   ...(start.mode === "create" && { requests: [config(), { ...config("P"), profileVariations: ["Q"] }] }),
 });
@@ -58,7 +58,7 @@ async function exercise(c: Case) {
       case "attach existing": result = await edit("post", "requests", { mode: "attach", requestIds: ["extra"] }); break;
       case "create new": result = await edit("post", "requests", { mode: "create", requests: [config("P")] }); break;
       case "select taxonomy": result = await edit("put", "taxonomy", { taxonomyRef: c.pin ? "ax-taxonomy@r2" : "ax-taxonomy@r1" }); break;
-      case "select baseline": result = await edit("put", "baseline", { baseline: profile("Q") }); break;
+      case "select baseline": result = await edit("put", "baseline", { baseline: "Q@1" }); break;
     }
   }
   const rejected = !c.accepted || (c.mode === "empty" && c.action === "select baseline");

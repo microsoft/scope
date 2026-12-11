@@ -5,7 +5,7 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type RunCreateInput } from "@/lib/api";
-import type { ExperimentBaseline, ExperimentView } from "@/lib/experiments";
+import type { ExperimentView } from "@/lib/experiments";
 import { MemberBaselineField } from "@/components/ExperimentSelectionFields";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -262,7 +262,7 @@ export function SubmitRun({
   const [experimentReportTemplateIds, setExperimentReportTemplateIds] =
     useState<string[]>([]);
   const [taxonomyRef, setTaxonomyRef] = useState("");
-  const [requestedBaseline, setRequestedBaseline] = useState<ExperimentBaseline>();
+  const [requestedBaseline, setRequestedBaseline] = useState<string>();
   const [experimentDescriptionOpen, setExperimentDescriptionOpen] =
     useState(false);
 
@@ -751,7 +751,7 @@ export function SubmitRun({
   // An explicit choice is valid only for the exact base version currently displayed.
   const baseVersion = selectedProfileVersion && selectedBaseProfileVersion?.version !== selectedProfileVersion
     ? undefined : selectedBaseProfileVersion;
-  const explicitBaseline = hasScenario && baseVersion && requestedBaseline?.profileVersionId === baseVersion._id
+  const explicitBaseline = hasScenario && baseVersion && requestedBaseline === baseVersion._id
     ? requestedBaseline : undefined;
 
   const submitMutation = useMutation<
