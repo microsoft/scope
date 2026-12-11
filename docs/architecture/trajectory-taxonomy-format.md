@@ -847,7 +847,42 @@ Caller-supplied identity metadata is never the fingerprint authority: consumers
 recompute identity from normalized ATIF plus trusted ingestion context and
 compare any supplied metadata to that result.
 
-Reporting rules:
+### Reused elements in a Scope result bundle
+
+The optional `metadata.assessment` manifest (`contract: scope/assessment-bundle/v1`)
+allows **one run attempt** to reuse successful element results across immutable
+taxonomy revisions. The outer JSON remains `{run, results, metadata}`. There is
+one complete result bundle per evaluation, not one file per element. A result's
+original `taxonomy`, `implementation`, `input` and `result` are never restamped.
+
+| What the manifest identifies | Fields |
+|---|---|
+| This execution of the assessment | `assessmentId`, selected `taxonomyRevisionId`, `taxonomyDigest`, normalized `inputSha256` |
+| Each element, in result order | `elementId`, exact `elementRevisionId`, `resultId`, `contextDigest`, `evaluatorFingerprint`, `reuseKey` |
+| Where the result came from | `origin` (original assessment ID, taxonomy revision ID and digest), `reused`, and for reused results `originContentSha256` (the original bundle checksum) |
+
+For example, B can reuse a result originally published under A. The **bundle
+manifest identifies B**; the preserved **element envelope still identifies A**.
+A reader MUST validate the manifest, exact request/run/input identities, selected
+element revision, compatible evaluation context and source envelope before
+accepting that difference. Revalidate the assessment and all evidence paths
+against the selected element and exact merged input. Without a reuse manifest
+the normal exact taxonomy ID/version/digest check still applies.
+
+The producing worker checks reuse against the same attempt's published history.
+Matching an element's name or a whole taxonomy's label is not sufficient. A
+changed input, executable definition, meaningful surface context or evaluator
+identity invalidates a match. Unknown evaluator identity does not qualify for
+reuse. Failed execution is not a reusable assessment; a valid indeterminate
+result is not an execution failure.
+
+For new whole-run results, `metadata.wholeRunInput` retains the normalized ATIF,
+its hash, the source map and its checksum. Consumers verify both before using
+the snapshot; original iteration and step locations remain available even if a
+later evaluation or report uses a different revision. Interoperability with
+legacy results does not require inventing provenance or rewriting stored files.
+
+### Reporting rules
 
 - Occurrence count is the number of occurrences, never the number of references.
 - Distinct-run behavior count includes a run once when at least one valid
