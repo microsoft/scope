@@ -8,11 +8,11 @@ Deploys the Scope application onto the AKS cluster that
 For **local Kubernetes without Azure**, use the opt-in
 [`values-kind.yaml`](./values-kind.yaml) profile and
 [`scripts/kind-up.sh`](../../../scripts/kind-up.sh). The helper builds and
-loads native-architecture images into a **new, explicitly named** Kind
+loads native-architecture images into an **explicitly named** Kind
 cluster, uses an isolated kubeconfig, and installs the core services plus
 MongoDB, Redis, Azurite and Lowkey Vault. It never imports `.env`, provider
-credentials or Azure credentials, changes engine defaults, or reuses an
-existing cluster.
+credentials or Azure credentials, or changes engine defaults. By default
+it creates a new cluster; reuse requires explicit opt-in.
 
 ```bash
 # From the repository root, with a running local Docker engine.
@@ -21,11 +21,28 @@ CLUSTER="scope-local-$(date +%s)"
   --kubeconfig "$PWD/.kind/$CLUSTER.kubeconfig"
 ```
 
+For an existing cluster, rerun with its original name/kubeconfig and
+`--reuse-cluster`. This rebuilds and loads the images and upgrades the
+same release, preserving earlier worker settings:
+
+```bash
+CONTAINER_CONNECTION=podman-machine-default \
+  ./scripts/kind-up.sh --provider podman --reuse-cluster \
+  --name "$CLUSTER" --kubeconfig "$PWD/.kind/$CLUSTER.kubeconfig"
+```
+
+Reuse verifies the kubeconfig's API endpoint and CA against Kind before
+building or deploying; matching a context name alone is not sufficient.
+Kubeconfigs are never overwritten.
+
 For Podman, pass `--provider podman`; select a local machine connection
 per-command with `CONTAINER_CONNECTION` if needed. Reserve sufficient VM
 disk space for builds and duplicate image storage inside Kind. No
 subscription, `az login`, ACR, CSI driver, or cloud secrets are needed.
 Core startup needs no model credentials; actual AI tasks need your own.
+Image builds use `https://registry.npmjs.org` by default. Local networks
+requiring an approved HTTPS mirror can pass `--npm-registry <url>`;
+this does not alter OSS defaults or global npm configuration.
 
 See the [local Kind guide](../../../website/src/content/docs/getting-started/local-kind.md)
 for prerequisites, loopback access, verification, worker images,

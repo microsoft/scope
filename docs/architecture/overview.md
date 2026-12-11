@@ -161,8 +161,11 @@ local token-manager receives the emulator's mock identity and self-signed
 TLS settings. Azure remains the chart default.
 
 [`scripts/kind-up.sh`](../../scripts/kind-up.sh) creates a new named
-cluster using an explicit kubeconfig and Docker/Podman provider, builds
-images for the node architecture and loads them without a registry push.
+cluster using an explicit kubeconfig and Docker/Podman provider, or
+reuses one only with `--reuse-cluster` after verifying its API endpoint
+and CA. It builds images for the node architecture and loads them without
+a registry push, then installs/upgrades Helm with migration readiness.
+Upgrades reuse earlier release values so opt-in worker settings survive.
 It does not provision Azure, copy account credentials, change the global
 Kubernetes context, or modify existing clusters. This profile is
 unauthenticated local development, not an untrusted-agent sandbox.

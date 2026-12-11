@@ -56,15 +56,20 @@ CONTAINER_CONNECTION=podman-machine-default \
   --kubeconfig "$KUBECONFIG_FILE" --image-tag "$TAG"
 ```
 
-The helper refuses an existing cluster name or kubeconfig file. It leaves
-a newly created cluster intact on failure for diagnosis. It never runs
+By default the helper refuses an existing cluster name or kubeconfig
+file. Existing-cluster deployments require `--reuse-cluster` as described
+below; kubeconfigs are never overwritten. The helper leaves
+the cluster intact on failure for diagnosis. It never runs
 `kubectl config use-context`, changes the default engine connection, reads
 an environment file, logs into Azure, fetches provider tokens or pushes
 an image to a registry.
 
 It builds the six core images and the API's migration **builder** image
 from this checkout, using the Kind node's architecture and the public npm
-registry. Images are tagged under `localhost/scope` and loaded directly
+registry **by default**. Pass `--npm-registry <https-url>` only when your
+local network requires an approved mirror; the override applies to this
+invocation's image builds, not the OSS defaults or global npm settings.
+Images are tagged under `localhost/scope` and loaded directly
 into Kind. `localhost/scope` is an image-name prefix, **not a registry
 server you need to run**. Use `--skip-build --image-tag "$TAG"` only when
 those exact seven native-architecture images have already been built.
@@ -75,6 +80,67 @@ defaults; coding-agent workers remain opt-in. The migration Job and all
 backends receive the **same** Mongo URI/database from the local Secret.
 `--wait --wait-for-jobs` waits for API migration readiness and Job
 completion, not just resource creation.
+
+## Deploy again to an existing cluster
+
+Use the **same cluster name and kubeconfig** as your first deployment.
+One command rebuilds and loads the images, then installs or upgrades the
+local Helm release:
+
+```bash
+CONTAINER_CONNECTION=podman-machine-default \
+  ./scripts/kind-up.sh --provider podman --reuse-cluster \
+  --name "$CLUSTER" --kubeconfig "$KUBECONFIG_FILE"
+```
+
+For Docker, pass `--provider docker` and omit `CONTAINER_CONNECTION`.
+The helper checks that the named Kind cluster exists and that the
+kubeconfig's API endpoint and certificate authority match Kind's own
+configuration. It then waits for the nodes to be Ready **before
+building**. A similarly named context pointing elsewhere is rejected;
+the helper never silently creates a missing cluster in reuse mode.
+
+Each invocation builds a new timestamp-tagged revision by default.
+Helm's `--reset-then-reuse-values` preserves earlier worker settings
+while applying current chart defaults and the local profile. Keep the
+printed image tag if you need to repeat the image-loading/deployment
+phase without another build:
+
+```bash
+CONTAINER_CONNECTION=podman-machine-default \
+  ./scripts/kind-up.sh --provider podman --reuse-cluster \
+  --name "$CLUSTER" --kubeconfig "$KUBECONFIG_FILE" \
+  --skip-build --image-tag "<previous-tag>"
+```
+
+Both creation and reuse leave the cluster and data available for
+inspection on failure; they never prune the runtime, restart its VM, or
+resize it. A failed Helm operation can leave partially applied resources.
+The helper refuses to upgrade while an earlier migration Job is active,
+so a retry cannot intentionally launch a second unlocked migration.
+
+### Build connectivity
+
+Fresh builds download public base images and npm dependencies; clearing
+the image cache makes these downloads necessary again. If Corepack/npm
+fails with `ECONNRESET` or a TLS connection error to
+`registry.npmjs.org`, restore HTTPS access from both the host and the
+container VM before retrying, or explicitly select an approved mirror:
+
+```bash
+./scripts/kind-up.sh --provider podman --reuse-cluster \
+  --name "$CLUSTER" --kubeconfig "$KUBECONFIG_FILE" \
+  --npm-registry https://packages.example.test/npm
+```
+
+Replace the example with your approved registry's metadata base URL,
+not a package tarball URL. Registry overrides must use HTTPS and cannot
+contain embedded credentials, query strings or fragments. The default
+remains `https://registry.npmjs.org` for OSS contributors. Do not disable
+TLS verification or copy account credentials into an image.
+The helper stops at the failed build,
+before loading images or installing Helm, rather than reporting a usable
+deployment.
 
 ## Open and verify Scope
 
@@ -206,12 +272,13 @@ not solve those limitations or make untrusted tasks safe.
 
 ## Upgrades and persistence
 
-Do not rerun the create-only helper against an existing cluster. Rebuild
-changed images under **new tags**, load them with `kind load docker-image`
-using the same provider, then run `helm upgrade` against the same
-explicit kubeconfig/context. Use `--reset-then-reuse-values` to preserve
-worker settings; pass `--set-string global.imageTag=<new-tag>` when
-upgrading the core, including its matching API `builder-<new-tag>` image.
+Use the [existing-cluster command](#deploy-again-to-an-existing-cluster)
+to rebuild/load the core images and upgrade in place. It keeps matching
+application and migration `builder-<tag>` images on the same revision.
+For manual, per-image updates, rebuild under **new tags**, load with
+`kind load docker-image` using the same provider, then run `helm upgrade`
+against the same explicit kubeconfig/context. Keep
+`--reset-then-reuse-values` to preserve worker settings.
 
 The migration Job is named by its spec hash. Unchanged retries reuse
 the same Job; failed Jobs do not rerun automatically. Before changing
