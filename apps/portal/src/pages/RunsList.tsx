@@ -495,6 +495,8 @@ export function RunsList() {
         submissionId: state.getFilter("submissionId"),
         criteria: state.getFilter("criteria"),
         model: state.getFilterList("model"),
+        routingEngine: state.getFilterList("routingEngine"),
+        routingTier: state.getFilterList("routingTier"),
         profile: state.getFilterList("profile"),
         os: state.getFilterList("os"),
         priority: state.getFilterList("priority"),
@@ -532,6 +534,8 @@ export function RunsList() {
   const statuses = state.getFilterList("status");
   const outcomes = state.getFilterList("outcome");
   const models = state.getFilterList("model");
+  const routingEngines = state.getFilterList("routingEngine");
+  const routingTiers = state.getFilterList("routingTier");
   const profiles = state.getFilterList("profile");
   const osList = state.getFilterList("os");
   const priorities = state.getFilterList("priority");
@@ -585,6 +589,8 @@ export function RunsList() {
       status: asArray(statuses),
       outcome: asArray(outcomes),
       model: asArray(models),
+      routingEngine: asArray(routingEngines),
+      routingTier: asArray(routingTiers),
       os: asArray(osList),
       priority: asArray(priorities),
       agentVersion: asArray(versions),
@@ -607,6 +613,8 @@ export function RunsList() {
       statuses.join(","),
       outcomes.join(","),
       models.join(","),
+      routingEngines.join(","),
+      routingTiers.join(","),
       osList.join(","),
       priorities.join(","),
       versions.join(","),
@@ -1337,6 +1345,17 @@ export function RunsList() {
     [facets],
   );
   const modelOptions = useMemo(() => dynamicFacetOptions(facets?.model), [facets]);
+  const routingEngineOptions = useMemo(
+    () => dynamicFacetOptions(facets?.routingEngine),
+    [facets],
+  );
+  const routingTierOptions = useMemo(
+    () =>
+      dynamicFacetOptions(facets?.routingTier, {
+        labelFor: (value) => value.charAt(0).toUpperCase() + value.slice(1),
+      }),
+    [facets],
+  );
   const profileOptions = useMemo(
     () =>
       dynamicFacetOptions(facets?.profileId, {
@@ -1764,7 +1783,7 @@ export function RunsList() {
           searchPlaceholder="Search runs…"
           refreshing={isRefetching}
           sortablePageKey="runs"
-          defaultSectionOrder={["created", "iterations", "worker", "status", "outcome", "model", "profile", "version", "os", "priority", "correlation", "groupby"]}
+          defaultSectionOrder={["created", "iterations", "worker", "status", "outcome", "model", "routing", "profile", "version", "os", "priority", "correlation", "groupby"]}
           footer={
             <>
               <ClearFiltersLink onClick={state.clearFilters} disabled={!state.hasActiveFilters} />
@@ -1841,6 +1860,35 @@ export function RunsList() {
                 selected={models}
                 onToggle={(v) => state.toggleFilterValue("model", v)}
               />
+            </FilterSection>
+          )}
+          {(routingEngineOptions.length > 0 || routingTierOptions.length > 0) && (
+            <FilterSection
+              title="Automatic routing"
+              storageKey="runs-routing"
+              defaultOpen={false}
+              sortableId="routing"
+            >
+              <div className="space-y-4">
+                {routingEngineOptions.length > 0 && (
+                  <CheckboxFilterGroup
+                    options={routingEngineOptions}
+                    selected={routingEngines}
+                    onToggle={(value) =>
+                      state.toggleFilterValue("routingEngine", value)
+                    }
+                  />
+                )}
+                {routingTierOptions.length > 0 && (
+                  <CheckboxFilterGroup
+                    options={routingTierOptions}
+                    selected={routingTiers}
+                    onToggle={(value) =>
+                      state.toggleFilterValue("routingTier", value)
+                    }
+                  />
+                )}
+              </div>
             </FilterSection>
           )}
           {profileOptions.length > 0 && (

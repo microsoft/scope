@@ -55,6 +55,11 @@
       "types": "./dist/schemas/request.d.ts",
       "import": "./dist/schemas/request.js"
     },
+    "./model-routing": {
+      "source": "./src/model-routing.ts",
+      "types": "./dist/model-routing.d.ts",
+      "import": "./dist/model-routing.js"
+    },
     "./taxonomy-readout-parts": {
       "source": "./src/taxonomies/taxonomy-readout-parts.ts",
       "types": "./dist/taxonomies/taxonomy-readout-parts.d.ts",

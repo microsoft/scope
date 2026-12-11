@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { Command } from "commander";
+import { Command, Option } from "commander";
 import { configureHelp } from "../utils/helpFormatter.js";
 import { dimTimestamp, errorText, successText, label, value, warnBanner } from "../utils/style.js";
 import { formatData, isMachineReadable } from "../utils/formatters.js";
@@ -10,6 +10,29 @@ import { withOutputOption, withProjectOption, getDefaultApiUrl } from "../utils/
 import { requireProjectId } from "../utils/config.js";
 import { apiFetch } from "../utils/api-client.js";
 import { buildResourceBindingSpecs, collectRepeatable, formatResourceBindings } from "../utils/resources.js";
+import { formatModelRouting, type ModelRouting } from "shared/model-routing";
+
+function modelSelection(value: {
+  model?: string;
+  modelRouting?: ModelRouting;
+}): string {
+  return value.modelRouting
+    ? formatModelRouting(value.modelRouting)
+    : value.model ?? "-";
+}
+
+function applyModelSelection(
+  body: Record<string, unknown>,
+  options: { model?: string; routingTier?: string }
+): void {
+  if (Boolean(options.model) === Boolean(options.routingTier)) {
+    throw new Error("Specify exactly one of --model or --routing-tier");
+  }
+  if (options.model) body.model = options.model;
+  if (options.routingTier) {
+    body.modelRouting = { engine: "fusion", tier: options.routingTier };
+  }
+}
 
 export function registerProfileCommands(program: Command): void {
 // ─── Profile commands ──────────────────────────────────────────────────────────
@@ -52,7 +75,7 @@ profile
         { key: 'name', label: 'Name' },
         { key: 'latestVersion', label: 'Version', formatter: (p: any) => `v${p.latestVersion}` },
         { key: 'version.workerType', label: 'Worker', formatter: (p: any) => p.version?.workerType ?? '-' },
-        { key: 'version.model', label: 'Model', formatter: (p: any) => p.version?.model ?? '-' },
+        { key: 'version.model', label: 'Model', formatter: (p: any) => p.version ? modelSelection(p.version) : '-' },
         { key: 'createdAt', label: 'Created', formatter: (p: any) => new Date(p.createdAt).toLocaleDateString() },
       ];
       console.log(formatData(items, displayFields, format));
@@ -89,7 +112,7 @@ profile
         if (profile.version) {
           console.log(`\n${label('Configuration (v' + profile.version.version + '):')}`);
           console.log(`  ${label('Worker:')}  ${value(profile.version.workerType)}`);
-          console.log(`  ${label('Model:')}   ${value(profile.version.model)}`);
+          console.log(`  ${label('Model:')}   ${value(modelSelection(profile.version))}`);
           if (profile.version.agentVersion) console.log(`  ${label('Agent:')}   ${value(profile.version.agentVersion)}`);
           if (profile.version.mcpServers?.length) console.log(`  ${label('MCP:')}     ${profile.version.mcpServers.join(', ')}`);
           if (profile.version.skillRevisions?.length) console.log(`  ${label('Skills:')}  ${profile.version.skillRevisions.join(', ')}`);
@@ -102,7 +125,7 @@ profile
           { key: 'name', label: 'Name' },
           { key: 'latestVersion', label: 'Version' },
           { key: 'version.workerType', label: 'Worker', formatter: (p: any) => p.version?.workerType ?? '' },
-          { key: 'version.model', label: 'Model', formatter: (p: any) => p.version?.model ?? '' },
+          { key: 'version.model', label: 'Model', formatter: (p: any) => p.version ? modelSelection(p.version) : '' },
         ];
         console.log(formatData([profile], displayFields, format));
       }
@@ -118,7 +141,13 @@ profile
   .requiredOption("-n, --name <name>", "Profile name")
   .option("-d, --description <desc>", "Profile description")
   .requiredOption("-w, --worker <type>", "Worker type")
-  .requiredOption("-m, --model <model>", "Model name")
+  .option("-m, --model <model>", "Fixed model name")
+  .addOption(
+    new Option(
+      "--routing-tier <tier>",
+      "Copilot Fusion automatic routing tier"
+    ).choices(["standard", "high", "max"])
+  )
   .option("--agent-version <version>", "Agent version")
   .option("--mcp-servers <ids...>", "MCP server IDs")
   .option("--skills <refs...>", "Skill revision references")
@@ -133,8 +162,8 @@ profile
       const body: Record<string, unknown> = {
         name: options.name,
         workerType: options.worker,
-        model: options.model,
       };
+      applyModelSelection(body, options);
       if (options.description) body.description = options.description;
       if (options.agentVersion) body.agentVersion = options.agentVersion;
       if (options.mcpServers) body.mcpServers = options.mcpServers;
@@ -225,7 +254,7 @@ version
       const displayFields: DisplayField[] = [
         { key: 'version', label: 'Version', formatter: (v: any) => `v${v.version}` },
         { key: 'workerType', label: 'Worker' },
-        { key: 'model', label: 'Model' },
+        { key: 'model', label: 'Model', formatter: (v: any) => modelSelection(v) },
         { key: 'createdAt', label: 'Created', formatter: (v: any) => new Date(v.createdAt).toLocaleDateString() },
       ];
       console.log(formatData(versions, displayFields, format));
@@ -256,7 +285,7 @@ version
       if (!isMachineReadable(format)) {
         console.log(label(`Version v${ver.version}:`));
         console.log(`  ${label('Worker:')}  ${value(ver.workerType)}`);
-        console.log(`  ${label('Model:')}   ${value(ver.model)}`);
+        console.log(`  ${label('Model:')}   ${value(modelSelection(ver))}`);
         if (ver.agentVersion) console.log(`  ${label('Agent:')}   ${value(ver.agentVersion)}`);
         if (ver.mcpServers?.length) console.log(`  ${label('MCP:')}     ${ver.mcpServers.join(', ')}`);
         if (ver.skillRevisions?.length) console.log(`  ${label('Skills:')}  ${ver.skillRevisions.join(', ')}`);
@@ -267,7 +296,7 @@ version
         const displayFields: DisplayField[] = [
           { key: 'version', label: 'Version' },
           { key: 'workerType', label: 'Worker' },
-          { key: 'model', label: 'Model' },
+          { key: 'model', label: 'Model', formatter: (v: any) => modelSelection(v) },
           { key: 'agentVersion', label: 'Agent Version', formatter: (v: any) => v.agentVersion || '' },
           { key: 'mcpServers', label: 'MCP Servers', formatter: (v: any) => (v.mcpServers || []).join(', ') },
           { key: 'skillRevisions', label: 'Skills', formatter: (v: any) => (v.skillRevisions || []).join(', ') },
@@ -288,7 +317,13 @@ version
   .description("Create a new version of a profile")
   .requiredOption("-i, --id <id>", "Profile ID")
   .requiredOption("-w, --worker <type>", "Worker type")
-  .requiredOption("-m, --model <model>", "Model name")
+  .option("-m, --model <model>", "Fixed model name")
+  .addOption(
+    new Option(
+      "--routing-tier <tier>",
+      "Copilot Fusion automatic routing tier"
+    ).choices(["standard", "high", "max"])
+  )
   .option("--agent-version <version>", "Agent version")
   .option("--mcp-servers <ids...>", "MCP server IDs")
   .option("--skills <refs...>", "Skill revision references")
@@ -300,8 +335,8 @@ version
     try {
       const body: Record<string, unknown> = {
         workerType: options.worker,
-        model: options.model,
       };
+      applyModelSelection(body, options);
       if (options.agentVersion) body.agentVersion = options.agentVersion;
       if (options.mcpServers) body.mcpServers = options.mcpServers;
       if (options.skills) body.skillRevisions = options.skills;

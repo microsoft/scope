@@ -19,7 +19,8 @@ import {
 } from "lucide-react";
 import {
   getActiveAgentVersions, isAgentAvailable, isAgentVersionAvailable, type CodingAgent, type McpServerDocument,
-  type ProfileWithVersion, type ProfileVersionDocument, type ResourceBindingSpec, type Run,
+  type ModelRouting, type ProfileWithVersion, type ProfileVersionDocument, type ResourceBindingSpec, type Run,
+  formatModelRouting,
 } from "@/types";
 import { Checkbox } from "@/components/ui/checkbox";
 import { CriteriaPicker } from "@/components/CriteriaPicker";
@@ -36,11 +37,11 @@ import { AdvancedSection } from "@/components/AdvancedSection";
 import { AdvancedModeToggle } from "@/components/AdvancedModeToggle";
 import { useAdvancedMode } from "@/hooks/useAdvancedMode";
 import {
-  ModelSelectItems,
   ReasoningEffortSelect,
   useModelCapabilities,
   useReasoningEffort,
 } from "@/components/ReasoningEffortSelect";
+import { ModelRoutingSelect } from "@/components/ModelRoutingSelect";
 import { TaskPromptPicker } from "@/components/TaskPromptPicker";
 import { useCommandEnter } from "@/hooks/useCommandEnter";
 import { useFeatureFlags } from "@/contexts/FeatureFlagContext";
@@ -242,6 +243,7 @@ export function SubmitRun({
   const [pickedCriteria, setPickedCriteria] = useState<string[]>([]);
   const [worker, setWorker] = useState<string>("");
   const [model, setModel] = useState<string>("");
+  const [modelRouting, setModelRouting] = useState<ModelRouting>();
   const [reasoningEffort, setReasoningEffort] = useState<string>("");
   const [maxIterations, setMaxIterations] = useState<number>(10);
   const [gateDrafts, setGateDrafts] = useState<Record<Exclude<GateId, "select">, GateDraft>>(() => ({
@@ -389,8 +391,10 @@ export function SubmitRun({
     if (selectedProfileId || !agentsLoaded) return;
     if (selectedAgent) {
       setModel(selectedAgent.defaultModel ?? "");
+      setModelRouting(undefined);
     } else {
       setModel("");
+      setModelRouting(undefined);
     }
     if (strictAgentCapabilities && selectedAgent?.capabilities?.supportsReasoningEffort !== true) {
       setReasoningEffort("");
@@ -463,7 +467,8 @@ export function SubmitRun({
   // ─── Handlers ───────────────────────────────────────────────────────────
   const applyVersionConfig = (v: ProfileVersionDocument) => {
     setWorker(v.workerType);
-    setModel(v.model);
+    setModel(v.model ?? "");
+    setModelRouting(v.modelRouting);
     setReasoningEffort(v.reasoningEffort ?? "");
     setSelectedAgentVersion(v.agentVersion ?? "");
     setSelectedMcpServers(v.mcpServers ?? []);
@@ -595,7 +600,8 @@ export function SubmitRun({
     if (run.scenario?.task) setTask(run.scenario.task);
     if (run.scenario?.criteria) setPickedCriteria(run.scenario.criteria);
     setWorker(run.workerType);
-    if (run.model) setModel(run.model);
+    setModel(run.model ?? "");
+    setModelRouting(run.modelRouting);
     if (run.agentVersion) setSelectedAgentVersion(run.agentVersion);
     if (run.maxIterations) setMaxIterations(run.maxIterations);
     setGateDrafts(() => {
@@ -666,8 +672,9 @@ export function SubmitRun({
       api.createProfile({
         name: saveProfileName.trim(),
         workerType: worker,
-        model,
-        ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(model ? { model } : {}),
+        ...(modelRouting ? { modelRouting } : {}),
+        ...(!modelRouting && reasoningEffort ? { reasoningEffort } : {}),
         ...(selectedAgentVersion ? { agentVersion: selectedAgentVersion } : {}),
         ...(selectedMcpServers.length > 0 ? { mcpServers: selectedMcpServers } : {}),
         ...(selectedSkills.length > 0 ? { skillRevisions: selectedSkills } : {}),
@@ -796,7 +803,8 @@ export function SubmitRun({
       scenario: { task: task.trim(), criteria: pickedCriteria },
       ...(inVariationMode ? {} : { ...(worker ? { worker } : {}) }),
       ...(inVariationMode ? {} : { ...(model ? { model } : {}) }),
-      ...(inVariationMode ? {} : { ...(reasoningEffort ? { reasoningEffort } : {}) }),
+      ...(inVariationMode ? {} : { ...(modelRouting ? { modelRouting } : {}) }),
+      ...(inVariationMode || modelRouting ? {} : { ...(reasoningEffort ? { reasoningEffort } : {}) }),
       maxIterations,
       ...(gatesEnabled ? { gates: gateConfigs } : {}),
       ...(priority !== 0 ? { priority } : {}),
@@ -847,7 +855,7 @@ export function SubmitRun({
         !selectedVersionIsHistorical &&
         selectedVariationTargetsAvailable &&
         !submitMutation.isPending &&
-        !(selectedAgent && activeModelIds.length > 0 && !model) &&
+        Boolean(model || modelRouting?.tier) &&
         !(maxIterations !== 1 && pickedCriteria.length === 0) &&
         gateErrors.length === 0;
 
@@ -919,7 +927,7 @@ export function SubmitRun({
     gatesEnabled ? `${gateConfigs.length} configured gates` : "single-pass Requirements",
     occurrences > 1 ? `×${occurrences} runs` : "",
     worker,
-    model || "",
+    modelRouting ? formatModelRouting(modelRouting) : model || "",
     advanced && selectedAgentVersion && selectedAgentVersion !== sortedVersions[0]?.agentVersion
       ? `v${selectedAgentVersion}`
       : "",
@@ -1140,7 +1148,11 @@ export function SubmitRun({
                   <span className="inline-flex items-center gap-1">
                     <span>Recent ·</span>
                     <AgentBadge agentId={r.workerType} triggerLink={false} />
-                    {r.model && <span>· {r.model}</span>}
+                    {(r.model || r.modelRouting) && (
+                      <span>
+                        · {r.modelRouting ? formatModelRouting(r.modelRouting) : r.model}
+                      </span>
+                    )}
                   </span>
                 }
                 onClick={() => applyRecentRun(r)}
@@ -1785,7 +1797,9 @@ export function SubmitRun({
                     {selectedGraphPreview.versionDocument
                       ? (agentNameById.get(selectedGraphPreview.versionDocument.workerType) ?? "Unknown agent")
                       : "worker: n/a"}{" "}
-                    · {selectedGraphPreview.versionDocument?.model ?? "model: n/a"}
+                    · {selectedGraphPreview.versionDocument?.modelRouting
+                      ? formatModelRouting(selectedGraphPreview.versionDocument.modelRouting)
+                      : selectedGraphPreview.versionDocument?.model ?? "model: n/a"}
                   </p>
                   <p className="mt-1 text-muted-foreground">
                     {(selectedGraphPreview.versionDocument?.mcpServers?.length ?? 0)} MCP · {(selectedGraphPreview.versionDocument?.skillRevisions?.length ?? 0)} skills · {(selectedGraphPreview.versionDocument?.extensions?.length ?? 0)} extensions
@@ -1981,35 +1995,23 @@ export function SubmitRun({
                 <p className="text-xs text-muted-foreground">No available agents have an active worker version.</p>
               )}
             </div>
-            {(activeModelIds.length > 0 || (profileLocked && !!model)) && (
-              <div className="space-y-2">
-                <Label htmlFor="model">Model *</Label>
-                {/* Model is required; ignore spurious empty-value callbacks Radix
-                    emits when the default is applied asynchronously after mount. */}
-                <Select
-                  value={model}
-                  onValueChange={(v) => {
-                    if (v) setModel(v);
-                  }}
-                  disabled={profileLocked}
-                >
-                  <SelectTrigger id="model">
-                    <SelectValue placeholder="Select model" />
-                  </SelectTrigger>
-                  <SelectContent>
-                   {profileLocked && modelIsHistorical && (
-                     <SelectItem value={model} disabled>{model} (unavailable)</SelectItem>
-                   )}
-                   <ModelSelectItems
-                     models={activeModelIds}
-                     capabilitiesMap={modelCapabilitiesMap}
-                     defaultModel={selectedAgent?.defaultModel}
-                   />
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
-            {displayedSupportedEfforts.length > 0 && (
+            <ModelRoutingSelect
+              agent={selectedAgent}
+              selectedAgentVersion={selectedAgentVersion}
+              models={activeModelIds}
+              capabilitiesMap={modelCapabilitiesMap}
+              model={model}
+              modelRouting={modelRouting}
+              onModelChange={setModel}
+              onModelRoutingChange={(routing) => {
+                setModelRouting(routing);
+                if (routing) setReasoningEffort("");
+              }}
+              agentSupportResolved={agentsLoaded}
+              disabled={profileLocked}
+              historicalModel={profileLocked && modelIsHistorical}
+            />
+            {!modelRouting && displayedSupportedEfforts.length > 0 && (
               <div className="space-y-2">
                 <ReasoningEffortSelect
                   supportedEfforts={displayedSupportedEfforts}
@@ -2237,7 +2239,7 @@ export function SubmitRun({
                     : "Run submission failed"}
               </p>
             )}
-            {showRunComposition && !profileLocked && worker && model && (
+            {showRunComposition && !profileLocked && worker && (model || modelRouting) && (
               <Dialog open={saveProfileOpen} onOpenChange={setSaveProfileOpen}>
                 <DialogTrigger asChild>
                   <Button type="button" variant="outline" size="sm" className="gap-1.5">

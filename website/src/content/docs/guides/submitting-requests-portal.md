@@ -81,7 +81,10 @@ If you don't pick a profile, set the fields manually:
 
 - **Worker** — GitHub Copilot CLI, Claude Code CLI, or VS Code Copilot.
   See [Choosing a coding agent](/guides/choosing-a-coding-agent/).
-- **Model** — pick from the available models for that worker.
+- **Model selection** — choose a fixed model or **Automatic routing** when
+  the selected Copilot CLI version advertises Fusion tiers. Automatic routing
+  always requires a concrete `Standard`, `High`, or `Max` tier; there is no
+  provider-default choice.
 - **Agent version** *(optional)* — pin a specific agent build.
 - **MCP servers, skills, extensions** *(optional)* — see
   [Using MCP servers, skills & extensions](/guides/mcp-skills-extensions/).
@@ -103,6 +106,10 @@ See [Managing codebases](/guides/managing-codebases/).
 Click **Submit**. The Portal navigates to the request detail page.
 The request is assigned a unique ID and queued; a run is created when
 a worker picks it up.
+
+Run lists and experiment member tables can filter requested automatic routing
+by engine and tier. Run details show that requested intent separately from
+observed concrete models; Scope never infers an observed model from a tier.
 
 If you use occurrences greater than one or add profile variations in
 **New Run**, the Portal preserves the existing expansion behavior and shows

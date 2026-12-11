@@ -80,11 +80,12 @@ describe("Experiment OpenAPI contract", () => {
     const operationJson = JSON.stringify(operation);
     const requestSchemaJson = JSON.stringify(requestSchema);
 
-    expect(operationJson).toContain('"count"');
-    expect(operationJson).toContain('"deprecated":true');
+    expect(operationJson).toContain(
+      '"$ref":"#/components/schemas/CreateRequestInput"',
+    );
+    expect(requestSchemaJson).toContain('"count"');
     expect(requestSchemaJson).toContain('"profileVariations"');
     expect(requestSchemaJson).toContain('"deprecated":true');
-    expect(operationJson).toContain("POST /api/v1/experiments");
     expect(requestSchemaJson).toContain("POST /api/v1/experiments");
   });
 });

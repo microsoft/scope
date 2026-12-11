@@ -473,12 +473,18 @@ registrations continue to require a non-empty queue.
 
 ### Run submission flow
 
-1. User submits via Portal or CLI with: **task**, **criteria** (required), **worker**, **model** (required), and optionally **agentVersion**, a **codebase** selection, and/or a per-gate **`gates`** configuration (see [Gates](#gates--multi-phase-evaluation-pipeline))
+1. User submits via Portal or CLI with: **task**, **criteria** (required), **worker**, either a fixed **model** or supported automatic **model routing**, and optionally **agentVersion**, a **codebase** selection, and/or a per-gate **`gates`** configuration (see [Gates](#gates--multi-phase-evaluation-pipeline))
 2. API rejects unknown, deleted, unavailable, versionless, or explicitly inactive targets and resolves `agentVersion`: explicit selection → validate active; omitted → latest active by `createdAt`
-3. API resolves `model`: explicit → validate against `supportedModels`; omitted → `defaultModel`
-4. API validates requested reasoning effort, MCP servers, skills, and extensions when strict capability enforcement is enabled
-5. `workerType`, `agentVersion`, and `model` are persisted on the pending `RequestDocument`
-6. On every dispatch cycle, the scheduler refreshes the registry and sends the request only to the selected version's advertised queue
+3. API resolves the model intent. Fixed `model` values are validated against `supportedModels`; omitted direct-request values use `defaultModel`. A `modelRouting` request is mutually exclusive with `model` and `reasoningEffort`, capability-gated by worker/version, and validated against the worker's live routing catalog.
+4. Copilot Fusion routing uses `{ engine: "fusion", tier: "standard" | "high" | "max" }`. Catalog discovery runs the Copilot SDK in an isolated temporary session directory, with the scanner image installing the SDK runtime package for its Linux architecture. It reads the `models.list` response and exposes enabled, picker-visible public tier names in provider order. Discovery failure or an empty named-tier catalog disables new routed submissions instead of using a hardcoded fallback.
+5. API validates requested reasoning effort, MCP servers, skills, and extensions when strict capability enforcement is enabled
+6. `workerType`, `agentVersion`, and the exact fixed `model` or `modelRouting` pair are persisted on the pending `RequestDocument` before enqueue. Retries reuse and revalidate the persisted intent.
+7. On every dispatch cycle, the scheduler refreshes the registry and sends the request only to the selected version's advertised queue
+
+The Copilot worker translates persisted Fusion routing to
+`--model fusion --fusion-tier <tier>` at process startup and does not replace it
+during ACP setup. Requested routing and observed execution models are recorded
+separately: the tier is intent, not evidence of which concrete models ran.
 
 Profiles, profile variations, bulk resubmission, and retries use the same target
 resolver. Retries preserve and revalidate the original exact version; bulk
@@ -554,6 +560,8 @@ A single value compiles to an equality clause; multiple values compile to `$in`.
 | `status` | `run.status` |
 | `outcome` | `run.outcome` |
 | `model` | `model` |
+| `routingEngine` | `modelRouting.engine` |
+| `routingTier` | `modelRouting.tier` |
 | `os` | `run.os.platform` |
 | `priority` | `priority` (coerced to number) |
 | `agentVersion` | `agentVersion` |
@@ -654,6 +662,7 @@ compound `{ <field>: 1, _id: 1 }`:
 |-----------|---------|
 | `021-add-runs-filter-indexes` | single-field on `model`, `run.os.platform`, `priority`, `agentVersion` (other dimensions already indexed) |
 | `022-add-runs-sort-indexes` | 2-field compound `{ <field>, _id }` for `updatedAt`, `priority`, `workerType`, `run.status`, `run.durationMs` (`{ createdAt, _id }` exists from migration 010); also backfills `run.durationMs` |
+| `045-add-routing-filter-indexes` | single-field on `modelRouting.engine` and `modelRouting.tier`; Cosmos intersects these with the existing project index |
 
 Both are registered in `required-migrations.ts`; their `down()` is log-only (non-destructive).
 Because Cosmos silently drops unsupported compound indexes, `getIndexes()` is verified after
@@ -663,7 +672,7 @@ applying them.
 
 `scope run list` exposes every Portal filter and the sort controls, forwarding them to the
 same API params: `--worker` (multi), `--status`, `--outcome`, `--task`, `--profile`,
-`--criteria`, `--model`, `--os`, `--priority`, `--agent-version`, `--search`,
+`--criteria`, `--model`, `--routing-engine`, `--routing-tier`, `--os`, `--priority`, `--agent-version`, `--search`,
 `--created-after`, `--created-before`, `--sort-by`, `--sort-dir`. (The CLI list stays flat;
 grouping is a Portal view.)
 

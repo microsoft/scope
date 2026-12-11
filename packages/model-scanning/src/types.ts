@@ -52,6 +52,21 @@ export interface ScanResult {
   models: ScannedModel[];
   /** Timestamp when the scan was performed. */
   scannedAt: Date;
+  /** Latest worker-identity Fusion routing discovery, if this provider supports it. */
+  modelRoutingCatalog?: {
+    engine: "fusion";
+    status: "available" | "unavailable";
+    tiers: Array<{
+      tier: "standard" | "high" | "max";
+      enabled: boolean;
+      pickerVisible: boolean;
+      reason?: string;
+      message?: string;
+    }>;
+    discoveredAt: Date;
+    defaultTier?: "standard" | "high" | "max";
+    error?: string;
+  };
 }
 
 /**
@@ -102,6 +117,20 @@ export interface ModelSyncRequest {
   provider: string;
   models: ScannedModel[];
   scannedAt: string; // ISO 8601
+  modelRoutingCatalog?: {
+    engine: "fusion";
+    status: "available" | "unavailable";
+    tiers: Array<{
+      tier: "standard" | "high" | "max";
+      enabled: boolean;
+      pickerVisible: boolean;
+      reason?: string;
+      message?: string;
+    }>;
+    discoveredAt: string;
+    defaultTier?: "standard" | "high" | "max";
+    error?: string;
+  };
 }
 
 /**

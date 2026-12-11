@@ -1,20 +1,20 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import type { Document } from "mongodb";
+import type { Document, Filter } from "mongodb";
 import { assignExperimentRequestBucket, computeExperimentChunkId, taxonomyHandlerSummary } from "shared";
 import type { ExperimentExecution, ExperimentRequestState, RequestDocument, RunState } from "shared";
 import type { RouteContext } from "../route-context.js";
 
 type Member = Pick<ExperimentRequestState, "requestId" | "runId">;
 type ExecutionIdentity = Pick<ExperimentExecution, "experimentExecutionId" | "attemptNumber" | "requests" | "taxonomy">;
-type RequestPreview = Pick<RequestDocument, "workerType" | "model" | "profileId" | "priority" | "extensions" |
+type RequestPreview = Pick<RequestDocument, "workerType" | "model" | "modelRouting" | "profileId" | "priority" | "extensions" |
   "taskPromptId" | "reasoningEffort" | "agentVersion" | "mcpServers" | "skillRevisions"> & {
   _id: string;
   task: string;
   criteria?: string[];
   deletedAt?: Date;
-  run?: Pick<RunState, "_id" | "status" | "outcome" | "attemptNumber" | "os" | "worker" | "lastHeartbeatAt" |
+  run?: Pick<RunState, "_id" | "status" | "outcome" | "attemptNumber" | "os" | "worker" | "observedModels" | "lastHeartbeatAt" |
     "startedAt" | "handlerStatus" | "taxonomyEvaluation" | "taxonomyNotEvaluable" | "taxonomyTarget">;
 };
 
@@ -26,6 +26,25 @@ export interface MemberPage {
   requestOffset: number;
   /** Maximum rows to return (zero for metadata-only reads). */
   requestLimit: number;
+  /** Requested routing engines to match (OR within this dimension). */
+  routingEngine?: string | string[];
+  /** Requested routing tiers to match (OR within this dimension). */
+  routingTier?: string | string[];
+}
+
+function parseMemberFilter(raw: string | string[] | undefined): string[] {
+  const values = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  return values.flatMap((value) => value.split(",")).map((value) => value.trim()).filter(Boolean);
+}
+
+function memberRoutingFilter(page: MemberPage): {
+  engines: string[];
+  tiers: string[];
+} {
+  return {
+    engines: parseMemberFilter(page.routingEngine),
+    tiers: parseMemberFilter(page.routingTier),
+  };
 }
 
 /**
@@ -46,8 +65,11 @@ export function executionProjection(root: boolean, page?: MemberPage): Document 
     "createdAt", "updatedAt", "startedAt", "finishedAt", "discardedAt", "discardReason",
     "supersededAt", "supersededByExperimentExecutionId", "supersededReason", "requests.entryCount", "requests.storage", "requests.bucketCount",
   ]) projection[prefix + field] = 1;
-  if (page?.requestLimit) {
+  const routingFilter = page ? memberRoutingFilter(page) : { engines: [], tiers: [] };
+  if (page?.requestLimit && routingFilter.engines.length === 0 && routingFilter.tiers.length === 0) {
     projection[prefix + "requests.entries"] = { $slice: [page.requestOffset, page.requestLimit] };
+  } else if (routingFilter.engines.length > 0 || routingFilter.tiers.length > 0) {
+    projection[prefix + "requests.entries"] = 1;
   }
   return projection;
 }
@@ -85,27 +107,117 @@ async function chunkMemberPage(
   return rows;
 }
 
-/** Hydrate exactly one immutable vector page using one request read and at most one history read. */
-export async function readMemberPage(
-  ctx: RouteContext, projectId: string, experimentId: string,
-  execution: ExecutionIdentity, page: MemberPage, inlineAlreadySliced = true,
+/** Read and validate the complete immutable member vector for pre-pagination filtering. */
+async function allMembers(
+  ctx: RouteContext,
+  projectId: string,
+  experimentId: string,
+  execution: ExecutionIdentity,
+): Promise<Member[]> {
+  if (execution.requests.storage === "inline") {
+    return execution.requests.entries;
+  }
+  const requests = execution.requests;
+
+  const identity = {
+    projectId,
+    experimentId,
+    ownerId: execution.experimentExecutionId,
+    kind: "requests",
+    generation: execution.attemptNumber,
+  };
+  const rows = await ctx.experimentChunksCollection
+    .aggregate<Member & { _id: string; position: number; chunkIndex: number }>([
+      { $match: { ...identity, bucketCount: requests.bucketCount } },
+      { $unwind: "$entries" },
+      {
+        $project: {
+          position: "$entries.position",
+          requestId: "$entries.state.requestId",
+          runId: "$entries.state.runId",
+          chunkIndex: 1,
+        },
+      },
+    ])
+    .toArray();
+  rows.sort((left, right) => left.position - right.position);
+
+  const invalid = rows.some((row, position) => {
+    const chunkIndex = assignExperimentRequestBucket(
+      row.requestId,
+      requests.bucketCount
+    );
+    return (
+      row.position !== position ||
+      row.chunkIndex !== chunkIndex ||
+      row._id !== computeExperimentChunkId({ ...identity, chunkIndex })
+    );
+  });
+  if (
+    rows.length !== execution.requests.entryCount ||
+    invalid ||
+    new Set(rows.map((row) => row.requestId)).size !== rows.length
+  ) {
+    throw new Error(
+      "Experiment member vector is incomplete, duplicated, or misrouted"
+    );
+  }
+  return rows;
+}
+
+/** Match routed members in bounded request batches, preserving immutable vector order. */
+async function filterMembersByRouting(
+  ctx: RouteContext,
+  projectId: string,
+  members: Member[],
+  page: MemberPage,
+): Promise<Member[]> {
+  const { engines, tiers } = memberRoutingFilter(page);
+  if (engines.length === 0 && tiers.length === 0) return members;
+
+  const matchingIds = new Set<string>();
+  const batchSize = 500;
+  for (let offset = 0; offset < members.length; offset += batchSize) {
+    const filter: Filter<RequestDocument> = {
+      projectId,
+      _id: {
+        $in: members
+          .slice(offset, offset + batchSize)
+          .map((member) => member.requestId),
+      },
+      ...(engines.length > 0
+        ? { "modelRouting.engine": { $in: engines } }
+        : {}),
+      ...(tiers.length > 0 ? { "modelRouting.tier": { $in: tiers } } : {}),
+    };
+    const rows = await ctx.requestCollection
+      .find(filter, { projection: { _id: 1 } })
+      .toArray();
+    rows.forEach((row) => matchingIds.add(row._id));
+  }
+  return members.filter((member) => matchingIds.has(member.requestId));
+}
+
+/** Hydrate an already selected immutable member page using bounded request reads. */
+async function hydrateMembers(
+  ctx: RouteContext,
+  projectId: string,
+  execution: ExecutionIdentity,
+  requestOffset: number,
+  members: Member[],
 ) {
-  const { requestOffset, requestLimit } = page;
-  const count = Math.min(requestLimit, execution.requests.entryCount - requestOffset);
-  if (count <= 0) return { requestOffset, requests: [] };
-  const members: Member[] = execution.requests.storage === "inline"
-    ? inlineAlreadySliced ? execution.requests.entries : execution.requests.entries.slice(requestOffset, requestOffset + count)
-    : await chunkMemberPage(ctx, projectId, experimentId, execution, requestOffset, count);
-  if (members.length !== count || new Set(members.map((member) => member.requestId)).size !== count) {
+  if (
+    new Set(members.map((member) => member.requestId)).size !== members.length
+  ) {
     throw new Error("Experiment member page is incomplete or contains duplicate request IDs");
   }
 
   const requests = await ctx.requestCollection.aggregate<RequestPreview>([
     { $match: { projectId, _id: { $in: members.map((m) => m.requestId) } } },
     { $project: {
-      _id: 1, workerType: 1, model: 1, profileId: 1, deletedAt: 1, criteria: "$scenario.criteria",
+      _id: 1, workerType: 1, model: 1, modelRouting: 1, profileId: 1, deletedAt: 1, criteria: "$scenario.criteria",
       taskPromptId: 1, reasoningEffort: 1, agentVersion: 1, mcpServers: 1, skillRevisions: 1, extensions: 1, priority: 1,
-      "run._id": 1, "run.status": 1, "run.outcome": 1, "run.attemptNumber": 1, "run.os": 1, "run.worker": 1,
+      "run._id": 1, "run.status": 1, "run.outcome": 1, "run.attemptNumber": 1, "run.os": 1, "run.worker": 1, "run.observedModels": 1,
       "run.lastHeartbeatAt": 1, "run.startedAt": 1, "run.handlerStatus.pp-taxonomy": 1, "run.taxonomyEvaluation": 1,
       "run.taxonomyNotEvaluable": 1, "run.taxonomyTarget.taxonomyRevisionId": 1,
       task: { $substrCP: [{ $ifNull: ["$scenario.task", ""] }, 0, TASK_PREVIEW_CODE_POINTS] },
@@ -122,7 +234,7 @@ export async function readMemberPage(
     ? await ctx.runsCollection.find(
         { projectId, _id: { $in: archived.map((m) => m.runId) } },
         { projection: { _id: 1, requestId: 1, status: 1, outcome: 1, attemptNumber: 1, os: 1, worker: 1,
-            lastHeartbeatAt: 1, startedAt: 1, "handlerStatus.pp-taxonomy": 1, taxonomyEvaluation: 1,
+            lastHeartbeatAt: 1, startedAt: 1, observedModels: 1, "handlerStatus.pp-taxonomy": 1, taxonomyEvaluation: 1,
             taxonomyNotEvaluable: 1, "taxonomyTarget.taxonomyRevisionId": 1 } },
       ).toArray()
     : [];
@@ -139,13 +251,62 @@ export async function readMemberPage(
       const taxonomyHandler = execution.taxonomy && taxonomyHandlerSummary(run, execution.taxonomy.taxonomyRevisionId);
       return {
         requestId, runId, status: request.deletedAt ? "deleted" : run?.status ?? "missing", outcome: run?.outcome,
-        task: request.task || undefined, workerType: request.workerType, model: request.model, profileId: request.profileId,
+        task: request.task || undefined, workerType: request.workerType, model: request.model, modelRouting: request.modelRouting, profileId: request.profileId,
         criteria: request.criteria, taskPromptId: request.taskPromptId, reasoningEffort: request.reasoningEffort,
         agentVersion: request.agentVersion, mcpServers: request.mcpServers, skillRevisions: request.skillRevisions,
         extensions: request.extensions, priority: request.priority, attemptNumber: run?.attemptNumber,
-        os: run?.os, worker: run?.worker, lastHeartbeatAt: run?.lastHeartbeatAt, startedAt: run?.startedAt,
+        os: run?.os, worker: run?.worker, observedModels: run?.observedModels, lastHeartbeatAt: run?.lastHeartbeatAt, startedAt: run?.startedAt,
         ...(taxonomyHandler ? { taxonomyHandler } : {}),
       };
     }),
   };
+}
+
+/** Hydrate one member table page, applying routing filters before pagination. */
+export async function readMemberPage(
+  ctx: RouteContext,
+  projectId: string,
+  experimentId: string,
+  execution: ExecutionIdentity,
+  page: MemberPage,
+  inlineAlreadySliced = true,
+) {
+  const { requestOffset, requestLimit } = page;
+  const routingFilter = memberRoutingFilter(page);
+  const filtering =
+    routingFilter.engines.length > 0 || routingFilter.tiers.length > 0;
+
+  if (filtering) {
+    const vector = await allMembers(ctx, projectId, experimentId, execution);
+    const matching = await filterMembersByRouting(ctx, projectId, vector, page);
+    const members = matching.slice(requestOffset, requestOffset + requestLimit);
+    const hydrated = await hydrateMembers(
+      ctx,
+      projectId,
+      execution,
+      requestOffset,
+      members
+    );
+    return { ...hydrated, matchingRequestCount: matching.length };
+  }
+
+  const count = Math.min(
+    requestLimit,
+    execution.requests.entryCount - requestOffset
+  );
+  if (count <= 0) return { requestOffset, requests: [] };
+  const members: Member[] =
+    execution.requests.storage === "inline"
+      ? inlineAlreadySliced
+        ? execution.requests.entries
+        : execution.requests.entries.slice(requestOffset, requestOffset + count)
+      : await chunkMemberPage(
+          ctx,
+          projectId,
+          experimentId,
+          execution,
+          requestOffset,
+          count
+        );
+  return hydrateMembers(ctx, projectId, execution, requestOffset, members);
 }

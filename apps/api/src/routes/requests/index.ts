@@ -67,7 +67,12 @@ import { normalizeResourceBindingSpecs, resolveResourceBindings } from "./submis
 import {
   validateGatesForSubmit, prepareSubmissionHarness,
 } from "./submission-harness.js";
-import { resolveSubmissionConfig, newPendingRequest, SubmissionInputSchema } from "./submission-config.js";
+import {
+  assertValidResolvedModelSelection,
+  resolveSubmissionConfig,
+  newPendingRequest,
+  SubmissionInputSchema,
+} from "./submission-config.js";
 import { SubmissionError } from "./submission-profile.js";
 import {
   packRunIntoTar,
@@ -108,6 +113,8 @@ const RUN_FACET_DIMS = [
   { key: "status", field: "run.status" },
   { key: "outcome", field: "run.outcome" },
   { key: "model", field: "model" },
+  { key: "routingEngine", field: "modelRouting.engine" },
+  { key: "routingTier", field: "modelRouting.tier" },
   { key: "os", field: "run.os.platform" },
   { key: "priority", field: "priority" },
   { key: "agentVersion", field: "agentVersion" },
@@ -140,7 +147,16 @@ async function computeRunFacets(col: RequestCollection, projectId: string): Prom
   );
 
   const facets = {
-    workerType: [], status: [], outcome: [], model: [], os: [], priority: [], agentVersion: [], profileId: [],
+    workerType: [],
+    status: [],
+    outcome: [],
+    model: [],
+    routingEngine: [],
+    routingTier: [],
+    os: [],
+    priority: [],
+    agentVersion: [],
+    profileId: [],
   } as Record<RunFacetKey, { value: string; count: number }[]>;
   RUN_FACET_DIMS.forEach((d, i) => {
     facets[d.key] = dimResults[i]
@@ -311,6 +327,7 @@ const validatePersistedRequestTarget = (request: RequestDocument) =>
     workerType: request.workerType,
     requestedVersion: request.agentVersion,
     model: request.model,
+    modelRouting: request.modelRouting,
     requirements: requestedAgentCapabilities({
       reasoningEffort: request.reasoningEffort,
       mcpServers: request.mcpServers,
@@ -344,23 +361,25 @@ function emitLegacyCompositionHeaders(
 }
 
 // Submit a request
+const CreateRequestInputSchema = SubmissionInputSchema.extend({
+  count: z
+    .number()
+    .min(1)
+    .max(10)
+    .default(1)
+    .openapi({
+      deprecated: true,
+      description:
+        "Deprecated for composition. Use POST /api/v1/experiments and its requests array.",
+    }),
+}).openapi("CreateRequestInput");
+
 apiRoute(ctx.app, ctx.registry, {
   method: "post",
   path: "/api/v1/requests",
   tags: ["Requests"],
   summary: "Submit request(s)",
-  body: SubmissionInputSchema.extend({
-    count: z
-      .number()
-      .min(1)
-      .max(10)
-      .default(1)
-      .openapi({
-        deprecated: true,
-        description:
-          "Deprecated for composition. Use POST /api/v1/experiments and its requests array.",
-      }),
-  }),
+  body: CreateRequestInputSchema,
   query: ProjectIdQuerySchema.extend({ worker: z.string().trim().min(1).optional() }),
   response: z.union([RequestResponseSchema, z.array(RequestResponseSchema)]),
   successStatus: 201,
@@ -384,6 +403,7 @@ apiRoute(ctx.app, ctx.registry, {
       // value must be resolved independently from each profile.
       const requestControlledFields: Array<[string, unknown]> = [
         ["model", requestedModel],
+        ["modelRouting", req.body.modelRouting],
         ["reasoningEffort", requestedReasoningEffort],
         ["agentVersion", requestedAgentVersion],
         ["mcpServers", mcpServerSlugs],
@@ -635,6 +655,8 @@ apiRoute(ctx.app, ctx.registry, {
     const outcomeValues = parseMulti(req.query.outcome);
     const profileIdValues = parseMulti(req.query.profileId);
     const modelValues = parseMulti(req.query.model);
+    const routingEngineValues = parseMulti(req.query.routingEngine);
+    const routingTierValues = parseMulti(req.query.routingTier);
     const osValues = parseMulti(req.query.os);
     const priorityValues = parseMulti(req.query.priority);
     const agentVersionValues = parseMulti(req.query.agentVersion);
@@ -685,6 +707,8 @@ apiRoute(ctx.app, ctx.registry, {
     pushClause(buildMultiClause("run.outcome", outcomeValues));
     pushClause(buildMultiClause("profileId", profileIdValues));
     pushClause(buildMultiClause("model", modelValues));
+    pushClause(buildMultiClause("modelRouting.engine", routingEngineValues));
+    pushClause(buildMultiClause("modelRouting.tier", routingTierValues));
     pushClause(buildMultiClause("run.os.platform", osValues));
     pushClause(buildMultiClause("priority", priorityValues, { coerceNumber: true }));
     pushClause(buildMultiClause("agentVersion", agentVersionValues));
@@ -1311,9 +1335,35 @@ apiRoute(ctx.app, ctx.registry, {
         let effectiveModel = activeProfileVersion
           ? activeProfileVersion.model
           : (overrides?.model !== undefined ? overrides.model : original.model);
-        const effectiveReasoningEffort = activeProfileVersion?.reasoningEffort
+        const effectiveModelRouting = activeProfileVersion
+          ? activeProfileVersion.modelRouting
+          : overrides?.model !== undefined
+            ? undefined
+            : original.modelRouting;
+        const requestedReasoningEffort = activeProfileVersion?.reasoningEffort
           ? activeProfileVersion.reasoningEffort
           : (overrides?.reasoningEffort !== undefined ? overrides.reasoningEffort : original.reasoningEffort);
+        const explicitReasoningEffort = overrides?.reasoningEffort ?? undefined;
+        const effectiveReasoningEffort = effectiveModelRouting
+          ? undefined
+          : requestedReasoningEffort ?? undefined;
+        const validatedReasoningEffort = effectiveModelRouting
+          ? activeProfileVersion?.reasoningEffort ?? explicitReasoningEffort
+          : effectiveReasoningEffort;
+        try {
+          assertValidResolvedModelSelection({
+            model: effectiveModel ?? undefined,
+            modelRouting: effectiveModelRouting,
+            reasoningEffort: validatedReasoningEffort,
+          });
+        } catch (error) {
+          if (!(error instanceof SubmissionError)) throw error;
+          res.status(error.status).json({
+            ...error.payload,
+            originalRequestId: original._id,
+          });
+          return;
+        }
         const effectiveMcpServers = activeProfileVersion
           ? (activeProfileVersion.mcpServers ?? null)
           : (overrides?.mcpServers !== undefined ? overrides.mcpServers : original.mcpServers);
@@ -1364,6 +1414,7 @@ apiRoute(ctx.app, ctx.registry, {
             activeProfileVersion?.agentVersion ??
             overrides?.agentVersion,
           model: effectiveModel ?? undefined,
+          modelRouting: effectiveModelRouting,
           requirements: requestedAgentCapabilities({
             reasoningEffort: effectiveReasoningEffort,
             mcpServers: effectiveMcpServers,
@@ -1395,6 +1446,7 @@ apiRoute(ctx.app, ctx.registry, {
           ...(original.personaInstructions ? { personaInstructions: original.personaInstructions } : {}),
           ...(original.persona ? { persona: original.persona } : {}),
           ...(effectiveModel ? { model: effectiveModel } : {}),
+          ...(targetCheck.modelRouting ? { modelRouting: targetCheck.modelRouting } : {}),
           ...(effectiveReasoningEffort ? { reasoningEffort: effectiveReasoningEffort } : {}),
           ...(effectiveMcpServers && effectiveMcpServers.length > 0 ? { mcpServers: effectiveMcpServers } : {}),
           ...(resolvedSkillRevisions && resolvedSkillRevisions.length > 0 ? { skillRevisions: resolvedSkillRevisions } : {}),

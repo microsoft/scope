@@ -14,6 +14,7 @@ import {
 import type { McpServerConfig } from "../types/mcp.js";
 import type { SkillConfig } from "../types/skill.js";
 import type { ExtensionConfig } from "../types/extension.js";
+import type { ModelRouting } from "../model-routing.js";
 import { BlobStorage, BlobStorageConfig } from "../storage/blob-storage.js";
 import { sanitizeHarFile, extractToolCalls } from "../har/har-parser.js";
 import { JudgeClient, JudgeInfrastructureError } from "./judge-client.js";
@@ -51,6 +52,8 @@ export interface MultiTurnConfig {
   personaInstructions?: string;
   /** Model to pass to the coding agent */
   model?: string;
+  /** Automatic routing intent to pass to the coding agent. */
+  modelRouting?: ModelRouting;
   /** Reasoning effort level to pass to the coding agent (e.g. "low", "medium", "high") */
   reasoningEffort?: string;
   /** Resolved MCP server configurations to pass to the coding agent */
@@ -116,6 +119,7 @@ export async function runMultiTurnLoop(
     onTurnComplete,
     personaInstructions,
     model,
+    modelRouting,
     reasoningEffort,
     mcpServerConfigs,
     skillConfigs,
@@ -173,12 +177,22 @@ export async function runMultiTurnLoop(
     let turnRawChatFormat: string | undefined;
     let turnChatResultUrl: string | undefined;
     let turnChatResultFormat: string | undefined;
+    let turnObservedModels: string[] | undefined;
     const turnVideoUrls: string[] = [];
     try {
-      const workerResult = await processor.processMessage(nextPrompt, iterLog, { model, reasoningEffort, mcpServerConfigs, skillConfigs, extensionConfigs, iteration });
+      const workerResult = await processor.processMessage(nextPrompt, iterLog, {
+        model,
+        modelRouting,
+        reasoningEffort,
+        mcpServerConfigs,
+        skillConfigs,
+        extensionConfigs,
+        iteration,
+      });
       codingResponse = workerResult.response;
       turnTokenUsage = workerResult.tokenUsage;
       turnAiCallCount = workerResult.aiCallCount;
+      turnObservedModels = workerResult.observedModels;
 
       // Upload HAR file to blob storage if available (sanitized to strip credentials)
       if (workerResult.harFilePath) {
@@ -390,6 +404,7 @@ export async function runMultiTurnLoop(
         ...(turnRawChatFormat && { rawChatFormat: turnRawChatFormat }),
         ...(turnChatResultUrl && { chatResultUrl: turnChatResultUrl }),
         ...(turnChatResultFormat && { chatResultFormat: turnChatResultFormat }),
+        ...(turnObservedModels?.length ? { observedModels: turnObservedModels } : {}),
       };
       turns.push(partialTurn);
       if (onTurnComplete) {
@@ -431,6 +446,7 @@ export async function runMultiTurnLoop(
         ...(turnRawChatFormat && { rawChatFormat: turnRawChatFormat }),
         ...(turnChatResultUrl && { chatResultUrl: turnChatResultUrl }),
         ...(turnChatResultFormat && { chatResultFormat: turnChatResultFormat }),
+        ...(turnObservedModels?.length ? { observedModels: turnObservedModels } : {}),
       };
       turns.push(turn);
       if (onTurnComplete) {
