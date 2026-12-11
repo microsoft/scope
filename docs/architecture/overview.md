@@ -167,7 +167,9 @@ cluster using an explicit kubeconfig and Docker/Podman provider, or
 reuses one only with `--reuse-cluster` after verifying its API endpoint
 and CA. It builds images for the node architecture and loads them without
 a registry push, then installs/upgrades Helm with `--set` flags and
-migration readiness. Upgrades reuse earlier release values so opt-in
+migration readiness. New clusters publish the Portal, API and local
+sign-in on loopback-only host ports through fixed node ports, so they
+need no port-forward. Upgrades reuse earlier release values so opt-in
 settings survive. `--full` enables both Linux coding workers, the shared
 HAR `gateway`, `workers.postProcessor`, suspended `modelScanners` and the
 existing local Entra emulator (`local.entra`). Local sign-in retains the

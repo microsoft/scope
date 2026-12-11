@@ -23,10 +23,20 @@ Local mode: MongoDB, Redis, Azurite and Lowkey Vault run in this namespace.
 No Azure login, CSI driver, workload identity or Key Vault is required.
 Use the isolated --kubeconfig and --context from scripts/kind-up.sh with
 every kubectl command above; do not switch your global context.
+{{- if .Values.local.nodePorts.enabled }}
+
+The Portal, API and sign-in Services use node ports {{ .Values.local.nodePorts.portal }}, {{ .Values.local.nodePorts.api }} and {{ .Values.local.nodePorts.entra }}.
+Clusters created by scripts/kind-up.sh map them to 127.0.0.1:5100, 3100 and
+8443 on the host, so the port-forwards above are not needed.
+{{- end }}
 {{- if .Values.local.entra.enabled }}
 
 Local sign-in:
+{{- if .Values.local.nodePorts.enabled }}
+  https://localhost:8443
+{{- else }}
   kubectl -n {{ .Values.global.namespace }} port-forward --address 127.0.0.1 svc/entra-local 8443:8443
+{{- end }}
 Use the seeded fake Alice/Bob accounts, not a Microsoft cloud account.
 {{- else }}
 

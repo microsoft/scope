@@ -3,12 +3,15 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 const directories: string[] = [];
 const script = resolve("scripts/kind-up.sh");
+const { parse: parseYaml }: { parse: (source: string) => unknown } =
+  createRequire(resolve("packages/shared/package.json"))("yaml");
 
 /** Runs the real helper with fake tools; no daemon, Kubernetes or cloud calls escape. */
 function run(options: {
@@ -21,6 +24,10 @@ function run(options: {
   activeMigration?: string;
   previouslyFull?: boolean;
   previouslyAuthenticated?: boolean;
+  /** A host port the fake `lsof` reports as already listening. */
+  busyPort?: string;
+  /** How an existing Kind node publishes its node ports: loopback, all interfaces, or not at all. */
+  hostPorts?: "loopback" | "public" | "none";
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "scope-kind-test-"));
   directories.push(directory);
@@ -36,7 +43,7 @@ function run(options: {
   writeFileSync(join(certificates, "entra-local-key.pem"), "test-only private key");
   writeFileSync(join(authority, "rootCA.pem"), "test-only public CA");
   if (options.kubeconfigExists) writeFileSync(kubeconfig, "keep-existing");
-  for (const tool of ["kind", "kubectl", "helm", "docker", "podman", "az", "gh", "mkcert", "openssl"]) {
+  for (const tool of ["kind", "kubectl", "helm", "docker", "podman", "az", "gh", "mkcert", "openssl", "lsof"]) {
     writeFileSync(join(bin, tool), `#!/usr/bin/env bash
 set -eu
 tool="$(basename "$0")"
@@ -44,7 +51,21 @@ printf '%s %s\\n' "$tool" "$*" >> "$TEST_LOG"
 case "$tool $*" in
   "kind get clusters") [ "$TEST_CLUSTER_EXISTS" != true ] || echo scope-test ;;
   "kind get kubeconfig"*) printf 'kind-managed-config\\n' ;;
-  "kind create cluster"*) [ "$TEST_FAIL_CREATE" != true ] || exit 42 ;;
+  "kind create cluster"*)
+    cat > "$TEST_LOG.kind-config"
+    [ "$TEST_FAIL_CREATE" != true ] || exit 42 ;;
+  "lsof "*)
+    case "$*" in *":$TEST_BUSY_PORT "*) echo "kubectl 1 user TCP 127.0.0.1:$TEST_BUSY_PORT (LISTEN)" ;; *) exit 1 ;; esac ;;
+  "docker port "*|"podman port "*)
+    case "$TEST_HOST_PORTS:$*" in
+      none:*) echo "no public port published" >&2; exit 1 ;;
+      loopback:*30100/tcp) echo 127.0.0.1:5100 ;;
+      loopback:*30101/tcp) echo 127.0.0.1:3100 ;;
+      loopback:*30443/tcp) echo 127.0.0.1:8443 ;;
+      public:*30100/tcp) echo 0.0.0.0:5100 ;;
+      public:*30101/tcp) echo 0.0.0.0:3100 ;;
+      public:*30443/tcp) echo 0.0.0.0:8443 ;;
+    esac ;;
   "kubectl --kubeconfig /dev/stdin "*)
     cat >/dev/null
     printf 'https://127.0.0.1:12345\\nkind-ca' ;;
@@ -80,6 +101,8 @@ esac
       TEST_ACTIVE_MIGRATION: options.activeMigration ?? "",
       TEST_PREVIOUS_FULL: String(options.previouslyFull ?? false),
       TEST_PREVIOUS_AUTH: String(options.previouslyAuthenticated ?? false),
+      TEST_BUSY_PORT: options.busyPort ?? "none",
+      TEST_HOST_PORTS: options.hostPorts ?? "none",
       DEV_CERT_DIR: certificates,
       TEST_CA_DIR: authority,
       // These must not influence the explicit per-command cluster context.
@@ -87,7 +110,13 @@ esac
       KIND_EXPERIMENTAL_PROVIDER: "someone-elses-provider",
     },
   });
-  return { ...result, calls: existsSync(log) ? readFileSync(log, "utf8") : "", kubeconfig };
+  const kindConfig = `${log}.kind-config`;
+  return {
+    ...result,
+    calls: existsSync(log) ? readFileSync(log, "utf8") : "",
+    kindConfig: existsSync(kindConfig) ? readFileSync(kindConfig, "utf8") : "",
+    kubeconfig,
+  };
 }
 
 afterEach(() => {
@@ -128,7 +157,7 @@ describe("kind-up.sh isolation", () => {
   it.each(["docker", "podman"])("builds and loads native-architecture local images with %s and pins all cluster operations", (provider) => {
     const result = run({ args: ["--provider", provider] });
     expect(result.status, result.stderr).toBe(0);
-    expect(result.calls).toContain(`kind create cluster --name scope-test --kubeconfig ${result.kubeconfig} --wait 120s`);
+    expect(result.calls).toContain(`kind create cluster --name scope-test --kubeconfig ${result.kubeconfig} --config=- --wait 120s`);
     const builds = result.calls.split("\n").filter((line) => line.startsWith(`${provider} build `));
     expect(builds).toHaveLength(7);
     expect(builds.every((line) => line.includes("--platform linux/arm64"))).toBe(true);
@@ -146,7 +175,8 @@ describe("kind-up.sh isolation", () => {
     expect(result.calls).toContain("--namespace scope-local --create-namespace");
     expect(result.calls).toContain("--reset-then-reuse-values");
     // The chart ships one values.yaml: the local profile is passed as --set flags.
-    expect(result.calls).toContain("--set local.enabled=true --set-string global.namespace=scope-local --set-string global.imageRegistry=localhost/scope --set-string global.imageTag=kind-test --wait --wait-for-jobs");
+    expect(result.calls).toContain("--set local.enabled=true --set local.nodePorts.enabled=true --set-string global.namespace=scope-local --set-string global.imageRegistry=localhost/scope");
+    expect(result.calls).toContain("--set-string global.imageTag=kind-test --wait --wait-for-jobs");
     expect(result.calls).not.toMatch(/helm upgrade[^\n]* (-f|--values) /);
     expect(result.calls).not.toMatch(/gateway\.enabled|local\.entra\.enabled/);
     expect(result.calls).not.toMatch(/(^|\n)(az|gh) |push|delete|prune|system connection default/);
@@ -287,5 +317,45 @@ describe("kind-up.sh isolation", () => {
     expect(result.calls).not.toContain("gateway.enabled");
     expect(result.calls).toContain("localhost/scope/scope-entra-local:kind-test");
     expect(result.stdout).toContain("svc/entra-local 8443:8443");
+  });
+
+  it("publishes loopback-only node ports on a new cluster instead of requiring port-forwards", () => {
+    const result = run();
+    expect(result.status, result.stderr).toBe(0);
+    expect(parseYaml(result.kindConfig)).toEqual({
+      kind: "Cluster",
+      apiVersion: "kind.x-k8s.io/v1alpha4",
+      nodes: [{
+        role: "control-plane",
+        extraPortMappings: [[30100, 5100], [30101, 3100], [30443, 8443]].map(([containerPort, hostPort]) => (
+          { containerPort, hostPort, listenAddress: "127.0.0.1", protocol: "TCP" }
+        )),
+      }],
+    });
+    expect(result.calls).toContain("--set local.nodePorts.portal=30100 --set local.nodePorts.api=30101 --set local.nodePorts.entra=30443");
+    expect(result.stdout).toContain("stable loopback URLs");
+    expect(result.stdout).not.toContain("port-forward --address");
+  });
+
+  it("refuses to create a cluster while one of its loopback host ports is in use", () => {
+    const result = run({ busyPort: "8443" });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("host port 8443 is already in use");
+    expect(result.calls).not.toMatch(/kind create| build |helm /);
+  });
+
+  it.each([
+    ["loopback", "true"],
+    ["public", "false"],
+    ["none", "false"],
+  ] as const)("on reuse, enables node ports only for this helper's loopback mappings (%s)", (hostPorts, enabled) => {
+    const result = run({
+      args: ["--reuse-cluster", "--skip-build"], clusterExists: true, kubeconfigExists: true, hostPorts,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.calls).toContain("docker port scope-test-control-plane 30100/tcp");
+    expect(result.calls).toContain(`--set local.nodePorts.enabled=${enabled}`);
+    expect(result.calls.includes("local.nodePorts.portal=")).toBe(enabled === "true");
+    expect(result.stdout.includes("port-forward --address 127.0.0.1 svc/scope-portal 5100:80")).toBe(enabled === "false");
   });
 });

@@ -144,9 +144,14 @@ CLUSTER="scope-local-$(date +%s)"
   the shared HAR gateway, post-processing, suspended model-scanner
   CronJobs and sign-in through the existing local Entra emulator (seeded
   test accounts, never a cloud tenant).
+- New clusters publish the Portal (`http://127.0.0.1:5100`), API
+  (`http://127.0.0.1:3100`) and local sign-in (`https://localhost:8443`) on
+  loopback-only host ports through fixed node ports (`local.nodePorts`), so
+  no `kubectl port-forward` is needed and access survives pod restarts.
 - `--reuse-cluster` upgrades an existing cluster in place, after checking
   that its kubeconfig's API endpoint and CA match Kind's. Earlier profiles
-  and settings are preserved.
+  and settings are preserved. Clusters created without the loopback port
+  mappings keep using port-forwards, since Kind can't add mappings later.
 - `--provider podman` and `--npm-registry <https-url>` select a local
   engine and an approved npm mirror for image builds without changing
   global defaults.

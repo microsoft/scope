@@ -142,6 +142,17 @@ local:
   database: requests-db
   # Empty uses the cluster's default StorageClass (Kind supplies local-path).
   storageClass: ""
+  # Fixed node ports for the Portal, API and local Entra Services. Clusters
+  # created by scripts/kind-up.sh map them to 127.0.0.1:5100, 3100 and 8443
+  # on the host (Kind extraPortMappings), so access needs no kubectl
+  # port-forward and survives pod replacement and container runtime
+  # restarts. Enable only with such a loopback-only mapping: otherwise node
+  # ports are reachable on every node address.
+  nodePorts:
+    enabled: false
+    portal: 30100
+    api: 30101
+    entra: 30443
   mongodb:
     image:
       registry: docker.io

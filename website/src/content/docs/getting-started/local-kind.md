@@ -32,6 +32,10 @@ imported from your account or environment.
 - For `--full`, `mkcert` and `openssl` for trusted local Entra HTTPS.
   The existing certificate helper may ask you to approve installing a
   development CA in your OS/browser trust store on its first run.
+- Free loopback ports **5100** (Portal), **3100** (API) and **8443**
+  (local sign-in) when creating a cluster. The helper publishes them from
+  the Kind node and refuses to create a cluster while one is in use, for
+  example by an earlier `kubectl port-forward`.
 
 For example, on macOS, install the missing tools with
 `brew install kind helm kubectl`. Start/configure your container runtime
@@ -242,9 +246,20 @@ the Azure-compatible SDKs talk to **local emulators**.
 
 ## Open and verify Scope
 
-Keep the cluster name and kubeconfig path for later terminals. Do not
-switch your global Kubernetes context. Start each port-forward in its
-own terminal:
+Clusters created by the helper publish the Portal, API and local sign-in
+on **loopback-only** host ports, through fixed node ports
+(`local.nodePorts`). Open them directly; no port-forward is needed, and
+access survives pod replacement and container runtime restarts:
+
+- Portal: <http://127.0.0.1:5100>
+- API: <http://127.0.0.1:3100>
+- Local sign-in (full profile): <https://localhost:8443>
+
+Kind cannot add port mappings to an existing cluster. If the helper
+printed port-forward commands instead, the cluster was created before
+these mappings: recreate it for stable URLs, or keep its name and
+kubeconfig path and start each port-forward in its own terminal. Do not
+switch your global Kubernetes context.
 
 ```bash
 kubectl --kubeconfig "$KUBECONFIG_FILE" --context "kind-$CLUSTER" \
@@ -263,14 +278,14 @@ kubectl --kubeconfig "$KUBECONFIG_FILE" --context "kind-$CLUSTER" \
   -n scope-local port-forward --address 127.0.0.1 svc/entra-local 8443:8443
 ```
 
-Port-forwards attach to a pod; restart them if an upgrade replaces that pod.
+Port-forwards attach to a pod; restart them if an upgrade replaces that
+pod or the node's container runtime restarts.
 
-Open <http://127.0.0.1:5100>. Use another free **left-hand** port if
-the Portal/API port is in use. The full helper configures Entra at
-`https://localhost:8443` and registers both localhost/loopback Portal
-origins on port 5100; changing those ports also requires matching IdP
-settings and a Portal rebuild. The Portal's nginx proxies API calls
-through the fixed in-cluster `api:80` Service, independent of `api.port`.
+The full helper configures Entra at `https://localhost:8443` and
+registers both localhost/loopback Portal origins on port 5100; changing
+those ports also requires matching IdP settings and a Portal rebuild.
+The Portal's nginx proxies API calls through the fixed in-cluster
+`api:80` Service, independent of `api.port`.
 
 ```bash
 kubectl --kubeconfig "$KUBECONFIG_FILE" --context "kind-$CLUSTER" \

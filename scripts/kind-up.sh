@@ -18,6 +18,11 @@
 #                            workers, HAR gateway, post-processing and scanners
 #   --help                   Show this help
 #
+# New clusters publish the Portal, API and local Entra on the host's loopback
+# (127.0.0.1:5100, 3100 and 8443) through fixed node ports, so no kubectl
+# port-forward is needed and access survives pod replacement. Kind cannot add
+# port mappings later: reused clusters created without them keep port-forwards.
+#
 # Kubeconfigs are never overwritten. On failure the cluster is left intact for
 # inspection; no automatic deletion, pruning, runtime restart or VM resizing.
 set -euo pipefail
@@ -103,6 +108,9 @@ elif [ "$REUSE_CLUSTER" = false ] && [ "$CLUSTER_EXISTS" = true ]; then
 fi
 "$PROVIDER" info >/dev/null
 KUBE=(kubectl --kubeconfig "$KUBECONFIG_PATH" --context "kind-$NAME")
+# Loopback host port -> node port for each Service in values.yaml
+# `local.nodePorts`, as <values key>:<host port>:<node port>.
+HOST_PORTS=(portal:5100:30100 api:3100:30101 entra:8443:30443)
 if [ "$REUSE_CLUSTER" = true ]; then
   # A context name alone cannot prove this kubeconfig targets the selected
   # local cluster. Compare its API endpoint and CA with Kind's own configuration.
@@ -114,9 +122,38 @@ if [ "$REUSE_CLUSTER" = true ]; then
     die "kubeconfig does not match Kind cluster $NAME (API endpoint and CA must match)"
   "${KUBE[@]}" wait --for=condition=Ready nodes --all --timeout=120s
 else
+  # Kind cannot remap ports later, so fail before creating anything if a host
+  # port is taken (often by an earlier kubectl port-forward). Best effort:
+  # without lsof, Kind reports the conflict itself.
+  if command -v lsof >/dev/null 2>&1; then
+    for mapping in "${HOST_PORTS[@]}"; do
+      IFS=: read -r _ host_port _ <<< "$mapping"
+      if lsof -nP -iTCP:"$host_port" -sTCP:LISTEN >/dev/null 2>&1; then
+        die "host port $host_port is already in use (for example by an earlier kubectl port-forward); free it before creating the cluster"
+      fi
+    done
+  fi
   umask 077
   mkdir -p "$(dirname "$KUBECONFIG_PATH")"
-  kind create cluster --name "$NAME" --kubeconfig "$KUBECONFIG_PATH" --wait 120s
+  # Loopback-only mappings: the node ports are never published on other
+  # host interfaces.
+  {
+    printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n  - role: control-plane\n    extraPortMappings:\n'
+    for mapping in "${HOST_PORTS[@]}"; do
+      IFS=: read -r _ host_port node_port <<< "$mapping"
+      printf '      - { containerPort: %s, hostPort: %s, listenAddress: "127.0.0.1", protocol: TCP }\n' "$node_port" "$host_port"
+    done
+  } | kind create cluster --name "$NAME" --kubeconfig "$KUBECONFIG_PATH" --config=- --wait 120s
+fi
+# Enable node ports only behind this helper's loopback-only mappings; any
+# other cluster keeps ClusterIP Services and port-forward access.
+NODE_PORTS=true
+if [ "$REUSE_CLUSTER" = true ]; then
+  for mapping in "${HOST_PORTS[@]}"; do
+    IFS=: read -r _ host_port node_port <<< "$mapping"
+    [ "$("$PROVIDER" port "$NAME-control-plane" "$node_port/tcp" 2>/dev/null | head -n 1)" = "127.0.0.1:$host_port" ] ||
+      NODE_PORTS=false
+  done
 fi
 ARCH="$("${KUBE[@]}" get nodes -o 'jsonpath={.items[0].status.nodeInfo.architecture}')"
 case "$ARCH" in amd64|arm64) ;; *) die "unsupported Kind node architecture: $ARCH" ;; esac
@@ -176,8 +213,16 @@ done
 # The chart's local profile (values.yaml `local`), set directly rather than
 # through an overlay file: the chart ships one values.yaml.
 HELM_VALUES=(--set local.enabled=true
+  --set "local.nodePorts.enabled=$NODE_PORTS"
   --set-string global.namespace=scope-local
   --set-string "global.imageRegistry=$REGISTRY")
+if [ "$NODE_PORTS" = true ]; then
+  # Pin the node ports to this cluster's mappings, whatever the chart defaults.
+  for mapping in "${HOST_PORTS[@]}"; do
+    IFS=: read -r key _ node_port <<< "$mapping"
+    HELM_VALUES+=(--set "local.nodePorts.$key=$node_port")
+  done
+fi
 if [ "$FULL" = true ]; then
   COPILOT_VERSION="$(sed -n 's/^COPILOT_CLI_VERSION=//p' "$REPO_ROOT/apps/workers/coder-acp-copilot/versions.env")"
   CLAUDE_ACP="$(sed -n 's/^CLAUDE_CODE_ACP_VERSION=//p' "$REPO_ROOT/apps/workers/coder-acp-claude-code/versions.env")"
@@ -277,11 +322,20 @@ if [ "$FULL" = true ]; then
 fi
 "${KUBE[@]}" -n scope-local get pods
 
-printf '\nLocal Scope installed. In separate terminals (loopback only):\n'
-printf 'kubectl --kubeconfig %q --context %q -n scope-local port-forward --address 127.0.0.1 svc/scope-portal 5100:80\n' "$KUBECONFIG_PATH" "kind-$NAME"
-printf 'kubectl --kubeconfig %q --context %q -n scope-local port-forward --address 127.0.0.1 svc/api 3100:80\n' "$KUBECONFIG_PATH" "kind-$NAME"
-printf 'Portal: http://127.0.0.1:5100  API: http://127.0.0.1:3100/ready\n'
-if [ "$AUTH" = true ]; then
-  printf 'kubectl --kubeconfig %q --context %q -n scope-local port-forward --address 127.0.0.1 svc/entra-local 8443:8443\n' "$KUBECONFIG_PATH" "kind-$NAME"
-  printf 'Local Entra: https://localhost:8443 (seeded test accounts only; no Microsoft account)\n'
+if [ "$NODE_PORTS" = true ]; then
+  printf '\nLocal Scope installed on stable loopback URLs (no port-forward needed):\n'
+  printf 'Portal: http://127.0.0.1:5100  API: http://127.0.0.1:3100/ready\n'
+  if [ "$AUTH" = true ]; then
+    printf 'Local Entra: https://localhost:8443 (seeded test accounts only; no Microsoft account)\n'
+  fi
+else
+  printf '\nLocal Scope installed. This cluster has no loopback port mappings (recreate\n'
+  printf 'it with this helper for stable URLs), so run these in separate terminals:\n'
+  printf 'kubectl --kubeconfig %q --context %q -n scope-local port-forward --address 127.0.0.1 svc/scope-portal 5100:80\n' "$KUBECONFIG_PATH" "kind-$NAME"
+  printf 'kubectl --kubeconfig %q --context %q -n scope-local port-forward --address 127.0.0.1 svc/api 3100:80\n' "$KUBECONFIG_PATH" "kind-$NAME"
+  printf 'Portal: http://127.0.0.1:5100  API: http://127.0.0.1:3100/ready\n'
+  if [ "$AUTH" = true ]; then
+    printf 'kubectl --kubeconfig %q --context %q -n scope-local port-forward --address 127.0.0.1 svc/entra-local 8443:8443\n' "$KUBECONFIG_PATH" "kind-$NAME"
+    printf 'Local Entra: https://localhost:8443 (seeded test accounts only; no Microsoft account)\n'
+  fi
 fi

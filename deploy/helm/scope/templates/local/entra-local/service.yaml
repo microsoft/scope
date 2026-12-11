@@ -11,10 +11,18 @@ metadata:
     {{- include "scope.labels" . | nindent 4 }}
     app.kubernetes.io/component: entra-local
 spec:
+  {{- if .Values.local.nodePorts.enabled }}
+  # A fixed node port that scripts/kind-up.sh maps to the host's loopback
+  # (values.yaml `local.nodePorts`).
+  type: NodePort
+  {{- end }}
   selector:
     {{- include "scope.selectorLabels" (dict "component" "entra-local" "context" .) | nindent 4 }}
   ports:
     - name: https
       port: 8443
       targetPort: https
+      {{- if .Values.local.nodePorts.enabled }}
+      nodePort: {{ .Values.local.nodePorts.entra }}
+      {{- end }}
 {{- end -}}

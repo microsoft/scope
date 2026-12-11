@@ -65,7 +65,9 @@ interface Manifest {
     /** CronJob schedule template. */
     jobTemplate?: { spec: { template: PodTemplate } };
     /** Service ports; `targetPort` names a container port. */
-    ports?: { name: string; port: number; targetPort: string | number }[];
+    ports?: { name: string; port: number; targetPort: string | number; nodePort?: number }[];
+    /** Service type; omitted means ClusterIP. */
+    type?: string;
     /** Ingress rules. */
     rules?: { http: { paths: { backend: IngressBackend }[] } }[];
   };
@@ -624,5 +626,19 @@ describe.skipIf(helmMissing)("Scope Helm local Kind profile (requires helm on PA
     const longest = entraJob(renderLocal("r".repeat(53), ...LOCAL_AUTH));
     expect(longest.length).toBeLessThanOrEqual(63);
     expect(longest).toMatch(/^r+-entra-local-init-[a-f0-9]{10}$/);
+  });
+
+  it("serves the Portal, API and local Entra on fixed node ports only when enabled in local mode", () => {
+    const access = (manifests: Manifest[]) => Object.fromEntries(["scope-portal", "api", "entra-local"].map((name) => {
+      const spec = resource(manifests, "Service", name).spec;
+      return [name, spec?.type === "NodePort" ? spec.ports?.[0].nodePort : spec?.type ?? "ClusterIP"];
+    }));
+    expect(access(renderLocal("scope", ...LOCAL_AUTH))).toEqual({ "scope-portal": "ClusterIP", api: "ClusterIP", "entra-local": "ClusterIP" });
+    expect(access(renderLocal("scope", ...LOCAL_AUTH, "--set", "local.nodePorts.enabled=true"))).toEqual({
+      "scope-portal": 30100, api: 30101, "entra-local": 30443,
+    });
+    // Azure mode never publishes node ports, even if the local setting is present.
+    const azure = render("--set", "local.nodePorts.enabled=true");
+    expect([resource(azure, "Service", "scope-portal").spec?.type, resource(azure, "Service", "api").spec?.type]).toEqual([undefined, undefined]);
   });
 });

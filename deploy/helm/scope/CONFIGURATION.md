@@ -164,6 +164,11 @@ default. When it's on:
   take `image` objects and `resources` like any service, plus `storage`
   for the persistent ones. `local.storageClass` uses the cluster default
   when empty. MongoDB, Azurite and Lowkey use PVCs; Redis is ephemeral.
+- `local.nodePorts.enabled` turns the Portal, API and local Entra Services
+  into NodePort Services on fixed ports (`portal`, `api`, `entra`).
+  `scripts/kind-up.sh` enables it only on clusters it created with
+  loopback-only port mappings to `127.0.0.1:5100`, `3100` and `8443`. Leave
+  it off elsewhere: node ports are reachable on every node address.
 - Only the **local token-manager container** receives Lowkey's mock
   identity endpoints and `NODE_TLS_REJECT_UNAUTHORIZED=0` for its
   self-signed certificate. No other service, and no Azure deployment,

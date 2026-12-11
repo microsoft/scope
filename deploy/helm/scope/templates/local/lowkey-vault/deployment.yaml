@@ -63,8 +63,11 @@ spec:
             httpGet: { path: /ping, port: https, scheme: HTTPS }
             periodSeconds: 5
             failureThreshold: 60
+            # The JVM can pause past the 1s default under load.
+            timeoutSeconds: 5
           readinessProbe:
             httpGet: { path: /ping, port: https, scheme: HTTPS }
+            timeoutSeconds: 5
           resources:
             {{- toYaml .Values.local.lowkeyVault.resources | nindent 12 }}
       volumes:
