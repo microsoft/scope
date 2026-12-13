@@ -3,7 +3,7 @@
 
 import { z } from "zod";
 import type { ExperimentBaseline } from "shared";
-import { resolveMemberBaseline, matchesBaseline } from "../experiment-selections.js";
+import { resolveMemberBaseline } from "../experiment-selections.js";
 import type { RequestDocument, RouteContext } from "../route-context.js";
 import { SubmissionError } from "./requests/submission-profile.js";
 import { newPendingRequest, resolveSubmissionConfig, SubmissionInputSchema } from "./requests/submission-config.js";
@@ -37,10 +37,9 @@ export type CompositionEntry = z.infer<typeof ExperimentRequestInputSchema>;
 /** Resolve all configurations before the caller writes any member or publication journal. */
 export async function prepareExperimentRequests(
   ctx: RouteContext, projectId: string, experimentId: string, entries: readonly CompositionEntry[], now: Date,
-  selection: { deriveBaseline: boolean; baseline?: string } = { deriveBaseline: true },
+  baselineVersionId?: string,
 ): Promise<{ requests: RequestDocument[]; baseline?: ExperimentBaseline }> {
   const plans = [];
-  let baseline: ExperimentBaseline | undefined;
   for (const entry of entries) {
     const materialize = await prepareSubmissionHarness(ctx, projectId, entry);
     // Keep the base and alternatives independent. Do not copy resolved fields from one to the next.
@@ -54,21 +53,11 @@ export async function prepareExperimentRequests(
       }
       configs.push({ ...fields, profileId: fields.profileId, profileVersionId: fields.profileVersionId });
     }
-    if (selection.deriveBaseline) {
-      const base = configs[0]!;
-      if (baseline && (baseline.profileId !== base.profileId || baseline.profileVersionId !== base.profileVersionId)) {
-        throw new SubmissionError(400, { error: "Taxonomy comparison configurations designate distinct resolved base profiles; select one exact base profile." });
-      }
-      baseline = { profileId: base.profileId, profileVersionId: base.profileVersionId };
-    }
     plans.push({ count: entry.count, configs, materialize, reportTemplateIds: entry.reportTemplateIds });
   }
-  const explicit = selection.baseline === undefined ? undefined
-    : await resolveMemberBaseline(selection.baseline, plans.flatMap(plan => plan.configs));
-  if (baseline && explicit && !matchesBaseline(explicit, baseline)) {
-    throw new SubmissionError(400, { error: "Explicit baseline conflicts with the designated composition base." });
-  }
-  baseline = explicit ?? baseline;
+  // Only an explicit creation choice sets a baseline. Profile order controls expansion, not comparison.
+  const baseline = baselineVersionId === undefined ? undefined
+    : await resolveMemberBaseline(baselineVersionId, plans.flatMap(plan => plan.configs));
 
   // Only fully validated configurations get task/AGENTS.md records and exact request/run identities.
   const docs: RequestDocument[] = [];

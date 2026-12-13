@@ -31,7 +31,6 @@ describe("Experiment admission and selection isolation", () => {
     ["wrong created version", { mode: "create", requests: [config("P")], baseline: "P@2" }],
     ["unrepresented floating profile ID", { mode: "attach", requestIds: ["old-P"], baseline: "P" }],
     ["client-supplied lineage/version pair", { mode: "attach", requestIds: ["old-P"], baseline: profile("P") }],
-    ["represented variation conflicting with base", { mode: "create", requests: [{ ...config("P"), profileVariations: ["Q"] }], baseline: "Q@1" }],
   ])("rejects %s before minting or writing members", async (_label, input) => {
     const f = lifecycleFixture();
     const before = structuredClone(f.requests.rows);
@@ -39,6 +38,20 @@ describe("Experiment admission and selection isolation", () => {
     expect(f.made).toEqual([]);
     expect(f.writes()).toBe(0);
     expect(f.requests.rows).toEqual(before);
+  });
+
+  it("keeps an explicit baseline outside a later addition, without designating any new member", async () => {
+    const f = lifecycleFixture();
+    const created = await f.api("post", "", { metadata, mode: "create",
+      requests: [{ ...config("P"), profileVariations: ["Q"] }], baseline: "Q@1" });
+    expect(created.status).toBe(201);
+    const experiment = created.body.experiment;
+    expect(experiment.revision.baseline).toEqual(profile("Q"));
+    const addition = await f.api("post", "/:id/requests", { mode: "create",
+      expectedExperimentRevisionId: experiment.revision.experimentRevisionId, requests: [config("P")] }, experiment.experimentId);
+    expect(addition.status).toBe(201);
+    expect(addition.body.experiment.revision).toMatchObject({ memberCount: 3, baseline: profile("Q") });
+    expect(addition.body.experiment.currentExecution.baseline).toEqual(profile("Q"));
   });
 
   it("uses each project's published revision for the same exact taxonomy ref", async () => {

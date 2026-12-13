@@ -96,10 +96,11 @@ members. It reads the lineage from the member rather than parsing the ID or
 resolving a catalog alias. Repeated matches for the same lineage are valid;
 a missing or conflicting owner is rejected before publication. Opaque legacy
 version IDs work the same way. For native creation the API resolves every configuration,
-including its variations, before allocating or inserting requests. If all
-entries designate the same base profile, it becomes the default baseline.
-Conflicting designated bases, a conflicting explicit baseline, or an
-unrepresented version are rejected. New members require a profile even when no
+including its variations, before allocating or inserting requests. Omitting
+`baseline` leaves it unset, even for a single profile. An explicit baseline may
+be any represented version, regardless of its position in the composition;
+an unrepresented version is rejected. Adding runs to an existing Experiment
+never sets or changes its baseline. New members require a profile even when no
 taxonomy is pinned. Existing-run creation never derives a baseline, and an empty Experiment
 may select a taxonomy but cannot select a baseline.
 
@@ -780,7 +781,8 @@ configurations are submitted through `run submit --experiment` in a single
 guarded native addition. If `--expected-revision` is omitted, the CLI reads
 the current Experiment revision immediately before sending the write; it
 never retries a conflict against a newer revision. Both create and member
-submission support a write-free preview. `add`/`move` and `remove` accept repeatable request IDs and
+submission support `--dry-run` to print the proposed request locally without
+calling the API, including the revision lookup. `add`/`move` and `remove` accept repeatable request IDs and
 print the resulting revision and execution identities. Every command requires
 project scope.
 

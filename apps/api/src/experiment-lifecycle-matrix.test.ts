@@ -56,7 +56,7 @@ async function exercise(c: Case) {
     const edit = (method: string, suffix: string, body: Document) => f.api(method, `/:id/${suffix}`, { ...guard, ...body }, f.root()._id);
     switch (c.action) {
       case "attach existing": result = await edit("post", "requests", { mode: "attach", requestIds: ["extra"] }); break;
-      case "create new": result = await edit("post", "requests", { mode: "create", requests: [config("P")] }); break;
+      case "create new": result = await edit("post", "requests", { mode: "create", requests: [config("Q")] }); break;
       case "select taxonomy": result = await edit("put", "taxonomy", { taxonomyRef: c.pin ? "ax-taxonomy@r2" : "ax-taxonomy@r1" }); break;
       case "select baseline": result = await edit("put", "baseline", { baseline: "Q@1" }); break;
     }
@@ -66,7 +66,7 @@ async function exercise(c: Case) {
   const attached = c.action === "attach existing" ? [pair("extra")] : c.action === "start" && c.mode === "attach" ? old : [];
   const members = [...starting, ...native, ...attached];
   const pin = c.action === "select taxonomy" ? (c.pin ? 2 : 1) : c.pin ? 1 : 0;
-  const base = c.action === "select baseline" ? "Q" : c.base || c.mode === "create" ? "P" : undefined;
+  const base = c.action === "select baseline" ? "Q" : c.base ? "P" : undefined;
   const summary = !rejected && pin > 0 && members.length > 0;
   return { f, result, rejected, prior, priorWrites, snapshot: emptySnapshot, native, attached, starting, members, pin, base,
     summary, comparison: summary && Boolean(base) };

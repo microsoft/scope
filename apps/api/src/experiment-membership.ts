@@ -193,7 +193,7 @@ export class ExperimentMembershipCoordinator {
       throw new ExperimentMembershipError("Another publication is in progress", 409, "membership-contention");
     }
     assertMemberLimit(current.revision.memberCount + expandedMemberCount(entries));
-    const { requests } = await prepareExperimentRequests(ctx, input.projectId, input.experimentId, entries, new Date(), { deriveBaseline: false });
+    const { requests } = await prepareExperimentRequests(ctx, input.projectId, input.experimentId, entries, new Date());
     const retained = await this.store.readExecutionRequests({ ...input, experimentExecutionId: current.execution.experimentExecutionId });
     if (!retained) throw new Error("Missing current membership");
     const ownerId = randomUUID();

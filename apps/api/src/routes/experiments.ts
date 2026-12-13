@@ -894,7 +894,7 @@ export function registerExperimentsRoutes(ctx: RouteContext): void {
       let baseline: ExperimentDocument["revision"]["baseline"];
       try {
         const prepared = await prepareExperimentRequests(ctx, projectId, experimentId, req.body.requests ?? [], now,
-          { deriveBaseline: true, baseline: req.body.mode === "create" ? req.body.baseline : undefined });
+          req.body.mode === "create" ? req.body.baseline : undefined);
         requestDocs = prepared.requests;
         baseline = prepared.baseline;
       } catch (error) {

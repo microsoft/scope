@@ -32,16 +32,22 @@ describe("taxonomy composition baseline designation", () => {
     ...(!profileId ? { workerType: "worker" } : {}),
   });
 
-  it("designates the original base once, independently of variations and repetitions", async () => {
+  it("expands variations and repetitions without promoting the first profile to baseline", async () => {
     const output = await prepareExperimentRequests(context, "p", "e",
       [entry("base", ["other"]), entry("base")], now);
-    expect(output.baseline).toEqual({ profileId: "base", profileVersionId: "base@1" });
+    expect(output.baseline).toBeUndefined();
     expect(output.requests.map(request => request.profileVersionId)).toEqual(["base@1", "other@1", "base@1"]);
   });
 
-  it("rejects conflicting designated bases before materialization", async () => {
-    await expect(prepareExperimentRequests(context, "p", "e", [entry("base"), entry("other")], now))
-      .rejects.toMatchObject({ status: 400 });
+  it("accepts independent profile configurations and resolves only an explicitly selected member", async () => {
+    const output = await prepareExperimentRequests(context, "p", "e", [entry("first"), entry("other")], now, "other@1");
+    expect(output.baseline).toEqual({ profileId: "other", profileVersionId: "other@1" });
+    expect(output.requests.map(row => row.profileVersionId)).toEqual(["first@1", "other@1"]);
+  });
+
+  it("rejects a baseline outside the initial selection before materializing any member", async () => {
+    await expect(prepareExperimentRequests(context, "p", "e", [entry("one"), entry("two")], now, "three@1"))
+      .rejects.toMatchObject({ status: 400, code: "baseline-not-represented" });
     expect(materialize).not.toHaveBeenCalled();
     expect(newPendingRequest).not.toHaveBeenCalled();
   });
@@ -50,13 +56,12 @@ describe("taxonomy composition baseline designation", () => {
     vi.mocked(resolveSubmissionConfig).mockResolvedValue({
       fields: { profileId: "base", profileVersionId: "opaque@imported@123" },
     } as Awaited<ReturnType<typeof resolveSubmissionConfig>>);
-    const output = await prepareExperimentRequests(context, "p", "e", [entry("base")], now,
-      { deriveBaseline: true, baseline: "opaque@imported@123" });
+    const output = await prepareExperimentRequests(context, "p", "e", [entry("base")], now, "opaque@imported@123");
     expect(output.baseline).toEqual({ profileId: "base", profileVersionId: "opaque@imported@123" });
   });
 
   it("does not derive a baseline for an addition or an empty composition", async () => {
-    const output = await prepareExperimentRequests(context, "p", "e", [entry("base"), entry("other")], now, { deriveBaseline: false });
+    const output = await prepareExperimentRequests(context, "p", "e", [entry("base"), entry("other")], now);
     expect(output.requests).toHaveLength(2);
     expect(output.baseline).toBeUndefined();
     expect((await prepareExperimentRequests(context, "p", "e", [], now)).requests).toEqual([]);
@@ -66,7 +71,7 @@ describe("taxonomy composition baseline designation", () => {
     vi.mocked(resolveSubmissionConfig)
       .mockResolvedValueOnce({ fields: { profileId: "base", profileVersionId: "base@1" } } as Awaited<ReturnType<typeof resolveSubmissionConfig>>)
       .mockResolvedValueOnce({ fields: { profileId: "other" } } as Awaited<ReturnType<typeof resolveSubmissionConfig>>);
-    await expect(prepareExperimentRequests(context, "p", "e", [entry("base", ["other"])], now, { deriveBaseline: false }))
+    await expect(prepareExperimentRequests(context, "p", "e", [entry("base", ["other"])], now))
       .rejects.toMatchObject({ status: 400, message: expect.stringContaining("exact profile version") });
     expect(materialize).not.toHaveBeenCalled();
     expect(newPendingRequest).not.toHaveBeenCalled();
