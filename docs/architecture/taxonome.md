@@ -1139,6 +1139,10 @@ another model submission.
 An SDK-level evidence-tool execution failure stops generation immediately;
 it is not a successful evidence response containing an explicit
 `invalid`, `unavailable` or zero-match result.
+Cancellation and the original overall deadline remain live through transport
+cleanup and are checked again before returning enriched output. When an
+operation already failed, cleanup gets a separate bounded ten-second attempt;
+its errors remain attached to the original failure.
 
 Citation rejection reports a structured reason code distinguishing an unknown,
 unsuccessful or empty receipt, dataset/member/pointer/digest mismatches, and
@@ -1159,18 +1163,28 @@ assessments, missing slots and input artifacts are not replaced. Product
 surfaces intentionally pool model/harness contexts including baseline;
 coverage, eligibility, units, observed context counts and descriptive
 context-mix limitations remain explicit. No matched-context or causal claim
-is introduced. No target context distribution is assumed.
+is introduced. No target context distribution is assumed. Context counts
+partition each balance cell by its original attempts' profile-to-analysis-surface
+ownership. Equal unversioned inventories can share a balance column without
+moving their attempts onto the baseline or another exact analysis surface;
+versioned product surfaces still pool their original contexts.
 
 Preparation preserves this snapshot as `input/report.json` and publishes
 a new enriched `report.json`. There is no public analysis sidecar.
 `interactiveReportSchema`, normalized ATIF validators and owned Scope extension
 validators export machine-readable JSON Schemas with their referenced
-definitions. The initial prompt contains those schemas, a section/member/
-availability index, SHA-256, trusted interpretation rules and the separate
+definitions. The initial prompt contains those schemas, a bounded section/
+population/availability index, SHA-256, trusted interpretation rules and the separate
 synthesis schema, **not** the potentially 128-MiB report. Opaque extension and
 source/provenance payloads remain recorded JSON, not inferred schema fields.
 Member input identities bind normalized ATIF; retained upcast/source mappings
 distinguish normalized/generated locations from original evidence.
+The index retains exact member/input-state/assessment-state counts and pointers
+for paginated discovery, not a first-N sample or every member's assessment slots.
+All original members remain addressable through the tools. Before opening the
+transport, composition rejects an initial system/user/tool-definition envelope
+over 128 KiB UTF-8, including the complete authoritative schemas. This is a byte
+preflight, not a model-specific token estimate.
 
 The six read-only tools are `read_report`, `search_report`, `query_report`,
 `read_trajectory`, `search_trajectories` and `query_trajectories`. They accept
@@ -1185,25 +1199,49 @@ separately to each selected normalized ATIF document. JSONPath is selection,
 not analytics: `count()` is a filter function; match counts are JSON nodes,
 not attempts or prevalence.
 
-Each access runs in a terminable memory-bounded worker. Defaults share
-forty-eight calls, 768 KiB returned UTF-8 bytes and two minutes of evidence
+Each access runs in a terminable memory-bounded worker, with at most two active
+workers per process. Other admitted calls wait under the existing cancellation
+and deadline bounds; no worker pool or extra inference retry is introduced.
+Member selection uses exact-ID indexes rather than repeated full-cohort lookups.
+Defaults share forty-eight calls, 768 KiB returned UTF-8 bytes and two minutes of evidence
 wall time; each response is at most 32 KiB and each worker has a four-second
 deadline and bounded traversal/output work. Expression length is 2,048
 characters. Complete selection precedes output pagination, preserving original
 values/identities/paths. Cursors bind to one exact request and snapshot.
 Oversized values require a narrower pointer/query/page; they are never silently
-truncated. Unavailable, invalid, out-of-scope and budget results are distinct
+truncated. JSONPath syntax is checked even when every selected trajectory is
+unavailable. Search hits reuse the same normalized-to-original source mapping
+as query results. Unavailable, invalid, out-of-scope and budget results are distinct
 from a valid zero-match scan. Available traces without formal assessments stay
-illustrative. No access creates an assessment.
+illustrative. No access creates an assessment. Recoverable request-local limits
+can be followed by a narrower request; exhausted shared budgets and internal
+tool failures abort generation immediately.
+
+Population disclosures always retain exact counts and scan completeness.
+Complete selected/available/unavailable identity arrays remain when their
+encoded block fits the smaller of 4 KiB and one quarter of the response limit.
+Otherwise the arrays are omitted explicitly, not truncated, and expose exact
+paginated member-discovery pointers; explicit selections still intersect those
+population queries with their requested member IDs. Their omission does not
+reduce the scanned selection, change evidence pagination or imply unavailable
+members were inspected.
 
 The retrieval ledger records actual requests, status, exact expression,
 source/result hashes, returned locators/digests, covered member populations,
 scan completeness and explicit page offsets/continuation. Synthesis is restricted to insights and
 recommendations; citations must match successful retrieval receipts and resolve
 within the exact snapshot. Insight/fact/surface identities and recommendation
-links are validated. Measured values are rendered from retained software facts,
-not model-authored numeric prose. Structural citation validity does not prove
-semantic entailment; the static prompt family has curated quality inputs and
+links are validated. Every referenced fact must be contained in a successful
+cited retrieval of its complete software fact contract (including value,
+aggregation and eligibility), either directly or in a returned ancestor object.
+An isolated fact field or raw measurement/source pointer does not substitute
+for retrieving that fact. Recorded attempt,
+metric-sample/summary and comparison records resolve through their original
+profile ownership; nested baseline records keep the baseline's own owner.
+Measured values are rendered from retained software facts, not model-authored
+numeric prose. Numeric checks examine narrative fields, including percentage-point
+wording, without interpreting opaque source IDs or pointers as prose.
+Structural citation validity does not prove semantic entailment; the static prompt family has curated quality inputs and
 a separate semantic rubric.
 
 Both sections compose atomically. Missing credentials, invalid output or
@@ -1214,7 +1252,19 @@ versions and hashes, requested model, observed resolved model identities,
 available usage (otherwise unknown/null), exact grouping/scenario/baseline/
 member scope and completion horizons, timestamps and retrievals. Saved analysis is rejected when
 its input/configuration or trusted composition is stale; rebuilding never
-repairs it with inference.
+repairs it with inference. Prompt composition is now
+`taxonome/report-analysis-prompt/v2`; previously enriched v1-prompt artifacts
+are stale and need an explicit generation step, or a deterministic `--no-analysis`
+report. The report and analysis data schema identifiers remain unchanged.
+
+`validateExistingReportAnalysis()` is asynchronous: callers must await it.
+Build/preview validation replays successful requests and their pagination
+against the frozen snapshot in bounded evidence workers; it performs no
+inference. It checks recorded request/result hashes, selection/page continuity,
+returned source locations and coverage, not just whether a locator names a real
+node. This is deterministic artifact consistency, not a cryptographic signature
+or proof of who created the artifact. Recoverable non-success responses retain
+bounded non-evidence envelopes and never authorize citations.
 
 The shared compiled renderer reads `analysis` from report data and inserts
 **Analysis & insights** and **Product-surface improvements** immediately after

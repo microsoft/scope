@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { z } from "zod";
 import { canonicalJsonSha256 } from "./canonical-json.js";
@@ -52,7 +52,16 @@ export interface AnalysisToolLimits {
 export const DEFAULT_ANALYSIS_TOOL_LIMITS: Readonly<AnalysisToolLimits> = Object.freeze({
   calls: 48, bytes: 768 * 1024, nodes: 1_000_000, callMs: 4000, totalMs: 120_000, responseBytes: 32 * 1024,
 });
-export type RetrievalReceipt = z.infer<typeof retrievalReceiptSchema>;
+interface NonfatalFailureResult {
+  status: Exclude<z.infer<typeof retrievalReceiptSchema>["status"], "ok" | "error">;
+  complete: false;
+  items: [];
+  coverage: Record<string, unknown>;
+  message?: string;
+  receipt_id: string;
+  fatal?: false;
+}
+export type RetrievalReceipt = z.infer<typeof retrievalReceiptSchema> & { failure_result?: NonfatalFailureResult };
 export type AnalysisReference = z.infer<typeof analysisReferenceSchema>;
 export type EvidenceLocation = Omit<AnalysisReference, "receipt_id">;
 export interface EvidenceItem {
@@ -66,6 +75,59 @@ export interface ToolResult {
   status: RetrievalReceipt["status"]; complete: boolean;
   items: EvidenceItem[]; coverage: Record<string, unknown>;
   message?: string; next_cursor?: string; receipt_id: string;
+  /** Shared lifetime exhaustion or a failed worker prevents further investigation. */
+  fatal?: boolean;
+}
+
+// Bound full-snapshot worker copies across all investigations in this process.
+let activeWorkers = 0;
+const workerWaiters = new Set<() => void>();
+const MAX_ACTIVE_WORKERS = 2;
+const MAX_WAITING_WORKERS = DEFAULT_ANALYSIS_TOOL_LIMITS.calls;
+
+/** Admission respects the shared wall deadline and never retains workerData. */
+function acquireWorker(deadline: number, signal?: AbortSignal): Promise<() => void> {
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout>;
+    const clean = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      workerWaiters.delete(acquire);
+    };
+    const abort = () => {
+      clean();
+      reject(new ToolFailure("budget", "Evidence access cancelled", true));
+    };
+    const acquire = () => {
+      if (signal?.aborted) { abort(); return; }
+      if (Date.now() >= deadline) {
+        clean();
+        reject(new ToolFailure("budget", "Evidence worker queue/execution deadline exceeded"));
+        return;
+      }
+      if (activeWorkers >= MAX_ACTIVE_WORKERS) return;
+      clean();
+      activeWorkers++;
+      resolve(() => {
+        activeWorkers--;
+        for (const waiter of workerWaiters) {
+          if (activeWorkers >= MAX_ACTIVE_WORKERS) break;
+          waiter();
+        }
+      });
+    };
+    if (workerWaiters.size >= MAX_WAITING_WORKERS) {
+      reject(new ToolFailure("budget", "Evidence concurrency waiting capacity reached; retry after active requests finish"));
+      return;
+    }
+    workerWaiters.add(acquire);
+    signal?.addEventListener("abort", abort, { once: true });
+    timer = setTimeout(() => {
+      clean();
+      reject(new ToolFailure("budget", "Evidence worker queue/execution deadline exceeded"));
+    }, Math.max(1, deadline - Date.now()));
+    acquire();
+  });
 }
 
 /** Trusted synthesis positions, never report paths or model-authored insight IDs. Indices are zero-based. */
@@ -136,10 +198,14 @@ export class ReportAnalysisTools {
   private readonly started = Date.now();
   private readonly cursors = new Map<string, { request: string; offset: number }>();
   private readonly reportJson: string;
+  private readonly membersById: Map<string, InteractiveReport["members"][number]>;
+  private readonly memberIds: string[];
   readonly inputHash: string;
 
   constructor(readonly report: InteractiveReport, readonly limits = DEFAULT_ANALYSIS_TOOL_LIMITS, private readonly signal?: AbortSignal) {
     this.reportJson = JSON.stringify(report);
+    this.membersById = new Map(report.members.map(member => [member.id, member]));
+    this.memberIds = report.members.map(member => member.id);
     this.inputHash = jsonBytesDigest(this.reportJson);
     this.sourceHashes = Object.fromEntries(report.members.flatMap(member =>
       member.evidence ? [[member.id, evidenceDigest(member.evidence)]] : []));
@@ -156,7 +222,7 @@ export class ReportAnalysisTools {
     try {
       if (this.calls > this.limits.calls || this.bytes >= this.limits.bytes ||
         Date.now() - this.started >= this.limits.totalMs || this.signal?.aborted) {
-        throw new ToolFailure("budget", "Shared evidence call, byte, time or cancellation budget exhausted");
+        throw new ToolFailure("budget", "Shared evidence call, byte, time or cancellation budget exhausted", true);
       }
       if (!parsed.success) throw new ToolFailure("invalid", "Arguments do not match the closed tool schema");
       const { cursor, ...selection } = parsed.data;
@@ -168,8 +234,8 @@ export class ReportAnalysisTools {
         offset = page.offset;
       }
       const selectedIds = "member_id" in selection ? [selection.member_id]
-        : "member_ids" in selection && selection.member_ids ? selection.member_ids : this.report.members.map(member => member.id);
-      if (selectedIds.some(id => !this.report.members.some(member => member.id === id)) ||
+        : "member_ids" in selection && selection.member_ids ? selection.member_ids : this.memberIds;
+      if (selectedIds.some(id => !this.membersById.has(id)) ||
         new Set(selectedIds).size !== selectedIds.length) throw new ToolFailure("out-of-scope", "Unknown or duplicate cohort member");
       if ("scope" in selection && selection.scope && !Object.hasOwn(this.report, selection.scope)) {
         throw new ToolFailure("out-of-scope", "Unknown report section");
@@ -191,28 +257,106 @@ export class ReportAnalysisTools {
       const response = await this.worker(tool, selection, selectedIds, offset);
       result = response.result;
       if (response.nextOffset !== undefined) {
-        const cursor = randomUUID();
+        const cursor = evidenceDigest([selectionHash, response.nextOffset]);
         this.cursors.set(cursor, { request: selectionHash, offset: response.nextOffset });
         result.next_cursor = cursor;
       }
     } catch (error) {
       if (!(error instanceof ToolFailure)) throw error;
-      result = { status: error.status, complete: false, items: [], coverage: { scan_complete: false }, message: error.message };
+      result = { status: error.status, complete: false, items: [], coverage: { scan_complete: false }, message: error.message,
+        ...(error.fatal ? { fatal: true } : {}) };
     }
     let full: ToolResult = { ...result, receipt_id: receiptId };
     let bytes = Buffer.byteLength(JSON.stringify(full));
-    if (bytes > this.limits.responseBytes || this.bytes + bytes > this.limits.bytes) {
+    const responseOverflow = bytes > this.limits.responseBytes;
+    if (responseOverflow || this.bytes + bytes > this.limits.bytes) {
+      const sharedAdmissionOverflow = !responseOverflow && this.bytes + bytes > this.limits.bytes;
       full = { status: "budget", complete: false, items: [], coverage: { scan_complete: false },
-        message: "Shared or per-response output byte budget exceeded; narrow the request", receipt_id: receiptId };
+        message: "Shared or per-response output byte budget exceeded; narrow the request", receipt_id: receiptId,
+        ...(full.fatal || sharedAdmissionOverflow ? { fatal: true } : {}) };
       bytes = Buffer.byteLength(JSON.stringify(full));
+      // Rejected oversized payloads do not consume lifetime bytes; only the returned envelope does.
+      if (!full.fatal && this.bytes + bytes > this.limits.bytes) {
+        full.fatal = true;
+        bytes = Buffer.byteLength(JSON.stringify(full));
+      }
     }
     this.bytes += bytes;
     this.ledger.push({
       id: receiptId, tool, request, request_sha256: requestHash, source_sha256: sourceHash,
       result_sha256: evidenceDigest(full), status: full.status, complete: full.complete,
       locations: full.items.map(item => item.reference), coverage: full.coverage,
+      ...(full.status !== "ok" && full.status !== "error" && !full.fatal ? {
+        failure_result: { status: full.status, complete: false, items: [], coverage: full.coverage,
+          ...(full.message ? { message: full.message } : {}), receipt_id: receiptId },
+      } : {}),
     });
     return full;
+  }
+
+  /** Re-executes saved access in bounded workers; neither receipt text nor hashes authorize access. */
+  async validateRetrievals(receipts: readonly RetrievalReceipt[]): Promise<void> {
+    if (receipts.length > this.limits.calls) throw new Error("Saved evidence exceeds the shared retrieval call budget");
+    let minimumBytes = 0;
+    for (const receipt of receipts) {
+      if (receipt.locations.length > 100 || receipt.status === "error" ||
+        (receipt.status !== "ok" && !receipt.failure_result)) {
+        throw new Error("Saved evidence has no bounded replayable retrieval outcome; regenerate analysis");
+      }
+      // Values are intentionally absent from successful receipts; replay accounts for their full bytes.
+      const envelope = receipt.status === "ok"
+        ? { receipt_id: receipt.id, status: receipt.status, complete: receipt.complete,
+          items: receipt.locations.map(reference => ({ reference })), coverage: receipt.coverage }
+        : receipt.failure_result;
+      const bytes = Buffer.byteLength(JSON.stringify(envelope));
+      minimumBytes += bytes;
+      if (bytes > this.limits.responseBytes || minimumBytes > this.limits.bytes) {
+        throw new Error("Saved evidence exceeds the retained retrieval response byte budget");
+      }
+    }
+    const ordered = [...receipts].sort((left, right) => Number(left.id.slice(10)) - Number(right.id.slice(10)));
+    const remainingMs = this.started + this.limits.totalMs - Date.now();
+    if (remainingMs <= 0 || this.signal?.aborted) throw new Error("Saved evidence replay deadline or cancellation budget exhausted");
+    const replay = new ReportAnalysisTools(this.report, { ...this.limits, totalMs: remainingMs }, this.signal);
+    for (const [index, receipt] of ordered.entries()) {
+      if (receipt.id !== `retrieval-${index + 1}` || !Object.hasOwn(reportAnalysisToolSchemas, receipt.tool)) {
+        throw new Error("Saved evidence has an invalid retrieval identity or tool");
+      }
+      const tool = receipt.tool as AnalysisToolName;
+      const parsed = reportAnalysisToolSchemas[tool].safeParse(receipt.request);
+      const normalized = parsed.success && evidenceDigest(parsed.data) === evidenceDigest(receipt.request);
+      if (receipt.status !== "ok") {
+        const rejected = z.object({ rejected_arguments_sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict()
+          .safeParse(receipt.request).success;
+        const failure = receipt.failure_result;
+        const sourceHashes = [replay.inputHash];
+        if (tool === "read_trajectory" && parsed.success && "member_id" in parsed.data) {
+          const hash = replay.sourceHashes[parsed.data.member_id];
+          if (hash) sourceHashes.push(hash);
+        }
+        // Failed accesses may retain bounded diagnostics but can never confer citation authority.
+        if ((!normalized && !(rejected && receipt.status === "invalid")) || !failure ||
+          receipt.status === "error" || receipt.complete || receipt.locations.length ||
+          failure.status !== receipt.status || failure.complete || failure.items.length || failure.fatal ||
+          failure.receipt_id !== receipt.id || failure.coverage.scan_complete !== false ||
+          (failure.message?.length ?? 0) > 512 || Buffer.byteLength(JSON.stringify(failure)) > this.limits.responseBytes ||
+          evidenceDigest(failure.coverage) !== evidenceDigest(receipt.coverage) ||
+          evidenceDigest([tool, receipt.request]) !== receipt.request_sha256 ||
+          !sourceHashes.includes(receipt.source_sha256) || evidenceDigest(failure) !== receipt.result_sha256) {
+          throw new Error("Saved evidence has no valid bounded non-authorizing failure receipt; regenerate analysis");
+        }
+        replay.calls++;
+        replay.bytes += Buffer.byteLength(JSON.stringify(failure));
+        if (replay.bytes > replay.limits.bytes) throw new Error("Saved evidence exceeds the shared retrieval byte budget");
+        replay.ledger.push(receipt);
+        continue;
+      }
+      if (!normalized || receipt.failure_result) throw new Error("Saved evidence has no replayable closed-schema request");
+      await replay.invoke(tool, receipt.request);
+      if (evidenceDigest(replay.ledger.at(-1)) !== evidenceDigest(receipt)) {
+        throw new Error("Saved evidence does not match bounded execution against this report snapshot");
+      }
+    }
   }
 
   /** A citation must have been returned by an actual successful access to this snapshot. */
@@ -237,7 +381,7 @@ export class ReportAnalysisTools {
     if (!checks.digest_matches) fail("digest_mismatch");
 
     const source = reference.dataset === "report" ? this.report
-      : this.report.members.find(member => member.id === reference.member_id)?.evidence;
+      : reference.member_id === undefined ? undefined : this.membersById.get(reference.member_id)?.evidence;
     checks.source_available = source !== undefined;
     if (!source) fail("source_unavailable");
     if (reference.dataset === "report" && reference.member_id !== undefined) fail("source_identity_mismatch");
@@ -255,44 +399,59 @@ export class ReportAnalysisTools {
   }
 
   private async worker(tool: AnalysisToolName, selection: unknown, selectedIds: string[], offset: number) {
-    const worker = new Worker(new URL(import.meta.url.endsWith(".ts")
-      ? "./report-analysis-worker.ts" : "./report-analysis-worker.js", import.meta.url), {
-      workerData: { json: this.reportJson, tool, selection, selectedIds, offset, limits: this.limits },
-      env: {}, resourceLimits: { maxOldGenerationSizeMb: 512, stackSizeMb: 4 },
-      // String-input flags are invalid for file workers; retain source-condition/loader flags.
-      execArgv: process.execArgv.filter((argument, index, arguments_) =>
-        argument !== "--input-type" && !argument.startsWith("--input-type=") && arguments_[index - 1] !== "--input-type"),
+    const lifetimeDeadline = this.started + this.limits.totalMs;
+    const release = await acquireWorker(lifetimeDeadline, this.signal).catch((error: unknown) => {
+      if (error instanceof ToolFailure && Date.now() >= lifetimeDeadline) {
+        throw new ToolFailure(error.status, error.message, true);
+      }
+      throw error;
     });
-    type Response = { result: Omit<ToolResult, "receipt_id">; nextOffset?: number };
+    const deadline = Math.min(Date.now() + this.limits.callMs, lifetimeDeadline);
+    let worker: Worker | undefined;
     let primary: unknown;
     try {
+      if (this.bytes >= this.limits.bytes || Date.now() >= lifetimeDeadline || this.signal?.aborted) {
+        throw new ToolFailure("budget", "Shared evidence byte, time or cancellation budget exhausted while waiting", true);
+      }
+      worker = new Worker(new URL(import.meta.url.endsWith(".ts")
+        ? "./report-analysis-worker.ts" : "./report-analysis-worker.js", import.meta.url), {
+        workerData: { json: this.reportJson, tool, selection, selectedIds, offset, limits: this.limits },
+        env: {}, resourceLimits: { maxOldGenerationSizeMb: 512, stackSizeMb: 4 },
+        // String-input flags are invalid for file workers; retain source-condition/loader flags.
+        execArgv: process.execArgv.filter((argument, index, arguments_) =>
+          argument !== "--input-type" && !argument.startsWith("--input-type=") && arguments_[index - 1] !== "--input-type"),
+      });
+      type Response = { result: Omit<ToolResult, "receipt_id">; nextOffset?: number };
       return await new Promise<Response>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new ToolFailure("budget", "Evidence worker traversal/regex deadline exceeded")),
-          Math.max(1, Math.min(this.limits.callMs, this.limits.totalMs - (Date.now() - this.started))));
-        const abort = () => reject(new ToolFailure("budget", "Evidence access cancelled"));
+        const timer = setTimeout(() => {
+          clean();
+          reject(new ToolFailure("budget", "Evidence worker traversal/regex deadline exceeded", Date.now() >= lifetimeDeadline));
+        }, Math.max(1, deadline - Date.now()));
+        const abort = () => { clean(); reject(new ToolFailure("budget", "Evidence access cancelled", true)); };
         this.signal?.addEventListener("abort", abort, { once: true });
         const clean = () => { clearTimeout(timer); this.signal?.removeEventListener("abort", abort); };
-        worker.once("message", (value: Response) => { clean(); resolve(value); });
-        worker.once("error", error => { clean(); reject(new ToolFailure("error", `Evidence worker failed: ${boundedErrorMessage(error)}`)); });
-        worker.once("exit", code => {
+        worker!.once("message", (value: Response) => { clean(); resolve(value); });
+        worker!.once("error", error => { clean(); reject(new ToolFailure("error", `Evidence worker failed: ${boundedErrorMessage(error)}`, true)); });
+        worker!.once("exit", code => {
           clean();
-          reject(new ToolFailure(code === 0 ? "error" : "budget", "Evidence worker stopped before returning a completed response"));
+          reject(new ToolFailure(code === 0 ? "error" : "budget", "Evidence worker stopped before returning a completed response", true));
         });
+        if (this.signal?.aborted) abort();
       });
     } catch (error) {
       primary = error;
       throw error;
     } finally {
       try {
-        await worker.terminate();
+        await worker?.terminate();
       } catch (cleanup) {
         if (primary !== undefined) throw new AggregateError([primary, cleanup], "Evidence access and worker cleanup failed");
         throw cleanup;
-      }
+      } finally { release(); }
     }
   }
 }
 
 class ToolFailure extends Error {
-  constructor(readonly status: RetrievalReceipt["status"], message: string) { super(message); }
+  constructor(readonly status: RetrievalReceipt["status"], message: string, readonly fatal = false) { super(message); }
 }

@@ -16,18 +16,36 @@ export function buildReportAnalysisFacts(source: InteractiveReport): ReportAnaly
   const surfaces = projection.active ? projection.groups.map(group => ({
     id: group.id, label: group.title, profile_ids: [...group.profileIds],
   })) : source.profiles.map(profile => ({ id: profile.id, label: profile.label, profile_ids: [profile.id] }));
+  const surfacesByProfile = new Map(surfaces.flatMap(surface =>
+    surface.profile_ids.map(profileId => [profileId, surface] as const)));
   const turns = deriveTurnsMetric(source, source.headline_metric,
     id => projection.active ? projection.identity(id).group.id : id);
   const context_counts: ReportAnalysisFacts["context_counts"] = [];
   for (const scenario of source.scenarios) {
     const balance = deriveContextBalance(source, scenario.id, true);
+    const attempts = new Map(balance.attempts.map(attempt => [attempt.id, attempt]));
+    const columns = new Map(balance.columns.map(column => [column.id, column]));
     for (const row of balance.rows) for (const cell of row.cells) {
-      const column = balance.columns.find(column => column.id === cell.column_id)!;
-      const surface = surfaces.find(surface => surface.profile_ids.some(id => column.profile_ids.includes(id)));
-      if (!surface) throw new Error("Context balance surface does not resolve in frozen report");
-      context_counts.push({ scenario_id: scenario.id, context_id: row.id, surface_id: surface.id,
-        count: cell.count, attempt_ids: cell.attempt_ids,
-        recorded_profile_context: row.profile_context, native_agents: row.native_agents });
+      // Balance columns can merge equal inventories while analysis retains exact unversioned profiles.
+      const column = columns.get(cell.column_id)!;
+      const bySurface = new Map<string, string[]>();
+      for (const profileId of column.profile_ids) {
+        const surface = surfacesByProfile.get(profileId);
+        if (!surface) throw new Error("Context balance surface does not resolve in frozen report");
+        if (!bySurface.has(surface.id)) bySurface.set(surface.id, []);
+      }
+      for (const attemptId of cell.attempt_ids) {
+        const attempt = attempts.get(attemptId);
+        const surface = attempt && surfacesByProfile.get(attempt.profile_id);
+        const population = surface && bySurface.get(surface.id);
+        if (!population) throw new Error("Context balance attempt surface does not resolve in frozen report");
+        population.push(attemptId);
+      }
+      for (const [surfaceId, attemptIds] of bySurface) {
+        context_counts.push({ scenario_id: scenario.id, context_id: row.id, surface_id: surfaceId,
+          count: attemptIds.length, attempt_ids: attemptIds,
+          recorded_profile_context: row.profile_context, native_agents: row.native_agents });
+      }
     }
     const curve = completionByTurn(source, turns.samples.filter(sample => sample.scenario_id === scenario.id), source.headline_metric);
     for (const lift of integratedCompletionLift(curve, report.baseline_profile_id,

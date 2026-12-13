@@ -10,6 +10,9 @@ import { fileURLToPath } from "node:url";
 import { zipSync, strToU8 } from "fflate";
 import { afterEach, describe, expect, it } from "vitest";
 import { createHandlerRegistry, createInputIdentity, ingestAtifJson, loadTaxonomy } from "taxonomy-engine";
+import { generateInteractiveReport } from "taxonomy-engine/report-analysis";
+import { analysisFixture, synthesisFixture } from "../../../packages/taxonomy-engine/src/report-analysis.test-fixtures.js";
+import type { ToolResult } from "../../../packages/taxonomy-engine/src/report-analysis-tools.js";
 import { prepareLegacyZip, readPrepared, readPresentation, stagedDirectory } from "./report.js";
 
 const temporary: string[] = [];
@@ -51,6 +54,34 @@ async function archive(path: string) {
 }
 
 describe("deterministic report CLI and output", () => {
+  it("awaits saved-analysis consistency validation before accepting prepared JSON", async () => {
+    const directory = await workspace();
+    const path = join(directory, "report.json");
+    const output = await generateInteractiveReport(await analysisFixture(), {
+      model: "fixture-assessment-model",
+      openTransport: async () => ({
+        complete: async () => { throw new Error("No assessment permitted"); },
+        close: async () => {},
+        analyze: async (_system, _user, tools) => {
+          const query = tools.find(tool => tool.name === "query_report");
+          if (!query?.handler) throw new Error("Missing query_report handler");
+          const result = JSON.parse(String(await query.handler({
+            jsonpath: "$.analysis_facts.facts[0]",
+          }, {} as never))) as ToolResult;
+          const fact = result.items[0]!.value as { id: string; surface_id: string };
+          return { content: JSON.stringify(synthesisFixture(result, fact.surface_id, fact.id)) };
+        },
+      }),
+    });
+    await writeFile(path, JSON.stringify(output.report));
+    expect((await readPrepared(path)).analysis).toEqual(output.report.analysis);
+
+    // A routine title edit invalidates old commentary; loading cannot infer a replacement.
+    output.report.title += " revised";
+    await writeFile(path, JSON.stringify(output.report));
+    await expect(readPrepared(path)).rejects.toThrow(/stale|snapshot|input/i);
+  });
+
   it("prepares JSON and trusted Markdown with credentials absent and no evaluator/network transport", async () => {
     const directory = await workspace();
     const input = join(directory, "input.zip");

@@ -195,7 +195,7 @@ export async function readPrepared(path: string): Promise<InteractiveReport> {
   const report = value as InteractiveReport;
   if (report.analysis) {
     const { validateExistingReportAnalysis } = await import("taxonomy-engine/report-analysis");
-    validateExistingReportAnalysis(report);
+    await validateExistingReportAnalysis(report);
   }
   return report;
 }

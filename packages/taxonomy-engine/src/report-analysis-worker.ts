@@ -10,7 +10,7 @@ import type { AnalysisToolLimits, AnalysisToolName, EvidenceItem, ToolResult } f
 // never evaluated as host-language source. Parent termination also bounds regex work.
 const input = workerData as {
   json: string; tool: AnalysisToolName; selectedIds: string[]; offset: number; limits: AnalysisToolLimits;
-  selection: { pointer?: string; text?: string; jsonpath?: string; scope?: string;
+  selection: { pointer?: string; text?: string; jsonpath?: string; scope?: string; member_ids?: string[];
     max_items?: number; max_steps?: number; limit?: number;
     filters?: { surface_id?: string; context_id?: string; verdict?: string; role?: string; tool?: string; step_id?: number } };
 };
@@ -23,14 +23,35 @@ const { selection, limits } = input;
 const pageSize = selection.max_items ?? selection.max_steps ?? selection.limit ?? 20;
 const items: EvidenceItem[] = [];
 let matches = 0, visited = 0, outputBytes = 0;
-const selected = input.selectedIds.map(id => report.members.find(member => member.id === id)!);
-const available = selected.filter(member => member.input_state === "available" && member.evidence);
-const coverage: Record<string, unknown> = {
+const membersById = new Map(report.members.map(member => [member.id, member]));
+const selected = input.selectedIds.map(id => membersById.get(id)!);
+// Evidence presence also supports historical snapshots with no availability label.
+const available = selected.filter(member => member.evidence);
+const populations = {
   selected_members: input.selectedIds, available_members: available.map(member => member.id),
   unavailable_members: selected.filter(member => !member.evidence).map(member => member.id),
-  scanned_members: [], scan_complete: false, count_unit: "selected JSON nodes, not attempts or behavior prevalence",
+};
+const discloseIds = Buffer.byteLength(JSON.stringify(populations)) <= Math.min(4096, limits.responseBytes / 4);
+const scannedMembers: string[] = [];
+const coverage: Record<string, unknown> = {
+  selected_member_count: selected.length, available_member_count: available.length,
+  unavailable_member_count: selected.length - available.length, scanned_member_count: 0,
+  member_ids_complete: discloseIds,
+  ...(discloseIds ? { ...populations, scanned_members: scannedMembers } : {
+    population_identity_query: "$.members[*].id",
+    available_identity_query: "$.members[?@.evidence].id",
+    unavailable_identity_query: "$.members[?!@.evidence].id",
+    selected_members_source: selectionMemberSource(),
+    identity_access: "Use query_report with these JSONPaths and its next_cursor for exact identities; read_trajectory accepts an exact member_id. Population queries cover the report; intersect with request member IDs when supplied.",
+  }),
+  scan_complete: false, count_unit: "selected JSON nodes, not attempts or behavior prevalence",
   work_count_unit: "literal traversal visits and emitted selections; JSONPath internals/regex are bounded by worker time and memory",
 };
+
+function selectionMemberSource() {
+  return input.tool === "read_trajectory" ? "request.member_id"
+    : selection.member_ids ? "request.member_ids" : "report.members";
+}
 
 class Failure extends Error {
   readonly status: ToolResult["status"];
@@ -87,17 +108,18 @@ function emit(value: unknown, pointer: string, member?: typeof selected[number],
   items.push(item);
 }
 
-function walk(root: unknown, visit: (value: string, pointer: string) => void, prefix = "") {
-  const stack: Array<[unknown, string]> = [[root, prefix]];
+function walk(root: unknown, visit: (value: string, pointer: string, path: NormalizedPath) => void,
+  prefix = "", path: NormalizedPath = []) {
+  const stack: Array<[unknown, string, NormalizedPath]> = [[root, prefix, path]];
   while (stack.length) {
     work();
-    const [value, pointer] = stack.pop()!;
-    if (typeof value === "string") visit(value, pointer);
+    const [value, pointer, path] = stack.pop()!;
+    if (typeof value === "string") visit(value, pointer, path);
     else if (value && typeof value === "object") {
       const entries = Object.entries(value);
       for (let index = entries.length - 1; index >= 0; index--) {
         const [key, child] = entries[index]!;
-        stack.push([child, `${pointer}/${escape(key)}`]);
+        stack.push([child, `${pointer}/${escape(key)}`, [...path, Array.isArray(value) ? Number(key) : key]]);
       }
     }
   }
@@ -128,7 +150,7 @@ function searchReport() {
       const memberIndex = /^\/members\/(\d+)(?:\/|$)/u.exec(pointer)?.[1];
       const evaluationIndex = /^\/evaluations\/(\d+)(?:\/|$)/u.exec(pointer)?.[1];
       const member = memberIndex !== undefined ? report.members[Number(memberIndex)] :
-        evaluationIndex !== undefined ? report.members.find(member => member.id === report.evaluations[Number(evaluationIndex)]?.member_id) : undefined;
+        evaluationIndex !== undefined ? membersById.get(report.evaluations[Number(evaluationIndex)]?.member_id ?? "") : undefined;
       if (!member || !memberFilter(member)) return;
     }
     const ordinal = matches;
@@ -157,6 +179,11 @@ function query(root: unknown, member?: typeof selected[number]) {
 }
 
 function trajectories() {
+  // Parse and type-check even when every selected source is unavailable.
+  if (input.tool === "query_trajectories") {
+    try { JSONPath.parse(selection.jsonpath!); }
+    catch { throw new Failure("invalid", "Invalid RFC 9535 JSONPath expression; host-language scripts and nonstandard functions are not supported"); }
+  }
   for (const member of selected) {
     if (!member.evidence) {
       if (input.tool === "read_trajectory") throw new Failure("unavailable", "This member has no available normalized ATIF");
@@ -175,18 +202,19 @@ function trajectories() {
         (filter?.tool && !step.tool_calls?.some(call => call.function_name === filter.tool))) continue;
       for (const field of ["message", "reasoning_content", "tool_calls", "observation"] as const) {
         if (step[field] === undefined) continue;
-        walk(step[field], (text, pointer) => {
+        walk(step[field], (text, pointer, path) => {
           if (!text.includes(selection.text!)) return;
           const ordinal = matches;
-          emit(text.length <= 512 ? text : snippet(text), pointer, member);
+          emit(text.length <= 512 ? text : snippet(text), pointer, member, serializedNormalizedPath(path));
           if (matches > ordinal && items.length && ordinal >= input.offset && ordinal < input.offset + pageSize) {
             items.at(-1)!.reference.sha256 = canonicalJsonSha256(text);
             items.at(-1)!.step_id = step.step_id;
           }
-        }, `/steps/${index}/${field}`);
+        }, `/steps/${index}/${field}`, ["steps", index, field]);
       }
     }
-    (coverage.scanned_members as string[]).push(member.id);
+    coverage.scanned_member_count = Number(coverage.scanned_member_count) + 1;
+    if (discloseIds) scannedMembers.push(member.id);
   }
 }
 
