@@ -119,7 +119,7 @@ describe("experiment commands", () => {
         "--name",
         "Nightly",
         ...args,
-        "--preview",
+        "--dry-run",
         "--output",
         "json",
         "--project",
@@ -136,6 +136,19 @@ describe("experiment commands", () => {
       expandedRunCount: 0, attachedRequestCount: attached,
       body: { mode, metadata: { name: "Nightly" }, reportTemplateIds: [], ...selection },
     });
+  });
+
+  it.each([
+    ["experiment", "create", "--name", "Nightly"],
+    ["run", "submit", "--experiment", "exp", "--profile", "base@1", "-m", "Task"],
+  ])("rejects the removed --preview flag on %s %s", async (...args) => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const program = makeProgram(new Command().configureOutput({ writeErr: () => {} }).exitOverride());
+
+    await expect(program.parseAsync([...args, "--project", "p", "--preview"], { from: "user" }))
+      .rejects.toThrow("unknown option '--preview'");
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -350,7 +363,7 @@ describe("experiment commands", () => {
     const { requests } = mockFetchWith({});
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     await makeProgram().parseAsync(["run", "submit", "--experiment", "exp", "--profile", "base@1", "--worker", "coder",
-      "--message", "Implement it", "--count", "3", "--preview", "-o", "json", "--project", "p"], { from: "user" });
+      "--message", "Implement it", "--count", "3", "--dry-run", "-o", "json", "--project", "p"], { from: "user" });
     expect(requests).toHaveLength(0);
     expect(JSON.parse(String(log.mock.calls[0][0]))).toEqual({
       experimentId: "exp", expandedRunCount: 3, revisionLookupAtSubmit: true,
@@ -371,7 +384,7 @@ describe("experiment commands", () => {
       "--project", "p", "--url", "http://localhost:3100", "-o", "json"];
 
     // The preview can count four eventual requests but must not expand the two profiles itself.
-    await makeProgram().parseAsync([...args, "--preview"], { from: "user" });
+    await makeProgram().parseAsync([...args, "--dry-run"], { from: "user" });
     const preview = JSON.parse(String(log.mock.calls[0][0])) as { expandedRunCount: number; body: unknown };
     expect(preview.expandedRunCount).toBe(4);
     expect(preview.body).toEqual({ expectedExperimentRevisionId: "exact", mode: "create", requests: [{
@@ -391,7 +404,8 @@ describe("experiment commands", () => {
 
   it.each([
     { args: ["--experiment", "exp"], error: "--profile is required" },
-    { args: ["--experiment", "exp", "--preview"], error: "--profile is required" },
+    { args: ["--experiment", "exp", "--dry-run"], error: "--profile is required" },
+    { args: ["--dry-run"], error: "--dry-run requires --experiment" },
     { args: ["--expected-revision", "explicit"], error: "--expected-revision requires --experiment" },
   ])("rejects $args before any guard lookup or standalone submission", async ({ args, error }) => {
     const { requests } = mockFetchWith({});

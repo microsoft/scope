@@ -112,7 +112,7 @@ run
   .option("--profile <id>", "Saved profile to apply (supplies worker, model, extensions, etc.)")
   .option("--experiment <id>", "Submit new profile-backed runs directly into an existing Experiment")
   .addOption(expectedRevisionOption())
-  .option("--preview", "Preview the --experiment addition without looking up the revision or submitting runs")
+  .option("--dry-run", "Print the proposed --experiment addition without looking up the revision or submitting runs")
   .addOption(new Option("-o, --output <format>", "Output for an Experiment submission or preview (machine formats do not stream logs)").choices(["table", "tsv", "json", "yaml"]))
   .addOption(new Option("--base-profile <id>", "Deprecated alias for --profile.").hideHelp())
   .option("--profile-variations-file <path>", "Path to JSON file containing profile variation entries")
@@ -140,7 +140,7 @@ run
       if (options.experiment !== undefined && !profileId) {
         throw new Error("--profile is required to submit runs into an Experiment");
       }
-      if (options.preview && options.experiment === undefined) throw new Error("--preview requires --experiment <id>");
+      if (options.dryRun && options.experiment === undefined) throw new Error("--dry-run requires --experiment <id>");
       if (options.output && options.experiment === undefined) throw new Error("--output requires --experiment <id>");
       const machineOutput = isMachineReadable(options.output ?? "table");
       // Resolve scenario + persona YAML if provided
@@ -157,7 +157,7 @@ run
         personaInstructions = resolved.personaInstructions;
         personaObj = resolved.persona;
 
-        if (!options.preview && !machineOutput) {
+        if (!options.dryRun && !machineOutput) {
           console.log(`${label('Scenario:')} ${value(scenario)}`);
           if (persona) console.log(`${label('Persona:')} ${value(persona)}`);
           console.log(`${label('Task:')} ${message.substring(0, 100)}${message.length > 100 ? '...' : ''}`);
@@ -299,7 +299,7 @@ run
         // unlike standalone submit, the worker is an entry field, not a query.
         const requestIds = await submitExperimentRuns(
           { url, projectId, experimentId: options.experiment, expectedRevision: options.expectedRevision },
-          { ...body, ...(worker && { workerType: worker }) }, options.preview, options.output,
+          { ...body, ...(worker && { workerType: worker }) }, options.dryRun, options.output,
         );
         if (!requestIds) return;
         if (requestIds.length !== 1) {

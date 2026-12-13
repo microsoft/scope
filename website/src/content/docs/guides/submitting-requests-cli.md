@@ -196,8 +196,8 @@ directory.
   standard Unix tools for quick filtering.
 - **Pin for CI.** Pass `--agent-version` and a fixed profile version
   in automated pipelines for reproducibility.
-- **Preview a batch.** Add `--preview -o json` to `run submit --experiment`
-  to inspect the request body and expanded count without submitting it.
+- **Preview a batch.** Add `--dry-run -o json` to `run submit --experiment`
+  to inspect the request body and expanded count without contacting the API.
 
 ## Next steps
 

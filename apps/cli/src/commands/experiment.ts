@@ -673,10 +673,10 @@ function printExperimentPreview(preview: {
  * Only interactive receipts return IDs to follow; previews and machine output are complete.
  */
 export async function submitExperimentRuns(
-  target: ExperimentTarget, request: JsonRecord, preview = false, format: OutputFormat = "table",
+  target: ExperimentTarget, request: JsonRecord, dryRun = false, format: OutputFormat = "table",
 ): Promise<string[] | undefined> {
   const intent = { mode: "create" as const, requests: [request] };
-  if (preview) {
+  if (dryRun) {
     const profileCount = 1 + (Array.isArray(request.profileVariations) ? request.profileVariations.length : 0);
     printExperimentPreview({
       experimentId: target.experimentId,
@@ -737,7 +737,7 @@ export function registerExperimentCommands(program: Command): void {
         .option("--baseline <version-id>", "Exact member profile version ID (e.g. base@1)")
         .option("--empty", "Explicitly create an empty Experiment (the default with no request IDs)")
         .option("--request-id <id>", "Attach an existing standalone request (repeatable)", collectRepeatable, [])
-        .option("--preview", "Print the number of new and attached runs and the body without creating")
+        .option("--dry-run", "Print the run counts and proposed request body without creating the Experiment")
         .option("-u, --url <url>", "API base URL", getDefaultApiUrl()),
     ),
   );
@@ -762,7 +762,7 @@ export function registerExperimentCommands(program: Command): void {
         ...(options.taxonomyRef && { taxonomyRef: options.taxonomyRef }),
         ...(options.baseline !== undefined && { baseline: options.baseline }),
       };
-      if (options.preview) {
+      if (options.dryRun) {
         printExperimentPreview({
           expandedRunCount: 0,
           attachedRequestCount: requestIds.length,

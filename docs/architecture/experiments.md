@@ -781,8 +781,9 @@ configurations are submitted through `run submit --experiment` in a single
 guarded native addition. If `--expected-revision` is omitted, the CLI reads
 the current Experiment revision immediately before sending the write; it
 never retries a conflict against a newer revision. Both create and member
-submission support `--dry-run` to print the proposed request locally without
-calling the API, including the revision lookup. `add`/`move` and `remove` accept repeatable request IDs and
+submission support `--dry-run` to print the proposed request locally. Neither
+command calls the Scope API in a dry run, so no revision lookup is needed.
+`add`/`move` and `remove` accept repeatable request IDs and
 print the resulting revision and execution identities. Every command requires
 project scope.
 
