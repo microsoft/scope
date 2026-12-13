@@ -1,4 +1,5 @@
 # Workflow for building and deploying the Astro/Starlight site to GitHub Pages
+# Integration pushes and PRs build and test the site; only main publishes it to production Pages.
 name: Deploy site to Pages
 
 on:
