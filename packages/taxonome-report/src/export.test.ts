@@ -23,7 +23,8 @@ function fixture() {
   const otherProfile = { id: "opaque-version", label: "Recorded A · revision 2" };
   const report = buildInteractiveReport({
     title: "Original </script><script>window.injected=true</script>", taxonomy,
-    members: [run, { ...run, id: "other-attempt", profile: otherProfile, scenario: { id: "other", label: "Other scenario" } }].map(member => ({
+    members: [run, { ...run, id: "shared-profile-attempt", profile: otherProfile },
+      { ...run, id: "other-attempt", profile: otherProfile, scenario: { id: "other", label: "Other scenario" } }].map(member => ({
       id: member.id, run: member, input: { kind: "invalid", source: "fixture", root: "fixture",
         runId: member.id, error: "No recorded ATIF" },
     })),
@@ -85,27 +86,42 @@ it("opens the exported attachment directly offline with safe text and byte-ident
     // User-authored markup stays inert; retained missing coverage remains navigable without Scope.
     expect(await page.getByRole("heading", { name: title, exact: true }).count()).toBe(1);
     expect(await page.evaluate(() => Reflect.get(window, "injected"))).toBeUndefined();
-    // The exported report opens at full population; switching and clearing the scenario restores exact members.
+    // Both selectors matter: revision 2 spans both scenarios, and the first scenario contains both revisions.
     const scenario = page.getByRole("combobox", { name: "Scenario", exact: true });
+    const profile = page.getByRole("combobox", { name: "Profile", exact: true });
+    const behavior = page.getByRole("combobox", { name: "Behavior", exact: true });
     const trajectories = page.getByRole("combobox", { name: "Evidence trajectory", exact: true }).locator("option");
     const memberIds = () => trajectories.evaluateAll(options => options.map(option => (option as HTMLOptionElement).value).filter(Boolean).sort());
+    const allMemberIds = ["attempt", "other-attempt", "shared-profile-attempt"];
+    const revisionMemberIds = ["other-attempt", "shared-profile-attempt"];
     expect(await scenario.locator("option:checked").textContent()).toBe("All scenarios");
-    expect(await memberIds()).toEqual(["attempt", "other-attempt"]);
-    await scenario.selectOption("other");
-    await expect.poll(memberIds).toEqual(["other-attempt"]);
-    expect(await page.locator("#coverage .population").textContent()).toContain("1 / 2");
-    await scenario.selectOption({ label: "All scenarios" });
-    await expect.poll(memberIds).toEqual(["attempt", "other-attempt"]);
-    expect(await page.locator("#coverage .population").textContent()).toContain("2 / 2");
-    expect(await page.getByText("Comparisons within each scenario; rates are not pooled across tasks", { exact: true }).count()).toBe(1);
-    // Frozen names distinguish exact revisions offline; filtering must not change the report baseline.
-    const profile = page.getByRole("combobox", { name: "Profile", exact: true });
     expect(await profile.locator("option:checked").innerText()).toBe("All profiles");
+    expect(await memberIds()).toEqual(allMemberIds);
     await profile.selectOption({ label: "Recorded A · revision 2" });
+    await behavior.selectOption("behavior");
+    await expect.poll(memberIds).toEqual(revisionMemberIds);
+
+    // Scenario names are plain row headers; only the separate final-column action filters the report.
+    const population = page.getByRole("table", { name: "Population by scenario", exact: true });
+    const row = population.getByRole("row").filter({ has: page.getByRole("rowheader", { name: "Scenario", exact: true }) });
+    const label = row.getByRole("rowheader");
+    expect(await label.getByRole("button").or(label.getByRole("link")).count()).toBe(0);
+    await label.click();
+    expect(await scenario.inputValue()).toBe("");
+    await row.getByRole("cell").last().getByRole("button", { name: "Show only this scenario", exact: true }).click();
+    await expect.poll(memberIds).toEqual(["shared-profile-attempt"]);
+    expect(await scenario.inputValue()).toBe("scenario");
     expect(await profile.inputValue()).toBe("opaque-version");
-    await expect.poll(memberIds).toEqual(["other-attempt"]);
+    expect(await behavior.inputValue()).toBe("behavior");
+    expect(await page.locator("#coverage .population").textContent()).toContain("1 / 3");
+
+    // Clearing just Scenario restores the revision's evidence without reintroducing baseline members.
+    await scenario.selectOption({ label: "All scenarios" });
+    await expect.poll(memberIds).toEqual(revisionMemberIds);
+    expect(await page.locator("#coverage .population").textContent()).toContain("2 / 3");
+    expect(await page.getByText("Comparisons within each scenario; rates are not pooled across tasks", { exact: true }).count()).toBe(1);
     await profile.selectOption({ label: "All profiles" });
-    await expect.poll(memberIds).toEqual(["attempt", "other-attempt"]);
+    await expect.poll(memberIds).toEqual(allMemberIds);
     await page.getByRole("combobox", { name: "Evidence trajectory", exact: true }).selectOption("attempt");
     expect(await page.getByRole("combobox", { name: "Evidence trajectory", exact: true }).inputValue()).toBe("attempt");
     const downloading = page.waitForEvent("download");

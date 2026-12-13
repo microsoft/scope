@@ -1556,10 +1556,13 @@ the unchanged original histories, not a new persisted metric or schema.
 The Scenario filter defaults to **All scenarios** in the standalone, Portal
 and offline renderers. For a multi-scenario report this view counts the full
 selected population, shows comparisons labelled by scenario, and makes all
-matching evidence inspectable. Select an individual scenario for its detailed
-distributions, context balance and completion horizon; these are not pooled
-across different tasks. A report containing just one scenario retains those
-details even when the filter says All scenarios.
+matching evidence inspectable. In **Population by scenario**, names are plain
+text. Choose **Show only this scenario** in a row's last column to set the
+report-wide Scenario dropdown without changing the Profile or other filters.
+Choose **All scenarios** in the dropdown to return to the cross-scenario view.
+A single scenario shows its detailed distributions, context balance and
+completion horizon; these are not pooled across different tasks. A report with
+just one scenario retains those details even when the filter says All scenarios.
 
 **Completion by turn** reuses those first-overall-gate-pass samples, but includes
 known noncompleters in a fixed denominator per product configuration. At integer

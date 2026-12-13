@@ -1175,13 +1175,13 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       }
       summary.append(node("h3", "All scenarios"), node("p",
         `${members.length} trajectory slots · ${selectedRunIds.size} distinct attempts. Select a scenario to inspect its distributions and completion horizon.`));
-      summary.append(table(["Scenario", "Trajectory slots", "Distinct attempts"], report.scenarios.map(item => {
-        const inspect = node("button", scenarioLabels.get(item.id));
-        inspect.type = "button";
-        inspect.addEventListener("click", () => { scenario.value = item.id; refresh(); });
+      summary.append(table(["Scenario", "Trajectory slots", "Distinct attempts", "Action"], report.scenarios.map(item => {
+        const showOnly = node("button", "Show only this scenario");
+        showOnly.type = "button";
+        showOnly.addEventListener("click", () => { scenario.value = item.id; refresh(); });
         const count = countsByScenario.get(item.id);
-        return [inspect, count?.slots ?? 0, count?.attempts.size ?? 0];
-      }), "Population by scenario"));
+        return [scenarioLabels.get(item.id), count?.slots ?? 0, count?.attempts.size ?? 0, showOnly];
+      }), "Population by scenario", [], true));
       const byScenario = new Map();
       for (const item of report.comparisons) {
         if (!byScenario.has(item.scenario_id)) byScenario.set(item.scenario_id, []);

@@ -146,9 +146,9 @@ described below. Generic narrative readouts are independent.
 
 For up to 10,000 selected members, Scope also publishes the complete interactive
 dataset and renders this same trusted Observable report inside the Reports tab.
-The comparison requires an exact member profile version as its baseline. A
-common base designated by the run composition supplies it at creation; for
-attached runs select it explicitly in the **Runs** tab. Assessments and summary
+The comparison requires an exact member profile revision as its baseline.
+Choose one explicitly when creating the Experiment, or select it later in
+the **Runs** tab. Adding runs never sets or changes the baseline. Assessments and summary
 downloads do not require a baseline. Changing only the baseline compares the
 saved results without evaluating the members again.
 
@@ -228,8 +228,10 @@ Markdown viewer cannot execute the Observable cells.
 The **Scenario** filter starts at **All scenarios**. In a multi-scenario report,
 the overview lists each task's population. Coverage and evidence span the selected
 profiles and behaviors across tasks; rates and baseline comparisons are labelled
-by scenario rather than averaged. Choose a scenario to inspect its completion
-horizon and distributions, or select **All scenarios** to return.
+by scenario rather than averaged. In **Population by scenario**, choose **Show
+only this scenario** at the end of a row to inspect that task's completion
+horizon, distributions, and evidence. This sets the **Scenario** dropdown
+without changing your other filters. Select **All scenarios** to return.
 
 The **Profile** filter starts at **All profiles**. Newly generated Scope comparisons
 show the profile name and exact revision when that metadata is available.
