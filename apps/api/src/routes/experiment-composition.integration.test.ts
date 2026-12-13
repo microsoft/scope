@@ -125,10 +125,12 @@ describe.runIf(uri)("CLI and Portal experiment composition contract", () => {
           ...(compare ? ["--profile", "base", "--profile-variations-file", file] : ["--profile", "alternate"]),
         ], { from: "user" });
       } else {
-        await api.createExperiment({ metadata: { name: task }, request: {
-          scenario: { task, criteria: [] }, count: 2, maxIterations: 1,
-          ...(compare ? { profileId: "base", profileVariations: ["alternate@2"] } : { profileId: "alternate" }),
-        } });
+        const selected = compare ? ["base@1", "alternate@2"] : ["alternate@2"];
+        const experiment = await api.createExperiment({ metadata: { name: task }, requests: selected.map(profileId => ({
+          scenario: { task, criteria: [] }, count: 2, maxIterations: 1, profileId,
+        })), ...(compare && { baseline: "alternate@2" }) });
+        // Only the explicit choice sets a comparison baseline, independent of input order.
+        expect(experiment.revision.baseline?.profileVersionId).toBe(compare ? "alternate@2" : undefined);
       }
 
       // Initial composition has ordered slots; a later native addition has no initial slot index.
