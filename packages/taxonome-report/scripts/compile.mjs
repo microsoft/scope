@@ -71,13 +71,4 @@ await build({
   entryPoints: [fileURLToPath(new URL("../src/offline-browser.ts", import.meta.url))],
   outfile: fileURLToPath(new URL("offline-bundle.js", output)),
   bundle: true, platform: "browser", format: "iife", minify: true, target: ["es2022"],
-  plugins: [{
-    name: "compiled-report-modules",
-    setup(builder) {
-      builder.onResolve({ filter: /^\.\/(template|renderer|styles)\.js$/ }, args => {
-        if (!args.importer.endsWith("/src/index.ts")) return;
-        return { path: fileURLToPath(new URL(args.path, output)) };
-      });
-    },
-  }],
 });

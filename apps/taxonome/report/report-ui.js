@@ -1125,7 +1125,7 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     };
     const summary = section("comparison", "01 / Overview", "Compare task outcomes, completion speed, elapsed or coding time, and reported tokens. Descriptive, unpaired comparisons—not causal effects.");
     renderAnalysis(section, sourceReport, member => {
-      scenario.value = member.run.scenario.id;
+      if (scenario.value && scenario.value !== member.run.scenario.id) scenario.value = member.run.scenario.id;
       profile.value = "";
       behavior.value = "";
       selectedMemberId = member.id;
@@ -1982,12 +1982,17 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
       findingVerdictFilter = verdict.value;
       evidenceMemberFilter = picker.value;
       const memberIds = new Set(members.map(member => member.id));
-      const query = findingSearch.toLocaleLowerCase();
+      const matchesSearch = record => !findingSearch || `${record.id} ${record.member_id} ${record.evaluation.element.label} ${profileLabel(members.find(member => member.id === record.member_id).run.profile.id)} ${record.evaluation.result?.reason ?? ""}`
+        .toLocaleLowerCase().includes(findingSearch.toLocaleLowerCase());
+      if (focusEvidence && findingSearch) {
+        const target = report.evaluations.find(record => record.id === selectedEvaluationId && memberIds.has(record.member_id));
+        if (target && !matchesSearch(target)) findingSearch = search.value = "";
+      }
       const records = report.evaluations.filter(record => memberIds.has(record.member_id) &&
         (!picker.value || record.member_id === picker.value) &&
         (!behavior.value || record.evaluation.element.id === behavior.value) &&
         (!verdict.value || findingVerdict(record.evaluation) === verdict.value) &&
-        (!query || `${record.id} ${record.member_id} ${record.evaluation.element.label} ${profileLabel(members.find(member => member.id === record.member_id).run.profile.id)} ${record.evaluation.result?.reason ?? ""}`.toLocaleLowerCase().includes(query)));
+        matchesSearch(record));
       findingCount.textContent = `${exactMetric(records.length)} matching findings · ${members.length} selected trajectory slots. Missing evaluations are shown in coverage, never as negative findings.`;
       findingList.replaceChildren();
       const selected = records.find(record => record.id === selectedEvaluationId) ?? records[0];
@@ -2079,6 +2084,14 @@ export async function renderReport(surface, sourceReport, vega, presentation = {
     const target = typeof id === "string" ? id : globalThis.location?.hash.slice(1);
     const record = sourceReport.evaluations.find(record => record.id === target);
     if (!record) return;
+    const member = sourceReport.members.find(member => member.id === record.member_id);
+    if (!member) return;
+    scenario.value = member.run.scenario.id;
+    const targetProfile = groupingWasEnabled
+      ? reportProfilePresentation(sourceReport, true).identity(member.run.profile.id).group.id : member.run.profile.id;
+    if (profile.value && profile.value !== targetProfile) profile.value = "";
+    if (behavior.value && behavior.value !== record.evaluation.element.id) behavior.value = "";
+    if (findingVerdictFilter && findingVerdictFilter !== findingVerdict(record.evaluation)) findingVerdictFilter = "";
     selectedEvaluationId = record.id;
     selectedMemberId = record.member_id;
     evidenceMemberFilter = record.member_id;

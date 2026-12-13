@@ -2,9 +2,9 @@
 // Licensed under the MIT License.
 
 import { Runtime } from "@observablehq/runtime";
-import { define } from "./template.js";
-import { configureReportSurface } from "./renderer.js";
-import styles from "./styles.js";
+import { define } from "#compiled/template";
+import { configureReportSurface } from "#compiled/renderer";
+import styles from "#compiled/styles";
 
 /** Complete JSON must already pass the engine's full interactive-report validation. */
 export interface TaxonomeReportOptions {

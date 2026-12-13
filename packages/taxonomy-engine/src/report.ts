@@ -3,7 +3,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { ingestAtif, type AtifSourceMapping } from "./atif/index.js";
+import { AtifIngestionError, ingestAtif, type AtifSourceMapping } from "./atif/index.js";
 import { loadAtifInputs, stitchAtifParts, type AtifInputOrigin } from "./archive.js";
 import { loadBytes } from "./input.js";
 import { createInputIdentity } from "./input-identity.js";
@@ -103,6 +103,19 @@ const wholeRunInput = z.object({ sha256: digest, provenanceSha256: digest, atif:
     mappings: z.array(z.object({ normalized_prefix: z.string(), original_prefix: z.string(), source: sourceSchema.optional(),
       generated_by: z.string().optional(), mode: z.enum(["prefix", "anchor"]).optional() })) }) });
 
+/** A malformed multi-turn container, as opposed to a storage or generation failure. */
+class InvalidReportTrajectory extends Error {}
+
+/** Optional evidence can be unavailable without invalidating the rest of the selection. */
+function invalidMemberInput(member: TaxonomyReportMember, error: unknown): ReadoutInput {
+  if (member.state === "completed" ||
+      !(error instanceof AtifIngestionError || error instanceof InvalidReportTrajectory || error instanceof SyntaxError)) throw error;
+  return { kind: "invalid", root: member.run.id, requestId: member.requestId, runId: member.run.id,
+    source: `Scope exact member ${JSON.stringify([member.requestId, member.run.id])}`, origin: member.origin,
+    error: error instanceof SyntaxError ? "Invalid trajectory JSON" : error.message,
+    ...(error instanceof AtifIngestionError && { atif_diagnostic: error.diagnostic }) };
+}
+
 /** Shared exact-source loading; complete reports also retain available unassessed evidence. */
 export async function prepareTaxonomyReportSources(options: TaxonomyReportOptions, retainUnassessedInputs = false) {
   options.signal?.throwIfAborted();
@@ -124,7 +137,7 @@ export async function prepareTaxonomyReportSources(options: TaxonomyReportOption
     values = [];
     inputs = [];
     const pairs = new Set<string>();
-    for (const member of options.members) {
+    memberLoop: for (const member of options.members) {
       options.signal?.throwIfAborted();
       const key = JSON.stringify([member.requestId, member.run.id]);
       if (pairs.has(key)) throw new Error("Duplicate exact report member");
@@ -162,9 +175,16 @@ export async function prepareTaxonomyReportSources(options: TaxonomyReportOption
         const loaded = await loadAtifInputs(member.trajectories[0], taxonomy, {
           maxCompressedBytes: REPORT_LIMITS.resourceBytes,
           maxRetainedBytes: REPORT_LIMITS.resourceBytes,
-        }, { signal: options.signal });
+        }, { signal: options.signal }).catch((error: unknown) => {
+          // Only the loader's typed ATIF diagnostic is member-local; I/O and archive limits stay fatal.
+          if (!(error instanceof AtifIngestionError)) throw error;
+          inputs.push(invalidMemberInput(member, error));
+          return undefined;
+        });
+        if (!loaded) continue;
         if (loaded.length !== 1 || loaded[0].error || !loaded[0].atif) {
-          throw loaded[0]?.error ?? new Error("Exact report trajectory must have one valid root");
+          inputs.push(invalidMemberInput(member, loaded[0]?.error ?? new InvalidReportTrajectory("Exact report trajectory must have one valid root")));
+          continue;
         }
         if ((loaded[0].requestId && loaded[0].requestId !== member.requestId) ||
             (loaded[0].runId && loaded[0].runId !== member.run.id)) {
@@ -180,15 +200,26 @@ export async function prepareTaxonomyReportSources(options: TaxonomyReportOption
             : await loadBytes(location, { maxBytes: REPORT_LIMITS.resourceBytes, signal: options.signal });
           if (bytes.length > REPORT_LIMITS.resourceBytes) throw new Error("Report trajectory exceeds the resource byte limit");
           retain(bytes.length);
-          const document: unknown = JSON.parse(bytes.toString("utf8"));
-          documents.push(document);
+          try {
+            const document: unknown = JSON.parse(bytes.toString("utf8"));
+            documents.push(document);
+          } catch (error) {
+            inputs.push(invalidMemberInput(member, error));
+            continue memberLoop;
+          }
         }
-        let loaded = ingestReportTurns(documents, member.trajectories);
-        const expected = result?.results[0]?.input.sha256;
-        if (documents.length > 1 && expected && expected !== createInputIdentity(loaded.atif).sha256) {
-          loaded = legacyReportTurns(documents, member.trajectories, expected);
+        let loaded: ReturnType<typeof ingestReportTurns>;
+        try {
+          loaded = ingestReportTurns(documents, member.trajectories);
+          const expected = result?.results[0]?.input.sha256;
+          if (documents.length > 1 && expected && expected !== createInputIdentity(loaded.atif).sha256) {
+            loaded = legacyReportTurns(documents, member.trajectories, expected);
+          }
+          validateScopeAtif(loaded.atif, taxonomy, loaded.provenance);
+        } catch (error) {
+          inputs.push(invalidMemberInput(member, error));
+          continue;
         }
-        validateScopeAtif(loaded.atif, taxonomy, loaded.provenance);
         evidence = { atif: loaded.atif, atif_provenance: loaded.provenance,
           source: member.trajectories.join(","), context: { requestId: member.requestId, runId: member.run.id } };
       }

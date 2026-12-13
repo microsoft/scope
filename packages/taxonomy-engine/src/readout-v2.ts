@@ -179,6 +179,12 @@ export interface InvalidReadoutInput {
 
 export type ReadoutInput = ValidReadoutInput | InvalidReadoutInput;
 
+/** Interactive aggregates group by physical member, but each evaluation must validate against its original envelope and input. */
+export interface ReadoutEvaluationBinding {
+  envelope: Pick<ReadoutRunV2, "run" | "metadata">;
+  input: ReadoutInput;
+}
+
 const readoutRunSchema = taxonomyRunResultSchema;
 
 const hasGlobMagic = (pattern: string) => /[*?[\]{}]/.test(pattern);
@@ -473,6 +479,7 @@ export function buildReadoutV2(
   value: unknown,
   taxonomy: NormalizedTaxonomy,
   inputs: readonly ReadoutInput[],
+  bindings?: ReadonlyMap<string, ReadonlyMap<string, ReadoutEvaluationBinding>>,
 ) {
   const values = Array.isArray(value) ? value : [value];
   const runs: ReadoutRunV2[] = [];
@@ -590,7 +597,9 @@ export function buildReadoutV2(
           `Readout result references unknown element '${evaluation.element.id}'`,
         );
       }
-      const metadata = run.metadata as Record<string, unknown> | undefined;
+      const binding = bindings?.get(run.run.id)?.get(element.id);
+      const original = binding?.envelope ?? run;
+      const metadata = original.metadata as Record<string, unknown> | undefined;
       const sourceMetadata = metadata?.source as
         | Record<string, unknown>
         | undefined;
@@ -604,8 +613,8 @@ export function buildReadoutV2(
       if (sourceMetadata?.input_origin !== undefined && !originResult.success) throw new Error("Invalid readout source origin");
       // CLI batch wrappers are source-scoped; the retained assessment still belongs
       // to the physical run, which is independently checked against matched ATIF below.
-      if (evaluation.input.run_id !== undefined && evaluation.input.run_id !== run.run.id &&
-          (!origin || sourceScopedRunId(evaluation.input.run_id, origin) !== run.run.id)) {
+      if (evaluation.input.run_id !== undefined && evaluation.input.run_id !== original.run.id &&
+          (!origin || sourceScopedRunId(evaluation.input.run_id, origin) !== original.run.id)) {
         throw new Error("Readout evaluation does not belong to its exact run");
       }
       if (typeof metadata?.requestId === "string" && evaluation.input.request_id !== undefined &&
@@ -636,6 +645,9 @@ export function buildReadoutV2(
         matched.atif,
         matched.context,
       );
+      if (binding && binding.input !== matched) {
+        throw new Error("Readout evaluation does not match the selected physical member input");
+      }
       if (evaluation.input.normalization !== matchedIdentity.normalization) {
         throw new Error("Readout result normalization contract mismatch");
       }

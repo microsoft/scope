@@ -78,14 +78,16 @@ it("publishes complete validated evaluations, exact evidence, and honest missing
   const missing: ReportMember = { requestId: "q2", run: { ...evaluated.run, id: "r2" }, state: "missing" };
   const failed: ReportMember = { requestId: "q3", run: { ...evaluated.run, id: "r3" },
     state: "runtime-failure", error: "Recorded processing failure" };
+  const unavailable: ReportMember = { requestId: "q4", run: { ...evaluated.run, id: "r4" }, state: "not-evaluable", reason: "no-atif" };
   const complete = await generateScopeInteractiveReport({
-    taxonomy, title: "Complete Scope report", members: [evaluated, missing, failed],
+    taxonomy, title: "Complete Scope report", members: [evaluated, missing, failed, unavailable],
     baselineProfileId: evaluated.run.profile.id, comparisonContexts: { [evaluated.run.profile.id]: {} },
     provenance: { exact: true }, readResource: async () => bytes,
   });
   expect(complete.report.schema_version).toBe("taxonome/interactive-report/v1");
-  expect(complete.report.members).toHaveLength(3);
+  expect(complete.report.members).toHaveLength(4);
   expect(complete.report.evaluations).toHaveLength(1);
+  expect(complete.report.aggregates.coverage).toEqual({ total: 4, completed: 1, missing: 1, runtime_failure: 1, not_evaluable: 1 });
   expect(complete.report.members[0].evidence).toEqual(atif);
   expect(complete.report.failure_records.some(value => value.failure.error === failed.error)).toBe(true);
   expect(JSON.parse(complete.json)).toEqual(complete.report);
@@ -100,6 +102,30 @@ it("requires the designated baseline in the actual vector and bounds interactive
   await expect(generateScopeInteractiveReport(options)).rejects.toThrow("designated exact baseline");
   await expect(generateScopeInteractiveReport({ ...options, members: Array(10_001).fill(selected) })).rejects.toThrow("1..10000");
   expect(readResource).not.toHaveBeenCalled();
+});
+
+it("keeps local unassessed parse failures but never downgrades transport, limits or invalid completed evidence", async () => {
+  const { taxonomy, atif, bytes } = await fixtures();
+  const good = member(taxonomy, atif);
+  const missing: ReportMember = { requestId: "q2", run: { ...good.run, id: "r2" }, state: "missing", trajectories: ["bad"] };
+  const options = { taxonomy, title: "Complete", members: [good, missing], baselineProfileId: good.run.profile.id,
+    comparisonContexts: { [good.run.profile.id]: {} }, provenance: {} };
+  for (const bad of [Buffer.from("{"), Buffer.from('{"schema_version":"unknown"}')]) {
+    const readResource = async (location: string) => location === "bad" ? bad : bytes;
+    const { report } = await generateScopeInteractiveReport({ ...options, readResource });
+    expect(report.members[1]).toMatchObject({ id: "r2", input_state: "not-evaluable", input_error: expect.any(String) });
+    expect(report.evaluations).toHaveLength(1);
+    expect(report.aggregates.coverage).toMatchObject({ completed: 1, missing: 1 });
+    await expect(generateScopeInteractiveReport({ ...options, readResource: async () => bad })).rejects.toThrow();
+  }
+  // A read throwing even a SyntaxError did not return bytes: it is not a member-local JSON parse failure.
+  await expect(generateScopeInteractiveReport({ ...options, readResource: async location => {
+    if (location === "bad") throw new SyntaxError("storage failure");
+    return bytes;
+  } })).rejects.toThrow("storage failure");
+  await expect(generateScopeInteractiveReport({ ...options, signal: AbortSignal.abort(Error("lease lost")) })).rejects.toThrow("lease lost");
+  await expect(generateScopeInteractiveReport({ ...options, readResource: async location =>
+    location === "bad" ? Buffer.alloc(REPORT_LIMITS.resourceBytes + 1) : bytes })).rejects.toThrow("resource byte limit");
 });
 
 it("accounts for all terminal members in denominators without fabricated assessments", async () => {

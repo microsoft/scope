@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -127,6 +127,7 @@ describe("Scope taxonomy CLI", () => {
       [`${url}/alternate/experiments/exp/taxonomy-readout/interactive/json?executionId=exec&taxonomyRevisionId=pin&generation=g1&projectId=p`, "Bearer unit-token"],
     ]);
     expect(await readFile(destination)).toEqual(mode === "complete" ? body : Buffer.from("previous complete report"));
+    if (mode === "complete" && process.platform !== "win32") expect((await stat(destination)).mode & 0o777).toBe(0o600);
     if (mode === "corrupt") expect(process.exitCode).toBe(1);
   });
 

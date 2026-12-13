@@ -82,6 +82,7 @@ export const ConversationTurnSchema = z
     gate: GateIdSchema.optional(),
     codingAgentResponse: z.string().optional(),
     judgeFeedback: z.string(),
+    judgmentUnavailable: z.literal(true).optional(),
     snapshotUrl: z.string(),
     passed: z.boolean(),
     timestamp: z.coerce.date(),

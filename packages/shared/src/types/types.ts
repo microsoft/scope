@@ -146,6 +146,8 @@ export interface ConversationTurn {
   judgeFeedback: string;
   snapshotUrl: string;
   passed: boolean;
+  /** Partial turn retained after a coding, snapshot or judge error, without a gate verdict. */
+  judgmentUnavailable?: true;
   timestamp: Date;
   criteriaResults?: CriterionResult[];  // Per-criterion breakdown from DAG evaluation
   harUrl?: string;         // Blob storage URL to the HAR file for this turn

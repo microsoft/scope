@@ -108,6 +108,33 @@ describe("typed Taxonome worker", () => {
     expect(publication.interactive.jsonUrl).not.toBe(publication.jsonUrl);
   });
 
+  it.each(["live", "archived"])("publishes interrupted %s attempts without counting a verdict or a complete token sample", async source => {
+    const pair = { requestId: "q", runId: "r" };
+    const f = setup([pair]);
+    const { run, ref, compressed } = artifact(pair);
+    f.blobs.set(ref.url, compressed);
+    const first = run.turns[0];
+    const tokenUsage = { promptTokens: 7, completionTokens: 0, totalTokens: 7 };
+    const attempt: RunState = { ...run, outcome: "failed", tokenUsage, turns: [
+      { ...first, passed: false, tokenUsage, criteriaResults: [{ criterionId: "c", evaluated: true, passed: true, feedback: "Recorded" }] },
+      { iteration: 2, timestamp: new Date(0), passed: false, judgeFeedback: "", snapshotUrl: "", judgmentUnavailable: true },
+    ] };
+    // Both storage paths must publish the same exact historical attempt, not its replacement.
+    f.requests.mockResolvedValue([{ _id: "q", run: source === "live" ? attempt : { ...attempt, _id: "newer" } }]);
+    if (source === "archived") f.history.mockResolvedValue([{ ...attempt, requestId: "q", projectId: "p" }]);
+    f.findOneAndUpdate.mockResolvedValue({ execution: { taxonomy: { ...pin, baseline: { profileId: "profile", profileVersionId: "profile" } },
+      taxonomyReadout: { updatedAt: new Date() }, requests: { entryCount: 1 } } });
+
+    await processTaxonomyReadout(f.reader, job);
+    const publication = f.terminal();
+    expect(publication.interactive.status).toBe("done");
+    const report: import("taxonomy-engine").InteractiveReport = JSON.parse(f.blobs.get(publication.interactive.jsonUrl)!.toString());
+    expect(report.imported_results.runs[0].gates.select.status).toBe("unavailable");
+    expect(report.comparisons.filter(item => item.kind !== "taxonomy").map(item => item.denominator)).toEqual([0, 0]);
+    expect(report.run_metrics.samples.find(sample => sample.metric_id === "total_tokens"))
+      .toMatchObject({ state: "partial", source_value: { observed_tokens: 7, recorded_turns: 1, expected_turns: 2 } });
+  });
+
   it("publishes an ordinary v1 JSON file and Markdown preview for a two-member execution", async () => {
     const pairs = [{ requestId: "q0", runId: "r0" }, { requestId: "q1", runId: "r1" }];
     const f = setup(pairs);

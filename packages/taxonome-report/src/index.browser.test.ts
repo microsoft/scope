@@ -26,25 +26,29 @@ declare global {
 }
 
 /** One validated finding exercises the real trusted Markdown/runtime, without model calls. */
-async function fixture() {
+async function fixture(twoScenarios = false) {
   const root = new URL("../../taxonomy-engine/conformance/trajectory-taxonomy-format/valid/", import.meta.url);
   const taxonomy = await loadTaxonomy(fileURLToPath(new URL("taxonomy.yaml", root)), { handlers: createHandlerRegistry() });
   const atif = ingestAtifJson(await readFile(new URL("atif-v17.json", root), "utf8")).atif;
   const run = { id: "attempt", profile: { id: "baseline", label: "Baseline" }, scenario: { id: "scenario", label: "Scenario" } };
+  const other = { ...run, id: "other", scenario: { id: "other-scenario", label: "Other scenario" } };
+  const inputs = [atif, { ...atif, trajectory_id: "other-trajectory" }];
+  const runs = twoScenarios ? [run, other] : [run];
   return buildInteractiveReport({
     title: "Trusted <script>not executable</script>", taxonomy, baselineProfileId: "baseline",
-    profiles: [run.profile], members: [{ id: "member", run, input: { atif, source: "fixture" } }],
+    profiles: [run.profile], members: runs.map((item, index) => ({ id: index ? "other" : "member", run: item,
+      input: { atif: inputs[index], source: item.id } })),
     directions: { malformed: "lower" },
-    results: [{ run, results: [{
+    results: runs.map((item, index) => ({ run: item, results: [{
       schema_version: "scope/taxonomy-evaluation/v1",
       taxonomy: { id: taxonomy.id, version: taxonomy.version, digest: taxonomy.digest },
       element: { id: "malformed", label: taxonomy.elementById.get("malformed")!.label },
       implementation: { type: "prompt", attempts: [{ attempt: 1, kind: "initial", outcome: "succeeded" }] },
-      input: createInputIdentity(atif), status: "succeeded",
+      input: createInputIdentity(inputs[index]), status: "succeeded",
       result: { state: "completed", observed: true, reason: "The cited call and validation issue establish the malformed invocation.",
         occurrences: [{ evidence: [{ role: "call", path: "$.steps[1].tool_calls[0]" },
           { role: "issue", path: "$.steps[1].tool_calls[0].extra.scope.input_validation.issues[0]" }] }] },
-    }] }],
+    }] })),
   });
 }
 
@@ -112,6 +116,37 @@ async function completionFixture(versioned = false) {
       finishedAt: "2026-01-01T00:00:00Z", turns: histories[index]!.map(turn => ({ ...turn, gate: "select" })) }],
   })) } } };
 }
+
+it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("opens an exact saved finding across conflicting filters", async () => {
+  // The host imports the public package under Vitest's "source" condition, not a mocked entry.
+  expect(typeof (await import("taxonome-report")).mountTaxonomeReport).toBe("function");
+  const report = await fixture(true);
+  const compiled = await build({ entryPoints: [fileURLToPath(new URL("../dist/index.js", import.meta.url))],
+    format: "iife", globalName: "reportHost", bundle: true, platform: "browser", write: false });
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<div id="view"></div>');
+    await page.addScriptTag({ content: compiled.outputFiles[0].text });
+    await page.evaluate(async data => {
+      const { mountTaxonomeReport } = Reflect.get(window, "reportHost") as typeof import("./index.js");
+      window.reportViews = { one: await mountTaxonomeReport(document.getElementById("view")!, { report: data }) };
+    }, report);
+    const host = page.locator("#view");
+    await host.getByLabel("Behavior", { exact: true }).selectOption("malformed");
+    await host.getByLabel("Scenario", { exact: true }).selectOption("other-scenario");
+    await host.locator("#evaluation-2").waitFor();
+    await host.getByLabel("Search findings", { exact: true }).fill("no matching finding");
+    await host.getByLabel("Finding verdict", { exact: true }).selectOption("Not observed");
+    await page.evaluate(() => window.reportViews.one!.navigateToFinding("evaluation-1"));
+
+    await host.locator("#evaluation-1").waitFor();
+    expect(await host.getByLabel("Scenario", { exact: true }).inputValue()).toBe("scenario");
+    expect(await host.getByLabel("Behavior", { exact: true }).inputValue()).toBe("malformed");
+    expect(await host.locator('.finding-select[aria-pressed="true"]').getAttribute("data-evaluation-id")).toBe("evaluation-1");
+    await page.evaluate(() => window.reportViews.one!.dispose());
+  } finally { await browser.close(); }
+});
 
 it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observable report in isolated, cancellable browser mounts", async () => {
   const report = await fixture();

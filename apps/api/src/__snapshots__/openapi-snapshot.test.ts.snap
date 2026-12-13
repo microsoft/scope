@@ -620,6 +620,12 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "judgeFeedback": {
             "type": "string",
           },
+          "judgmentUnavailable": {
+            "enum": [
+              true,
+            ],
+            "type": "boolean",
+          },
           "passed": {
             "type": "boolean",
           },

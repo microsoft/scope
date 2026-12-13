@@ -85,11 +85,15 @@ export async function downloadPartitionedReadout(
     }
   }
 
-  // Keep the destination (including stdout) untouched on a stale generation, corrupt part, or failed download.
+  await publishReadout(parts(), output);
+}
+
+/** Stage privately in the destination directory: only a complete, verified write replaces the old file. */
+async function publishReadout(bytes: Iterable<Uint8Array> | AsyncIterable<Uint8Array>, output?: string): Promise<void> {
   const temp = join(output ? dirname(resolve(output)) : tmpdir(), `.scope-taxonomy-${randomUUID()}.partial`);
   const file = await open(temp, "wx", 0o600);
   try {
-    await pipeline(Readable.from(parts(), { objectMode: false }), file.createWriteStream());
+    await pipeline(Readable.from(bytes, { objectMode: false }), file.createWriteStream());
     if (output) await rename(temp, resolve(output));
     else await pipeline(createReadStream(temp), process.stdout, { end: false });
   } finally {
@@ -152,6 +156,6 @@ export async function downloadCompleteTaxonomyReadout(
   if (content.length !== reference.sizeBytes || createHash("sha256").update(content).digest("hex") !== reference.sha256) {
     throw new Error("Complete readout size or SHA-256 mismatch");
   }
-  if (output) writeFileSync(resolve(output), content);
+  if (output) await publishReadout([content], output);
   else process.stdout.write(content);
 }

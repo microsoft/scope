@@ -617,6 +617,12 @@
           "judgeFeedback": {
             "type": "string"
           },
+          "judgmentUnavailable": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          },
           "passed": {
             "type": "boolean"
           },

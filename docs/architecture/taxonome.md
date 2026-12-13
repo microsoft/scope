@@ -1274,6 +1274,15 @@ present even with no supplied evaluation. A single assessment is never copied
 onto multiple trajectories. Full local normalized evidence and pre-resolved
 nodes allow inspection without Scope downloads or a second JSONPath parser.
 
+The interactive builder validates assessments together in the member-grain
+aggregate. It keeps the original envelope's run, request and input-origin
+binding for each assessment; a synthetic member ID is not a substitute for
+that binding. Scope aggregate coverage retains each selected terminal state
+(`completed`, `missing`, `runtime-failure`, `not-evaluable`) independently
+of trajectory availability. Malformed retained evidence on an *unassessed*
+member is diagnosed on that member. It does not erase the other members or
+turn a transport, cancellation, ownership or byte-limit failure into success.
+
 Dataset exclusions happen before preparation, not through a default UI filter.
 Retain only selected members, matching evaluations, imported attempts, profile
 versions and source payloads in the generated report. Reuse unchanged matching
@@ -1284,6 +1293,12 @@ must not remain in downloaded JSON, local evidence or aggregates.
 
 For imported criteria/gates, pass rate is `pass / (pass + fail)`. Absent,
 skipped and other verdicts are not failures and do not enter that denominator.
+Scope retains interrupted turns in the raw history but marks their gate and
+its final criteria `unavailable`; they have no returned judgment. New partial
+turns carry `judgmentUnavailable`. For older records, only the loop's explicit
+terminal coding/snapshot/judge errors identify an interruption. Legacy
+gate-only verdicts and single-turn pass-through are not reclassified just
+because criterion details are absent.
 For taxonomy behavior, prevalence is `observed / (observed + negative)`.
 Comparisons require the same scenario, metric kind/key and direction, with
 nonempty fully assessed cohorts on both sides. Otherwise they are **Not
@@ -1913,6 +1928,19 @@ partial attempts do not enter medians. Ambiguous/cumulative or invalid
 exports stay invalid, not guessed totals. Native attempt counters that
 cover only one iteration are not a complete-total fallback. Without an
 audited source policy, absent run totals remain missing.
+
+For Scope-native attempts, token counters covering only some turns are retained
+in `source_metrics.partial_turn_tokens` with the observed subtotal and recorded
+versus expected turn counts. A historical multi-turn aggregate without
+per-turn coverage likewise cannot establish a complete sample. These subtotals
+are inspectable but never enter complete attempt medians.
+
+The embedded report package uses the same compiled, trusted template, renderer
+and styles under normal imports and the workspace `source` condition; build `taxonome-report`
+before importing it. Navigating to a saved assessment selects its scenario
+and clears conflicting filters, preserving compatible filters and the baseline.
+CLI complete JSON file downloads, including single-part responses, stage
+verified bytes in a private sibling file before replacing the destination.
 
 The SPFx export contains 50 token measurements and 20 explicitly
 unit-bearing coding durations. Its other 30 coding-duration slots are
