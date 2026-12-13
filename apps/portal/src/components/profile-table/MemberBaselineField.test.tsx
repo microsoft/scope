@@ -19,7 +19,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 it.each(["composition", "requests"] as const)("preserves an opaque %s selector before the Experiment exists", async kind => {
   const old = { profileId: "owner", profileVersionId: "none", version: 2, name: "Recorded", createdAt: "2026-03-01T00:00:00Z" };
   const source: Exclude<ProfilePickerSource, { kind: "experiment" }> = kind === "requests"
-    ? { kind, requestIds: ["selected-run"] } : { kind, base: old };
+    ? { kind, requestIds: ["selected-run"] } : { kind, revisions: [old] };
   const preview = vi.spyOn(api, "listRepresentedProfileRevisions").mockResolvedValue({ data: [old], total: 1 });
   const change = vi.fn();
   function Form() {

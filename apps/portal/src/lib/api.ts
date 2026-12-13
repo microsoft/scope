@@ -226,6 +226,16 @@ export interface RunCreateInput {
   priority?: number;
 }
 
+/** One pinned native entry; peers and occurrences are resolved independently by the API. */
+export type ExperimentRunInput = Omit<RunCreateInput, "profileId" | "profileVariations"> & {
+  /** Submission spec, not the opaque profile-version document ID used for a baseline. */
+  profileId: `${string}@${number}`;
+};
+
+function experimentRequestEntry({ worker, ...configuration }: ExperimentRunInput) {
+  return { ...configuration, workerType: worker };
+}
+
 export const api = {
   /** Only AuthProvider calls these; enrollment must never be prefetched. */
   getCurrentUser: (opts: { signal?: AbortSignal } = {}): Promise<CurrentUserResponse> =>
@@ -299,13 +309,11 @@ export const api = {
   },
 
   createExperiment: async (
-    body: { metadata: ExperimentMetadataView; reportTemplateIds?: string[]; taxonomyRef?: string; baseline?: string } & (
-      | { request: RunCreateInput; empty?: never }
-      | { empty: true; request?: never }
+    body: { metadata: ExperimentMetadataView; reportTemplateIds?: string[]; taxonomyRef?: string } & (
+      | { requests: ExperimentRunInput[]; baseline?: string; empty?: never }
+      | { empty: true; requests?: never; baseline?: never }
     ),
   ): Promise<ExperimentView> => {
-    const composedRequest = "request" in body ? body.request : undefined;
-    const { worker, ...configuration } = composedRequest ?? {};
     const value = await request<unknown>(
       "/experiments",
       {
@@ -313,7 +321,7 @@ export const api = {
         body: JSON.stringify({
           mode: "empty" in body ? "empty" : "create",
           metadata: body.metadata,
-          requests: composedRequest ? [{ ...configuration, workerType: worker }] : [],
+          requests: body.requests?.map(experimentRequestEntry) ?? [],
           reportTemplateIds: body.reportTemplateIds ?? [],
           ...(body.taxonomyRef && { taxonomyRef: body.taxonomyRef }),
           ...(body.baseline && { baseline: body.baseline }),
@@ -396,11 +404,10 @@ export const api = {
     };
   },
 
-  createExperimentMembers: async (id: string, expectedExperimentRevisionId: string, input: RunCreateInput) => {
-    const { worker, ...configuration } = input;
+  createExperimentMembers: async (id: string, expectedExperimentRevisionId: string, entries: ExperimentRunInput[]) => {
     const value = await request<{ experiment: unknown }>(`/experiments/${encodeURIComponent(id)}/requests`, {
       method: "POST", body: JSON.stringify({ mode: "create", expectedExperimentRevisionId,
-        requests: [{ ...configuration, workerType: worker }] }),
+        requests: entries.map(experimentRequestEntry) }),
     }, { scoped: true });
     return parseExperiment(value.experiment);
   },

@@ -10,6 +10,7 @@ import { truncate } from "@/lib/utils";
 import { AgentBadge } from "@/components/AgentBadge";
 
 interface ProfilePickerProps {
+  inputId?: string;
   profiles: ProfileWithVersion[];
   selectedProfileId: string | null;
   onSelect: (profileId: string | null) => void;
@@ -18,6 +19,7 @@ interface ProfilePickerProps {
 }
 
 export function ProfilePicker({
+  inputId,
   profiles,
   selectedProfileId,
   onSelect,
@@ -102,6 +104,7 @@ export function ProfilePicker({
       <div className="flex items-center gap-2">
         <Search className="h-4 w-4 text-muted-foreground" />
         <Input
+          id={inputId}
           value={query}
           placeholder={placeholder}
           onChange={(event) => {

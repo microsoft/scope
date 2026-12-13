@@ -21,20 +21,22 @@ navigation show both actions directly. Add the Experiment name first. The
 optional description is collapsed by default and retains its value if you close
 and reopen it. With no
 scenario selected, the Portal creates an empty Experiment with zero
-runs. Enter or select a task to choose a scenario; the Portal then
-reveals the run-composition fields used by **New Run**:
-
-- task and criteria;
-- a saved base profile (required for every new Experiment member);
-- profile variations and occurrences;
-- MCP servers, skills, extensions, resources, and `AGENTS.md`;
-- gates, model, reasoning effort, and agent version.
+runs. Enter or select a task, configure its criteria and gates, then choose
+which exact profile revisions should run it and how many times. Each profile
+supplies its own worker, model and tools. You can optionally designate one of
+the selected revisions as the Experiment baseline.
 
 When Taxonome is enabled, open **Taxonomy** and type a name or reference
 to narrow the dropdown. Choose a match, or type a historical reference such
 as `ax-taxonomy@r1` and choose **Use exact revision**. Typing alone does not
 change the pin. Taxonome evaluates each exact run's ATIF against the selected revision.
 Leave **No Taxonome evaluation** selected to omit this step.
+
+Leaving the baseline unset is valid even when you select only one profile.
+The first profile is not promoted to baseline. Later, **Create runs** in the
+Experiment's **Runs** tab asks which profiles should run the scenario. Select
+one or more revisions as peers: adding requests never sets a missing
+baseline or replaces an existing one.
 
 The primary action states the exact outcome: **Create empty
 experiment** while no scenario is selected, or **Create experiment
@@ -146,7 +148,8 @@ scope experiment create \
 ```
 
 Use the returned Experiment ID to submit new members directly into it. Add
-`--preview -o json` to inspect the batch without creating anything:
+`--dry-run -o json` to inspect the batch without looking up the revision or
+submitting any requests:
 
 ```bash
 scope run submit --experiment "$EXPERIMENT_ID" \
@@ -156,10 +159,10 @@ scope run submit --experiment "$EXPERIMENT_ID" \
   --profile copilot-profile@3 \
   --profile-variations-file variations.json \
   --count 5 \
-  --preview --output json
+  --dry-run --output json
 ```
 
-Omit `--preview --output json` to submit. A failed submission does not undo
+Omit `--dry-run` to submit. A failed submission does not undo
 an earlier successful step. Use REST batch creation below if you need the
 whole initial composition validated together.
 
@@ -250,7 +253,7 @@ and does not write the Experiment:
 scope experiment create \
   --project "$SCOPE_PROJECT" \
   --name "Reserved nightly benchmark" \
-  --taxonomy-ref ax-taxonomy@r1 --preview -o json
+  --taxonomy-ref ax-taxonomy@r1 --dry-run -o json
 ```
 
 Inspect and retry processing:

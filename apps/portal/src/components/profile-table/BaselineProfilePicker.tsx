@@ -20,7 +20,7 @@ const fields = profileColumns<RepresentedProfileRevision>(row => ({
 const columns = [fields.name, fields.version, fields.created];
 const emptyFilters = { search: "", createdFrom: "", createdTo: "" };
 
-/** Search a server-side membership projection, or the exact designated base before native creation. */
+/** Search a server-side membership projection, or the selected revisions before native creation. */
 export function BaselineProfilePicker({ source, value, onSelect }: {
   source: ProfilePickerSource;
   value?: string;
@@ -44,7 +44,7 @@ export function BaselineProfilePicker({ source, value, onSelect }: {
     },
     staleTime: 30_000,
   });
-  const localRows = source.kind === "composition" ? [source.base].filter(row =>
+  const localRows = source.kind === "composition" ? source.revisions.filter(row =>
     (!filters.search.trim() || row.name?.toLowerCase().includes(filters.search.trim().toLowerCase()))
     && inProfileDateRange(row.createdAt, query.createdFrom, query.createdTo)) : undefined;
   const rows = searching ? [] : localRows?.slice(query.offset, query.offset + limit) ?? remote.data?.data ?? [];

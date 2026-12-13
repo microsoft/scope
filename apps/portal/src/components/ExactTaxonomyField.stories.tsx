@@ -24,7 +24,7 @@ const meta = {
       setReady(true);
       return () => setSelectedProjectIdHolder(previous);
     }, []);
-    return ready && <ExactTaxonomyField {...args} value={value} onChange={ref => { setValue(ref); args.onChange(ref); }} />;
+    return ready ? <ExactTaxonomyField {...args} value={value} onChange={ref => { setValue(ref); args.onChange(ref); }} /> : <></>;
   },
 } satisfies Meta<typeof ExactTaxonomyField>;
 export default meta;

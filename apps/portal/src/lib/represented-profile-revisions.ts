@@ -31,7 +31,7 @@ export interface ProfileRevisionQuery {
 export type ProfilePickerSource =
   | { kind: "experiment"; projectId: string; id: string; revision: string }
   | { kind: "requests"; requestIds: string[] }
-  | { kind: "composition"; base: RepresentedProfileRevision };
+  | { kind: "composition"; revisions: RepresentedProfileRevision[] };
 
 export function profileRevisionLabel(row: RepresentedProfileRevision) {
   const name = row.name ?? "Unknown profile";

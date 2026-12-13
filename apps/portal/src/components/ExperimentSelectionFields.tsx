@@ -9,14 +9,15 @@ import { profileRevisionLabel, type ProfilePickerSource, type RepresentedProfile
 
 export { ExactTaxonomyField } from "./ExactTaxonomyField";
 
-/** Before creation, show only the designated base or the selected standalone requests. */
+/** Before creation, offer only exact revisions represented by the proposed members. */
 export function MemberBaselineField({ source, value, onChange, defaultLabel = "No baseline" }: {
   source: Exclude<ProfilePickerSource, { kind: "experiment" }>;
   value?: string; onChange: (versionId?: string) => void; defaultLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<RepresentedProfileRevision>();
-  const choice = source.kind === "composition" ? source.base : picked;
+  const choice = source.kind === "composition"
+    ? source.revisions.find(row => row.profileVersionId === value) : picked;
   const selected = choice?.profileVersionId === value ? choice : undefined;
   return <Dialog open={open} onOpenChange={setOpen}>
     <DialogTrigger asChild><Button type="button" variant="outline" aria-label="Baseline profile version">
