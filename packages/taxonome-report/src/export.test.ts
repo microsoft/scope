@@ -10,6 +10,7 @@ import { chromium } from "playwright";
 import { expect, it } from "vitest";
 import { buildInteractiveReport, createHandlerRegistry, normalizeTaxonomyDocuments } from "taxonomy-engine";
 import { exportTaxonomeHtml, exportTaxonomeHtmlInWorker } from "./export.js";
+import { savedAnalysisFixture } from "../../taxonomy-engine/src/report-analysis.test-fixtures.js";
 
 /** Real engine output exercises the public export contract, including explicit missing assessments. */
 function fixture() {
@@ -55,6 +56,18 @@ it("rejects corrupt, invalid or cancelled inputs rather than exporting a mislead
     .rejects.toThrow("integrity");
   await expect(exportTaxonomeHtml({ content: Buffer.from("{}") })).rejects.toThrow();
   await expect(exportTaxonomeHtml({ content, signal: AbortSignal.abort() })).rejects.toThrow();
+});
+
+it("replays current commentary and rejects v1 commentary without rejecting its deterministic input", async () => {
+  const { report, json, inputJson } = await savedAnalysisFixture();
+  for (const original of [inputJson, json]) {
+    const html = await exportTaxonomeHtml({ content: Buffer.from(original) });
+    const encoded = html.match(/id="report-json" type="application\/octet-stream">([^<]+)<\/script>/)?.[1];
+    expect(Buffer.from(encoded!, "base64").toString("utf8")).toBe(original);
+  }
+  // The format of the deterministic report has not changed; it is the attached prompt-v1 commentary that is stale.
+  report.analysis!.provenance.prompt_version = "taxonome/report-analysis-prompt/v1";
+  await expect(exportTaxonomeHtml({ content: Buffer.from(JSON.stringify(report)) })).rejects.toThrow(/stale/i);
 });
 
 it("uses the same deterministic export in an isolated memory-bounded worker", async () => {

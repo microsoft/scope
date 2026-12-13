@@ -1256,9 +1256,13 @@ repairs it with inference. Prompt composition is now
 `taxonome/report-analysis-prompt/v2`; previously enriched v1-prompt artifacts
 are stale and need an explicit generation step, or a deterministic `--no-analysis`
 report. The report and analysis data schema identifiers remain unchanged.
+An original deterministic `input/report.json` needs no regeneration or
+commentary replay. Historical source JSON downloads remain byte-identical.
 
 `validateExistingReportAnalysis()` is asynchronous: callers must await it.
-Build/preview validation replays successful requests and their pagination
+Build, preview and offline HTML export await validation **before** rendering
+enriched content and retain the original validated bytes for the attachment.
+Validation replays successful requests and their pagination
 against the frozen snapshot in bounded evidence workers; it performs no
 inference. It checks recorded request/result hashes, selection/page continuity,
 returned source locations and coverage, not just whether a locator names a real

@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Worker } from "node:worker_threads";
-import { interactiveReportSchema } from "taxonomy-engine";
+import { interactiveReportSchema, type InteractiveReport } from "taxonomy-engine";
 import { z } from "zod";
 
 export const MAX_OFFLINE_REPORT_BYTES = 32 * 1024 * 1024;
@@ -63,13 +63,20 @@ export function exportTaxonomeHtmlInWorker(options: TaxonomeHtmlOptions): Promis
   });
 }
 
+/** Validate the original object rather than a projection: saved analysis is bound to the exact report. */
+function assertReportShape(value: unknown): asserts value is InteractiveReport {
+  interactiveReportSchema.parse(value);
+}
+
 /** Export original complete JSON and presentation through the same trusted interactive renderer.
  * The caller owns storage access. No inference, network access, or report regeneration occurs.
  */
 export async function exportTaxonomeHtml(options: TaxonomeHtmlOptions): Promise<string> {
-  const { content, signal } = options;
+  const { signal } = options;
   signal?.throwIfAborted();
-  if (!content.length || content.length > MAX_OFFLINE_REPORT_BYTES) throw new Error("Offline report exceeds the 32 MiB input boundary");
+  if (!options.content.length || options.content.length > MAX_OFFLINE_REPORT_BYTES) throw new Error("Offline report exceeds the 32 MiB input boundary");
+  // Keep the bytes immutable across the async replay/read before embedding the original download.
+  const content = Buffer.from(options.content);
   const sha256 = createHash("sha256").update(content).digest("hex");
   if (options.contentIntegrity) {
     const integrity = integritySchema.parse(options.contentIntegrity);
@@ -77,7 +84,12 @@ export async function exportTaxonomeHtml(options: TaxonomeHtmlOptions): Promise<
   }
   const report: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(content));
   // Validate without projecting the source: original bytes and all retained records stay intact.
-  interactiveReportSchema.parse(report);
+  assertReportShape(report);
+  if (report.analysis) {
+    const { validateExistingReportAnalysis } = await import("taxonomy-engine/report-analysis");
+    await validateExistingReportAnalysis(report);
+    signal?.throwIfAborted();
+  }
   const presentation = presentationSchema.parse(options.presentation ?? {});
   browserBundle ??= readFile(new URL("../dist/offline-bundle.js", import.meta.url), "utf8").catch(error => {
     browserBundle = undefined;
@@ -98,7 +110,7 @@ export async function exportTaxonomeHtml(options: TaxonomeHtmlOptions): Promise<
 <p id="load-status" role="status">Loading complete interactive report…</p><div id="report"></div>
 <noscript>This interactive report requires JavaScript. All report data is embedded in this file.</noscript>
 </main>
-<script id="report-json" type="application/octet-stream">${Buffer.from(content).toString("base64")}</script>
+<script id="report-json" type="application/octet-stream">${content.toString("base64")}</script>
 <script id="report-presentation" type="application/octet-stream">${Buffer.from(JSON.stringify(presentation)).toString("base64")}</script>
 <script>${script}</script></body></html>`;
 }
