@@ -27,19 +27,13 @@ export function proxyAuthorizationFor(sessionId: string): string {
 }
 
 const SESSION_MAX_DURATION_SECS = 300;
-const ERROR_BODY_MAX_CHARS = 500;
 
-/**
- * No token is sent in CAPI mode, so an auth rejection almost always means the
- * gateway did not sign the request.
- */
-async function capiAuthError(response: Response): Promise<Error> {
-  const body = (await response.text().catch(() => "")).slice(0, ERROR_BODY_MAX_CHARS);
-  return new Error(
-    `Copilot API rejected the CAPI HMAC request (HTTP ${response.status}). ` +
-      "GATEWAY_CAPI_HMAC_ENABLED=true requires a gateway with the capi_hmac plugin " +
-      `registered and configured (HMAC secret and integration ID). Response: ${body}`,
-  );
+/** Auth rejection safe to persist, distinct from an authenticated catalog without eligible tiers. */
+export class CapiGatewayAuthError extends Error {
+  constructor(status: number) {
+    super(`Copilot API rejected the CAPI HMAC request (HTTP ${status}). ` +
+      "GATEWAY_CAPI_HMAC_ENABLED=true requires a gateway with the capi_hmac plugin registered and configured.");
+  }
 }
 
 /**
@@ -84,7 +78,9 @@ export async function withCapiGatewayFetch<T>(
         dispatcher,
       })) as unknown as Response;
       if (response.status === 401 || response.status === 403) {
-        throw await capiAuthError(response);
+        // This error may be persisted in the catalog. Never expose the response body.
+        await response.body?.cancel();
+        throw new CapiGatewayAuthError(response.status);
       }
       return response;
     };

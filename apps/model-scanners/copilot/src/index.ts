@@ -2,6 +2,8 @@
 // Licensed under the MIT License.
 
 import dotenv from "dotenv";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 dotenv.config();
 
 import { initTelemetry, trackMetric, trackEvent, shutdownTelemetry } from "telemetry";
@@ -15,8 +17,28 @@ import {
 import { scanCopilotModels } from "./scan.js";
 import { scanFusionRoutingCatalog } from "./fusion-routing.js";
 import { isCapiHmacEnabled, withCapiGatewayFetch } from "./capi-gateway.js";
+import { scanCapiFusionCatalog } from "./capi-fusion-catalog.js";
 
 const PROVIDER = "github-copilot";
+
+/** Discover both catalogs as the same identity. A Fusion-only error must not discard ordinary models. */
+export async function discoverCopilotCatalogs() {
+  if (isCapiHmacEnabled()) {
+    console.log("Scanning GitHub Copilot models via gateway with CAPI HMAC auth...");
+    return withCapiGatewayFetch(async (fetchFn) => {
+      const result = await scanCopilotModels(null, fetchFn);
+      return { ...result, modelRoutingCatalog: await scanCapiFusionCatalog(fetchFn) };
+    });
+  }
+
+  console.log("Acquiring token for copilot-models capability...");
+  const tokenStart = Date.now();
+  const token = await new TokenManagerClient().acquireToken("copilot-models");
+  trackMetric({ name: "model_scanner.token_acquisition_ms", value: Date.now() - tokenStart, properties: { service: "model-scanner-copilot", provider: PROVIDER } });
+  console.log("Scanning GitHub Copilot models...");
+  const result = await scanCopilotModels(token);
+  return { ...result, modelRoutingCatalog: await scanFusionRoutingCatalog(token) };
+}
 
 async function main(): Promise<void> {
   initTelemetry("scope-model-scanner-copilot");
@@ -25,27 +47,7 @@ async function main(): Promise<void> {
 
   console.log(`Model scanner: copilot (provider: ${PROVIDER})`);
   console.log(`Mode: ${dryRun ? "dry-run" : "live"}`);
-
-  let scanResult;
-  let catalogToken: string | null = null;
-  if (isCapiHmacEnabled()) {
-    // CAPI HMAC (integration) auth: the gateway signs the request, so the
-    // catalog is the integration's rather than a user token's.
-    console.log("Scanning GitHub Copilot models via gateway with CAPI HMAC auth...");
-    scanResult = await withCapiGatewayFetch((fetchFn) => scanCopilotModels(null, fetchFn));
-  } else {
-    // Acquire token — must be an OAuth token, not a PAT (Copilot API rejects PATs)
-    console.log("Acquiring token for copilot-models capability...");
-    const tokenStart = Date.now();
-    const token = await new TokenManagerClient().acquireToken("copilot-models");
-    catalogToken = token;
-    trackMetric({ name: "model_scanner.token_acquisition_ms", value: Date.now() - tokenStart, properties: { service: "model-scanner-copilot", provider: PROVIDER } });
-    console.log("Token acquired.");
-
-    console.log("Scanning GitHub Copilot models...");
-    scanResult = await scanCopilotModels(token);
-  }
-  scanResult.modelRoutingCatalog = await scanFusionRoutingCatalog(catalogToken);
+  const scanResult = await discoverCopilotCatalogs();
   if (scanResult.modelRoutingCatalog.status === "available") {
     console.log(
       `Found Fusion tiers: ${scanResult.modelRoutingCatalog.tiers.map((tier) => tier.tier).join(", ")}`,
@@ -113,7 +115,9 @@ async function main(): Promise<void> {
   await shutdownTelemetry();
 }
 
-main().catch((error) => {
-  console.error("Model scanner failed:", error);
-  process.exit(1);
-});
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error("Model scanner failed:", error);
+    process.exit(1);
+  });
+}

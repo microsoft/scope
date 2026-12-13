@@ -120,7 +120,7 @@ describe("withCapiGatewayFetch", () => {
   it.each([401, 403])(
     "explains a missing capi_hmac plugin when the API returns %i",
     async (status) => {
-      undici.fetch.mockResolvedValue(new Response("unauthorized", { status }));
+      undici.fetch.mockResolvedValue(new Response("private upstream error detail", { status }));
 
       await expect(
         withCapiGatewayFetch(
@@ -128,7 +128,7 @@ describe("withCapiGatewayFetch", () => {
           "http://gateway:8080",
         ),
       ).rejects.toThrow(
-        new RegExp(`HTTP ${status}.*capi_hmac plugin registered.*unauthorized`),
+        new RegExp(`HTTP ${status}.*capi_hmac plugin registered.*configured\\.$`),
       );
       expect(gateway.deleteSession).toHaveBeenCalled();
     },

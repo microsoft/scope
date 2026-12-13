@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   FUSION_TIERS,
+  type FusionRoutingTier,
   type FusionTier,
   type ModelRoutingCatalog,
 } from "shared";
@@ -41,13 +42,13 @@ interface FusionCatalogClient {
 }
 
 type FusionCatalogClientFactory = (
-  token: string | null,
+  token: string,
   sessionDirectory: string,
 ) => FusionCatalogClient;
 
 const publicTiers = new Set<string>(FUSION_TIERS);
 
-function isFusionTier(value: unknown): value is FusionTier {
+export function isFusionTier(value: unknown): value is FusionTier {
   return typeof value === "string" && publicTiers.has(value);
 }
 
@@ -59,16 +60,23 @@ export function parseFusionRoutingCatalog(
   const rawTiers = Array.isArray(result.auto?.tiers)
     ? (result.auto.tiers as AutoTierDescriptor[])
     : [];
-  const tiers = rawTiers.flatMap((descriptor) => {
+  const tiers: FusionRoutingTier[] = [];
+  let defaultTier: FusionTier | undefined;
+  for (const descriptor of rawTiers) {
+    // The runtime also represents Standard with an "auto" execution descriptor.
     if (
-      descriptor.type !== "fusion" ||
+      (descriptor.type !== "fusion" && descriptor.type !== "auto") ||
+      typeof descriptor.id !== "string" ||
+      descriptor.id === "fast" ||
       !isFusionTier(descriptor.fusionTier) ||
       descriptor.status?.enabled !== true ||
       descriptor.status?.pickerVisible === false
     ) {
-      return [];
+      continue;
     }
-    return [{
+    if (descriptor.id === result.auto?.defaultTier) defaultTier = descriptor.fusionTier;
+    if (tiers.some(entry => entry.tier === descriptor.fusionTier)) continue;
+    tiers.push({
       tier: descriptor.fusionTier,
       enabled: true,
       pickerVisible: true,
@@ -78,8 +86,8 @@ export function parseFusionRoutingCatalog(
       ...(typeof descriptor.status?.message === "string"
         ? { message: descriptor.status.message }
         : {}),
-    }];
-  });
+    });
+  }
 
   if (tiers.length === 0) {
     return {
@@ -92,28 +100,21 @@ export function parseFusionRoutingCatalog(
     };
   }
 
-  const defaultDescriptor = rawTiers.find(
-    (descriptor) => descriptor.id === result.auto?.defaultTier,
-  );
-  const defaultTier = defaultDescriptor?.fusionTier;
   return {
     engine: "fusion",
     status: "available",
     tiers,
     discoveredAt,
-    ...(isFusionTier(defaultTier) &&
-    tiers.some((tier) => tier.tier === defaultTier)
-      ? { defaultTier }
-      : {}),
+    ...(defaultTier ? { defaultTier } : {}),
   };
 }
 
 function defaultClientFactory(
-  token: string | null,
+  token: string,
   sessionDirectory: string,
 ): FusionCatalogClient {
   return new CopilotClient({
-    ...(token ? { gitHubToken: token } : {}),
+    gitHubToken: token,
     useLoggedInUser: false,
     mode: "empty",
     baseDirectory: sessionDirectory,
@@ -134,7 +135,7 @@ function defaultClientFactory(
  * the outage instead of silently falling back to hardcoded tiers.
  */
 export async function scanFusionRoutingCatalog(
-  token: string | null,
+  token: string,
   createClient: FusionCatalogClientFactory = defaultClientFactory,
 ): Promise<ModelRoutingCatalog> {
   const discoveredAt = new Date();
