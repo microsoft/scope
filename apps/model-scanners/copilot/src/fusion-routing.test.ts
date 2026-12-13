@@ -17,7 +17,7 @@ describe("Fusion routing discovery", () => {
         tiers: [
           {
             id: "balance",
-            type: "fusion",
+            type: "auto",
             fusionTier: "standard",
             status: { enabled: true, pickerVisible: true },
           },
