@@ -3,7 +3,7 @@
 
 import { afterEach, expect, it, vi } from "vitest";
 import { ExperimentStore, selectExecutionAssessment, type ExperimentCollections, type ExperimentDocument,
-  type ExperimentRequestState, type TaxonomyAttempt, type RequestDocument,
+  type ExperimentRequestState, type TaxonomyAttempt, type RequestDocument, type TaxonomyAtifHandler,
   type RunHistoryDocument } from "shared";
 import type { Collection } from "mongodb";
 import { scheduleInitialTaxonomyReadout } from "./taxonomy-readout-scheduler.js";
@@ -46,8 +46,8 @@ function setup() {
   });
   const collections = { experiments: { updateOne }, executions: {}, chunks: {} } as unknown as ExperimentCollections;
   const history = { find: vi.fn(() => ({ toArray: async () => [] })) };
-  const schedule = () => scheduleInitialTaxonomyReadout(collections,
-    { find } as unknown as Collection<RequestDocument>, history as unknown as Collection<RunHistoryDocument>, "p", "exp");
+  const schedule = (atifHandler?: TaxonomyAtifHandler) => scheduleInitialTaxonomyReadout(collections,
+    { find } as unknown as Collection<RequestDocument>, history as unknown as Collection<RunHistoryDocument>, "p", "exp", atifHandler);
   return { rows, members, pin, done, updateOne, find, schedule };
 }
 
@@ -80,6 +80,14 @@ it("waits for the exact last member then admits only one initial generation unde
     "execution.experimentExecutionId": "exec", "execution.version": 1, "execution.vectorFingerprint": "vector",
     "execution.frozenAt": { $exists: false }, "execution.rollover": { $exists: false },
   });
+});
+
+it("does not admit a generation while an older failed ATIF producer is eligible for registered backfill", async () => {
+  const f = setup();
+  Object.assign(f.rows[1].run.handlerStatus, { "pp-atif": { status: "failed", version: 1, updatedAt: new Date() } });
+  expect(await f.schedule({ version: 2, autoBackfill: true })).toBeUndefined();
+  expect(f.updateOne).not.toHaveBeenCalled();
+  expect(await f.schedule({ version: 1, autoBackfill: true })).toMatchObject({ type: "taxonomy-readout" });
 });
 
 it("recovers an initial missed event and reports a terminal producer failure instead of waiting forever", async () => {

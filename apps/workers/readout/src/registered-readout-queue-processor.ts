@@ -6,6 +6,7 @@ import { createAgentBehaviorHandlerRegistry } from "ax-taxonomy";
 import {
   TaxonomyReadoutJobSchema, readExactProfileVersions, type ExperimentDocument, type LogEvent, type RequestDocument,
   type RunHistoryDocument, type VisibilityHeartbeat, type TaxonomyRevisionDocument, type TaxonomyElementRevisionDocument,
+  type HandlerServiceDocument,
 } from "shared";
 import { ReadoutQueueProcessor } from "./readout-queue-processor.js";
 import { processTaxonomyReadout } from "./taxonomy-readout.js";
@@ -25,6 +26,9 @@ export class RegisteredReadoutQueueProcessor extends ReadoutQueueProcessor {
       await processTaxonomyReadout({
         experiments: this.collection, store: this.experimentStore(), storage: this.blobStorage,
         profileVersions: (projectId, selections) => readExactProfileVersions(this.db, projectId, selections),
+        atifHandler: async () => await this.db.collection<HandlerServiceDocument>("services").findOne({
+          _id: "pp-atif", type: "post-process-handler",
+        }) ?? undefined,
         taxonomy: async (projectId, pin) => {
           const revision = await this.db.collection<TaxonomyRevisionDocument>("taxonomy-revisions").findOne({
             _id: pin.taxonomyRevisionId, projectId, ref: pin.ref, contentSha256: pin.contentSha256,

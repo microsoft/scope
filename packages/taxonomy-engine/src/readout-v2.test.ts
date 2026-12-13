@@ -1,11 +1,13 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { gzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as identities from "./input-identity.js";
 import {
   buildReadoutV2,
   loadReadoutCollection,
@@ -83,6 +85,42 @@ const occurrence = {
 };
 
 describe("v2 readout", () => {
+  it("hashes each immutable input once even when many evaluations share content with exact origins", async () => {
+    const { taxonomy, atif } = await fixtures();
+    const assessment = evaluation(taxonomy, atif, { state: "completed", observed: false });
+    const origins = [{ selected_input: "/one.json" }, { selected_input: "/two.json" }];
+    const values = origins.map((origin, i) => ({ run: { id: `run-${i}`, ...runContext },
+      results: [assessment], metadata: { source: { input_origin: origin } } }));
+    const spy = vi.spyOn(identities, "createInputIdentity");
+    try {
+      const report = buildReadoutV2(values, taxonomy, origins.map(origin => ({
+        atif, source: origin.selected_input, origin,
+      })));
+      expect(report.coverage.completed).toBe(2);
+      expect(spy).toHaveBeenCalledTimes(2);
+    } finally { spy.mockRestore(); }
+  });
+
+  it("discovers plain and gzip result directories without dropping mixed members", async () => {
+    const { taxonomy, atif } = await fixtures();
+    const value = { run: { id: "run", ...runContext },
+      results: [evaluation(taxonomy, atif, { state: "completed", observed: false })] };
+    const directory = await mkdtemp(join(tmpdir(), "taxonome-gzip-readout-"));
+    try {
+      await mkdir(join(directory, "plain"));
+      await mkdir(join(directory, "gzip"));
+      await writeFile(join(directory, "plain", "a.json"), JSON.stringify(value));
+      await writeFile(join(directory, "gzip", "b.json.gz"), gzipSync(JSON.stringify(value)));
+      const plain = await loadReadoutCollection([join(directory, "plain")]);
+      expect(await loadReadoutCollection([join(directory, "gzip")])).toEqual(plain);
+      await writeFile(join(directory, "gzip", "a.json"), JSON.stringify(value));
+      expect(await resolveReadoutFiles([join(directory, "gzip")])).toEqual([
+        join(directory, "gzip", "a.json"), join(directory, "gzip", "b.json.gz"),
+      ]);
+      expect(await loadReadoutCollection([join(directory, "gzip")])).toHaveLength(2);
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
   it("counts occurrences separately from references and resolves source attribution", async () => {
     const { taxonomy, atif } = await fixtures();
     const report = buildReadoutV2([

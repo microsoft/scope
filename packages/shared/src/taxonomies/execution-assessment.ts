@@ -3,7 +3,7 @@
 
 import type { ExperimentTaxonomyOutcome, ExperimentTaxonomySelection } from "../experiments/types.js";
 import type { RunState } from "../types/types.js";
-import { inspectTaxonomyMember, type TaxonomyAttempt } from "./taxonomy-member.js";
+import { inspectTaxonomyMember, type TaxonomyAttempt, type TaxonomyAtifHandler } from "./taxonomy-member.js";
 import { legacyTaxonomyAssessment } from "./assessment-history.js";
 
 type Attempt = TaxonomyAttempt & Pick<RunState, "taxonomyAssessmentHistory">;
@@ -11,14 +11,15 @@ type Attempt = TaxonomyAttempt & Pick<RunState, "taxonomyAssessmentHistory">;
 /** Reconciliation makes a single selection from a target's actual publication,
  * not the newest assessment sharing a revision. The caller CASes the execution version. */
 export function selectExecutionAssessment(run: Attempt | undefined, pin: ExperimentTaxonomySelection,
-  experimentId: string, executionId: string, previous?: ExperimentTaxonomyOutcome): ExperimentTaxonomyOutcome | undefined {
+  experimentId: string, executionId: string, previous?: ExperimentTaxonomyOutcome,
+  atifHandler?: TaxonomyAtifHandler): ExperimentTaxonomyOutcome | undefined {
   const { taxonomyRevisionId } = pin;
   if (previous?.taxonomyRevisionId === taxonomyRevisionId) return previous;
   if (!run) return undefined;
   const exact = run.taxonomyAssessmentHistory?.find(entry => entry.experimentId === experimentId &&
     entry.experimentExecutionId === executionId && entry.taxonomyRevisionId === taxonomyRevisionId);
   if (exact) return { taxonomyRevisionId, assessmentId: exact.assessmentId };
-  const inspected = inspectTaxonomyMember(run, true, pin, experimentId);
+  const inspected = inspectTaxonomyMember(run, true, pin, experimentId, atifHandler);
   if (inspected.state === "completed") {
     const entry = run.taxonomyAssessmentHistory?.find(candidate =>
       candidate.result?.url === inspected.ref.url && candidate.result.contentSha256 === inspected.ref.contentSha256);
@@ -46,7 +47,8 @@ export function selectExecutionAssessment(run: Attempt | undefined, pin: Experim
 /** Resolve a saved member selection on its exact run. A broken selection cannot
  * silently fall through to a newer result. Legacy unbound executions keep their old read path. */
 export function inspectExecutionAssessment(run: Attempt | undefined, live: boolean, pin: ExperimentTaxonomySelection,
-  experimentId: string, executionId: string, selected?: ExperimentTaxonomyOutcome) {
+  experimentId: string, executionId: string, selected?: ExperimentTaxonomyOutcome,
+  atifHandler?: TaxonomyAtifHandler) {
   if (selected && selected.taxonomyRevisionId !== pin.taxonomyRevisionId) throw new Error("Member selection taxonomy mismatch");
   if (selected && "outcome" in selected) {
     if (selected.outcome === "not-evaluable") {
@@ -77,5 +79,5 @@ export function inspectExecutionAssessment(run: Attempt | undefined, live: boole
     // A compatible generation produced for another consumer requires a recorded selection.
     return live ? { state: "pending" } as const : { state: "missing" } as const;
   }
-  return inspectTaxonomyMember(run, live, pin, experimentId);
+  return inspectTaxonomyMember(run, live, pin, experimentId, atifHandler);
 }

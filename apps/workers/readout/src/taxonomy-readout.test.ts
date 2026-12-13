@@ -50,6 +50,7 @@ function setup(pairs: Pair[], count = pairs.length) {
   };
   const profileVersions = vi.fn(async (_project: string, _selections: readonly ExperimentBaseline[]): Promise<ExactProfileVersion[]> => []);
   const reader = { store: { iterateExecutionRequestPages: vector }, storage, requests, history, profileVersions, taxonomy: vi.fn(async () => taxonomy),
+    atifHandler: vi.fn(async () => ({ version: 1, autoBackfill: true })),
     experiments: { updateOne, findOneAndUpdate, findOne } as unknown as ExperimentCollections["experiments"] };
   const terminal = () => updateOne.mock.calls.at(-1)?.[1].$set["execution.taxonomyReadout"];
   return { reader, storage, requests, history, vector, blobs, terminal, updateOne, findOneAndUpdate, findOne };
@@ -133,6 +134,57 @@ describe("typed Taxonome worker", () => {
     expect(report.comparisons.filter(item => item.kind !== "taxonomy").map(item => item.denominator)).toEqual([0, 0]);
     expect(report.run_metrics.samples.find(sample => sample.metric_id === "total_tokens"))
       .toMatchObject({ state: "partial", source_value: { observed_tokens: 7, recorded_turns: 1, expected_turns: 2 } });
+  });
+
+  it("counts failed member grouping/task metadata before retaining the member", async () => {
+    const f = setup([{ requestId: "budget", runId: "r" }]);
+    const byteLength = Buffer.byteLength;
+    const spy = vi.spyOn(Buffer, "byteLength").mockImplementation((value, encoding) =>
+      typeof value === "string" && value.includes('"requestId":"budget"')
+        ? 128 * 1024 * 1024 + 1 : byteLength(value, encoding));
+    try {
+      await processTaxonomyReadout(f.reader, job);
+      expect(f.terminal()).toMatchObject({ status: "failed", error: "Report exceeds the retained input byte limit" });
+      expect(f.storage.uploadJsonStream).not.toHaveBeenCalled();
+    } finally { spy.mockRestore(); }
+  });
+
+  it("waits for an authoritative auto-backfill upgrade before declaring an ATIF failure terminal", async () => {
+    const f = setup([{ requestId: "q", runId: "r" }]);
+    f.reader.atifHandler.mockResolvedValue({ version: 2, autoBackfill: true });
+    f.requests.mockResolvedValue([{ _id: "q", run: { _id: "r", status: "done", attemptNumber: 1,
+      handlerStatus: { "pp-atif": { status: "failed", version: 1 } } } }]);
+    await processTaxonomyReadout(f.reader, job);
+    expect(f.storage.uploadJsonStream).not.toHaveBeenCalled();
+    expect(f.updateOne.mock.calls[0][1].$unset).toHaveProperty("execution.taxonomyReadout.ownerToken");
+  });
+
+  it.each(["retained", "output"] as const)("keeps summary publication when the interactive %s byte budget fails", async boundary => {
+    const pair = { requestId: "q", runId: "r" };
+    const f = setup([pair]);
+    const selected = artifact(pair);
+    f.blobs.set(selected.ref.url, selected.compressed);
+    f.requests.mockResolvedValue([{ _id: "q", run: { ...selected.run, error: "Interactive-only metadata" } }]);
+    f.findOneAndUpdate.mockResolvedValue({ execution: {
+      taxonomy: { ...pin, baseline: { profileId: "profile", profileVersionId: "profile" } },
+      taxonomyReadout: { updatedAt: new Date() }, requests: { entryCount: 1 },
+    } });
+    const byteLength = Buffer.byteLength;
+    const spy = vi.spyOn(Buffer, "byteLength").mockImplementation((value, encoding) =>
+      typeof value === "string" && (boundary === "retained"
+        ? value.includes('"recordedSource":') && value.includes("Interactive-only metadata")
+        : value.includes('"schema_version":"taxonome/interactive-report/v1"'))
+        ? 128 * 1024 * 1024 + 1 : byteLength(value, encoding));
+    try {
+      await processTaxonomyReadout(f.reader, job);
+      const publication = f.terminal();
+      expect(publication.status).toBe("done");
+      expect(publication.interactive).toMatchObject({ status: "failed", error: expect.stringContaining(
+        boundary === "retained" ? "retained input byte limit" : "exceeds 128 MiB") });
+      expect(f.blobs.has(publication.jsonUrl)).toBe(true);
+      expect(f.blobs.has(publication.markdownUrl)).toBe(true);
+      expect([...f.blobs.keys()].some(path => path.includes("/interactive/"))).toBe(false);
+    } finally { spy.mockRestore(); }
   });
 
   it("publishes an ordinary v1 JSON file and Markdown preview for a two-member execution", async () => {

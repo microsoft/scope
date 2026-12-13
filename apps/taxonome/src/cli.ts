@@ -2085,8 +2085,10 @@ export function createCli(style: TaxonomeStyle = createTaxonomeStyle()): Command
       plugin: options.plugin,
       elementOverride: [],
     });
-    const { report, markdown } = await generateTaxonomyReport({ taxonomy, results: paths, inputs: options.inputs });
-    if (options.markdown) {
+    const { report, markdown } = await generateTaxonomyReport({
+      taxonomy, results: paths, inputs: options.inputs, markdown: Boolean(options.markdown),
+    });
+    if (options.markdown && markdown !== undefined) {
       await writeFile(options.markdown, markdown);
     }
     emitJson(report);

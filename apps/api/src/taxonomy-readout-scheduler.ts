@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import {
   ExperimentStore, inspectExecutionAssessment, pendingTaxonomyReadout, taxonomyExecutionFilter, taxonomyOutputEligibility,
-  type ExperimentCollections, type RequestDocument, type RunHistoryDocument, type TaxonomyReadoutJob,
+  type ExperimentCollections, type RequestDocument, type RunHistoryDocument, type TaxonomyReadoutJob, type TaxonomyAtifHandler,
 } from "shared";
 import type { Collection } from "mongodb";
 
@@ -15,6 +15,7 @@ export async function scheduleInitialTaxonomyReadout(
   history: Collection<RunHistoryDocument>,
   projectId: string,
   experimentId: string,
+  atifHandler?: TaxonomyAtifHandler,
 ): Promise<TaxonomyReadoutJob | undefined> {
   const store = new ExperimentStore(collections);
   const experiment = await store.get(projectId, experimentId);
@@ -43,7 +44,7 @@ export async function scheduleInitialTaxonomyReadout(
       const historicalRun = historical.get(pair.runId);
       const exact = live ? current.get(pair.requestId)?.run : historicalRun?.requestId === pair.requestId ? historicalRun : undefined;
       const inspected = inspectExecutionAssessment(exact, live, pin, experimentId,
-        execution.experimentExecutionId, pair.taxonomyOutcome);
+        execution.experimentExecutionId, pair.taxonomyOutcome, atifHandler);
       // Reconciliation must bind legacy results before admission. Only a selected
       // assessment carries the provenance needed to reuse an earlier consumer's result.
       if (inspected.state === "pending" || (inspected.state === "completed" && !("entry" in inspected))) return;

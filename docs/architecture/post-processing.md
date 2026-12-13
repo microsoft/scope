@@ -163,12 +163,20 @@ reused; its original envelope still appears in the completed bundle.
 
 The initial readout is scheduled automatically when every member of the
 execution's immutable request/run vector has either its pinned evaluation or an
-explicit terminal outcome. Completion events and the API dispatcher's durable
-poll share the same readiness scan. The initial outbox write requires an absent
+explicit terminal outcome. The API dispatcher's durable poll performs admission;
+there is no completion-event subscription for this report path. A subsequent
+sweep discovers newly ready executions, including after restarts.
+The initial outbox write requires an absent
 readout under the exact execution/version/pin/vector CAS, so concurrent scans
 admit one generation. Failed generations are not automatically replaced;
 manual retry remains recovery. Pending or retryable live producers wait, while
 terminal failures, no-ATIF members and unavailable exact attempts stay visible.
+Unbound live ATIF failures are checked against the registered producer version:
+an older auto-backfill version or unstamped attempt remains pending, while a
+current-version failure is terminal. Unknown registration does not establish
+finality; archived attempts cannot rearm. This policy is shared by reconciliation,
+initial admission and worker preflight. Existing saved assessment selections
+are not redirected by later producer upgrades.
 
 Reconciliation binds the execution member to one exact run-history assessment
 ID or a terminal outcome using the existing execution-version CAS. Changing the
@@ -212,13 +220,19 @@ The JSON is Taxonome's `scope/taxonomy-readout/v1`, with `taxonomy_digest`,
 coverage includes non-success members in its denominators, without fabricated
 assessments. Every occurrence retains evidence references, including findings
 with no source attribution. Raw trajectories are not embedded. Scenario
-grouping uses the historical task-prompt identity (derived from the immutable
-task when absent); profiles use their exact version when available.
+grouping derives a content identity from the historical immutable task text
+when available, even when a task document ID is present; profiles use their
+exact version when available. Stored assessment identities remain unchanged.
 
 The native 250,000-member structural limit remains, but this is **not** a
 bounded-memory implementation or a promise to report that population.
 Retained inputs are limited to 128 MiB, JSON to 64 MiB, and complete Markdown
 to 256 KiB. Excesses fail explicitly; no findings or evidence are truncated.
+Every retained member descriptor counts, including terminal task/group/error
+metadata. Interactive preparation additionally bounds its retained source
+snapshots, imported runs and comparison contexts. Interactive-only preparation
+or output overflow publishes an explicit failed interactive status while keeping
+the valid summary downloads; a shared member/evidence overflow fails generation.
 Each stored evaluation additionally retains its compressed/expanded size
 limits and at most 4,096 element results. Stored operational errors are capped
 at 2,048 characters. Streaming/incremental/disk-backed report processing is

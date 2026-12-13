@@ -207,6 +207,11 @@ does not embed request/run identifiers. URLs are transport, not evidence
 identity: normalized hashes, supplied identities and any intrinsic identifiers
 must agree. Merged turns retain the existing evaluation hash and canonical
 evidence indices; diagnostics map those indices back to the original turn.
+Each raw turn's available intrinsic request/run identifiers are checked before
+stitching or reopening a historical merge; missing identifiers remain supported.
+Content-addressed whole-run inputs keep their saved hash and source-map checks
+without reading mutable turn locations. Validated caller request IDs survive
+absent optional wrapper metadata in completed summary members.
 
 The shared report contains `schema_version: scope/taxonomy-readout/v1`,
 `taxonomy_digest`, exact `members`, total outcome `coverage`, `failed_runs`,
@@ -221,14 +226,25 @@ or terminal outcomes are ready. A legacy result without assessment history
 must first be bound by reconciliation before initial admission, including
 when a member moves between same-pin Experiments. The worker's original
 assessment ownership and manifest checks remain required.
-Completion events and a durable poll recover
-missed events/restarts. Admission, renewable worker leases and publication
+Admission is driven by the API dispatcher's durable poll, not a completion-event
+subscription; subsequent sweeps discover ready executions and recover restarts.
+Admission, renewable worker leases and publication
 guard the exact execution, vector, pin and generation; manual retry recovers
 failures. Generic narrative readouts remain independent.
+Before binding an unbound outcome, reconciliation and readiness consult the
+registered ATIF version and auto-backfill policy. Upgrade-eligible or unstamped
+live failures remain pending; current-version and archived failures are terminal.
+Unknown registration cannot prove that a live failure is final. Already saved
+exact assessment selections remain immutable through later producer upgrades.
+Scenario grouping derives a content key from historical task text when present,
+consistently for requests with or without a task document ID; stored assessment
+identities and hashes are not rewritten.
 
 Taxonomy YAML (including safe relative element references), ATIF and saved
 result inputs support local files and unauthenticated HTTP(S). Relative
-elements resolve against the actual manifest after safe redirects. URLs are
+elements resolve against the actual manifest after safe redirects. Initial
+element requests and every redirect hop stay within its origin and directory.
+URLs are
 transport, not evidence identity. Userinfo, unsafe redirects and HTTP auth
 failures are explicit errors; token plumbing is deferred. Scope's exact
 revision export and exact-attempt ATIF/result routes can be used in an
@@ -237,11 +253,21 @@ settings absent), never by disabling authentication on shared deployments.
 
 This API uses the existing array/map-based `buildReadoutV2()` and
 `readoutMarkdownV2()`. It is limited to 128 MiB retained input, 64 MiB JSON,
-256 KiB full Markdown, 32 MiB per resource and the native 250,000-member
+256 KiB requested full Markdown, 32 MiB per resource and the native 250,000-member
 structural ceiling. It fails rather than silently truncating. It does not
 promise bounded-memory support for large experiments. Streaming, incremental
-aggregation, disk-backed processing, authenticated input, charts and HTML
-exports are deferred. Generic artifact partitioning is transport only.
+aggregation, disk-backed processing and authenticated input are deferred.
+Generic artifact partitioning is transport only.
+Retained-input accounting covers every outcome's task, grouping, references
+and errors, plus evidence and source provenance. The interactive pipeline also
+accounts for imported runs, comparison contexts, profiles and publication
+provenance. Its optional preparation/output failure is explicit and does not
+discard valid summary JSON or Markdown.
+Input identities are recomputed once per immutable aggregation snapshot and
+cached for origin/hash lookup without relaxing ambiguity or evidence checks.
+`generateTaxonomyReport({ ..., markdown: false })` skips Markdown and its limit.
+Scope still requests both summary outputs; CLI readout renders Markdown only
+with `--markdown`. Result directory discovery includes `.json` and `.json.gz`.
 
 Real Scope-hosted URL parity is opt-in:
 `TAXONOME_REPORT_TEST_MONGO_URI` and

@@ -1558,6 +1558,26 @@ output:
     }
   });
 
+  it("emits JSON-only readouts even when an unrequested Markdown preview would exceed its limit", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "taxonome-readout-json-only-"));
+    try {
+      const results = join(directory, "error.json");
+      await writeFile(results, JSON.stringify({
+        schema_version: "scope/taxonome-run-error/v1", root: "terminal", stage: "evaluation",
+        error: "x".repeat(256 * 1024),
+      }));
+      const args = ["readout", results, "--taxonomy", "taxonomy.yaml", "--inputs", "inputs/run.atif.json",
+        "--plugin", pluginSpecifier];
+      // Terminal outcomes still produce native JSON and their documented nonzero status.
+      await expect(runCli(args, example)).rejects.toMatchObject({
+        code: 1, stderr: "", stdout: expect.stringContaining('"failed_runs"'),
+      });
+      await expect(runCli([...args, "--markdown", join(directory, "readout.md")], example)).rejects.toMatchObject({
+        code: 1, stdout: "", stderr: expect.stringContaining("Markdown exceeds"),
+      });
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
   it("builds a partial collection readout and exits nonzero for persisted run errors", async () => {
     const directory = await mkdtemp(join(tmpdir(), "taxonome-readout-errors-"));
     try {

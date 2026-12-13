@@ -361,6 +361,7 @@ async function readYamlFile(
   limits: Required<TaxonomyLoadLimits>,
   state: { totalBytes: number },
   signal?: AbortSignal,
+  resourceRoot?: string,
 ): Promise<unknown> {
   if (!/^https?:\/\//i.test(path)) {
     const stat = await lstat(path);
@@ -368,7 +369,7 @@ async function readYamlFile(
       throw new Error(`Taxonomy path must be a regular non-symlink file: ${path}`);
     }
   }
-  const bytes = await loadBytes(path, { maxBytes: limits.maxFileBytes, signal });
+  const bytes = await loadBytes(path, { maxBytes: limits.maxFileBytes, signal, resourceRoot });
   state.totalBytes += bytes.length;
   if (state.totalBytes > limits.maxTotalBytes) {
     throw new Error(`Taxonomy YAML aggregate exceeds ${limits.maxTotalBytes} bytes`);
@@ -555,7 +556,8 @@ export async function loadTaxonomy(
       loadedReferences.add(elementPath);
       authoredElements.push(
         parseAuthoredElement(
-          await readYamlFile(elementPath, limits, byteState, options.signal),
+          await readYamlFile(elementPath, limits, byteState, options.signal,
+            remote ? new URL(".", manifestPath).href : undefined),
           reference.data.path,
         ),
       );

@@ -260,7 +260,9 @@ export class ExperimentCoordinator {
         type: { $in: ["post-process-handler", "experiment-handler"] },
       }).toArray();
       const consumers = registrations.filter((doc) => doc.type === "experiment-handler");
-      const producers = requiredProducers(consumers, registrations.filter((doc) => doc.type === "post-process-handler"));
+      const producerRegistrations = registrations.filter((doc) => doc.type === "post-process-handler");
+      const producers = requiredProducers(consumers, producerRegistrations);
+      const atifHandler = producerRegistrations.find((doc) => doc._id === "pp-atif");
       const taxonomyRevisionId = experiment.execution.taxonomy?.taxonomyRevisionId;
 
       if (runVectorChanged) {
@@ -302,7 +304,7 @@ export class ExperimentCoordinator {
           taxonomyRevisionId,
         );
         const taxonomyOutcome = currentPin && selectExecutionAssessment(byId.get(request.requestId)?.run,
-          currentPin, experimentId, executionId, request.taxonomyOutcome);
+          currentPin, experimentId, executionId, request.taxonomyOutcome, atifHandler);
         return taxonomyOutcome ? { ...state, taxonomyOutcome } : state;
       });
       const blockers = projected

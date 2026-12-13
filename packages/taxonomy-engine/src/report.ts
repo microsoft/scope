@@ -54,6 +54,8 @@ export interface TaxonomyReportOptions {
   results?: readonly string[];
   inputs?: readonly string[];
   signal?: AbortSignal;
+  /** Render bounded Markdown as well as JSON; defaults to true for two-artifact integrations. */
+  markdown?: boolean;
   /** Private storage transport only; returns original bytes, not normalized evidence. */
   readResource?: (location: string, signal?: AbortSignal) => Promise<Buffer>;
 }
@@ -116,8 +118,12 @@ function invalidMemberInput(member: TaxonomyReportMember, error: unknown): Reado
     ...(error instanceof AtifIngestionError && { atif_diagnostic: error.diagnostic }) };
 }
 
-/** Shared exact-source loading; complete reports also retain available unassessed evidence. */
-export async function prepareTaxonomyReportSources(options: TaxonomyReportOptions, retainUnassessedInputs = false) {
+/** Shared exact-source loading; complete reports also retain available unassessed evidence.
+ * @param retainedMetadataBytes Serialized caller metadata already retained by the report, in bytes; defaults to zero.
+ */
+export async function prepareTaxonomyReportSources(
+  options: TaxonomyReportOptions, retainUnassessedInputs = false, retainedMetadataBytes = 0,
+) {
   options.signal?.throwIfAborted();
   const taxonomy = "source" in options.taxonomy
     ? await loadTaxonomy(options.taxonomy.source, { ...options.taxonomy.options, signal: options.signal })
@@ -125,20 +131,28 @@ export async function prepareTaxonomyReportSources(options: TaxonomyReportOption
       ? normalizePinnedTaxonomy(options.taxonomy.revision, options.taxonomy.elements, options.taxonomy.handlers)
       : options.taxonomy;
   if (options.members && (options.results || options.inputs)) throw new Error("Select exact members or CLI collections, not both");
-  let retained = 0;
+  let retained = retainedMetadataBytes;
   const retain = (bytes: number) => {
     retained += bytes;
     if (retained > REPORT_LIMITS.retainedBytes) throw new Error("Report exceeds the retained input byte limit");
   };
+  retain(0);
+  const retainValue = (value: unknown) => retain(Buffer.byteLength(JSON.stringify(value)));
   let values: unknown[];
   let inputs: ReadoutInput[];
   if (options.members) {
     if (options.members.length > REPORT_LIMITS.members) throw new Error("Report exceeds the in-memory member limit");
     values = [];
     inputs = [];
+    // Both available evidence and member-local diagnostics count against the same retention budget.
+    const appendInput = (input: ReadoutInput) => {
+      retainValue(input);
+      inputs.push(input);
+    };
     const pairs = new Set<string>();
     memberLoop: for (const member of options.members) {
       options.signal?.throwIfAborted();
+      retainValue(member);
       const key = JSON.stringify([member.requestId, member.run.id]);
       if (pairs.has(key)) throw new Error("Duplicate exact report member");
       pairs.add(key);
@@ -150,7 +164,7 @@ export async function prepareTaxonomyReportSources(options: TaxonomyReportOption
       }
       if (member.resultSource && member.result !== undefined) throw new Error("Select report result data or a resource, not both");
       const loadedResults = member.state !== "completed" ? [] : member.resultSource
-        ? await loadReadoutCollection([member.resultSource], process.cwd(), options.signal) : [member.result];
+        ? await loadReadoutCollection([member.resultSource], process.cwd(), options.signal, retainValue) : [member.result];
       if (member.state === "completed" && loadedResults.length !== 1) throw new Error("Exact report member must have one evaluation result");
       const result = loadedResults.length ? taxonomyRunResultSchema.parse(loadedResults[0]) : undefined;
       if (result && !isDeepStrictEqual(result.run, member.run)) throw new Error("Report result member identity mismatch");
@@ -159,7 +173,6 @@ export async function prepareTaxonomyReportSources(options: TaxonomyReportOption
           (metadata?.runId !== undefined && metadata.runId !== member.run.id)) {
         throw new Error("Report result exact member metadata mismatch");
       }
-      if (result) retain(Buffer.byteLength(JSON.stringify(result)));
       let evidence: ReadoutInput;
       if (metadata?.wholeRunInput !== undefined) {
         const saved = wholeRunInput.parse(metadata.wholeRunInput);
@@ -178,12 +191,12 @@ export async function prepareTaxonomyReportSources(options: TaxonomyReportOption
         }, { signal: options.signal }).catch((error: unknown) => {
           // Only the loader's typed ATIF diagnostic is member-local; I/O and archive limits stay fatal.
           if (!(error instanceof AtifIngestionError)) throw error;
-          inputs.push(invalidMemberInput(member, error));
+          appendInput(invalidMemberInput(member, error));
           return undefined;
         });
         if (!loaded) continue;
         if (loaded.length !== 1 || loaded[0].error || !loaded[0].atif) {
-          inputs.push(invalidMemberInput(member, loaded[0]?.error ?? new InvalidReportTrajectory("Exact report trajectory must have one valid root")));
+          appendInput(invalidMemberInput(member, loaded[0]?.error ?? new InvalidReportTrajectory("Exact report trajectory must have one valid root")));
           continue;
         }
         if ((loaded[0].requestId && loaded[0].requestId !== member.requestId) ||
@@ -200,13 +213,21 @@ export async function prepareTaxonomyReportSources(options: TaxonomyReportOption
             : await loadBytes(location, { maxBytes: REPORT_LIMITS.resourceBytes, signal: options.signal });
           if (bytes.length > REPORT_LIMITS.resourceBytes) throw new Error("Report trajectory exceeds the resource byte limit");
           retain(bytes.length);
+          let document: unknown;
+          let turn: ReturnType<typeof ingestAtif>;
           try {
-            const document: unknown = JSON.parse(bytes.toString("utf8"));
-            documents.push(document);
+            document = JSON.parse(bytes.toString("utf8"));
+            turn = ingestAtif(document, { file: location });
           } catch (error) {
-            inputs.push(invalidMemberInput(member, error));
+            appendInput(invalidMemberInput(member, error));
             continue memberLoop;
           }
+          const intrinsic = turn.atif.extra?.scope?.run;
+          if ((intrinsic?.request_id && intrinsic.request_id !== member.requestId) ||
+              (intrinsic?.id && intrinsic.id !== member.run.id)) {
+            throw new Error("Report trajectory exact member identity mismatch");
+          }
+          documents.push(document);
         }
         let loaded: ReturnType<typeof ingestReportTurns>;
         try {
@@ -217,7 +238,7 @@ export async function prepareTaxonomyReportSources(options: TaxonomyReportOption
           }
           validateScopeAtif(loaded.atif, taxonomy, loaded.provenance);
         } catch (error) {
-          inputs.push(invalidMemberInput(member, error));
+          appendInput(invalidMemberInput(member, error));
           continue;
         }
         evidence = { atif: loaded.atif, atif_provenance: loaded.provenance,
@@ -228,31 +249,38 @@ export async function prepareTaxonomyReportSources(options: TaxonomyReportOption
           (intrinsic?.id && intrinsic.id !== member.run.id)) {
         throw new Error("Report trajectory exact member identity mismatch");
       }
-      retain(Buffer.byteLength(JSON.stringify(evidence.atif)));
       evidence.origin = member.origin;
       evidence.identity = createInputIdentity(evidence.atif, evidence.context);
-      inputs.push(evidence);
-      if (result) values.push(result);
+      appendInput(evidence);
+      if (result) {
+        const selectedMetadata = result.metadata && typeof result.metadata === "object" && !Array.isArray(result.metadata)
+          ? result.metadata : {};
+        values.push({ ...result, metadata: { ...selectedMetadata, requestId: member.requestId } });
+      }
     }
   } else {
-    values = await loadReadoutCollection(options.results ?? [], process.cwd(), options.signal);
+    values = await loadReadoutCollection(options.results ?? [], process.cwd(), options.signal, retainValue);
     if (values.length > REPORT_LIMITS.members) throw new Error("Report exceeds the in-memory member limit");
-    inputs = await loadReadoutInputs(options.inputs ?? [], taxonomy, process.cwd(), options.signal);
-    retain(Buffer.byteLength(JSON.stringify(values)));
-    for (const input of inputs) if (input.kind !== "invalid") retain(Buffer.byteLength(JSON.stringify(input.atif)));
+    inputs = await loadReadoutInputs(options.inputs ?? [], taxonomy, process.cwd(), options.signal, retainValue);
   }
   options.signal?.throwIfAborted();
   return { taxonomy, values, inputs };
 }
 
 /** Loads, revalidates and aggregates existing results, with deterministic JSON/Markdown. */
+export function generateTaxonomyReport(options: TaxonomyReportOptions & { markdown?: true }): Promise<{
+  report: ReturnType<typeof buildReadoutV2>; json: string; markdown: string;
+}>;
+export function generateTaxonomyReport(options: TaxonomyReportOptions): Promise<{
+  report: ReturnType<typeof buildReadoutV2>; json: string; markdown: string | undefined;
+}>;
 export async function generateTaxonomyReport(options: TaxonomyReportOptions) {
   const { taxonomy, values, inputs } = await prepareTaxonomyReportSources(options);
   const report = buildReadoutV2(values, taxonomy, inputs);
   taxonomyReportSchema.parse(report);
   const json = JSON.stringify(report);
   if (Buffer.byteLength(json) > REPORT_LIMITS.jsonBytes) throw new Error("Report JSON exceeds the output byte limit");
-  const markdown = readoutMarkdownV2(report);
-  if (Buffer.byteLength(markdown) > REPORT_LIMITS.markdownBytes) throw new Error("Report Markdown exceeds the output byte limit");
+  const markdown = options.markdown === false ? undefined : readoutMarkdownV2(report);
+  if (markdown !== undefined && Buffer.byteLength(markdown) > REPORT_LIMITS.markdownBytes) throw new Error("Report Markdown exceeds the output byte limit");
   return { report, json, markdown };
 }

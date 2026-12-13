@@ -11,7 +11,7 @@ import {
   type TaxonomyAttempt, type TaxonomyAssessmentHistoryEntry,
   type BlobStorage, type ExperimentCollections, type ExperimentDocument, type ExperimentRequestState,
   type ExactProfileVersion, type ExperimentBaseline, type ExperimentStore, type ExperimentTaxonomySelection, type RequestDocument, type RunHistoryDocument,
-  type TaxonomyReadoutJob, type TaxonomyInteractiveArtifact,
+  type TaxonomyReadoutJob, type TaxonomyInteractiveArtifact, type TaxonomyAtifHandler,
 } from "shared";
 import { writeTaxonomyParts } from "./taxonomy-part-writer.js";
 import { interactiveAttempt } from "./taxonomy-interactive-source.js";
@@ -23,6 +23,7 @@ interface Reader {
   experiments: ExperimentCollections["experiments"];
   store: Pick<ExperimentStore, "iterateExecutionRequestPages">;
   storage: Storage;
+  atifHandler(): Promise<TaxonomyAtifHandler | undefined>;
   profileVersions(projectId: string, selections: readonly ExperimentBaseline[]): Promise<ExactProfileVersion[]>;
   taxonomy(projectId: string, pin: ExperimentTaxonomySelection): Promise<TaxonomyReportOptions["taxonomy"]>;
   requests(projectId: string, ids: string[]): Promise<(Pick<RequestDocument, "_id" | "run"> &
@@ -38,8 +39,10 @@ const DEPENDENCY_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
 /** Only live attempts can be (re)armed. Never snapshot a pre-attach skip or an active producer as missing. */
 function inspectMember(run: (TaxonomyAttempt & { taxonomyAssessmentHistory?: TaxonomyAssessmentHistoryEntry[] }) | undefined,
-  live: boolean, pin: ExperimentTaxonomySelection, job: TaxonomyReadoutJob, pair: Member) {
-  const outcome = inspectExecutionAssessment(run, live, pin, job.experimentId, job.experimentExecutionId, pair.taxonomyOutcome);
+  live: boolean, pin: ExperimentTaxonomySelection, job: TaxonomyReadoutJob, pair: Member,
+  atifHandler: TaxonomyAtifHandler | undefined) {
+  const outcome = inspectExecutionAssessment(run, live, pin, job.experimentId, job.experimentExecutionId,
+    pair.taxonomyOutcome, atifHandler);
   if (outcome.state === "pending") throw new AwaitingTaxonomy("Waiting for pinned Taxonome evaluations");
   return outcome;
 }
@@ -96,6 +99,7 @@ async function stageReadout(
     throw new Error("Invalid taxonomy pin or member count for typed readout");
   }
   const { projectId, experimentId } = job;
+  const atifHandler = await reader.atifHandler();
 
   async function* inspectedMembers(pin: ExperimentTaxonomySelection) {
     let seen = 0;
@@ -117,7 +121,7 @@ async function stageReadout(
         const archivedAttempt = history.get(pair.runId);
         const exact = live ? run : archivedAttempt?.requestId === pair.requestId ? archivedAttempt : undefined;
         yield { pair, request: current.get(pair.requestId), exact: exact?._id === pair.runId ? exact : undefined,
-          inspected: inspectMember(exact?._id === pair.runId ? exact : undefined, live, pin, job, pair) };
+          inspected: inspectMember(exact?._id === pair.runId ? exact : undefined, live, pin, job, pair, atifHandler) };
       }
     }
     if (seen !== execution.requests.entryCount) throw new Error("Incomplete typed readout vector");
@@ -132,38 +136,61 @@ async function stageReadout(
   const recordedSources: unknown[] = [];
   const representedProfiles = new Map<string, ExperimentBaseline>();
   let retainedBytes = 0;
+  let interactiveRetainedBytes = 0;
+  let interactivePreparationError: string | undefined;
+  const retainMember = (member: TaxonomyReportMember) => {
+    retainedBytes += Buffer.byteLength(JSON.stringify(member));
+    if (retainedBytes > REPORT_LIMITS.retainedBytes) throw new Error("Report exceeds the retained input byte limit");
+    members.push(member);
+  };
   const { baseline } = experimentSelections(execution);
   const comparisonEligible = taxonomyOutputEligibility(execution).comparison;
   for await (const { pair, request, exact, inspected } of inspectedMembers(taxonomy)) {
     const outcome = await memberOutcome(reader.storage, pair, inspected, taxonomy, experimentId, exact?.taxonomyAssessmentHistory ?? []);
     const run = outcome.state === "completed" && !request?.scenario
       ? outcome.result.run : taxonomyReportRun(pair.runId, pair.requestId, request);
-    if (comparisonEligible && members.length < INTERACTIVE_REPORT_LIMITS.members) {
-      if (request?.profileId && request.profileVersionId) {
-        const { profileId, profileVersionId } = request;
-        representedProfiles.set(JSON.stringify([profileId, profileVersionId]), { profileId, profileVersionId });
+    if (comparisonEligible && !interactivePreparationError && members.length < INTERACTIVE_REPORT_LIMITS.members) {
+      try {
+        const imported = exact ? interactiveAttempt(exact, run.profile.id, run.scenario.id) : undefined;
+        const recordedSource = exact ? {
+          request: { _id: pair.requestId, scenario: request?.scenario, profileId: request?.profileId,
+            profileVersionId: request?.profileVersionId, taskPromptId: request?.taskPromptId,
+            maxIterations: request?.maxIterations },
+          attempts: [{ _id: exact._id, requestId: pair.requestId, status: exact.status,
+            attemptNumber: exact.attemptNumber, outcome: exact.outcome, error: exact.error,
+            startedAt: exact.startedAt, finishedAt: exact.finishedAt, tokenUsage: exact.tokenUsage,
+            workerVersion: exact.workerVersion, turns: exact.turns }],
+        } : undefined;
+        // Unversioned MCP slugs cannot establish equal runtime configuration.
+        const context = request?.workerType && request.model && request.agentVersion && !request.mcpServers?.length
+          ? { workerType: request.workerType, model: request.model, agentVersion: request.agentVersion,
+              reasoningEffort: request.reasoningEffort ?? null, agentsMdPromptId: request.agentsMdPromptId ?? null,
+              personaInstructions: request.personaInstructions ?? null, skillRevisions: request.skillRevisions ?? [],
+              codebaseRevisionId: request.codebaseRevisionId ?? null, resources: request.resources ?? [],
+              extensions: request.extensions ?? [], recordedWorkerVersion: exact?.workerVersion ?? null }
+          : { state: "recorded-context-incomplete", profileVersionId: run.profile.id };
+        const contextKey = JSON.stringify(context);
+        interactiveRetainedBytes += Buffer.byteLength(JSON.stringify({ imported, recordedSource, context })) +
+          Buffer.byteLength(contextKey);
+        if (interactiveRetainedBytes > REPORT_LIMITS.retainedBytes) {
+          throw new Error("Interactive report exceeds the retained input byte limit");
+        }
+        if (request?.profileId && request.profileVersionId) {
+          const { profileId, profileVersionId } = request;
+          representedProfiles.set(JSON.stringify([profileId, profileVersionId]), { profileId, profileVersionId });
+        }
+        if (imported) importedRuns.push(imported);
+        if (recordedSource) recordedSources.push(recordedSource);
+        const variants = contextVariants.get(run.profile.id) ?? new Map<string, unknown>();
+        variants.set(contextKey, context);
+        contextVariants.set(run.profile.id, variants);
+      } catch (error) {
+        interactivePreparationError = (error instanceof Error ? error.message : String(error)).slice(0, 2048);
+        importedRuns.length = 0;
+        recordedSources.length = 0;
+        representedProfiles.clear();
+        contextVariants.clear();
       }
-      if (exact) importedRuns.push(interactiveAttempt(exact, run.profile.id, run.scenario.id));
-      if (exact) recordedSources.push({
-        request: { _id: pair.requestId, scenario: request?.scenario, profileId: request?.profileId,
-          profileVersionId: request?.profileVersionId, taskPromptId: request?.taskPromptId,
-          maxIterations: request?.maxIterations },
-        attempts: [{ _id: exact._id, requestId: pair.requestId, status: exact.status,
-          attemptNumber: exact.attemptNumber, outcome: exact.outcome, error: exact.error,
-          startedAt: exact.startedAt, finishedAt: exact.finishedAt, tokenUsage: exact.tokenUsage,
-          workerVersion: exact.workerVersion, turns: exact.turns }],
-      });
-      // Unversioned MCP slugs cannot establish equal runtime configuration.
-      const context = request?.workerType && request.model && request.agentVersion && !request.mcpServers?.length
-        ? { workerType: request.workerType, model: request.model, agentVersion: request.agentVersion,
-            reasoningEffort: request.reasoningEffort ?? null, agentsMdPromptId: request.agentsMdPromptId ?? null,
-            personaInstructions: request.personaInstructions ?? null, skillRevisions: request.skillRevisions ?? [],
-            codebaseRevisionId: request.codebaseRevisionId ?? null, resources: request.resources ?? [],
-            extensions: request.extensions ?? [], recordedWorkerVersion: exact?.workerVersion ?? null }
-        : { state: "recorded-context-incomplete", profileVersionId: run.profile.id };
-      const variants = contextVariants.get(run.profile.id) ?? new Map<string, unknown>();
-      variants.set(JSON.stringify(context), context);
-      contextVariants.set(run.profile.id, variants);
     } else if (members.length === INTERACTIVE_REPORT_LIMITS.members) {
       importedRuns.length = 0;
       recordedSources.length = 0;
@@ -174,12 +201,10 @@ async function stageReadout(
       // Historical results used request IDs as scenario IDs. Correct only grouping metadata,
       // never the evaluation's exact-input identities, hashes or assessments.
       const result = { ...outcome.result, run };
-      retainedBytes += Buffer.byteLength(JSON.stringify(result));
-      if (retainedBytes > REPORT_LIMITS.retainedBytes) throw new Error("Report exceeds the retained input byte limit");
-      members.push({ requestId: pair.requestId, run, state: "completed", result,
+      retainMember({ requestId: pair.requestId, run, state: "completed", result,
         trajectories: exact?.turns?.flatMap(turn => turn.atifUrl ? [turn.atifUrl] : []) });
     } else {
-      members.push({ requestId: pair.requestId, run, ...outcome,
+      retainMember({ requestId: pair.requestId, run, ...outcome,
         trajectories: exact?.turns?.flatMap(turn => turn.atifUrl ? [turn.atifUrl] : []) });
     }
   }
@@ -196,7 +221,8 @@ async function stageReadout(
       return readTaxonomyBytes(reader.storage, url, REPORT_LIMITS.resourceBytes, signal);
     },
   };
-  const { json, markdown } = await generateTaxonomyReport(sourceOptions);
+  const { json, markdown } = await generateTaxonomyReport({ ...sourceOptions, markdown: true });
+  if (markdown === undefined) throw new Error("Taxonomy readout requires Markdown output");
   async function* content() { yield Buffer.from(json); }
   const jsonRef = await writeTaxonomyParts(reader.storage, prefix, generation, execution.requests.entryCount, content(), assertOwned);
   await assertOwned();
@@ -209,6 +235,8 @@ async function stageReadout(
     interactive = { status: "waiting", reason: "baseline-required" };
   } else if (members.length > INTERACTIVE_REPORT_LIMITS.members) {
     interactive = { status: "unavailable", reason: "population-limit", memberCount: members.length, limit: INTERACTIVE_REPORT_LIMITS.members };
+  } else if (interactivePreparationError) {
+    interactive = { status: "failed", error: interactivePreparationError };
   } else {
     try {
       // Freeze names and exact revision numbers into the artifact; file:// reports cannot consult a catalog.

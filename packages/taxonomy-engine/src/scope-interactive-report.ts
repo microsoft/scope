@@ -29,7 +29,11 @@ export async function generateScopeInteractiveReport(options: ScopeInteractiveRe
       !options.members.some(member => member.run.profile.id === options.baselineProfileId)) {
     throw new Error("The designated exact baseline profile is not present in the selected members");
   }
-  const { taxonomy, values, inputs } = await prepareTaxonomyReportSources(options, true);
+  const metadataBytes = Buffer.byteLength(JSON.stringify({
+    title: options.title, profiles, importedRuns: options.importedRuns,
+    comparisonContexts: options.comparisonContexts, provenance: options.provenance,
+  }));
+  const { taxonomy, values, inputs } = await prepareTaxonomyReportSources(options, true, metadataBytes);
   const outcomes = new Map<string, NonNullable<ReportMember["outcome"]>>();
   const results: unknown[] = [];
   for (const value of values) {

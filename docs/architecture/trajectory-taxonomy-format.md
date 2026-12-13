@@ -83,7 +83,9 @@ to the taxonomy manifest, including its actual resource after safe HTTP(S)
 redirects. Absolute paths, `..`, local symlinks, duplicate references, cycles,
 and paths escaping the manifest directory MUST be rejected. URL references
 MUST remain relative and same-origin; encoded traversal, userinfo and
-HTTPS-to-HTTP redirects MUST be rejected. Acquisition is unauthenticated;
+HTTPS-to-HTTP redirects MUST be rejected. The same manifest-origin and directory
+restrictions MUST apply before each referenced-element redirect is fetched,
+not only to its initial URL. Acquisition is unauthenticated;
 HTTP 401/403 MUST fail explicitly rather than be bypassed.
 
 ### Element document
@@ -946,12 +948,23 @@ URLs MUST NOT substitute for normalized input identity/hash validation.
 
 Taxonome's shared report API MUST reuse persisted evaluations, not rerun
 classification or open an AI transport. Current aggregation is in memory.
+Every outcome's retained task/group/error metadata counts toward input limits,
+not just completed evaluations. Each raw turn's available intrinsic request/run
+identifiers MUST agree before merging; absent identifiers remain supported.
+Historical whole-run hashes and source mappings remain validated as stored.
+Completed exact members retain the validated caller request ID independently
+of optional saved wrapper metadata.
 The implementation enforces 128 MiB retained input, 64 MiB report JSON,
-256 KiB full Markdown and 32 MiB per input resource, with a structural
+256 KiB requested full Markdown and 32 MiB per input resource, with a structural
 250,000-member ceiling. Exceeding a limit MUST fail explicitly, not truncate
 findings/evidence. This is not a bounded-memory large-experiment claim.
 Streaming, incremental/disk-backed reporting and authenticated resource
 loading are deferred.
+JSON-only CLI readout MUST NOT render or enforce the size limit of unrequested
+Markdown. Scope continues to request both summary artifacts. Complete interactive
+publication additionally accounts for retained caller provenance, profile,
+comparison-context and imported-run metadata; no findings are silently dropped
+to fit its independent output limit.
 
 ## Security and capability boundary
 

@@ -20,7 +20,10 @@ import { generateScopeInteractiveReport } from "./scope-interactive-report.js";
 
 const fixture = new URL("../conformance/trajectory-taxonomy-format/valid/", import.meta.url);
 const cleanups: (() => Promise<void>)[] = [];
-afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
+afterEach(async () => {
+  vi.restoreAllMocks();
+  for (const cleanup of cleanups.splice(0)) await cleanup();
+});
 
 async function fixtures() {
   const taxonomy = await loadTaxonomy(new URL("taxonomy.yaml", fixture).pathname, { handlers: createHandlerRegistry() });
@@ -126,6 +129,15 @@ it("keeps local unassessed parse failures but never downgrades transport, limits
   await expect(generateScopeInteractiveReport({ ...options, signal: AbortSignal.abort(Error("lease lost")) })).rejects.toThrow("lease lost");
   await expect(generateScopeInteractiveReport({ ...options, readResource: async location =>
     location === "bad" ? Buffer.alloc(REPORT_LIMITS.resourceBytes + 1) : bytes })).rejects.toThrow("resource byte limit");
+
+  // A member-local diagnostic is retained report data, not a bypass around the shared byte budget.
+  const byteLength = Buffer.byteLength;
+  const size = vi.spyOn(Buffer, "byteLength").mockImplementation((value, encoding) =>
+    typeof value === "string" && value.startsWith('{"kind":"invalid"') ? REPORT_LIMITS.retainedBytes + 1 : byteLength(value, encoding));
+  try {
+    await expect(generateScopeInteractiveReport({ ...options, readResource: async location =>
+      location === "bad" ? Buffer.from("{") : bytes })).rejects.toThrow("retained input byte limit");
+  } finally { size.mockRestore(); }
 });
 
 it("accounts for all terminal members in denominators without fabricated assessments", async () => {
@@ -251,12 +263,79 @@ it("reopens a content-addressed whole-run input without loading mutable turn loc
   await expect(generateTaxonomyReport(options)).rejects.toThrow("input hash mismatch");
 });
 
+it("keeps matching intrinsic identities and historical hashes on ordinary multi-turn sources", async () => {
+  const { taxonomy, bytes } = await fixtures();
+  const raw = JSON.parse(bytes.toString()) as { steps: unknown[]; extra: { scope: Record<string, unknown> } };
+  raw.extra.scope.run = { request_id: "q1", id: "r1" };
+  const atif = parseScopeAtif(raw);
+  const turns = [{ ...raw, steps: raw.steps.slice(0, 1) }, { ...raw, steps: raw.steps.slice(1) }];
+  const stitched = mergeAtifDocuments(turns);
+  expect(createInputIdentity(stitched).sha256).not.toBe(createInputIdentity(atif).sha256);
+  // Both the historical unstitched hash and current stitched hash retain valid evidence.
+  for (const input of [atif, stitched]) {
+    const selected = { ...member(taxonomy, input), trajectories: ["first", "second"] };
+    const output = await generateTaxonomyReport({ taxonomy, members: [selected],
+      readResource: async location => Buffer.from(JSON.stringify(turns[location === "first" ? 0 : 1])) });
+    expect(output.report.members).toMatchObject([{ request_id: "q1", run_id: "r1", state: "completed" }]);
+  }
+});
+
 it("refuses oversized complete Markdown instead of silently truncating member failures", async () => {
   const { taxonomy } = await fixtures();
-  await expect(generateTaxonomyReport({ taxonomy, members: [{
+  const members: ReportMember[] = [{
     requestId: "q", run: { id: "r", scenario: { id: "task", label: "Task" }, profile: { id: "p", label: "P" } },
     state: "runtime-failure", error: "x".repeat(REPORT_LIMITS.markdownBytes),
-  }] })).rejects.toThrow("Markdown exceeds the output byte limit");
+  }];
+  await expect(generateTaxonomyReport({ taxonomy, members })).rejects.toThrow("Markdown exceeds the output byte limit");
+  // JSON-only callers do not render or enforce an unrequested Markdown artifact.
+  const jsonOnly = await generateTaxonomyReport({ taxonomy, members, markdown: false });
+  expect(jsonOnly.markdown).toBeUndefined();
+  expect(Buffer.byteLength(jsonOnly.json)).toBeLessThan(REPORT_LIMITS.jsonBytes);
+  expect(jsonOnly.report.coverage.runtime_failure).toBe(1);
+});
+
+it.each(["runtime-failure", "missing", "not-evaluable"] as const)(
+  "accounts for retained %s member metadata before aggregation",
+  async state => {
+    const { taxonomy } = await fixtures();
+    const selected: ReportMember = { requestId: "budget", run: { id: "r",
+      scenario: { id: "task", label: "Task", task: "Retained task" }, profile: { id: "p", label: "P" } },
+      state, ...(state === "not-evaluable" ? { reason: "no-atif" } : {}) };
+    const byteLength = Buffer.byteLength;
+    // Simulate the byte boundary with one small descriptor rather than allocating 128 MiB.
+    vi.spyOn(Buffer, "byteLength").mockImplementation((value, encoding) =>
+      typeof value === "string" && value.includes('"requestId":"budget"')
+        ? REPORT_LIMITS.retainedBytes + 1 : byteLength(value, encoding));
+    await expect(generateTaxonomyReport({ taxonomy, members: [selected] }))
+      .rejects.toThrow("retained input byte limit");
+    await expect(generateScopeInteractiveReport({ taxonomy, members: [selected], title: "Budgeted outcomes",
+      baselineProfileId: selected.run.profile.id, comparisonContexts: {}, provenance: {} }))
+      .rejects.toThrow("retained input byte limit");
+  },
+);
+
+it("counts interactive provenance before loading evidence without burdening summary-only callers", async () => {
+  const { taxonomy, atif, bytes } = await fixtures();
+  const selected = member(taxonomy, atif);
+  const readResource = vi.fn(async () => bytes);
+  const byteLength = Buffer.byteLength;
+  vi.spyOn(Buffer, "byteLength").mockImplementation((value, encoding) =>
+    typeof value === "string" && value.includes('"provenance":{"budget":"interactive"}')
+      ? REPORT_LIMITS.retainedBytes + 1 : byteLength(value, encoding));
+  await expect(generateScopeInteractiveReport({ taxonomy, members: [selected], title: "Budgeted provenance",
+    baselineProfileId: selected.run.profile.id, comparisonContexts: {}, provenance: { budget: "interactive" },
+    readResource })).rejects.toThrow("retained input byte limit");
+  expect(readResource).not.toHaveBeenCalled();
+  expect((await generateTaxonomyReport({ taxonomy, members: [selected], readResource })).report.coverage.completed).toBe(1);
+});
+
+it("retains the validated request identity when optional saved metadata is absent", async () => {
+  const { taxonomy, atif, bytes } = await fixtures();
+  const selected = member(taxonomy, atif);
+  const result = selected.result as { metadata?: unknown };
+  delete result.metadata;
+  const output = await generateTaxonomyReport({ taxonomy, members: [selected], readResource: async () => bytes });
+  expect(output.report.members).toMatchObject([{ request_id: selected.requestId, run_id: selected.run.id, state: "completed" }]);
 });
 
 it("bounds gzip expansion and rejects URL element traversal without contacting a different resource", async () => {
