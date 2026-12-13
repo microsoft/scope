@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, writeFileSync } from "node:fs";
+import { createReadStream } from "node:fs";
 import { open, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -143,7 +143,7 @@ export async function downloadCompleteTaxonomyReadout(
     if (response.headers.get("content-type")?.split(";")[0] !== "text/html") throw new Error("Invalid offline HTML response");
     const chunks: Uint8Array[] = [];
     for await (const chunk of responseBytes(response, 128 * 1024 * 1024)) chunks.push(chunk);
-    writeFileSync(resolve(output), Buffer.concat(chunks));
+    await publishReadout(chunks, output);
     return;
   }
   if (response.headers.has("X-Taxonome-Parts")) {

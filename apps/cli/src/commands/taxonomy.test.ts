@@ -131,6 +131,21 @@ describe("Scope taxonomy CLI", () => {
     if (mode === "corrupt") expect(process.exitCode).toBe(1);
   });
 
+  it("publishes the pinned offline HTML attachment through the same private file path as JSON", async () => {
+    const body = "<!doctype html><title>Fixture</title>";
+    const fetch = vi.fn<(r: Request) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json({ status: "done", experimentExecutionId: "exec", taxonomyRevisionId: "pin",
+        interactive: { status: "done", schemaVersion: "taxonome/interactive-report/v1", generation: "g1", memberCount: 1,
+          contentIntegrity: { sizeBytes: 2, sha256: createHash("sha256").update("{}").digest("hex") } } }))
+      .mockResolvedValueOnce(new Response(body, { headers: { "content-type": "text/html; charset=utf-8" } }));
+    vi.stubGlobal("fetch", fetch);
+    const destination = join(directory, "offline.html");
+    await run(["experiment", "taxonomy-readout", "exp", "--project", "p", "--format", "interactive-html", "-o", destination]);
+    expect(await readFile(destination, "utf8")).toBe(body);
+    expect(fetch.mock.calls[1][0].url).toContain("/interactive/html?executionId=exec&taxonomyRevisionId=pin&generation=g1");
+    if (process.platform !== "win32") expect((await stat(destination)).mode & 0o777).toBe(0o600);
+  });
+
   it.each(["complete", "corrupt", "superseded"])("verifies and atomically saves multipart JSON (%s)", async mode => {
     const body = Buffer.from('{"schema_version":"scope/taxonomy-readout/v1","members":[{"request_id":"été","run_id":"b","state":"missing"}]}');
     // The part boundary is inside a UTF-8 character, not a row or character boundary.

@@ -1941,6 +1941,7 @@ before importing it. Navigating to a saved assessment selects its scenario
 and clears conflicting filters, preserving compatible filters and the baseline.
 CLI complete JSON file downloads, including single-part responses, stage
 verified bytes in a private sibling file before replacing the destination.
+The pinned offline HTML attachment likewise uses a private atomic file write.
 
 The SPFx export contains 50 token measurements and 20 explicitly
 unit-bearing coding durations. Its other 30 coding-duration slots are
