@@ -217,7 +217,11 @@ assessments. All occurrence evidence references are retained, including those
 without a source attribution.
 
 Scope automatically admits the initial report after all exact pinned results
-or terminal outcomes are ready. Completion events and a durable poll recover
+or terminal outcomes are ready. A legacy result without assessment history
+must first be bound by reconciliation before initial admission, including
+when a member moves between same-pin Experiments. The worker's original
+assessment ownership and manifest checks remain required.
+Completion events and a durable poll recover
 missed events/restarts. Admission, renewable worker leases and publication
 guard the exact execution, vector, pin and generation; manual retry recovers
 failures. Generic narrative readouts remain independent.

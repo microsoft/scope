@@ -42,7 +42,11 @@ export async function scheduleInitialTaxonomyReadout(
       const live = current.get(pair.requestId)?.run?._id === pair.runId;
       const historicalRun = historical.get(pair.runId);
       const exact = live ? current.get(pair.requestId)?.run : historicalRun?.requestId === pair.requestId ? historicalRun : undefined;
-      if (inspectExecutionAssessment(exact, live, pin, experimentId, execution.experimentExecutionId, pair.taxonomyOutcome).state === "pending") return;
+      const inspected = inspectExecutionAssessment(exact, live, pin, experimentId,
+        execution.experimentExecutionId, pair.taxonomyOutcome);
+      // Reconciliation must bind legacy results before admission. Only a selected
+      // assessment carries the provenance needed to reuse an earlier consumer's result.
+      if (inspected.state === "pending" || (inspected.state === "completed" && !("entry" in inspected))) return;
     }
   }
   if (seen !== execution.requests.entryCount) throw new Error("Incomplete taxonomy readiness vector");
