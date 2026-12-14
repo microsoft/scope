@@ -8,7 +8,7 @@ import { OpenAPIRegistry } from "@asteasolutions/zod-to-openapi";
 import type { Document } from "mongodb";
 import { vi } from "vitest";
 import { normalizePinnedAgentBehaviorTaxonomy } from "ax-taxonomy";
-import { ExperimentStore, FixedPayloadStore, readExactProfileVersions, taxonomyContentSha256, type ExperimentDocument } from "shared";
+import { ExperimentStore, FixedPayloadStore, readExactProfileVersions, taxonomyContentSha256, type ExperimentDocument, type HandlerServiceDocument } from "shared";
 import type { PromptExecutor } from "taxonomy-engine";
 import { HandlerDispatcher } from "../../../scheduler/src/handler-dispatcher.js";
 import { TaxonomeHandler } from "../../../workers/post-processor/src/handlers/taxonome-handler.js";
@@ -176,10 +176,13 @@ export function lifecycleFixture() {
       reused.push(...bundle.metadata.assessment.elements.filter(e => e.reused).map(e => `${requestId}:${e.elementId}`));
     }
     await coordinator.reconcile(projectId, root()._id);
-    const job = await scheduleInitialTaxonomyReadout(stores as never, requests as never, history as never, projectId, root()._id);
+    const atifHandler = async () => await ctx.db.collection<HandlerServiceDocument>("services").findOne({
+      _id: "pp-atif", type: "post-process-handler",
+    }) ?? undefined;
+    const job = await scheduleInitialTaxonomyReadout(stores as never, requests as never, history as never, projectId, root()._id, await atifHandler());
     if (job) {
       await processTaxonomyReadout({ experiments: stores.experiments as never, store, storage: storage as never,
-        profileVersions: (p, selections) => readExactProfileVersions(ctx.db, p, selections),
+        atifHandler, profileVersions: (p, selections) => readExactProfileVersions(ctx.db, p, selections),
         requests: async (p, ids) => requests.find({ projectId: p, _id: { $in: ids } }).toArray() as never,
         history: async () => [], taxonomy: async (p, pin) => {
           const revision = await revisions.findOne({ projectId: p, _id: pin.taxonomyRevisionId });
