@@ -6215,11 +6215,12 @@ EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 -----------
 
-The following npm package may be included in this product:
+The following npm packages may be included in this product:
 
+ - vscode-jsonrpc@10.0.0
  - vscode-jsonrpc@8.2.1
 
-This package contains the following license:
+These packages each contain the following license:
 
 Copyright (c) Microsoft Corporation
 
@@ -7067,6 +7068,7 @@ The following npm packages may be included in this product:
 
  - @github/copilot-sdk@1.0.1
  - @github/copilot-sdk@1.0.24
+ - @github/copilot-sdk@1.0.34
  - @nodable/entities@2.2.0
  - @radix-ui/number@1.1.1
  - @radix-ui/react-compose-refs@1.1.2
@@ -8529,6 +8531,7 @@ The following npm packages may be included in this product:
 
  - zod@4.3.6
  - zod@4.6.6
+ - zod@4.6.7
 
 These packages each contain the following license:
 
@@ -8616,11 +8619,12 @@ SOFTWARE.
 
 -----------
 
-The following npm package may be included in this product:
+The following npm packages may be included in this product:
 
  - koffi@3.2.1
+ - koffi@3.3.6
 
-This package contains the following license:
+These packages each contain the following license:
 
 MIT License
 
@@ -10737,6 +10741,24 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+-----------
+
+The following npm package may be included in this product:
+
+ - lossless-json@4.3.3
+
+This package contains the following license:
+
+The MIT License (MIT)
+
+Copyright (c) 2016-2026 Jos de Jong
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 -----------
 

@@ -13,6 +13,7 @@ import {
   supportsPinnedTaxonomy,
   fingerprintExperimentPayload,
   ReportResponseSchema,
+  ModelRoutingSchema,
   type ExperimentDocument,
   type ExperimentExecution,
   type ExperimentExecutionHistoryDocument,
@@ -119,6 +120,8 @@ const MemberPageQuery = ProjectIdQuerySchema.extend({
   includeDeleted: z.enum(["true", "false"]).optional(),
   requestOffset: z.coerce.number().int().min(0).max(2_147_483_647).default(0),
   requestLimit: z.coerce.number().int().min(0).max(100).default(25),
+  routingEngine: z.union([z.string(), z.array(z.string())]).optional(),
+  routingTier: z.union([z.string(), z.array(z.string())]).optional(),
 });
 
 const ReadinessSchema = z.enum([
@@ -147,6 +150,8 @@ const ExperimentRequestSummarySchema = z.object({
   outcome: z.string().optional(),
   workerType: z.string().optional(),
   model: z.string().optional(),
+  modelRouting: ModelRoutingSchema.optional(),
+  observedModels: z.array(z.string()).optional(),
   reasoningEffort: z.string().optional(),
   agentVersion: z.string().optional(),
   os: z.object({
@@ -177,6 +182,7 @@ const ExperimentRequestSummarySchema = z.object({
 const MemberFields = {
   taxonomy: ExperimentRevisionSchema.shape.taxonomy,
   requestCount: z.number().int().nonnegative(), requestOffset: z.number().int().nonnegative().optional(),
+  matchingRequestCount: z.number().int().nonnegative().optional(),
   requests: z.array(ExperimentRequestSummarySchema).max(100).optional(),
 };
 

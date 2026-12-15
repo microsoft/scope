@@ -5,6 +5,7 @@ import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
 import {
   CreateProfileInputSchema,
+  CreateProfileVersionInputSchema,
   UpdateProfileIdentitySchema,
   ProfileResponseSchema,
   ProfileVersionResponseSchema,
@@ -76,7 +77,7 @@ apiRoute(ctx.app, ctx.registry, {
   response: ProfileWithVersionResponseSchema,
   handler: async (req, res, next) => {
     try {
-      const { name, description, workerType, model, reasoningEffort, agentVersion, mcpServers, skillRevisions, resources, extensions } = req.body;
+      const { name, description, workerType, model, modelRouting, reasoningEffort, agentVersion, mcpServers, skillRevisions, resources, extensions } = req.body;
       const projectId = getQueryProjectId(req);
       const resourceBindings = normalizeResourceBindingSpecs(resources);
 
@@ -87,6 +88,7 @@ apiRoute(ctx.app, ctx.registry, {
         workerType,
         requestedVersion: agentVersion,
         model,
+        modelRouting,
         requireModel: true,
         subjectPlural: "profiles",
         requirements: requestedAgentCapabilities({
@@ -155,7 +157,8 @@ apiRoute(ctx.app, ctx.registry, {
         profileId,
         version: 1,
         workerType,
-        model: agentCheck.model ?? model,
+        ...(agentCheck.model ? { model: agentCheck.model } : {}),
+        ...(agentCheck.modelRouting ? { modelRouting: agentCheck.modelRouting } : {}),
         ...(reasoningEffort ? { reasoningEffort } : {}),
         agentVersion: agentCheck.agentVersion,
         ...(mcpServers && mcpServers.length > 0 ? { mcpServers } : {}),
@@ -299,7 +302,7 @@ apiRoute(ctx.app, ctx.registry, {
   tags: ["Profiles"],
   summary: "Create new profile version",
   params: z.object({ profileId: z.string() }),
-  body: CreateProfileInputSchema.omit({ name: true, description: true }),
+  body: CreateProfileVersionInputSchema,
   response: ProfileVersionResponseSchema,
   handler: async (req, res, next) => {
     try {
@@ -312,7 +315,7 @@ apiRoute(ctx.app, ctx.registry, {
         return;
       }
 
-      const { workerType, model, reasoningEffort, agentVersion, mcpServers, skillRevisions, resources, extensions } = req.body;
+      const { workerType, model, modelRouting, reasoningEffort, agentVersion, mcpServers, skillRevisions, resources, extensions } = req.body;
       const resourceBindings = normalizeResourceBindingSpecs(resources);
 
       // Same self-sufficiency rule as POST /profiles: a profile (and any new
@@ -321,6 +324,7 @@ apiRoute(ctx.app, ctx.registry, {
         workerType,
         requestedVersion: agentVersion,
         model,
+        modelRouting,
         requireModel: true,
         subjectPlural: "profile versions",
         requirements: requestedAgentCapabilities({
@@ -380,7 +384,8 @@ apiRoute(ctx.app, ctx.registry, {
         profileId: profile._id,
         version: newVersion,
         workerType,
-        model: agentCheck.model ?? model,
+        ...(agentCheck.model ? { model: agentCheck.model } : {}),
+        ...(agentCheck.modelRouting ? { modelRouting: agentCheck.modelRouting } : {}),
         ...(reasoningEffort ? { reasoningEffort } : {}),
         agentVersion: agentCheck.agentVersion,
         ...(mcpServers && mcpServers.length > 0 ? { mcpServers } : {}),

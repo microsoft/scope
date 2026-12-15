@@ -4,23 +4,62 @@
 import { z } from "zod";
 import { extendZodWithOpenApi } from "@asteasolutions/zod-to-openapi";
 import { ResourceBindingSpecSchema } from "./resource.js";
+import { ModelRoutingSchema, type ModelRouting } from "../model-routing.js";
 
 extendZodWithOpenApi(z);
+
+const profileConfigurationShape = {
+  workerType: z.string(),
+  model: z.string().optional(),
+  modelRouting: ModelRoutingSchema.optional(),
+  reasoningEffort: z.string().optional(),
+  agentVersion: z.string().optional(),
+  mcpServers: z.array(z.string()).optional(),
+  skillRevisions: z.array(z.string()).optional(),
+  resources: z.array(ResourceBindingSpecSchema).optional(),
+  extensions: z.array(z.string()).optional(),
+};
+
+function validateProfileModelSelection(
+  value: { model?: string; modelRouting?: ModelRouting; reasoningEffort?: string },
+  ctx: z.RefinementCtx,
+): void {
+  if (Boolean(value.model) === Boolean(value.modelRouting)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["model"],
+      message: "Exactly one of model or modelRouting is required",
+    });
+  }
+  if (value.model === "auto") {
+    ctx.addIssue({
+      code: "custom",
+      path: ["model"],
+      message: 'Use modelRouting for automatic routing; model "auto" is not persisted',
+    });
+  }
+  if (value.modelRouting && value.reasoningEffort) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["reasoningEffort"],
+      message: "reasoningEffort cannot be combined with modelRouting",
+    });
+  }
+}
 
 export const CreateProfileInputSchema = z
   .object({
     name: z.string().min(1).max(128),
     description: z.string().max(512).optional(),
-    workerType: z.string(),
-    model: z.string(),
-    reasoningEffort: z.string().optional(),
-    agentVersion: z.string().optional(),
-    mcpServers: z.array(z.string()).optional(),
-    skillRevisions: z.array(z.string()).optional(),
-    resources: z.array(ResourceBindingSpecSchema).optional(),
-    extensions: z.array(z.string()).optional(),
+    ...profileConfigurationShape,
   })
+  .superRefine(validateProfileModelSelection)
   .openapi("CreateProfileInput");
+
+export const CreateProfileVersionInputSchema = z
+  .object(profileConfigurationShape)
+  .superRefine(validateProfileModelSelection)
+  .openapi("CreateProfileVersionInput");
 
 export const UpdateProfileIdentitySchema = z
   .object({
@@ -48,7 +87,8 @@ export const ProfileVersionResponseSchema = z
     profileId: z.string(),
     version: z.number(),
     workerType: z.string(),
-    model: z.string(),
+    model: z.string().optional(),
+    modelRouting: ModelRoutingSchema.optional(),
     reasoningEffort: z.string().optional(),
     agentVersion: z.string().optional(),
     mcpServers: z.array(z.string()).optional(),

@@ -768,6 +768,7 @@ export class CodingAgentQueueProcessor extends BaseQueueProcessor<RequestDocumen
       criteria: requestDoc.scenario.criteria,
       maxIterations: requestDoc.maxIterations,
       ...(requestDoc.model ? { model: requestDoc.model } : {}),
+      ...(requestDoc.modelRouting ? { modelRouting: requestDoc.modelRouting } : {}),
       ...(requestDoc.reasoningEffort ? { reasoningEffort: requestDoc.reasoningEffort } : {}),
     });
 
@@ -784,7 +785,15 @@ export class CodingAgentQueueProcessor extends BaseQueueProcessor<RequestDocumen
     try {
       // Setup: create workspace, extract skills, upload setup videos
       if (this.processor.setup) {
-        const setupResult = await this.processor.setup(log, { model: requestDoc.model, projectId: requestDoc.projectId, mcpServerConfigs, skillConfigs, extensionConfigs, resourceConfigs });
+        const setupResult = await this.processor.setup(log, {
+          model: requestDoc.model,
+          modelRouting: requestDoc.modelRouting,
+          projectId: requestDoc.projectId,
+          mcpServerConfigs,
+          skillConfigs,
+          extensionConfigs,
+          resourceConfigs,
+        });
 
         if (setupResult?.videoFilePaths && setupResult.videoFilePaths.length > 0) {
           try {
@@ -879,6 +888,7 @@ export class CodingAgentQueueProcessor extends BaseQueueProcessor<RequestDocumen
         projectId: requestDoc.projectId,
         personaInstructions: requestDoc.personaInstructions,
         model: requestDoc.model,
+        modelRouting: requestDoc.modelRouting,
         reasoningEffort: requestDoc.reasoningEffort,
         mcpServerConfigs,
         skillConfigs,
@@ -933,6 +943,9 @@ export class CodingAgentQueueProcessor extends BaseQueueProcessor<RequestDocumen
     });
 
     const totalAiCallCount = result.turns.reduce((sum, t) => sum + (t.aiCallCount ?? 0), 0);
+    const observedModels = [
+      ...new Set(result.turns.flatMap((turn) => turn.observedModels ?? [])),
+    ];
 
     // Aggregate per-turn tokenUsage into run-level totals
     const hasAnyTokenUsage = result.turns.some((t) => t.tokenUsage);
@@ -968,6 +981,7 @@ export class CodingAgentQueueProcessor extends BaseQueueProcessor<RequestDocumen
           updatedAt: new Date(),
           ...(totalAiCallCount > 0 && { "run.aiCallCount": totalAiCallCount }),
           ...(totalTokenUsage && { "run.tokenUsage": totalTokenUsage }),
+          ...(observedModels.length > 0 ? { "run.observedModels": observedModels } : {}),
           ...(result.passed ? {} : { "run.error": result.finalResult }),
           // Claim for post-processing atomically so polling dispatcher won't re-enqueue
           ...(this.postProcessorQueueClient ? { "run.postProcessorStatus": "queued" } : {}),

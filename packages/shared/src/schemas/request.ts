@@ -6,6 +6,7 @@ import { extendZodWithOpenApi } from "@asteasolutions/zod-to-openapi";
 import { ScenarioSchema, PersonaSchema } from "./scenario.js";
 import { ResourceBindingSchema, ResourceBindingSpecSchema } from "./resource.js";
 import { GateIdSchema } from "./criteria.js";
+import { ModelRoutingSchema } from "../model-routing.js";
 
 extendZodWithOpenApi(z);
 
@@ -105,6 +106,7 @@ export const ConversationTurnSchema = z
     rawChatFormat: z.string().optional(),
     chatResultUrl: z.string().optional(),
     chatResultFormat: z.string().optional(),
+    observedModels: z.array(z.string()).optional(),
   })
   .openapi("ConversationTurn");
 
@@ -122,44 +124,104 @@ export const RequestOutcomeSchema = z.enum([
   "finished",
 ]);
 
-export const CreateRequestInputSchema = z
-  .object({
-    scenario: ScenarioSchema,
-    model: z.string().optional(),
-    reasoningEffort: z.string().optional(),
-    maxIterations: z.number().int().min(1).max(50).optional(),
-    personaInstructions: z.string().optional(),
-    persona: PersonaSchema.optional(),
-    mcpServers: z.array(z.string()).optional(),
-    skillRevisions: z.array(z.string()).optional(),
-    codebaseRevisionId: z.string().optional(),
-    /** Resources to provision for this run, in setup order. Each entry is a
-     *  bare spec (slug, `slug@rN`, or revision id) or an object carrying
-     *  parameter values. Resolved at submit time and shared by every variation
-     *  in an experiment, so each profile gets an identical environment. */
-    resources: z.array(ResourceBindingSpecSchema).optional(),
-    extensions: z.array(z.string()).optional(),
-    profileId: z.string().optional(),
-    profileVariations: z
-      .array(z.string())
-      .optional()
-      .openapi({
-        deprecated: true,
-        description:
-          "Deprecated for composition. Use POST /api/v1/experiments and its requests array.",
-      }),
-    priority: z.number().int().optional(),
-    // Raw AGENTS.md body to deliver to the worker workspace. When present, the
-    // API findOrCreates an `agents.md`-typed prompt and stores its id on the
-    // request (see `agentsMdPromptId`).
-    agentsMd: z.string().optional(),
-    // Lineage edges (parent AGENTS.md prompt ids) when this candidate was
-    // derived from earlier ones: [] / omitted = root, [p] = mutation,
-    // [i, j] = merge of two parents.
-    agentsMdParentIds: z.array(z.string()).optional(),
-    gates: z.array(GateConfigSchema).optional(),
-    reportTemplateIds: z.array(z.string().min(1)).optional(),
-  })
+export const CreateRequestInputBaseSchema = z.object({
+  scenario: ScenarioSchema,
+  model: z.string().optional(),
+  modelRouting: ModelRoutingSchema.optional(),
+  reasoningEffort: z.string().optional(),
+  maxIterations: z.number().int().min(1).max(50).optional(),
+  personaInstructions: z.string().optional(),
+  persona: PersonaSchema.optional(),
+  mcpServers: z.array(z.string()).optional(),
+  skillRevisions: z.array(z.string()).optional(),
+  codebaseRevisionId: z.string().optional(),
+  /** Resources to provision for this run, in setup order. Each entry is a
+   *  bare spec (slug, `slug@rN`, or revision id) or an object carrying
+   *  parameter values. Resolved at submit time and shared by every variation
+   *  in an experiment, so each profile gets an identical environment. */
+  resources: z.array(ResourceBindingSpecSchema).optional(),
+  extensions: z.array(z.string()).optional(),
+  profileId: z.string().optional(),
+  profileVariations: z
+    .array(z.string())
+    .optional()
+    .openapi({
+      deprecated: true,
+      description:
+        "Deprecated for composition. Use POST /api/v1/experiments and its requests array.",
+    }),
+  priority: z.number().int().optional(),
+  // Raw AGENTS.md body to deliver to the worker workspace. When present, the
+  // API findOrCreates an `agents.md`-typed prompt and stores its id on the
+  // request (see `agentsMdPromptId`).
+  agentsMd: z.string().optional(),
+  // Lineage edges (parent AGENTS.md prompt ids) when this candidate was
+  // derived from earlier ones: [] / omitted = root, [p] = mutation,
+  // [i, j] = merge of two parents.
+  agentsMdParentIds: z.array(z.string()).optional(),
+  gates: z.array(GateConfigSchema).optional(),
+  reportTemplateIds: z.array(z.string().min(1)).optional(),
+});
+
+export interface RequestModelSelection {
+  /** Fixed model identifier. Mutually exclusive with `modelRouting`. */
+  model?: string;
+  /** Persisted automatic-routing intent. Mutually exclusive with `model`. */
+  modelRouting?: z.infer<typeof ModelRoutingSchema>;
+  /** Fixed-model reasoning effort. Automatic routing controls effort itself. */
+  reasoningEffort?: string;
+}
+
+export interface RequestModelSelectionIssue {
+  /** Field that violates the model-selection contract. */
+  path: "model" | "modelRouting" | "reasoningEffort";
+  /** Stable user-facing validation message. */
+  message: string;
+}
+
+/** Return every fixed-model versus automatic-routing contract violation. */
+export function getRequestModelSelectionIssues(
+  value: RequestModelSelection
+): RequestModelSelectionIssue[] {
+  const issues: RequestModelSelectionIssue[] = [];
+  if (value.model && value.modelRouting) {
+    issues.push({
+      path: "modelRouting",
+      message: "model and modelRouting are mutually exclusive",
+    });
+  }
+  if (value.model === "auto") {
+    issues.push({
+      path: "model",
+      message:
+        'Use modelRouting for automatic routing; model "auto" is not persisted',
+    });
+  }
+  if (value.modelRouting && value.reasoningEffort) {
+    issues.push({
+      path: "reasoningEffort",
+      message: "reasoningEffort cannot be combined with modelRouting",
+    });
+  }
+  return issues;
+}
+
+/** Enforce the fixed-model versus automatic-routing request contract. */
+export function validateRequestModelSelection(
+  value: RequestModelSelection,
+  ctx: z.RefinementCtx
+): void {
+  for (const issue of getRequestModelSelectionIssues(value)) {
+    ctx.addIssue({
+      code: "custom",
+      path: [issue.path],
+      message: issue.message,
+    });
+  }
+}
+
+export const CreateRequestInputSchema = CreateRequestInputBaseSchema
+  .superRefine(validateRequestModelSelection)
   .openapi("CreateRequestInput");
 
 export const RequestResponseSchema = z
@@ -168,6 +230,7 @@ export const RequestResponseSchema = z
     scenario: ScenarioSchema,
     workerType: z.string(),
     model: z.string().optional(),
+    modelRouting: ModelRoutingSchema.optional(),
     reasoningEffort: z.string().optional(),
     createdAt: z.coerce.date(),
     updatedAt: z.coerce.date().optional(),
@@ -304,6 +367,7 @@ export const RunStateSchema = z
     reportTriggerTemplatePins: z.array(z.object({
       id: z.string(), currentVersionId: z.string(), currentVersion: z.number().int().positive(), contentFingerprint: z.string(),
     })).optional(),
+    observedModels: z.array(z.string()).optional(),
   })
   .openapi("RunState");
 
@@ -339,6 +403,8 @@ export const ListRequestsQuerySchema = z
     status: MultiValueParam,
     outcome: MultiValueParam,
     model: MultiValueParam,
+    routingEngine: MultiValueParam,
+    routingTier: MultiValueParam,
     os: MultiValueParam,
     priority: MultiValueParam,
     agentVersion: MultiValueParam,
@@ -391,6 +457,8 @@ export const RunFacetsResponseSchema = z
       status: z.array(RunFacetBucketSchema),
       outcome: z.array(RunFacetBucketSchema),
       model: z.array(RunFacetBucketSchema),
+      routingEngine: z.array(RunFacetBucketSchema),
+      routingTier: z.array(RunFacetBucketSchema),
       os: z.array(RunFacetBucketSchema),
       priority: z.array(RunFacetBucketSchema),
       agentVersion: z.array(RunFacetBucketSchema),

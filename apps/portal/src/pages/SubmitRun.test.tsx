@@ -47,19 +47,25 @@ vi.mock("@/hooks/useCommandEnter", () => ({
   createCommandEnterKeyDown: () => () => undefined,
   isMac: false,
 }));
-vi.mock("@/components/ReasoningEffortSelect", () => ({
-  ModelSelectItems: () => null,
-  ReasoningEffortSelect: () => null,
-  useModelCapabilities: () => ({
-    capabilitiesMap: new Map(),
-    activeModelIds: ["gpt-6.1-sol"],
-    capabilitiesLoaded: true,
-  }),
-  useReasoningEffort: () => ({
-    supportedEfforts: [],
-    workerEffortWarning: undefined,
-  }),
-}));
+vi.mock("@/components/ReasoningEffortSelect", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("@/components/ReasoningEffortSelect")
+  >();
+
+  return {
+    ...actual,
+    ReasoningEffortSelect: () => null,
+    useModelCapabilities: () => ({
+      capabilitiesMap: new Map(),
+      activeModelIds: ["gpt-6.1-sol"],
+      capabilitiesLoaded: true,
+    }),
+    useReasoningEffort: () => ({
+      supportedEfforts: [],
+      workerEffortWarning: undefined,
+    }),
+  };
+});
 vi.mock("@/components/TaskPromptPicker", () => ({
   TaskPromptPicker: () => null,
 }));

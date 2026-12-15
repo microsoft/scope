@@ -254,6 +254,53 @@ describe("request schemas", () => {
       expect(result.maxIterations).toBe(5);
     });
 
+    it.each(["standard", "high", "max"] as const)(
+      "round-trips Fusion %s routing",
+      (tier) => {
+        const result = CreateRequestInputSchema.parse({
+          scenario: validScenario,
+          modelRouting: { engine: "fusion", tier },
+        });
+        expect(result.modelRouting).toEqual({ engine: "fusion", tier });
+        expect(result.model).toBeUndefined();
+      }
+    );
+
+    it("rejects conflicting fixed and routed model intent", () => {
+      expect(() =>
+        CreateRequestInputSchema.parse({
+          scenario: validScenario,
+          model: "gpt-5.3-codex",
+          modelRouting: { engine: "fusion", tier: "high" },
+        })
+      ).toThrow();
+    });
+
+    it("rejects reasoning effort with routed model intent", () => {
+      expect(() =>
+        CreateRequestInputSchema.parse({
+          scenario: validScenario,
+          modelRouting: { engine: "fusion", tier: "max" },
+          reasoningEffort: "high",
+        })
+      ).toThrow();
+    });
+
+    it("rejects partial or legacy auto routing payloads", () => {
+      expect(() =>
+        CreateRequestInputSchema.parse({
+          scenario: validScenario,
+          modelRouting: { engine: "fusion" },
+        })
+      ).toThrow();
+      expect(() =>
+        CreateRequestInputSchema.parse({
+          scenario: validScenario,
+          model: "auto",
+        })
+      ).toThrow();
+    });
+
     it("rejects missing scenario", () => {
       expect(() => CreateRequestInputSchema.parse({})).toThrow();
     });
