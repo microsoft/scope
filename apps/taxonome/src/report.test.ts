@@ -59,13 +59,24 @@ describe("deterministic report CLI and output", () => {
     const guard = join(directory, "guard.mjs");
     await writeFile(guard, `import childProcess from "node:child_process";import {syncBuiltinESMExports} from "node:module";globalThis.fetch=()=>{throw new Error("NETWORK FORBIDDEN")};for(const name of ["spawn","exec","execFile"]){const original=childProcess[name];childProcess[name]=(...args)=>{if(String(args[0]).endsWith("/esbuild"))return original(...args);throw new Error("TRANSPORT FORBIDDEN: "+args[0])}}syncBuiltinESMExports();`);
     const output = join(directory, "prepared");
-    const result = await exec(process.execPath, ["--conditions=source", "--import", "tsx", "--import", guard,
-      join(root, "apps/taxonome/src/index.ts"), "report", "prepare", "--taxonomy", catalog,
-      "--legacy-zip", input, "--scenario-id", "scenario", "--baseline-profile", "baseline", "--output", output],
-    { cwd: root, env: { ...process.env, COPILOT_GITHUB_TOKEN: "", GH_TOKEN: "", GITHUB_TOKEN: "" } });
+    const args = ["--conditions=source", "--import", "tsx", "--import", guard,
+      join(root, "apps/taxonome/src/index.ts"), "report", "prepare", "--no-analysis", "--taxonomy", catalog,
+      "--legacy-zip", input, "--scenario-id", "scenario", "--baseline-profile", "baseline", "--output", output];
+    const environment = { ...process.env, COPILOT_GITHUB_TOKEN: "", GH_TOKEN: "", GITHUB_TOKEN: "" };
+    const result = await exec(process.execPath, args, { cwd: root, env: environment });
     const status: { evaluations: number; members: number } = JSON.parse(result.stdout);
     expect(status).toMatchObject({ evaluations: 0, members: 2 });
     const report = await readPrepared(join(output, "report.json"));
+    expect(report.analysis).toBeUndefined();
+    const previous = await readFile(join(output, "report.json"), "utf8");
+    expect(await readFile(join(output, "input/report.json"), "utf8")).toBe(previous);
+    // Omitting the opt-out must fail explicitly without credentials and retain the prior output.
+    const defaultOn = await exec(process.execPath, args.filter(argument => argument !== "--no-analysis"),
+      { cwd: root, env: environment }).catch((error: { code: number; stdout: string; stderr: string }) => error);
+    expect(defaultOn).toHaveProperty("code", 1);
+    expect(defaultOn.stdout).toBe("");
+    expect(defaultOn.stderr).toContain("GitHub authentication is unavailable");
+    expect(await readFile(join(output, "report.json"), "utf8")).toBe(previous);
     expect(report.title).toBe(legacy.metadata.title);
     expect(report.members).toHaveLength(2);
     expect(report.comparisons.find(item => item.profile_id === "profile" && item.label === "select")).toMatchObject({ delta_pp: 100, numerator: 1, denominator: 1 });
@@ -150,7 +161,7 @@ describe("deterministic report CLI and output", () => {
     await writeFile(stored, JSON.stringify(results));
     const output = join(directory, "prepared");
     const args = ["--conditions=source", "--import", "tsx",
-      join(root, "apps/taxonome/src/index.ts"), "report", "prepare", "--taxonomy", taxonomyPath,
+      join(root, "apps/taxonome/src/index.ts"), "report", "prepare", "--no-analysis", "--taxonomy", taxonomyPath,
       ...inputs.flatMap(path => ["--inputs", path]), "--results", stored, "--baseline-profile", "baseline", "--output", output];
     await exec(process.execPath, args, { cwd: root });
     const report = await readPrepared(join(output, "report.json"));
@@ -206,7 +217,7 @@ describe("deterministic report CLI and output", () => {
     await archive(zip);
     const prepared = join(directory, "prepared");
     await exec(process.execPath, ["--conditions=source", "--import", "tsx",
-      join(root, "apps/taxonome/src/index.ts"), "report", "prepare", "--taxonomy", catalog,
+      join(root, "apps/taxonome/src/index.ts"), "report", "prepare", "--no-analysis", "--taxonomy", catalog,
       "--legacy-zip", zip, "--scenario-id", "s", "--baseline-profile", "baseline", "--output", prepared], { cwd: root });
     const guard = join(directory, "fail-framework.mjs");
     await writeFile(guard, 'if(process.argv[1]?.endsWith("/observable.js"))throw new Error("FORCED FRAMEWORK FAILURE");');

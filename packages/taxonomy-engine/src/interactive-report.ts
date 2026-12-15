@@ -10,6 +10,7 @@ import type { Evaluation } from "./engine.js";
 import type { NormalizedTaxonomy } from "./taxonomy.js";
 import { buildRunMetricData, retainMetricSource } from "./interactive-report-metrics.js";
 import { attemptTokenUsageSchema } from "./interactive-report-tokens.js";
+import type { ReportAnalysis, ReportAnalysisFacts } from "./report-analysis-contract.js";
 
 /** Imported structured verdicts are not Taxonome assessments. Unknown states stay visible. */
 export const importedRunSchema = z.object({
@@ -392,4 +393,9 @@ export function buildInteractiveReport(options: {
   };
 }
 
-export type InteractiveReport = ReturnType<typeof buildInteractiveReport>;
+export type InteractiveReport = ReturnType<typeof buildInteractiveReport> & {
+  /** Optional deterministic, pooled surface facts retained before analysis input hashing. */
+  analysis_facts?: ReportAnalysisFacts;
+  /** Optional validated synthesis of the frozen report; absent on historical/opt-out reports. */
+  analysis?: ReportAnalysis;
+};

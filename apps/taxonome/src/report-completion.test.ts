@@ -148,12 +148,13 @@ it("uses distinct solid colors before dash patterns, stable under source orderin
   expect(changed).toEqual(exact);
 
   // Unequal revision counts must not leave unused colors before introducing dashes.
-  const crowded = { baseline_profile_id: "a1", profiles: [...Array.from({ length: 5 }, (_, index) =>
+  const crowded = { baseline_profile_id: "a1", profiles: [...Array.from({ length: 8 }, (_, index) =>
     ({ id: `a${index + 1}`, label: `A${index + 1}`,
       metadata: { resources: [{ ref: `product@r${index + 1}`, params: { mode: "a" } }] } })), source.profiles[2]!] };
   const styles = [...completionSeriesStyles(crowded, false).values()];
-  expect(new Set(styles.map(style => style.color)).size).toBe(5);
-  expect(styles.filter(style => style.dash === "")).toHaveLength(5);
+  expect(new Set(styles.map(style => style.color)).size).toBe(8);
+  expect(styles.filter(style => style.dash === "")).toHaveLength(8);
+  expect(styles.every(style => style.color_token.startsWith("--report-series-"))).toBe(true);
   const reused = styles.find(style => style.dash !== "")!;
   expect(styles.some(style => style.dash === "" && style.color === reused.color)).toBe(true);
 });

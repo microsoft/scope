@@ -1013,12 +1013,129 @@ invalid roots are retained as evidence diagnostics; valid siblings can still
 produce a partial report only when the corresponding persisted parse-error
 record is present.
 
-## Deterministic interactive reports (phase 1)
+## Interactive reports and optional AI analysis
 
-`taxonome report` is standalone presentation tooling, not Scope's report
-worker. A successful phase-1 report needs no Copilot narration, model
-configuration, credentials, or evaluation call. The original `readout`
-command and its output/exit behavior remain unchanged.
+`taxonome report` is standalone Taxonome tooling, not a Scope report worker.
+`report prepare` now defaults to AI analysis after deterministic preparation.
+Use `--no-analysis` for credential-free deterministic generation. The original
+`readout`, synchronous `buildInteractiveReport` measurement builder, and Scope
+call sites remain unchanged; building/previewing saved JSON never infers.
+
+### Frozen-report AI analysis
+
+The asynchronous `generateInteractiveReport` boundary defaults to
+`analysis: true`; `analysis: false` disables both narrative sections and all
+credential, SDK and evidence-tool access. The CLI uses the same `--model`,
+`DEFAULT_MODEL` and low-effort configuration as standalone behavioral
+assessments, never a coding attempt's model or a stored assessment's choice.
+An isolated fresh SDK session reuses credential resolution, catalog validation,
+empty configuration, denial hooks, cancellation and cleanup. Assessments remain
+tool-free with their original single-call accounting. Analysis alone permits
+the exact six-tool allowlist: the SDK `custom-tool` permission kind is approved
+once per invocation only when `toolName` exactly matches a registered analysis
+tool. Host read/write, shell, URL, MCP, memory, hook, extension and unknown
+permission kinds remain denied, even with an allowlisted tool name. Assessment
+sessions deny custom tools too. Analysis permits at most sixteen continuation
+model attempts, two hundred thousand reported tokens and a two-minute inference deadline
+within a three-minute overall generation deadline. There is no chargeable retry
+or schema-correction loop.
+
+Model-call, runtime-hook and budget failures take precedence over the empty
+assistant response that an abort-induced SDK idle can produce. Runtime-hook
+diagnostics expose only context/recoverability; model-call diagnostics retain
+source/status, never raw provider payloads. An otherwise unexplained empty
+completion reports missing versus empty/tool-only messages and lifecycle event
+counts, not message text, arguments or evidence. Unfinished tool requests are
+not final synthesis. Each submission is aborted at most once, and independent
+cleanup failures remain attached to its primary failure; no failure triggers
+another model submission.
+An SDK-level evidence-tool execution failure stops generation immediately;
+it is not a successful evidence response containing an explicit
+`invalid`, `unavailable` or zero-match result.
+
+Citation rejection reports a structured reason code distinguishing an unknown,
+unsuccessful or empty receipt, dataset/member/pointer/digest mismatches, and
+subsequent source resolution or integrity failures. Match flags are cumulative
+within that exact receipt; source checks are `null` until reached. Trusted
+zero-based insight/recommendation/source/counterexample indices locate the
+failure in the synthesis, without retaining its receipt IDs, locators, digests,
+evidence or prose in diagnostics. Array/object `read_report` pages cite their
+returned children, not an implicitly returned parent. References must copy each
+returned item's original fields and that response's `receipt_id` exactly.
+Validation never repairs references or retries inference.
+
+The canonical input is the complete deterministic report, with
+`analysis_facts` added **before** hashing. These retained surface totals,
+Multi-Turn lift, duration/token distributions and context counts reuse the
+same engine `reporting/` helpers as charts. Original measurements, ATIF,
+assessments, missing slots and input artifacts are not replaced. Product
+surfaces intentionally pool model/harness contexts including baseline;
+coverage, eligibility, units, observed context counts and descriptive
+context-mix limitations remain explicit. No matched-context or causal claim
+is introduced. No target context distribution is assumed.
+
+Preparation preserves this snapshot as `input/report.json` and publishes
+a new enriched `report.json`. There is no public analysis sidecar.
+`interactiveReportSchema`, normalized ATIF validators and owned Scope extension
+validators export machine-readable JSON Schemas with their referenced
+definitions. The initial prompt contains those schemas, a section/member/
+availability index, SHA-256, trusted interpretation rules and the separate
+synthesis schema, **not** the potentially 128-MiB report. Opaque extension and
+source/provenance payloads remain recorded JSON, not inferred schema fields.
+Member input identities bind normalized ATIF; retained upcast/source mappings
+distinguish normalized/generated locations from original evidence.
+
+The six read-only tools are `read_report`, `search_report`, `query_report`,
+`read_trajectory`, `search_trajectories` and `query_trajectories`. They accept
+only closed typed arguments and resolve sources from the frozen cohort, never
+model-authored filesystem paths or URLs. Reads use RFC 6901 JSON Pointers.
+Searches are literal and letter casing must match; optional report surface/context/verdict
+filters select member-associated fields. Search excerpts retain original
+string digests and pointers. Queries use pinned `@jsonpath-tools/jsonpath`,
+verified against all 687 checks at RFC compliance-suite revision `05f6cac`,
+without host scripts or custom extensions, with `$` bound to the exact report or
+separately to each selected normalized ATIF document. JSONPath is selection,
+not analytics: `count()` is a filter function; match counts are JSON nodes,
+not attempts or prevalence.
+
+Each access runs in a terminable memory-bounded worker. Defaults share
+forty-eight calls, 768 KiB returned UTF-8 bytes and two minutes of evidence
+wall time; each response is at most 32 KiB and each worker has a four-second
+deadline and bounded traversal/output work. Expression length is 2,048
+characters. Complete selection precedes output pagination, preserving original
+values/identities/paths. Cursors bind to one exact request and snapshot.
+Oversized values require a narrower pointer/query/page; they are never silently
+truncated. Unavailable, invalid, out-of-scope and budget results are distinct
+from a valid zero-match scan. Available traces without formal assessments stay
+illustrative. No access creates an assessment.
+
+The retrieval ledger records actual requests, status, exact expression,
+source/result hashes, returned locators/digests, covered member populations,
+scan completeness and explicit page offsets/continuation. Synthesis is restricted to insights and
+recommendations; citations must match successful retrieval receipts and resolve
+within the exact snapshot. Insight/fact/surface identities and recommendation
+links are validated. Measured values are rendered from retained software facts,
+not model-authored numeric prose. Structural citation validity does not prove
+semantic entailment; the static prompt family has curated quality inputs and
+a separate semantic rubric.
+
+Both sections compose atomically. Missing credentials, invalid output or
+citations, exhausted budgets, cancellation, timeout and cleanup failures fail
+explicitly; staged publication preserves previous valid output. Provenance
+retains input/source hashes, schemas, prompt/output-schema/configuration
+versions and hashes, requested model, observed resolved model identities,
+available usage (otherwise unknown/null), exact grouping/scenario/baseline/
+member scope and completion horizons, timestamps and retrievals. Saved analysis is rejected when
+its input/configuration or trusted composition is stale; rebuilding never
+repairs it with inference.
+
+The shared compiled renderer reads `analysis` from report data and inserts
+**Analysis & insights** and **Product-surface improvements** immediately after
+Overview. It uses text-only DOM construction and internal source/insight
+navigation, never compiles generated Markdown/HTML/JS/Vega. It visibly states
+that chart filters do not recompute the full-snapshot narrative. Historical
+and opted-out deterministic reports omit both sections. Scope only mounts the
+same Taxonome report; no Scope generation control/API/worker is added.
 
 The neutral engine's `buildInteractiveReport` retains complete records and
 reuses `buildReadoutV2` for digest/input/assessment/evidence validation and
@@ -1058,7 +1175,8 @@ a list of links to evaluation files.
 | `run_metrics` | Unit-bearing definitions, one available/partial/missing/invalid sample per distinct selected run and metric, exact source paths/member IDs, and complete deterministic box/KDE summaries with contributing sample IDs. Original tokens/duration objects and audited token components remain in `imported_results.runs[].source_metrics`. |
 | `aggregates` | Shared readout behavior/source aggregates over retained member records. Here `distinct_runs` and source evidence `run_id` use member IDs (trajectory grain), not independent physical-run evaluations. Its missing count includes unavailable members; consult member coverage to distinguish `missing` from `not-evaluable`. |
 | `comparisons` | Per-scenario/profile/metric counts, direction, population and numerator/denominator/population record references, exact baseline values, `delta_pp` and verdict. Optional `measurement_limitation` and `not_comparable_reason` explain suppressed deltas. Taxonomy references are evaluation/member IDs; imported references are original run/attempt IDs. |
-| `comparison_contexts` | Optional exact recorded model/harness/instruction context per profile. When supplied, every profile and the baseline require a context; unequal canonical JSON contexts cannot yield a baseline delta. Product resources/tools are intentionally not context-equality requirements. |
+| `comparison_contexts` | Optional exact recorded model/harness/instruction context per profile. Exact-profile comparisons retain their guards; pooled product-surface comparisons deliberately cross contexts and retain observed context counts. |
+| `analysis_facts`, `analysis` | Optional deterministic pooled surface facts, then validated AI synthesis, restricted Markdown and exact generation/retrieval provenance. Neither replaces measured records. |
 | `summaries` | Per-scenario/profile/kind verdicts and contributing comparison IDs, with comparable/incomparable dimension counts; no weighted quality score. |
 | `provenance`, `methodology` | Source ZIP hash/inventory and imported structured metadata when relevant; explicit units, denominator and interpretation rules. |
 
@@ -1214,8 +1332,25 @@ identities. Percentages and prior deltas are never averaged.
 
 The group containing the explicit baseline pin becomes the pooled reference,
 including otherwise identical historical component revisions. Its note retains
-the original pin and exact membership; the header identifies that source pin
-rather than claiming the grouped reference is a new experimental pin. Effects
+the original pin and exact membership; the high-level header names the reference,
+counts distinct attempts, and lists the alternative product surfaces using the
+same categorical colors as the charts, independently of chart filters.
+Pooled views share the same recorded friendly profile names across the header,
+comparison rows, selectors, completion legends, distribution axes, paired-output
+plots and context-balance columns. Names come from the original profile
+`metadata.name` (falling back to the existing label), never from AI or a new
+grouping rule. Anonymous P/G display prefixes and raw capability inventories are
+not prepended to chart names; exact versions and configuration remain inspectable
+in detail views. Turning aggregation off restores exact-version chart labels.
+Profile-version counts and opaque identities stay out of this summary.
+The same comparison-scope card also shows each experiment task's recorded scenario description
+(`task`, falling back to its label), not an opaque scenario ID. Long descriptions
+expand from a short preview; this context describes the full packaged experiment,
+not just the currently selected chart rows.
+A Sources disclosure lists all original reference identities
+and their attempt counts, and explains that the original pin selects a group,
+not an exclusive revision. Exact-version mode restores the original reference
+identity. The pooled reference is not a new experimental pin. Effects
 are recomputed against the pooled reference for complete same-scenario
 measurement cohorts. Product-surface aggregation deliberately pools different
 models, harnesses and instructions: execution context is an inspectable
@@ -1228,13 +1363,28 @@ causal effects. Exact-profile views retain the source comparison contract.
 Expand a group for the original version identities, measurements and an
 **Inspect original profile** action. Run/evidence tables retain original IDs.
 
-The first section is **Overview**, not a grid of profile cards. It leads
-with the configured primary outcome and retains its exact kind/key next to
-any friendly display label. Each variant keeps its own outcome
+The first section is **Overview**, not a grid of profile cards. Its opening table
+is headed **Comparison at a glance**, covering several measurements rather than
+using the selected outcome's name as the whole table's heading. The configured
+primary outcome drives the outcome-rate column; its friendly label and exact
+kind/key remain in the comparison details and outcome-rate help. Changing that
+measurement does not rename the summary. Each variant keeps its own outcome
 rate, behavioral-assessment coverage, signed Multi-Turn lift in percentage points,
 turn-to-first-pass distribution, coding seconds and reported tokens with their own recorded n.
 Missing measurements stay explicit. Baseline identity never depends on a
 group name or sort order.
+
+Charts include visible text hints immediately above their diagrams, after any
+descriptions, coverage tables and controls, not color-only signals.
+Completion curves explicitly prefer higher and further left: more completions at
+the same budget, or the same completed share in fewer turns. Completion turns are
+lower-is-better conditional on observed completion. Duration and token hints
+qualify lower resource use by comparable task outcomes, not failed-attempt
+efficiency or quality claims. Paired plots explain the lower-left direction;
+step plots also warn that ATIF granularity differs by harness. Outcome deltas and
+behavior prevalence follow the recorded metric direction, with mixed or
+undirected preferences labeled explicitly. Status, attribution and context-mix
+counts have no inherent higher/lower-is-better ranking.
 
 Overview keeps that table, the completion curve and three compact violin plots
 together, without duplicating them in Detailed metrics. Violin order is completion
@@ -1487,11 +1637,17 @@ original linear measurement space, not screen pixels. OFF/ON/OFF preserves
 axes, pairs, original counts, provenance and frozen JSON/evaluations.
 
 Curves use discrete step lines, integer budget ticks and a zero-to-100% Y axis.
-Colors and matching legend swatches reuse existing theme tokens categorically,
-not as Lift/Drag verdicts. Full-report product identities keep hues stable under
+Colors and matching legend swatches use eight dedicated `--report-series-*`
+tokens: blue, amber, magenta, teal, vermilion, cyan, olive and slate, with
+separate light/dark values. Widely separated leading hues distinguish the common
+three-surface comparison; browser checks cover both perceptual separation and
+background contrast rather than merely checking for different RGB values.
+These categorical colors are shared by completion,
+violin and paired-output plots, independently of semantic Lift/Drag colors.
+Full-report product identities keep hues stable under
 filters and reference changes. Displayed configurations use distinct solid
 colors first, including exact revisions. Dash patterns are introduced only
-after all five palette colors are in use, to distinguish reused hues.
+after all eight palette colors are in use, to distinguish reused hues.
 Text labels, dash patterns, keyboard-accessible points, exact count/membership
 tables and terminal/budget/history source details remain usable without color.
 The curve is a presentation-only derivation; source JSON and assessments remain

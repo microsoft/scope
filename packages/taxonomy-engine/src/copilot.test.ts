@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import type { CopilotSession, SessionEvent } from "@github/copilot-sdk";
+import type { CopilotSession, PermissionHandler, PermissionRequest, SessionEvent } from "@github/copilot-sdk";
 import { access, readFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -67,6 +67,9 @@ import { createHandlerRegistry } from "./handlers.js";
 import { parseScopeAtif } from "./scope-atif.js";
 import { loadTaxonomy } from "./taxonomy.js";
 import { executeSdkCall } from "./sdk-call.js";
+import { analysisFixture } from "./report-analysis.test-fixtures.js";
+import { ReportAnalysisTools, type AnalysisToolName } from "./report-analysis-tools.js";
+import { reportAnalysisPrompt } from "./report-analysis-prompt.js";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -99,6 +102,245 @@ function fixture() {
   const deleted = vi.fn(async () => { });
   return { session, deleted };
 }
+
+describe("analysis-only SDK continuation capability", () => {
+  it.each(["read_report", "read_trajectory"] as const)("executes permitted %s through the registered frozen evidence handler", async toolName => {
+    const evidence = new ReportAnalysisTools(await analysisFixture());
+    const prompt = reportAnalysisPrompt(evidence.report, evidence.inputHash);
+    const tools = prompt.tools.map(tool => ({
+      ...tool, handler: async (args: unknown) => JSON.stringify(await evidence.invoke(tool.name as AnalysisToolName, args)),
+    }));
+    const transport = await openCopilotTransport("mock-model", async () => ({ token: "fixture", source: "environment" }));
+    sdkMocks.sendAndWait.mockImplementationOnce(async () => {
+      // Exercise the same permission gate the SDK applies before dispatching its custom handler.
+      const permission = sdkMocks.sessionOptions.at(-1)!.onPermissionRequest as PermissionHandler;
+      const decision = await permission({ kind: "custom-tool", toolName, toolDescription: "fixture" }, { sessionId: "auth-test-session" });
+      expect(decision).toEqual({ kind: "approve-once" });
+      if (decision.kind !== "approve-once") throw new Error("Frozen evidence was denied");
+      const tool = tools.find(tool => tool.name === toolName)!;
+      await tool.handler(toolName === "read_report"
+        ? { pointer: "/profiles", max_items: 1 } : { member_id: "member-0", max_steps: 1 });
+      return { data: { content: "structured output" } };
+    });
+    try {
+      await transport.analyze(prompt.system, prompt.user, tools);
+      expect(evidence.ledger).toHaveLength(1);
+      expect(evidence.ledger[0]).toMatchObject({ tool: toolName, status: "ok" });
+      expect(sdkMocks.sendAndWait).toHaveBeenCalledOnce();
+    } finally { await transport.close(); }
+  });
+
+  it("keeps assessments tool-free while analysis uses only the explicit allowlist", async () => {
+    const transport = await openCopilotTransport("mock-model", async () => ({ token: "fixture", source: "environment" }));
+    try {
+      await transport.complete("system", "assessment");
+      expect(sdkMocks.sessionOptions.at(-1)).toMatchObject({ availableTools: [], tools: [] });
+      const assessmentPermission = sdkMocks.sessionOptions.at(-1)!.onPermissionRequest as PermissionHandler;
+      const tools = ["read_report", "search_report", "query_report", "read_trajectory", "search_trajectories", "query_trajectories"]
+        .map(name => ({ name, description: "fixture", parameters: { type: "object" as const, properties: {} }, handler: async () => "fixture" }));
+      await transport.analyze("system", "analysis", tools);
+      expect(sdkMocks.sessionOptions.at(-1)).toMatchObject({
+        availableTools: tools.map(tool => tool.name), mcpServers: {}, enableConfigDiscovery: false,
+        enableHostGitOperations: false, enableSkills: false,
+      });
+      const analysisPermission = sdkMocks.sessionOptions.at(-1)!.onPermissionRequest as PermissionHandler;
+      const invocation = { sessionId: "auth-test-session" };
+      for (const { name } of tools) {
+        const request: PermissionRequest = { kind: "custom-tool", toolName: name, toolDescription: "untrusted description" };
+        expect(analysisPermission(request, invocation)).toEqual({ kind: "approve-once" });
+        expect(assessmentPermission(request, invocation)).toEqual({ kind: "denied-by-rules", rules: [] });
+      }
+
+      // Reusing an approved name in a different permission kind never grants capability.
+      const denied: PermissionRequest[] = [
+        { kind: "custom-tool", toolName: "shell", toolDescription: "read_report" },
+        { kind: "custom-tool", toolName: "read_report_extra", toolDescription: "read_report" },
+        { kind: "read", path: "read_report", intention: "fixture" },
+        { kind: "write", fileName: "read_report", diff: "", intention: "fixture", canOfferSessionApproval: false },
+        { kind: "url", url: "https://example.invalid/read_report", intention: "fixture" },
+        { kind: "mcp", serverName: "fixture", toolName: "read_report", toolTitle: "fixture", readOnly: true },
+        { kind: "hook", toolName: "read_report" },
+        { kind: "memory", fact: "read_report" },
+        { kind: "extension-management", operation: "read_report" },
+        { kind: "shell", fullCommandText: "read_report", commands: [], possiblePaths: [], possibleUrls: [],
+          intention: "fixture", hasWriteFileRedirection: false, canOfferSessionApproval: false },
+      ];
+      for (const request of denied) {
+        expect(analysisPermission(request, invocation)).toEqual({ kind: "denied-by-rules", rules: [] });
+      }
+      expect(analysisPermission({ kind: "unknown", toolName: "read_report" } as never, invocation))
+        .toEqual({ kind: "denied-by-rules", rules: [] });
+      expect(() => transport.analyze("system", "analysis", [...tools, { ...tools[0]!, name: "shell" }])).toThrow("exact six");
+    } finally { await transport.close(); }
+  });
+
+  it("accounts for tool continuations without relaxing the single-call assessment contract", async () => {
+    const { session, deleted } = fixture();
+    let listener: (event: SessionEvent) => void = () => {};
+    session.on = vi.fn(callback => { listener = callback; return () => {}; }) as typeof session.on;
+    session.sendAndWait = vi.fn(async () => {
+      for (let index = 0; index < 2; index++) {
+        listener({ type: "assistant.turn_start", data: {} } as SessionEvent);
+        if (index === 0) {
+          // Tool-only intermediate messages are valid; only terminal requests are rejected.
+          listener({ type: "assistant.message", data: { content: "",
+            toolRequests: [{ name: "read_report", toolCallId: "tool-1" }] } } as SessionEvent);
+          listener({ type: "tool.execution_start", data: { toolCallId: "tool-1", toolName: "read_report" } } as SessionEvent);
+          listener({ type: "tool.execution_complete", data: { toolCallId: "tool-1", success: true } } as SessionEvent);
+        }
+        listener({ type: "assistant.usage", data: { model: "mock", inputTokens: 10, outputTokens: 5 } } as SessionEvent);
+      }
+      return { data: { content: "structured output" } } as never;
+    });
+    const analysis = await executeSdkCall(session, "prompt", deleted, undefined, 120_000,
+      { maxModelAttempts: 2, maxTokens: 100 });
+    expect(analysis.modelAttempts).toBe(2);
+    expect(analysis.usages).toHaveLength(2);
+    await expect(executeSdkCall(session, "prompt", deleted)).rejects.toThrow("single-call contract");
+    await expect(executeSdkCall(session, "prompt", deleted, undefined, 120_000,
+      { maxModelAttempts: 1, maxTokens: 100 })).rejects.toThrow("budget exhausted");
+    expect(session.abort).toHaveBeenCalled();
+    expect(session.disconnect).toHaveBeenCalledTimes(3);
+    expect(deleted).toHaveBeenCalledTimes(3);
+  });
+
+  it("propagates hook aborts that produce idle without an assistant message, without exposing raw errors", async () => {
+    const transport = await openCopilotTransport("mock-model", async () => ({ token: "fixture", source: "environment" }));
+    const tools = ["read_report", "search_report", "query_report", "read_trajectory", "search_trajectories", "query_trajectories"]
+      .map(name => ({ name, description: "fixture", parameters: { type: "object" as const, properties: {} }, handler: async () => "fixture" }));
+    sdkMocks.sendAndWait.mockImplementationOnce(async () => {
+      const hooks = sdkMocks.sessionOptions.at(-1)!.hooks as {
+        onErrorOccurred(input: { error: string; errorContext: "model_call"; recoverable: boolean }): unknown;
+      };
+      expect(hooks.onErrorOccurred({
+        error: "Bearer private-credential and private trajectory payload",
+        errorContext: "model_call", recoverable: true,
+      })).toEqual({ errorHandling: "abort", retryCount: 0 });
+      return { data: { content: "" } };
+    });
+
+    try {
+      const error: unknown = await transport.analyze("system", "analysis", tools).catch(error => error);
+      if (!(error instanceof Error)) throw new Error("Expected causal hook failure");
+      expect(error.message).toBe("Analysis SDK runtime hook failed (context=model_call; recoverable=true); retries disabled");
+      expect(sdkMocks.sendAndWait).toHaveBeenCalledOnce();
+      expect(sdkMocks.disconnect).toHaveBeenCalledOnce();
+      expect(sdkMocks.deleteSession).toHaveBeenCalledOnce();
+      expect(transport.isHealthy?.()).toBe(false);
+    } finally { await transport.close(); }
+  });
+
+  it.each(["idle", "pending"])("preserves model failure before abort-induced %s and independent cleanup errors", async end => {
+    const { session, deleted } = fixture();
+    let listener: (event: SessionEvent) => void = () => {};
+    session.on = vi.fn(callback => { listener = callback; return () => {}; }) as typeof session.on;
+    session.abort = vi.fn(async () => { listener({ type: "session.idle", data: { aborted: true } } as SessionEvent); });
+    session.sendAndWait = vi.fn(async () => {
+      listener({ type: "model.call_failure", data: {
+        source: "top_level", statusCode: 400, errorMessage: "private provider payload",
+      } } as SessionEvent);
+      return end === "idle" ? undefined : await new Promise<never>(() => {});
+    });
+    deleted.mockRejectedValue(new Error("delete failed"));
+
+    const error: unknown = await executeSdkCall(session, "prompt", deleted, undefined, 120_000,
+      { maxModelAttempts: 2, maxTokens: 100 }).catch(error => error);
+    if (!(error instanceof AggregateError)) throw new Error("Expected independent cleanup failure");
+    expect(error.errors.map((cause: Error) => cause.message)).toEqual([
+      "Analysis model call failed (source=top_level; status=400); ambiguous chargeable calls are not retried",
+      "delete failed",
+    ]);
+    expect(session.sendAndWait).toHaveBeenCalledOnce();
+    expect(session.abort).toHaveBeenCalledOnce();
+    expect(session.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it.each(["turns", "tokens"])("does not mask the %s budget with empty SDK output", async limit => {
+    const { session, deleted } = fixture();
+    session.on = vi.fn(callback => {
+      session.sendAndWait = vi.fn(async () => {
+        callback(limit === "turns"
+          ? { type: "assistant.turn_start", data: {} } as SessionEvent
+          : { type: "assistant.usage", data: { inputTokens: 101, outputTokens: 1 } } as SessionEvent);
+        return undefined;
+      });
+      return () => {};
+    }) as typeof session.on;
+    await expect(executeSdkCall(session, "prompt", deleted, undefined, 120_000,
+      { maxModelAttempts: limit === "turns" ? 0 : 1, maxTokens: 100 })).rejects.toThrow("budget exhausted");
+    expect(session.sendAndWait).toHaveBeenCalledOnce();
+    expect(session.abort).toHaveBeenCalledOnce();
+  });
+
+  it.each([undefined, ""])("distinguishes empty result %j with lifecycle counts, without message payloads", async content => {
+    const { session, deleted } = fixture();
+    session.on = vi.fn(callback => {
+      session.sendAndWait = vi.fn(async () => {
+        callback({ type: "assistant.turn_start", data: {} } as SessionEvent);
+        callback({ type: "assistant.message", data: { content: "private intermediate text" } } as SessionEvent);
+        callback({ type: "session.idle", data: {} } as SessionEvent);
+        return content === undefined ? undefined : { data: { content } } as never;
+      });
+      return () => {};
+    }) as typeof session.on;
+    const error: unknown = await executeSdkCall(session, "prompt", deleted, undefined, 120_000,
+      { maxModelAttempts: 2, maxTokens: 100 }).catch(error => error);
+    if (!(error instanceof Error)) throw new Error("Expected empty completion failure");
+    expect(error.message).toContain(content === undefined ? "missing message" : "empty message");
+    expect(error.message).toContain('"assistant.message":1');
+    expect(error.message).not.toContain("private intermediate text");
+    expect(session.sendAndWait).toHaveBeenCalledOnce();
+  });
+
+  it.each(["", "intermediate narration"])("rejects terminal tool requests even with text %j", async content => {
+    const { session, deleted } = fixture();
+    vi.mocked(session.sendAndWait).mockResolvedValue({
+      data: { content, toolRequests: [{ name: "read_report", toolCallId: "tool-1" }] },
+    } as never);
+    await expect(executeSdkCall(session, "prompt", deleted, undefined, 120_000,
+      { maxModelAttempts: 2, maxTokens: 100 })).rejects.toThrow(content ? "unfinished tool requests" : "tool-only message");
+    expect(session.sendAndWait).toHaveBeenCalledOnce();
+    expect(deleted).toHaveBeenCalledOnce();
+  });
+
+  it.each(["cancel", "timeout"])("preserves %s over the empty response produced by abort-induced idle", async reason => {
+    vi.useFakeTimers();
+    const { session, deleted } = fixture();
+    const controller = new AbortController();
+    let finish!: (value: undefined) => void;
+    session.sendAndWait = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+    session.abort = vi.fn(async () => { finish(undefined); });
+    const operation = executeSdkCall(session, "prompt", deleted, controller.signal, 10,
+      { maxModelAttempts: 2, maxTokens: 100 });
+    const rejection = expect(operation).rejects.toThrow(reason === "cancel" ? "cancelled" : "timed out");
+    if (reason === "cancel") controller.abort();
+    else await vi.advanceTimersByTimeAsync(10);
+    await rejection;
+    expect(session.sendAndWait).toHaveBeenCalledOnce();
+    expect(session.abort).toHaveBeenCalledOnce();
+    expect(deleted).toHaveBeenCalledOnce();
+  });
+
+  it("stops a failed SDK evidence execution before later synthesis can hide the failure", async () => {
+    const { session, deleted } = fixture();
+    session.on = vi.fn(callback => {
+      session.sendAndWait = vi.fn(async () => {
+        // SDK execution failure is different from a successful tool returning status=invalid/unavailable.
+        callback({ type: "tool.execution_complete", data: {
+          toolCallId: "tool-1", success: false, error: { code: "permission_denied", message: "private SDK payload" },
+        } } as SessionEvent);
+        return { data: { content: "unsupported synthesis" } } as never;
+      });
+      return () => {};
+    }) as typeof session.on;
+    await expect(executeSdkCall(session, "prompt", deleted, undefined, 120_000,
+      { maxModelAttempts: 2, maxTokens: 100 })).rejects.toThrow("evidence tool execution failed");
+    expect(session.sendAndWait).toHaveBeenCalledOnce();
+    expect(session.abort).toHaveBeenCalledOnce();
+    expect(session.disconnect).toHaveBeenCalledOnce();
+    expect(deleted).toHaveBeenCalledOnce();
+  });
+});
 
 describe("Copilot SDK authentication boundary (offline)", () => {
   it.each(["cancel", "timeout"])("retires interrupted startup and disposes a late client: %s", async mode => {
@@ -286,7 +528,7 @@ describe("Copilot SDK authentication boundary (offline)", () => {
 
       const permission = sdkMocks.sessionOptions[0]?.onPermissionRequest;
       expect(typeof permission).toBe("function");
-      expect((permission as () => unknown)()).toEqual({
+      expect((permission as PermissionHandler)({ kind: "read", path: "/outside", intention: "fixture" }, { sessionId: "auth-test-session" })).toEqual({
         kind: "denied-by-rules",
         rules: [],
       });

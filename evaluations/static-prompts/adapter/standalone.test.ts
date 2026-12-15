@@ -160,6 +160,7 @@ describe("static prompt family composition and curated contract (offline, not mo
         "taxonome-content-misused/default",
         "taxonome-discovered/default",
         "taxonome-malformed-invocation/default",
+        "taxonome-report-analysis/default",
         "taxonome-skipped-invocation/default",
         "taxonome-wrong-discovery/default",
       ]);

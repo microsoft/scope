@@ -60,6 +60,16 @@
        Full CSS colors (unlike the HSL channels above). */
     --status-success: #059669;
     --status-danger: #dc2626;
+
+    /* Lead with widely separated hues; categorical colors never encode outcomes. */
+    --report-series-1: 207 75% 40%;
+    --report-series-2: 36 90% 34%;
+    --report-series-3: 326 70% 42%;
+    --report-series-4: 165 65% 30%;
+    --report-series-5: 13 70% 43%;
+    --report-series-6: 190 80% 34%;
+    --report-series-7: 76 60% 29%;
+    --report-series-8: 230 12% 43%;
   }
 
   .dark,
@@ -94,5 +104,13 @@
     /* Existing Portal dark status hues: emerald-400 / red-400. */
     --status-success: #34d399;
     --status-danger: #f87171;
+    --report-series-1: 207 85% 70%;
+    --report-series-2: 38 90% 64%;
+    --report-series-3: 326 80% 72%;
+    --report-series-4: 165 55% 57%;
+    --report-series-5: 13 85% 69%;
+    --report-series-6: 190 70% 64%;
+    --report-series-7: 76 60% 59%;
+    --report-series-8: 230 14% 73%;
   }
 }

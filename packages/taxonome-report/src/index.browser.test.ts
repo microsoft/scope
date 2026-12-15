@@ -4,18 +4,24 @@
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { build } from "esbuild";
 import { chromium } from "playwright";
 import { expect, it } from "vitest";
 import { buildInteractiveReport, createHandlerRegistry, createInputIdentity, ingestAtifJson, loadTaxonomy,
   type Assessment, type Evaluation } from "../../taxonomy-engine/src/index.js";
 import type { TaxonomeReportView } from "./index.js";
+import { generateInteractiveReport } from "../../taxonomy-engine/src/report-analysis.js";
+import { synthesisFixture } from "../../taxonomy-engine/src/report-analysis.test-fixtures.js";
+import type { ToolResult } from "../../taxonomy-engine/src/report-analysis-tools.js";
 
 declare global {
   interface Window {
     reportViews: Record<string, TaxonomeReportView>;
     mountReport: (id: string, theme: "light" | "dark", initialFinding?: string) => Promise<void>;
     mountCompletionReport: () => Promise<void>;
+    mountVersionedReport: () => Promise<void>;
+    mountAnalysisReport: () => Promise<void>;
   }
 }
 
@@ -43,14 +49,16 @@ async function fixture() {
 }
 
 /** Authored gate histories exercise the real comparison table, not a precomputed UI score. */
-async function completionFixture() {
+async function completionFixture(versioned = false) {
   const root = new URL("../../taxonomy-engine/conformance/trajectory-taxonomy-format/valid/", import.meta.url);
   const taxonomy = await loadTaxonomy(fileURLToPath(new URL("taxonomy.yaml", root)), { handlers: createHandlerRegistry() });
   const atif = ingestAtifJson(await readFile(new URL("atif-v17.json", root), "utf8")).atif;
   const runs = ["base", "fast", "failed", "instant"].map((id, index) => ({
-    id, profile: { id: index === 3 ? "instant" : index ? "variant" : "baseline",
-      label: index === 3 ? "Instant" : index ? "Variant" : "Baseline" },
-    scenario: { id: "scenario", label: "Scenario" },
+    id, profile: versioned && (index === 0 || index === 3)
+      ? { id: index === 0 ? "baseline" : "baseline@35", label: `Baseline @${index === 0 ? 34 : 35}` }
+      : { id: index === 3 ? "instant" : index ? "variant" : "baseline",
+        label: index === 3 ? "Instant" : index ? "Variant" : "Baseline" },
+    scenario: { id: "scenario", label: "Scenario", task: "Resolve a recorded issue and open a pull request." },
   }));
   const histories = [
     [{ iteration: 1, passed: false }, { iteration: 2, passed: true }],
@@ -80,7 +88,16 @@ async function completionFixture() {
         { ...evaluationBase("failed", "content"), status: "failed", error: { code: "execution_failed", message: "Fixture failure" } },
       ] },
     ],
-    profiles: [runs[0]!.profile, runs[1]!.profile, runs[3]!.profile],
+    profiles: [runs[0]!.profile, runs[1]!.profile, runs[3]!.profile].map(profile => ({
+      ...profile,
+      ...(versioned ? {
+        metadata: { name: profile.id.startsWith("baseline") ? "Baseline surface" : "Alternative surface",
+          ...(profile.id.startsWith("baseline") ? {
+            resources: [{ ref: `product@r${profile.id === "baseline" ? 34 : 35}`, params: { mode: "baseline" } }],
+          } : {}),
+        },
+      } : {}),
+    })),
     members: runs.map(run => ({ id: run.id, run, input: { atif, source: "fixture", context: { runId: run.id } } })),
     headlineMetric: { kind: "imported-gate", metric_key: "select" }, importedResultKind: "scope-attempts",
     importedRuns: runs.map((run, index) => ({
@@ -99,6 +116,26 @@ async function completionFixture() {
 it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observable report in isolated, cancellable browser mounts", async () => {
   const report = await fixture();
   const completionReport = await completionFixture();
+  const versionedReport = await completionFixture(true);
+  const analysisReport = (await generateInteractiveReport(report, {
+    openTransport: async () => ({
+      close: async () => {}, complete: async () => { throw new Error("No assessment calls"); },
+      analyze: async (_system, _user, tools) => {
+        const result = await tools[2]!.handler({ jsonpath: "$.analysis_facts.facts[0]" }, {} as never);
+        const response = JSON.parse(String(result)) as ToolResult;
+        const fact = response.items[0]!.value as { id: string; surface_id: string };
+        const synthesis = synthesisFixture(response, fact.surface_id, fact.id);
+        const trajectory = JSON.parse(String(await tools[5]!.handler({
+          member_ids: ["member"], jsonpath: "$.steps[1].tool_calls[0]",
+        }, {} as never))) as ToolResult;
+        const call = { ...trajectory.items[0]!.reference, receipt_id: trajectory.receipt_id };
+        synthesis.insights[0]!.sources.push(call);
+        synthesis.recommendations[0]!.sources = [call];
+        synthesis.insights[0]!.explanation = 'Literal **Markdown** and ${fetch("untrusted")} stay inert data.';
+        return { content: JSON.stringify(synthesis) };
+      },
+    }),
+  })).report;
   const bundle = await build({ entryPoints: [fileURLToPath(new URL("../dist/index.js", import.meta.url))],
     bundle: true, platform: "browser", format: "esm", write: false });
   const html = `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=2">
@@ -114,6 +151,14 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
       const completion=await (await fetch("/completion.json")).json();
       window.reportViews.one=await mountTaxonomeReport(document.getElementById("one"),{report:completion});
     };
+    window.mountVersionedReport=async()=>{
+      const versioned=await (await fetch("/versioned.json")).json();
+      window.reportViews.one=await mountTaxonomeReport(document.getElementById("one"),{report:versioned});
+    };
+    window.mountAnalysisReport=async()=>{
+      const analysis=await (await fetch("/analysis.json")).json();
+      window.reportViews.one=await mountTaxonomeReport(document.getElementById("one"),{report:analysis});
+    };
     window.abortReport=async()=>{
       const controller=new AbortController();
       const promise=mountTaxonomeReport(document.getElementById("one"),{report,signal:controller.signal});
@@ -125,6 +170,8 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     if (request.url === "/host.js") response.setHeader("Content-Type", "text/javascript").end(bundle.outputFiles[0]!.text);
     else if (request.url === "/report.json") response.setHeader("Content-Type", "application/json").end(JSON.stringify(report));
     else if (request.url === "/completion.json") response.setHeader("Content-Type", "application/json").end(JSON.stringify(completionReport));
+    else if (request.url === "/versioned.json") response.setHeader("Content-Type", "application/json").end(JSON.stringify(versionedReport));
+    else if (request.url === "/analysis.json") response.setHeader("Content-Type", "application/json").end(JSON.stringify(analysisReport));
     else if (request.url === "/") response.setHeader("Content-Type", "text/html").end(html);
     else response.writeHead(404).end();
   });
@@ -134,7 +181,9 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
   const origin = `http://127.0.0.1:${address.port}`;
   const browser = await chromium.launch({ channel: "chrome", headless: true });
   try {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+    const media = process.env.TAXONOME_REPORT_MEDIA;
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 },
+      ...(media ? { recordVideo: { dir: media, size: { width: 1440, height: 1000 } } } : {}) });
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
@@ -147,11 +196,69 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     await expect.poll(() => one.locator("#methodology").count()).toBe(1);
     expect(await one.locator(".finding-explanation").textContent()).toContain("cited call and validation issue");
     expect(await one.locator("h1").textContent()).toBe(report.title);
+    expect(await one.locator(".experiment-task .task-description").textContent()).toBe("Scenario");
     expect(await one.locator("script").count()).toBe(0);
+    if (media) {
+      await page.screenshot({ path: join(media, "before.png") });
+      await page.waitForTimeout(1200);
+    }
     expect(await page.locator("meta[name=viewport]").getAttribute("content")).toContain("initial-scale=2");
     expect(await page.locator("#outside").evaluate(element => getComputedStyle(element).color)).toBe("rgb(1, 2, 3)");
     expect(await one.evaluate(element => getComputedStyle(element).color)).not.toBe(
       await two.evaluate(element => getComputedStyle(element).color));
+    expect(await one.locator("#behavior > .chart-direction").innerText()).toContain("Lower is better");
+    // Contrast against the page alone misses similar series: check perceptual separation too.
+    const palettes: string[][] = [];
+    for (const host of [one, two]) {
+      const palette = await host.locator(".taxonome-report").evaluate(element => {
+        const probe = document.createElement("span");
+        element.append(probe);
+        const resolve = (token: string) => {
+          probe.style.color = `hsl(var(${token}))`;
+          return getComputedStyle(probe).color;
+        };
+        const linearRgb = (color: string) => color.match(/[\d.]+/g)!.map(Number).map(value => value / 255)
+          .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+        const luminance = (color: string) => {
+          const channels = linearRgb(color);
+          return channels[0]! * 0.2126 + channels[1]! * 0.7152 + channels[2]! * 0.0722;
+        };
+        // OKLab measures color differences more uniformly than RGB or hue angles.
+        const oklab = (color: string) => {
+          const [red, green, blue] = linearRgb(color);
+          const l = Math.cbrt(0.4122214708 * red! + 0.5363325363 * green! + 0.0514459929 * blue!);
+          const m = Math.cbrt(0.2119034982 * red! + 0.6806995451 * green! + 0.1073969566 * blue!);
+          const s = Math.cbrt(0.0883024619 * red! + 0.2817188376 * green! + 0.6299787005 * blue!);
+          return [
+            0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+            1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+            0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+          ];
+        };
+        const background = luminance(resolve("--background"));
+        const colors = Array.from({ length: 8 }, (_, index) => resolve(`--report-series-${index + 1}`));
+        const contrasts = colors.map(color => {
+          const foreground = luminance(color);
+          return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+        });
+        const leadingColors = colors.slice(0, 3).map(oklab);
+        const separations = leadingColors.flatMap((left, index) => leadingColors.slice(index + 1).map(right =>
+          Math.hypot(...left.map((value, channel) => value - right[channel]!))));
+        const theme = getComputedStyle(element);
+        const statuses = ["--status-success", "--status-danger"].map(token => {
+          probe.style.color = theme.getPropertyValue(token);
+          return getComputedStyle(probe).color;
+        });
+        probe.remove();
+        return { colors, contrasts, separations, statuses };
+      });
+      expect(new Set(palette.colors).size).toBe(8);
+      expect(palette.contrasts.every(contrast => contrast >= 3)).toBe(true);
+      expect(palette.separations.every(distance => distance >= 0.2)).toBe(true);
+      expect(palette.colors.every(color => !palette.statuses.includes(color))).toBe(true);
+      palettes.push(palette.colors);
+    }
+    expect(palettes[0]!.every((color, index) => color !== palettes[1]![index])).toBe(true);
     const axisPaint = () => one.locator("svg .role-axis-label text").first()
       .evaluate(element => getComputedStyle(element).fill);
     const lightAxis = await axisPaint();
@@ -192,9 +299,64 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     expect(await one.locator("#methodology").count()).toBe(1);
     await page.evaluate(() => Object.values(window.reportViews).forEach(view => view.dispose()));
 
+    // Both narrative sections reach the compiled host through report data, not a local Markdown patch.
+    await page.evaluate(() => window.mountAnalysisReport());
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    expect(await one.locator(".taxonome-report > div > section").evaluateAll(sections => sections.map(section => section.id)))
+      .toEqual(["comparison", "analysis", "improvements", "metrics", "coverage", "behavior", "sources", "evidence", "methodology"]);
+    expect(await one.locator("#analysis").innerText()).toContain("Chart filters do not recompute");
+    expect(await one.locator(".analysis-insight").innerText()).toContain('Literal **Markdown** and ${fetch');
+    expect(await one.locator(".analysis-insight script, .analysis-insight strong").count()).toBe(0);
+    await one.locator("#analysis .analysis-citation summary").first().click();
+    expect(await one.locator("#analysis .analysis-citation pre").first().innerText()).toContain('"surface_id"');
+    if (media) {
+      await one.locator("#analysis").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(media, "after.png") });
+      await page.waitForTimeout(1800);
+      await one.locator("#improvements").scrollIntoViewIfNeeded();
+      await page.waitForTimeout(1800);
+    }
+    await one.getByLabel("Behavior", { exact: true }).selectOption("malformed");
+    expect(await one.locator(".analysis-insight").innerText()).toContain("Literal **Markdown**");
+    await one.getByRole("button", { name: "Supporting insight: insight-friction" }).click();
+    expect(await one.locator("#insight-friction").isVisible()).toBe(true);
+    await one.locator("#analysis .analysis-citation").filter({ hasText: "trajectory / member" }).locator("summary").click();
+    await one.locator("#analysis").getByRole("button", { name: "Inspect trajectory in evidence" }).click();
+    await expect.poll(() => one.getByLabel("Evidence trajectory", { exact: true }).inputValue()).toBe("member");
+    expect(await one.locator("#evidence .finding-attempt").innerText()).toContain("Attempt attempt");
+
     // The compiled host shows a signed, attempt-weighted score and keyboard-accessible formula.
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.evaluate(() => window.mountCompletionReport());
+    // The opening table summarizes several dimensions, not just the selected outcome.
+    expect(await one.locator("#comparison > h3").innerText()).toBe("Comparison at a glance");
+    expect(await one.locator(".comparison-details .metric-identity").textContent()).toContain("select");
+    // Hints distinguish outcome preference, conditional efficiency and purely descriptive counts.
+    expect(await one.locator("#completion-by-turn > .chart-direction").innerText()).toContain("Higher and further left is better");
+    expect(await one.locator("#completion-by-turn > .chart-direction").innerText()).toContain("same completed share in fewer turns");
+    expect(await one.locator(".comparison-details > .chart-direction").textContent()).toContain("Higher is better");
+    expect(await one.locator("#coverage > .chart-direction").innerText()).toContain("No preferred direction");
+    expect(await one.locator("#context-balance > .chart-direction").innerText()).toContain("No preferred direction");
+    expect(await one.locator('#behavior > .chart-direction').innerText()).toContain("No preferred direction");
+    for (const dimension of ["turns", "steps"]) {
+      const plot = one.locator(`#output-tokens-vs-${dimension}`);
+      expect(await plot.locator(":scope > .chart-direction").count()).toBe(await plot.locator(":scope > .vega-chart").count());
+    }
+    expect(await one.locator(".overview-distributions > .distribution > .chart-direction").count()).toBe(3);
+    expect(await one.locator('[data-metric="turns_to_first_pass"] > .chart-direction').innerText()).toContain("observed task completions only");
+    expect(await one.locator('[data-metric="total_tokens"] > .chart-direction').innerText()).toContain("not a quality");
+    // Descriptions, coverage tables and range controls must not separate hints from their diagrams.
+    for (const selector of ["#completion-by-turn > .completion-plot", "#output-tokens-vs-turns > .vega-chart",
+      "#output-tokens-vs-steps > .vega-chart", ".overview-distributions > .distribution > .vega-chart",
+      "#context-balance > .table-scroll", "#behavior > .vega-chart"]) {
+      for (const plot of await one.locator(selector).all()) {
+        expect(await plot.evaluate(element => element.previousElementSibling?.classList.contains("chart-direction"))).toBe(true);
+        const gap = await plot.evaluate(element => element.getBoundingClientRect().top -
+          element.previousElementSibling!.getBoundingClientRect().bottom);
+        expect(gap).toBeGreaterThanOrEqual(0);
+        expect(gap).toBeLessThanOrEqual(8);
+      }
+    }
     // The overview owns each key visualization once; coverage sits immediately before behaviors.
     expect(await one.locator(".taxonome-report > div > section").evaluateAll(sections => sections.map(section => section.id)))
       .toEqual(["comparison", "metrics", "coverage", "behavior", "sources", "evidence", "methodology"]);
@@ -237,7 +399,7 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
         .map(point => getComputedStyle(point).fill));
       expect(colors.length).toBeGreaterThan(0);
       expect(colors.every(color => color === curveColor)).toBe(true);
-      expect(await plot.locator(".role-axis-label text").allTextContents()).toContain("P1n=1");
+      expect(await plot.locator(".role-axis-label text").allTextContents()).toContain("Baselinen=1");
     }
     // Existing verdict filtering separates observed/negative, non-binary and failed findings.
     const verdictFilter = one.getByLabel("Finding verdict", { exact: true });
@@ -395,8 +557,56 @@ it.skipIf(!process.env.TAXONOME_REPORT_BROWSER)("runs the same compiled Observab
     expect(mobileBounds!.x).toBeGreaterThanOrEqual(12);
     expect(mobileBounds!.x + mobileBounds!.width).toBeLessThanOrEqual(390 - 12);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    // A pooled reference describes both historical revisions, not just its original pin.
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.evaluate(() => window.mountVersionedReport());
+    const baselineHeader = one.locator(".baseline-box");
+    expect(await baselineHeader.innerText()).toContain("2 attempts");
+    expect(await baselineHeader.innerText()).toContain("Pooled across profile versions");
+    expect(await baselineHeader.innerText()).not.toContain("@34");
+    expect(await baselineHeader.locator("code").count()).toBe(0);
+    const alternatives = one.locator(".alternative-surfaces");
+    expect(await alternatives.innerText()).toContain("Compared with");
+    expect(await alternatives.locator("li").count()).toBe(1);
+    expect(await alternatives.innerText()).toContain("Alternative surface");
+    expect(await alternatives.innerText()).not.toContain("baseline@35");
+    expect(await one.locator(".comparison-scope > .experiment-task").count()).toBe(1);
+    expect(await one.locator(".report-header > .experiment-task").count()).toBe(0);
+    expect(await one.locator(".comparison-scope").evaluate(element => element.getBoundingClientRect().height)).toBeLessThan(200);
+    // Display names are shared across diagrams; raw configuration and membership stay in details.
+    const legend = await one.locator("#completion-by-turn .completion-legend").innerText();
+    expect(legend).toContain("Baseline/reference · Baseline surface · n=2/2");
+    expect(legend).toContain("Alternative surface · n=2/2");
+    expect(legend).not.toMatch(/resources:|Product configuration unavailable|\b[PG]\d+\b/);
+    expect(await one.locator(".group-overview .surface-label").allTextContents())
+      .toEqual(["Baseline · Baseline surface", "Alternative surface"]);
+    for (const plot of await one.locator(".overview-distributions > .distribution").all()) {
+      const labels = await plot.locator(".role-axis-label text").allTextContents();
+      expect(labels.map(label => label.replaceAll(/\s/g, ""))).toContain("Baselinesurfacen=2");
+    }
+    expect(await one.locator("#context-balance thead > tr > th details > summary").allTextContents())
+      .toEqual(["Baseline · Baseline surface", "Alternative surface"]);
+    const referenceBefore = await baselineHeader.innerText();
+    const alternativeId = await alternatives.locator("li").getAttribute("data-profile-id");
+    await one.getByLabel("Profile", { exact: true }).selectOption(alternativeId!);
+    expect(await baselineHeader.innerText()).toBe(referenceBefore);
+    expect(await alternatives.locator("li").count()).toBe(1);
+    await baselineHeader.getByRole("link", { name: "View contributing versions" }).click();
+    await one.locator("#baseline-sources > summary").click();
+    expect(await one.locator("#baseline-sources tbody tr").count()).toBe(2);
+    expect(await one.locator("#baseline-sources").innerText()).toContain("Baseline @34");
+    expect(await one.locator("#baseline-sources").innerText()).toContain("Baseline @35");
+    // Exact-version inspection restores the explicit reference without pooling another revision.
+    await one.getByLabel("Aggregate versions", { exact: true }).uncheck();
+    expect(await baselineHeader.innerText()).toContain("Baseline · Baseline surface");
+    expect(await baselineHeader.innerText()).toContain("1 attempt");
+    expect(await baselineHeader.locator("code").count()).toBe(0);
+    expect(await one.locator("#completion-by-turn .completion-legend").innerText()).toContain("Baseline @34");
+    expect(await one.locator(".experiment-task").innerText()).toContain("Resolve a recorded issue and open a pull request.");
+    expect(await one.locator(".experiment-task").innerText()).not.toContain("scenario");
     await page.evaluate(() => window.reportViews.one!.dispose());
     expect(errors).toEqual([]);
+    await page.context().close();
   } finally {
     await browser.close();
     await new Promise<void>(resolve => server.close(() => resolve()));
