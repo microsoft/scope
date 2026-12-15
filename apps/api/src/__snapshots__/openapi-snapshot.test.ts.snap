@@ -146,6 +146,9 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "modelProvider": {
             "type": "string",
           },
+          "modelRoutingCatalog": {
+            "$ref": "#/components/schemas/ModelRoutingCatalog",
+          },
           "name": {
             "type": "string",
           },
@@ -626,6 +629,12 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             ],
             "type": "boolean",
           },
+          "observedModels": {
+            "items": {
+              "type": "string",
+            },
+            "type": "array",
+          },
           "passed": {
             "type": "boolean",
           },
@@ -751,6 +760,9 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
           "modelProvider": {
             "type": "string",
+          },
+          "modelRoutingCatalog": {
+            "$ref": "#/components/schemas/ModelRoutingCatalog",
           },
           "name": {
             "minLength": 1,
@@ -1118,6 +1130,9 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "model": {
             "type": "string",
           },
+          "modelRouting": {
+            "$ref": "#/components/schemas/ModelRouting",
+          },
           "name": {
             "maxLength": 128,
             "minLength": 1,
@@ -1145,7 +1160,53 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
         "required": [
           "name",
           "workerType",
-          "model",
+        ],
+        "type": "object",
+      },
+      "CreateProfileVersionInput": {
+        "properties": {
+          "agentVersion": {
+            "type": "string",
+          },
+          "extensions": {
+            "items": {
+              "type": "string",
+            },
+            "type": "array",
+          },
+          "mcpServers": {
+            "items": {
+              "type": "string",
+            },
+            "type": "array",
+          },
+          "model": {
+            "type": "string",
+          },
+          "modelRouting": {
+            "$ref": "#/components/schemas/ModelRouting",
+          },
+          "reasoningEffort": {
+            "type": "string",
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceBindingSpec",
+            },
+            "type": "array",
+          },
+          "skillRevisions": {
+            "items": {
+              "type": "string",
+            },
+            "type": "array",
+          },
+          "workerType": {
+            "type": "string",
+          },
+        },
+        "required": [
+          "workerType",
         ],
         "type": "object",
       },
@@ -1244,6 +1305,9 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
       },
       "CreateRequestInput": {
         "properties": {
+          "agentVersion": {
+            "type": "string",
+          },
           "agentsMd": {
             "type": "string",
           },
@@ -1253,8 +1317,19 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             },
             "type": "array",
           },
+          "codebase": {
+            "type": "string",
+          },
           "codebaseRevisionId": {
             "type": "string",
+          },
+          "count": {
+            "default": 1,
+            "deprecated": true,
+            "description": "Deprecated for composition. Use POST /api/v1/experiments and its requests array.",
+            "maximum": 10,
+            "minimum": 1,
+            "type": "number",
           },
           "extensions": {
             "items": {
@@ -1281,6 +1356,9 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
           "model": {
             "type": "string",
+          },
+          "modelRouting": {
+            "$ref": "#/components/schemas/ModelRouting",
           },
           "persona": {
             "$ref": "#/components/schemas/Persona",
@@ -1322,6 +1400,12 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
             "$ref": "#/components/schemas/Scenario",
           },
           "skillRevisions": {
+            "items": {
+              "type": "string",
+            },
+            "type": "array",
+          },
+          "skills": {
             "items": {
               "type": "string",
             },
@@ -1849,6 +1933,10 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
               "null",
             ],
           },
+          "matchingRequestCount": {
+            "minimum": 0,
+            "type": "integer",
+          },
           "progress": {
             "additionalProperties": {
               "properties": {
@@ -2086,6 +2174,15 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                 },
                 "model": {
                   "type": "string",
+                },
+                "modelRouting": {
+                  "$ref": "#/components/schemas/ModelRouting",
+                },
+                "observedModels": {
+                  "items": {
+                    "type": "string",
+                  },
+                  "type": "array",
                 },
                 "os": {
                   "properties": {
@@ -2574,6 +2671,9 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "model": {
             "type": "string",
           },
+          "modelRouting": {
+            "$ref": "#/components/schemas/ModelRouting",
+          },
           "persona": {
             "$ref": "#/components/schemas/Persona",
           },
@@ -2724,6 +2824,10 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                   "string",
                   "null",
                 ],
+              },
+              "matchingRequestCount": {
+                "minimum": 0,
+                "type": "integer",
               },
               "progress": {
                 "additionalProperties": {
@@ -2962,6 +3066,15 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                     },
                     "model": {
                       "type": "string",
+                    },
+                    "modelRouting": {
+                      "$ref": "#/components/schemas/ModelRouting",
+                    },
+                    "observedModels": {
+                      "items": {
+                        "type": "string",
+                      },
+                      "type": "array",
                     },
                     "os": {
                       "properties": {
@@ -3577,6 +3690,40 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
         ],
         "type": "object",
       },
+      "FusionRoutingTier": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+          },
+          "message": {
+            "type": "string",
+          },
+          "pickerVisible": {
+            "type": "boolean",
+          },
+          "reason": {
+            "type": "string",
+          },
+          "tier": {
+            "$ref": "#/components/schemas/FusionTier",
+          },
+        },
+        "required": [
+          "tier",
+          "enabled",
+          "pickerVisible",
+        ],
+        "type": "object",
+      },
+      "FusionTier": {
+        "enum": [
+          "standard",
+          "high",
+          "max",
+        ],
+        "type": "string",
+      },
       "GateConfig": {
         "properties": {
           "criteria": {
@@ -4089,6 +4236,69 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
         ],
         "type": "object",
       },
+      "ModelRouting": {
+        "additionalProperties": false,
+        "properties": {
+          "engine": {
+            "enum": [
+              "fusion",
+            ],
+            "type": "string",
+          },
+          "tier": {
+            "$ref": "#/components/schemas/FusionTier",
+          },
+        },
+        "required": [
+          "engine",
+          "tier",
+        ],
+        "type": "object",
+      },
+      "ModelRoutingCatalog": {
+        "additionalProperties": false,
+        "properties": {
+          "defaultTier": {
+            "$ref": "#/components/schemas/FusionTier",
+          },
+          "discoveredAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null",
+            ],
+          },
+          "engine": {
+            "enum": [
+              "fusion",
+            ],
+            "type": "string",
+          },
+          "error": {
+            "type": "string",
+          },
+          "status": {
+            "enum": [
+              "available",
+              "unavailable",
+            ],
+            "type": "string",
+          },
+          "tiers": {
+            "items": {
+              "$ref": "#/components/schemas/FusionRoutingTier",
+            },
+            "type": "array",
+          },
+        },
+        "required": [
+          "engine",
+          "status",
+          "tiers",
+          "discoveredAt",
+        ],
+        "type": "object",
+      },
       "PaginatedRunGroupsResponse": {
         "properties": {
           "cursors": {
@@ -4475,6 +4685,9 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "model": {
             "type": "string",
           },
+          "modelRouting": {
+            "$ref": "#/components/schemas/ModelRouting",
+          },
           "profileId": {
             "type": "string",
           },
@@ -4511,7 +4724,6 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "profileId",
           "version",
           "workerType",
-          "model",
           "createdAt",
           "projectId",
         ],
@@ -5324,6 +5536,9 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "model": {
             "type": "string",
           },
+          "modelRouting": {
+            "$ref": "#/components/schemas/ModelRouting",
+          },
           "persona": {
             "$ref": "#/components/schemas/Persona",
           },
@@ -5826,6 +6041,18 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                 },
                 "type": "array",
               },
+              "routingEngine": {
+                "items": {
+                  "$ref": "#/components/schemas/RunFacetBucket",
+                },
+                "type": "array",
+              },
+              "routingTier": {
+                "items": {
+                  "$ref": "#/components/schemas/RunFacetBucket",
+                },
+                "type": "array",
+              },
               "status": {
                 "items": {
                   "$ref": "#/components/schemas/RunFacetBucket",
@@ -5844,6 +6071,8 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
               "status",
               "outcome",
               "model",
+              "routingEngine",
+              "routingTier",
               "os",
               "priority",
               "agentVersion",
@@ -5931,6 +6160,12 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
           "mcpRegistered": {
             "type": "boolean",
+          },
+          "observedModels": {
+            "items": {
+              "type": "string",
+            },
+            "type": "array",
           },
           "os": {
             "properties": {
@@ -8608,6 +8843,9 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "modelProvider": {
             "type": "string",
           },
+          "modelRoutingCatalog": {
+            "$ref": "#/components/schemas/ModelRoutingCatalog",
+          },
           "name": {
             "type": "string",
           },
@@ -10940,6 +11178,42 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
               ],
             },
           },
+          {
+            "in": "query",
+            "name": "routingEngine",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                },
+                {
+                  "items": {
+                    "type": "string",
+                  },
+                  "type": "array",
+                },
+              ],
+            },
+          },
+          {
+            "in": "query",
+            "name": "routingTier",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                },
+                {
+                  "items": {
+                    "type": "string",
+                  },
+                  "type": "array",
+                },
+              ],
+            },
+          },
         ],
         "responses": {
           "200": {
@@ -11185,6 +11459,42 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
               "type": [
                 "integer",
                 "null",
+              ],
+            },
+          },
+          {
+            "in": "query",
+            "name": "routingEngine",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                },
+                {
+                  "items": {
+                    "type": "string",
+                  },
+                  "type": "array",
+                },
+              ],
+            },
+          },
+          {
+            "in": "query",
+            "name": "routingTier",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                },
+                {
+                  "items": {
+                    "type": "string",
+                  },
+                  "type": "array",
+                },
               ],
             },
           },
@@ -13935,6 +14245,9 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
                   "agentId": {
                     "type": "string",
                   },
+                  "modelRoutingCatalog": {
+                    "$ref": "#/components/schemas/ModelRoutingCatalog",
+                  },
                   "models": {
                     "items": {
                       "properties": {
@@ -14242,49 +14555,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "content": {
             "application/json": {
               "schema": {
-                "properties": {
-                  "agentVersion": {
-                    "type": "string",
-                  },
-                  "extensions": {
-                    "items": {
-                      "type": "string",
-                    },
-                    "type": "array",
-                  },
-                  "mcpServers": {
-                    "items": {
-                      "type": "string",
-                    },
-                    "type": "array",
-                  },
-                  "model": {
-                    "type": "string",
-                  },
-                  "reasoningEffort": {
-                    "type": "string",
-                  },
-                  "resources": {
-                    "items": {
-                      "$ref": "#/components/schemas/ResourceBindingSpec",
-                    },
-                    "type": "array",
-                  },
-                  "skillRevisions": {
-                    "items": {
-                      "type": "string",
-                    },
-                    "type": "array",
-                  },
-                  "workerType": {
-                    "type": "string",
-                  },
-                },
-                "required": [
-                  "workerType",
-                  "model",
-                ],
-                "type": "object",
+                "$ref": "#/components/schemas/CreateProfileVersionInput",
               },
             },
           },
@@ -16246,6 +16517,42 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           },
           {
             "in": "query",
+            "name": "routingEngine",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                },
+                {
+                  "items": {
+                    "type": "string",
+                  },
+                  "type": "array",
+                },
+              ],
+            },
+          },
+          {
+            "in": "query",
+            "name": "routingTier",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                },
+                {
+                  "items": {
+                    "type": "string",
+                  },
+                  "type": "array",
+                },
+              ],
+            },
+          },
+          {
+            "in": "query",
             "name": "os",
             "required": false,
             "schema": {
@@ -16527,37 +16834,7 @@ exports[`OpenAPI spec snapshot > matches the committed snapshot 1`] = `
           "content": {
             "application/json": {
               "schema": {
-                "allOf": [
-                  {
-                    "$ref": "#/components/schemas/CreateRequestInput",
-                  },
-                  {
-                    "default": undefined,
-                    "properties": {
-                      "agentVersion": {
-                        "type": "string",
-                      },
-                      "codebase": {
-                        "type": "string",
-                      },
-                      "count": {
-                        "default": 1,
-                        "deprecated": true,
-                        "description": "Deprecated for composition. Use POST /api/v1/experiments and its requests array.",
-                        "maximum": 10,
-                        "minimum": 1,
-                        "type": "number",
-                      },
-                      "skills": {
-                        "items": {
-                          "type": "string",
-                        },
-                        "type": "array",
-                      },
-                    },
-                    "type": "object",
-                  },
-                ],
+                "$ref": "#/components/schemas/CreateRequestInput",
               },
             },
           },

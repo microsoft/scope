@@ -4,8 +4,11 @@
 import type { Collection } from "mongodb";
 import {
   resolveAgentTarget,
+  selectableFusionTiers,
+  supportsFusionRouting,
   type AgentTargetRequirements,
   type CodingAgentDocument,
+  type ModelRouting,
 } from "shared";
 
 export type AgentTargetValidationFailure = {
@@ -16,6 +19,7 @@ export type AgentTargetValidationFailure = {
   activeVersions?: string[];
   supportedModels?: string[];
   unsupportedCapabilities?: string[];
+  supportedRoutingTiers?: string[];
 };
 
 export type AgentTargetValidationSuccess = {
@@ -24,6 +28,7 @@ export type AgentTargetValidationSuccess = {
   agentVersion: string;
   queueName: string;
   model?: string;
+  modelRouting?: ModelRouting;
 };
 
 export type AgentTargetValidationResult =
@@ -34,6 +39,7 @@ export interface ValidateAgentTargetOptions {
   workerType: string;
   requestedVersion?: string;
   model?: string;
+  modelRouting?: ModelRouting;
   requireModel?: boolean;
   subjectPlural?: string;
   requirements?: AgentTargetRequirements;
@@ -59,6 +65,14 @@ export async function validateAgentTarget(
     requirements = {},
     strictCapabilities = false,
   } = options;
+  if (options.model && options.modelRouting) {
+    return {
+      ok: false,
+      status: 400,
+      error: "model and modelRouting are mutually exclusive",
+      errorCode: "model_routing_conflict",
+    };
+  }
   const agent = await agentCollection.findOne({ _id: workerType });
   const target = resolveAgentTarget(
     agent,
@@ -79,8 +93,47 @@ export async function validateAgentTarget(
     };
   }
 
+  const resolvedAgent = target.agent;
+  const modelRouting = options.modelRouting;
+  if (modelRouting) {
+    if (!supportsFusionRouting(workerType, target.version)) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Agent version "${target.agentVersion}" for "${workerType}" does not support Fusion routing`,
+        errorCode: "agent_model_routing_unsupported",
+      };
+    }
+    const supportedRoutingTiers = selectableFusionTiers(
+      resolvedAgent.modelRoutingCatalog
+    );
+    if (resolvedAgent.modelRoutingCatalog?.status !== "available") {
+      return {
+        ok: false,
+        status: 400,
+        error:
+          resolvedAgent.modelRoutingCatalog?.error ??
+          `Fusion routing catalog is unavailable for agent "${workerType}"`,
+        errorCode: "model_routing_catalog_unavailable",
+      };
+    }
+    if (!supportedRoutingTiers.includes(modelRouting.tier)) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Fusion tier "${modelRouting.tier}" is not currently available for agent "${workerType}"`,
+        errorCode: "model_routing_tier_unavailable",
+        supportedRoutingTiers,
+      };
+    }
+  }
+
   let model = options.model;
-  if (!agent?.supportedModels || agent.supportedModels.length === 0) {
+  if (
+    !modelRouting &&
+    (!resolvedAgent.supportedModels ||
+      resolvedAgent.supportedModels.length === 0)
+  ) {
     if (requireModel) {
       return {
         ok: false,
@@ -89,24 +142,24 @@ export async function validateAgentTarget(
         errorCode: "agent_models_missing",
       };
     }
-  } else {
-    if (model && !agent.supportedModels.includes(model)) {
+  } else if (!modelRouting) {
+    if (model && !resolvedAgent.supportedModels.includes(model)) {
       return {
         ok: false,
         status: 400,
         error: `Invalid model "${model}" for agent "${workerType}"`,
         errorCode: "agent_model_unsupported",
-        supportedModels: agent.supportedModels,
+        supportedModels: resolvedAgent.supportedModels,
       };
     }
-    model ??= agent.defaultModel;
+    model ??= resolvedAgent.defaultModel;
     if (requireModel && !model) {
       return {
         ok: false,
         status: 400,
         error: `model is required for agent "${workerType}". Select one of supportedModels or set a defaultModel on the agent.`,
         errorCode: "agent_model_required",
-        supportedModels: agent.supportedModels,
+        supportedModels: resolvedAgent.supportedModels,
       };
     }
   }
@@ -117,6 +170,7 @@ export async function validateAgentTarget(
     agentVersion: target.agentVersion,
     queueName: target.queueName,
     ...(model ? { model } : {}),
+    ...(modelRouting ? { modelRouting } : {}),
   };
 }
 

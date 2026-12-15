@@ -25,6 +25,8 @@ export function runFilterQuery(params: URLSearchParams, search: string): RunFilt
     status: multi("status"),
     outcome: multi("outcome"),
     model: multi("model"),
+    routingEngine: multi("routingEngine"),
+    routingTier: multi("routingTier"),
     os: multi("os"),
     priority: multi("priority"),
     agentVersion: multi("version"),

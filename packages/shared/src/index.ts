@@ -23,6 +23,7 @@ export * from "./projects/index.js";
 export * from "./experiments/index.js";
 export * from "./taxonomies/index.js";
 export * from "./agent-version.js";
+export * from "./model-routing.js";
 export * from "./resolve-agent-version.js";
 export * from "./resolve-agent-target.js";
 export * from "./devproxy/index.js";

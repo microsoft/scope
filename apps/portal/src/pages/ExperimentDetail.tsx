@@ -72,6 +72,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
   Tabs,
   TabsContent,
   TabsList,
@@ -439,6 +446,8 @@ export function ExperimentDetail() {
   const [customizingColumns, setCustomizingColumns] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [routingEngines, setRoutingEngines] = useState<string[]>([]);
+  const [routingTiers, setRoutingTiers] = useState<string[]>([]);
   const [sortColumn, setSortColumn] =
     useState<RunSortColumn | null>(null);
   const [sortDirection, setSortDirection] =
@@ -504,10 +513,22 @@ export function ExperimentDetail() {
     return `/runs/${encodeURIComponent(requestId)}?${params}`;
   }, [id, activeExecutionId]);
   const selectedExecutionQuery = useQuery({
-    queryKey: ["experiment-execution", id, activeExecutionId, page, pageSize, Boolean(experimentQuery.data?.lifecycle)],
+    queryKey: [
+      "experiment-execution",
+      id,
+      activeExecutionId,
+      page,
+      pageSize,
+      routingEngines,
+      routingTiers,
+      Boolean(experimentQuery.data?.lifecycle),
+    ],
     queryFn: () => api.getExperimentExecution(id!, activeExecutionId!, {
       includeDeleted: Boolean(experimentQuery.data?.lifecycle),
-      requestOffset: (page - 1) * pageSize, requestLimit: pageSize,
+      requestOffset: (page - 1) * pageSize,
+      requestLimit: pageSize,
+      routingEngine: routingEngines.length ? routingEngines : undefined,
+      routingTier: routingTiers.length ? routingTiers : undefined,
     }),
     enabled: Boolean(id && activeExecutionId && experimentQuery.isSuccess),
     refetchInterval: !experimentQuery.data?.lifecycle && !isViewingHistorical && !["done", "failed", "blocked"].includes(experimentQuery.data?.readiness ?? "") ? 5_000 : false,
@@ -856,7 +877,7 @@ export function ExperimentDetail() {
 
   useEffect(() => {
     setPage(1);
-  }, [activeExecutionId, pageSize]);
+  }, [activeExecutionId, pageSize, routingEngines, routingTiers]);
 
   useEffect(() => {
     setSelectedRequestIds(new Set());
@@ -1373,6 +1394,57 @@ export function ExperimentDetail() {
                           void queryClient.invalidateQueries({ queryKey: ["runs"] });
                           setSelectedRequestIds(new Set()); setPage(1); setSearchParams({ tab: "runs" });
                         }} />}
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button variant="outline" size="sm">
+                            Routing engine
+                            {routingEngines.length > 0
+                              ? ` (${routingEngines.length})`
+                              : ""}
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuLabel>Requested engine</DropdownMenuLabel>
+                          <DropdownMenuCheckboxItem
+                            checked={routingEngines.includes("fusion")}
+                            onCheckedChange={() =>
+                              setRoutingEngines((current) =>
+                                current.includes("fusion") ? [] : ["fusion"]
+                              )
+                            }
+                          >
+                            Fusion
+                          </DropdownMenuCheckboxItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button variant="outline" size="sm">
+                            Routing tier
+                            {routingTiers.length > 0
+                              ? ` (${routingTiers.length})`
+                              : ""}
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuLabel>Requested tier</DropdownMenuLabel>
+                          {(["standard", "high", "max"] as const).map((tier) => (
+                            <DropdownMenuCheckboxItem
+                              key={tier}
+                              checked={routingTiers.includes(tier)}
+                              onCheckedChange={() =>
+                                setRoutingTiers((current) =>
+                                  current.includes(tier)
+                                    ? current.filter((value) => value !== tier)
+                                    : [...current, tier]
+                                )
+                              }
+                            >
+                              {tier.charAt(0).toUpperCase() + tier.slice(1)}
+                            </DropdownMenuCheckboxItem>
+                          ))}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                       {!isViewingHistorical && (
                         <Button
                           variant="outline"
@@ -1487,17 +1559,21 @@ export function ExperimentDetail() {
                         }
                         emptyState={
                           <div className="py-6 text-sm text-muted-foreground">
-                            {activeExecution.requestCount === 0
+                            {(activeExecution.matchingRequestCount ??
+                              activeExecution.requestCount) === 0
                               ? "This processing attempt has no runs."
-                              : `${activeExecution.requestCount} linked runs are stored outside the resolved response.`}
+                              : `${activeExecution.matchingRequestCount ?? activeExecution.requestCount} matching linked runs are stored outside the resolved response.`}
                           </div>
                         }
                         pagination={
-                          activeExecution.requestCount > 0
+                          (activeExecution.matchingRequestCount ??
+                            activeExecution.requestCount) > 0
                             ? {
                                 page,
                                 pageSize,
-                                total: activeExecution.requestCount,
+                                total:
+                                  activeExecution.matchingRequestCount ??
+                                  activeExecution.requestCount,
                                 pageSizeOptions: [10, 25, 50],
                                 onPageChange: setPage,
                                 onPageSizeChange: setPageSize,

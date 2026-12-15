@@ -3,6 +3,7 @@
 
 import { z } from "zod";
 import { ListModelsQuerySchema, ModelResponseSchema } from "shared";
+import { ModelRoutingCatalogSchema } from "shared";
 import { apiRoute } from "../openapi/api-route.js";
 import type { ModelDocument, RouteContext } from "../route-context.js";
 
@@ -28,6 +29,7 @@ const ModelSyncRequestSchema = z.object({
     }),
   ),
   scannedAt: z.string(),
+  modelRoutingCatalog: ModelRoutingCatalogSchema.optional(),
 });
 
 // GET /api/v1/models — list models (filterable by agentId and/or provider)
@@ -87,7 +89,7 @@ apiRoute(ctx.app, ctx.registry, {
     unchanged: z.array(z.string()),
   }),
   handler: async (req, res) => {
-    const { agentId, provider, models, scannedAt } = req.body;
+    const { agentId, provider, models, scannedAt, modelRoutingCatalog } = req.body;
     const now = new Date(scannedAt);
     const scannedModelIds = new Set<string>();
 
@@ -193,6 +195,7 @@ apiRoute(ctx.app, ctx.registry, {
           $set: {
             supportedModels: activeModelIds,
             ...(autoDefault ? { defaultModel: autoDefault } : {}),
+            ...(modelRoutingCatalog ? { modelRoutingCatalog } : {}),
             updatedAt: new Date(),
           },
         },

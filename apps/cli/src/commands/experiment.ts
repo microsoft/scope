@@ -19,6 +19,7 @@ import {
 import { errorText, label, successText, value } from "../utils/style.js";
 import { printStructuredReport } from "../utils/structured-report.js";
 import type { DisplayField, OutputFormat } from "../utils/types.js";
+import { formatModelRouting, type ModelRouting } from "shared/model-routing";
 
 interface ExperimentMetadata {
   name: string;
@@ -52,6 +53,7 @@ interface ExperimentExecution {
   version?: number;
   readiness?: string;
   requestCount: number;
+  matchingRequestCount?: number;
   requestOffset?: number;
   requests: ExperimentRequestSummary[];
   handlerProgress: JsonRecord;
@@ -90,6 +92,8 @@ interface ExperimentRequestSummary {
   outcome?: string;
   workerType?: string;
   model?: string;
+  modelRouting?: ModelRouting;
+  observedModels?: string[];
   profileId?: string;
   profileVersionId?: string;
 }
@@ -203,6 +207,16 @@ function parseBlocker(value: unknown): ExperimentBlocker {
 
 function parseRequestSummary(value: unknown): ExperimentRequestSummary {
   const request = asRecord(value, "experiment request");
+  const rawModelRouting = request.modelRouting;
+  const modelRouting =
+    rawModelRouting &&
+    typeof rawModelRouting === "object" &&
+    (rawModelRouting as Record<string, unknown>).engine === "fusion" &&
+    ["standard", "high", "max"].includes(
+      String((rawModelRouting as Record<string, unknown>).tier)
+    )
+      ? (rawModelRouting as ModelRouting)
+      : undefined;
   return {
     requestId: stringField(request, "requestId", "experiment request")!,
     runId: stringField(request, "runId", "experiment request")!,
@@ -211,6 +225,12 @@ function parseRequestSummary(value: unknown): ExperimentRequestSummary {
     outcome: stringField(request, "outcome", "experiment request", true),
     workerType: stringField(request, "workerType", "experiment request", true),
     model: stringField(request, "model", "experiment request", true),
+    modelRouting,
+    observedModels: Array.isArray(request.observedModels)
+      ? request.observedModels.filter(
+          (model): model is string => typeof model === "string"
+        )
+      : undefined,
     profileId: stringField(request, "profileId", "experiment request", true),
     profileVersionId: stringField(request, "profileVersionId", "experiment request", true),
   };
@@ -275,6 +295,10 @@ function parseExecution(value: unknown): ExperimentExecution {
     version:
       typeof execution.version === "number" ? execution.version : undefined,
     requestCount: typeof execution.requestCount === "number" ? execution.requestCount : requestVector.requestCount,
+    matchingRequestCount:
+      typeof execution.matchingRequestCount === "number"
+        ? execution.matchingRequestCount
+        : undefined,
     requestOffset: typeof execution.requestOffset === "number" ? execution.requestOffset : undefined,
     requests: requestVector.requests,
     ...selections(execution),
@@ -556,11 +580,23 @@ const fields: DisplayField[] = [
 ];
 
 /** Pass through member-page intent; the API owns bounds and default page size. */
-function memberQuery(options: { requestLimit?: string; requestOffset?: string; includeDeleted?: boolean }): string {
+function memberQuery(options: {
+  requestLimit?: string;
+  requestOffset?: string;
+  includeDeleted?: boolean;
+  routingEngine?: string[];
+  routingTier?: string[];
+}): string {
   const params = new URLSearchParams();
   if (options.includeDeleted) params.set("includeDeleted", "true");
   if (options.requestOffset !== undefined) params.set("requestOffset", options.requestOffset);
   if (options.requestLimit !== undefined) params.set("requestLimit", options.requestLimit);
+  for (const engine of options.routingEngine ?? []) {
+    params.append("routingEngine", engine);
+  }
+  for (const tier of options.routingTier ?? []) {
+    params.append("routingTier", tier);
+  }
   return params.size ? `?${params}` : "";
 }
 
@@ -581,10 +617,26 @@ function printMemberDetail(
   console.log(formatData([item], summaryFields, format));
   if (execution.requests.length) {
     console.log(formatData(execution.requests, [
-      { key: "requestId", label: "Request" }, { key: "runId", label: "Run" }, { key: "status", label: "Status" },
+      { key: "requestId", label: "Request" },
+      { key: "runId", label: "Run" },
+      {
+        key: "model",
+        label: "Requested model",
+        formatter: (request) =>
+          request.modelRouting
+            ? formatModelRouting(request.modelRouting)
+            : request.model ?? "unknown",
+      },
+      {
+        key: "observedModels",
+        label: "Observed models",
+        formatter: (request) => request.observedModels?.join(", ") || "unknown",
+      },
+      { key: "status", label: "Status" },
     ], "table"));
     const next = (execution.requestOffset ?? 0) + execution.requests.length;
-    if (next < execution.requestCount) console.log(`Next page: --request-offset ${next}`);
+    const tableTotal = execution.matchingRequestCount ?? execution.requestCount;
+    if (next < tableTotal) console.log(`Next page: --request-offset ${next}`);
   }
 }
 
@@ -1203,6 +1255,8 @@ export function registerExperimentCommands(program: Command): void {
         .option("--include-deleted", "Include a deleted Experiment")
         .option("--request-offset <number>", "First member position (zero-based)")
         .option("--request-limit <number>", "Maximum member summaries (0–100)")
+        .option("--routing-engine <engine...>", "Filter members by requested routing engine")
+        .option("--routing-tier <tier...>", "Filter members by requested routing tier")
         .option("-u, --url <url>", "API base URL", getDefaultApiUrl()),
     ),
   ).action(async (id: string, options) => {
@@ -1237,6 +1291,8 @@ export function registerExperimentCommands(program: Command): void {
         .argument("[executionId]", "Get one exact execution")
         .option("--request-offset <number>", "First member position in an exact execution (zero-based)")
         .option("--request-limit <number>", "Maximum members of the exact execution (0–100)")
+        .option("--routing-engine <engine...>", "Filter members by requested routing engine")
+        .option("--routing-tier <tier...>", "Filter members by requested routing tier")
         .option("--cursor <cursor>", "Continue from a list cursor")
         .option("--limit <number>", "Maximum items", Number.parseInt)
         .option("-u, --url <url>", "API base URL", getDefaultApiUrl()),

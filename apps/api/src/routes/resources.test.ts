@@ -4,7 +4,7 @@
 import express from "express";
 import { OpenAPIRegistry } from "@asteasolutions/zod-to-openapi";
 import request from "supertest";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Collection } from "mongodb";
 import {
   ResourceResolver,
@@ -152,7 +152,7 @@ function buildApp() {
   app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     res.status(500).json({ error: err.message });
   });
-  return { app, resourceCollection, revisionCollection };
+  return { app, resourceCollection, revisionCollection, resourceRevisionStore };
 }
 
 const createBody = {
@@ -222,6 +222,19 @@ describe("resource routes", () => {
       });
     expect(invalid.status).toBe(400);
     expect(invalid.body.error).toContain("both a parameter and an export");
+  });
+
+  it("falls back to the default revision list limit for a non-numeric ?limit=", async () => {
+    const { app, resourceRevisionStore } = buildApp();
+    const created = await request(app).post("/api/v1/resources?projectId=proj-a").send(createBody);
+    expect(created.status).toBe(201);
+    const listByResource = vi.spyOn(resourceRevisionStore, "listByResource");
+
+    const res = await request(app).get("/api/v1/resources/github-simulator/revisions?projectId=proj-a&limit=abc");
+
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveLength(1);
+    expect(listByResource).toHaveBeenCalledWith(expect.any(String), { limit: 50 });
   });
 
   it("does not expose mutation routes for immutable revisions", async () => {

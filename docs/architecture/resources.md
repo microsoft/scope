@@ -305,9 +305,12 @@ Published values are used in two places:
    unresolved placeholder fails the run and names every offender, because passing
    `${MCP_URL}` through literally fails much later inside the gateway as an
    opaque transport error.
-2. **Merged into the agent's subprocess environment** — `buildSubprocessEnv`
-   constructs a fixed object and never spreads `process.env`, so this is the only
-   way an agent-facing tool can learn where the run's resources are.
+2. **Merged into the agent's subprocess environment** — both Linux ACP workers
+   pass public exports, including `PATH`, into their agent launch environment.
+   Concealed names are excluded. Worker-owned authentication and proxy settings
+   take precedence over resource exports. Copilot's `buildSubprocessEnv`
+   constructs a fixed object; Claude adds the public exports to its existing ACP
+   environment overrides.
 
 ### Publishing without telling the agent
 
@@ -380,8 +383,9 @@ traffic for capture — but it can still introduce a name the agent's tooling re
 ## Worker support is a declared capability
 
 Provisioning is implemented per worker, so a resource-backed run is only routable
-to a worker that advertises `supportsResources` in its `agent.yaml`. Today that is
-`coder-acp-copilot`; the other workers declare it `false`. Submitting resources to
+to a worker that advertises `supportsResources` in its `agent.yaml`. The Linux
+`coder-acp-copilot` and `coder-acp-claude-code` workers support it; the Windows
+worker declares it `false`. Submitting resources to
 a worker without the capability is rejected at submit time (under
 `strictAgentCapabilities`) rather than accepted and silently ignored — a run whose
 declared database or simulator was never stood up would otherwise report a result
@@ -389,6 +393,64 @@ for an environment that never existed, which is worse than a rejection.
 
 The same check runs on resubmit, so changing a rerun's profile to one targeting a
 worker without resource support fails instead of quietly dropping the resources.
+
+### Claude Code lifecycle and rollout
+
+Claude uses the shared revision resolver and shell lifecycle runners, not a
+separate submission contract. The API still owns profile expansion, parameter
+validation and revision pinning. Setup runs after orphan cleanup and before MCP
+registration. Public and concealed exports are interpolated into hydrated MCP
+configurations (HTTP/SSE URLs and headers, or stdio commands, arguments and
+environment). Only public values reach the Claude ACP environment; neither
+resource channel may replace the acquired Anthropic authentication.
+
+The concealed store remains available to resource-installed wrappers until
+teardown. Setup failures release the attempted prefix, including a partially
+failed resource, in reverse order. The shared queue processor also invokes
+teardown after MCP registration or agent execution failures. Per-resource
+outcomes and `mcpRegistered` describe the current run and are reset before the
+processor is reused. A later MCP registration failure does not erase the fact
+that an earlier server registered successfully.
+
+Deploy the updated worker image **and re-register its `agent.yaml`** before
+expecting the catalog to advertise resource support. Updating the catalog alone
+would route resources to an older worker that ignores them. No Portal or CLI
+resource/profile contract changes are needed.
+
+### Agent-specific simulator wrappers
+
+Worker capability does not make an agent-specific resource script portable.
+The reported integration `github-simulator@r35` unconditionally checks
+`test -x /usr/local/bin/copilot` and installs a Copilot wrapper. Claude's image
+does not contain Copilot and must not acquire it just to satisfy this setup.
+Simulator lifecycle bodies are revisioned platform data, not checked-in
+configuration in this repository.
+
+The minimal compatibility change is to skip **only the Copilot-specific
+preflight and wrapper block** for the explicit Claude worker identity:
+
+```sh
+case "${WORKER_NAME:-}" in
+  coder-acp-claude-code)
+    printf '%s\n' 'Claude worker: Copilot authentication wrapper is not applicable.'
+    ;;
+  *)
+    test -x /usr/local/bin/copilot
+    # Keep the existing Copilot wrapper installation and isolation logic here.
+    ;;
+esac
+```
+
+Keep simulator provisioning, readiness checks, concealed-store publication,
+shared CLI tooling and teardown outside this gate. In particular, do not gate
+solely on whether the Copilot executable exists: a broken Copilot image must
+still fail its preflight rather than silently lose its isolation wrapper.
+Review the actual deployed script before publishing a new revision, verify that
+the Claude deployment preserves the image's `WORKER_NAME=coder-acp-claude-code`,
+and check both workers' tool isolation. Coordinate that revision and deployment
+explicitly; existing bindings pinned to `r35` do not automatically upgrade.
+No live resource edit, deployment or held benchmark submission is part of the
+worker implementation.
 
 ## Resources survive a resubmit
 
@@ -426,7 +488,7 @@ profile never declared.
   outcome, because losing cleanup should not mask the result the run produced.
 - Scripts run under `sh -e`, so a failing command aborts the phase instead of
   continuing into a half-provisioned state that still reports success.
-- Before the first setup phase the worker checks the Docker socket and fails with
+- Before the first setup phase the Copilot worker checks the Docker socket and fails with
   an explicit message. Without it, a container-backed resource fails inside its
   own script with a raw `permission denied ... /var/run/docker.sock`, which reads
   like a group-ownership problem even when it is an SELinux label denial.

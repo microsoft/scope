@@ -49,6 +49,7 @@ import {
 import {
   ListLayout,
   FilterSection,
+  CheckboxFilterGroup,
   BulkActionBar,
   CustomizeColumnsPanel,
   CustomizeColumnsLink,
@@ -74,7 +75,7 @@ import { runNavigationState } from "@/lib/run-navigation";
 import { RunFilters } from "@/components/runs-table/RunFilters";
 import { runFilterQuery } from "@/components/runs-table/run-filters";
 
-const FILTER_KEYS = ["worker", "status", "outcome", "taskPromptId", "experimentId", "submissionId", "criteria", "model", "profile", "os", "priority", "version", "dateFrom", "dateTo", "groupBy", "turns", "turnsOp", "maxIter", "maxIterOp"] as const;
+const FILTER_KEYS = ["worker", "status", "outcome", "taskPromptId", "experimentId", "submissionId", "criteria", "model", "routingEngine", "routingTier", "profile", "os", "priority", "version", "dateFrom", "dateTo", "groupBy", "turns", "turnsOp", "maxIter", "maxIterOp"] as const;
 
 /**
  * Describes how to fetch a given (1-based) page from the cursor-paginated
@@ -499,6 +500,8 @@ export function RunsList() {
 
   const experimentId = state.getFilter("experimentId") ?? undefined;
   const submissionId = state.getFilter("submissionId") ?? undefined;
+  const routingEngines = state.getFilterList("routingEngine");
+  const routingTiers = state.getFilterList("routingTier");
 
   // Numeric comparator filters: only sent to the API when value is set.
   // `*Op` defaults to "gte" (≥) so a value alone yields the most common "at
@@ -1238,6 +1241,17 @@ export function RunsList() {
     [facets],
   );
   const modelOptions = useMemo(() => dynamicFacetOptions(facets?.model), [facets]);
+  const routingEngineOptions = useMemo(
+    () => dynamicFacetOptions(facets?.routingEngine),
+    [facets],
+  );
+  const routingTierOptions = useMemo(
+    () =>
+      dynamicFacetOptions(facets?.routingTier, {
+        labelFor: (value) => value.charAt(0).toUpperCase() + value.slice(1),
+      }),
+    [facets],
+  );
   const profileOptions = useMemo(
     () =>
       dynamicFacetOptions(facets?.profileId, {
@@ -1674,7 +1688,7 @@ export function RunsList() {
           }}
           refreshing={isRefetching}
           sortablePageKey="runs"
-          defaultSectionOrder={["created", "iterations", "worker", "status", "outcome", "model", "profile", "version", "os", "priority", "correlation", "groupby"]}
+          defaultSectionOrder={["created", "iterations", "worker", "status", "outcome", "model", "routing", "profile", "version", "os", "priority", "correlation", "groupby"]}
           footer={<CustomizeColumnsLink onClick={() => setCustomizeOpen(true)} />}
         >
           <FilterSection title="Correlation IDs" storageKey="runs-correlation" sortableId="correlation" defaultOpen={false}>
@@ -1709,6 +1723,20 @@ export function RunsList() {
               />
             </div>
           </FilterSection>
+          {(routingEngineOptions.length > 0 || routingTierOptions.length > 0) && (
+            <FilterSection title="Automatic routing" storageKey="runs-routing" defaultOpen={false} sortableId="routing">
+              <div className="space-y-4">
+                {routingEngineOptions.length > 0 && (
+                  <CheckboxFilterGroup options={routingEngineOptions} selected={routingEngines}
+                    onToggle={value => state.toggleFilterValue("routingEngine", value)} />
+                )}
+                {routingTierOptions.length > 0 && (
+                  <CheckboxFilterGroup options={routingTierOptions} selected={routingTiers}
+                    onToggle={value => state.toggleFilterValue("routingTier", value)} />
+                )}
+              </div>
+            </FilterSection>
+          )}
         </RunFilters>
       }
       detail={detailOutlet}

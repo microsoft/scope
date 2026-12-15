@@ -70,6 +70,30 @@ RUN apt-get update && apt-get install -y \
 
 ENV PATH="/root/.cargo/bin:/root/.local/bin:$PATH"
 
+# --- Copilot CLI stage: install the standalone GitHub release binary ---
+FROM base AS copilot-cli
+
+ARG COPILOT_CLI_VERSION
+RUN set -eux; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) COPILOT_ARCH=x64 ;; \
+      arm64) COPILOT_ARCH=arm64 ;; \
+      *) echo "Unsupported Copilot CLI architecture: $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
+    COPILOT_ASSET="copilot-linux-${COPILOT_ARCH}.tar.gz"; \
+    COPILOT_RELEASE_URL="https://github.com/github/copilot-cli/releases/download/v${COPILOT_CLI_VERSION}"; \
+    curl -fL --retry 5 --retry-all-errors --retry-delay 2 \
+      -o "/tmp/${COPILOT_ASSET}" "${COPILOT_RELEASE_URL}/${COPILOT_ASSET}"; \
+    curl -fL --retry 5 --retry-all-errors --retry-delay 2 \
+      -o /tmp/SHA256SUMS.txt "${COPILOT_RELEASE_URL}/SHA256SUMS.txt"; \
+    grep -F "  ${COPILOT_ASSET}" /tmp/SHA256SUMS.txt > /tmp/copilot.sha256; \
+    (cd /tmp && sha256sum -c copilot.sha256); \
+    mkdir -p /tmp/copilot-cli; \
+    tar -xzf "/tmp/${COPILOT_ASSET}" -C /tmp/copilot-cli; \
+    install -m 0755 /tmp/copilot-cli/copilot /usr/local/bin/copilot; \
+    test "$(copilot --version | sed -n '1p')" = "GitHub Copilot CLI ${COPILOT_CLI_VERSION}."; \
+    rm -rf "/tmp/${COPILOT_ASSET}" /tmp/SHA256SUMS.txt /tmp/copilot.sha256 /tmp/copilot-cli
+
 # --- Builder stage: compile TypeScript ---
 FROM base AS builder
 
@@ -101,8 +125,7 @@ RUN node -e "const{parse}=require(require.resolve('yaml',{paths:['/app/packages/
 
 # --- Dev stage: hot reload with tsx watch ---
 FROM builder AS dev
-ARG COPILOT_CLI_VERSION
-RUN NPM_CONFIG_REGISTRY="${NPM_CONFIG_REGISTRY}" npm install -g @github/copilot@${COPILOT_CLI_VERSION}
+COPY --from=copilot-cli /usr/local/bin/copilot /usr/local/bin/copilot
 
 # Use existing node user (UID 1000) so coding agents allow bypassPermissions mode
 RUN mkdir -p /workspace && chown node:node /workspace
@@ -119,11 +142,11 @@ USER node
 CMD ["/app/scripts/dev-entrypoint.sh"]
 
 # --- Production stage ---
-FROM base
+FROM base AS production
 
-# Install GitHub Copilot CLI globally
+# Install the same verified standalone CLI binary used by the dev stage
 ARG COPILOT_CLI_VERSION
-RUN NPM_CONFIG_REGISTRY="${NPM_CONFIG_REGISTRY}" npm install -g @github/copilot@${COPILOT_CLI_VERSION}
+COPY --from=copilot-cli /usr/local/bin/copilot /usr/local/bin/copilot
 
 WORKDIR /app
 

@@ -143,6 +143,9 @@
           "modelProvider": {
             "type": "string"
           },
+          "modelRoutingCatalog": {
+            "$ref": "#/components/schemas/ModelRoutingCatalog"
+          },
           "name": {
             "type": "string"
           },
@@ -623,6 +626,12 @@
             ],
             "type": "boolean"
           },
+          "observedModels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "passed": {
             "type": "boolean"
           },
@@ -748,6 +757,9 @@
           },
           "modelProvider": {
             "type": "string"
+          },
+          "modelRoutingCatalog": {
+            "$ref": "#/components/schemas/ModelRoutingCatalog"
           },
           "name": {
             "minLength": 1,
@@ -1115,6 +1127,9 @@
           "model": {
             "type": "string"
           },
+          "modelRouting": {
+            "$ref": "#/components/schemas/ModelRouting"
+          },
           "name": {
             "maxLength": 128,
             "minLength": 1,
@@ -1141,8 +1156,54 @@
         },
         "required": [
           "name",
-          "workerType",
-          "model"
+          "workerType"
+        ],
+        "type": "object"
+      },
+      "CreateProfileVersionInput": {
+        "properties": {
+          "agentVersion": {
+            "type": "string"
+          },
+          "extensions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "mcpServers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "model": {
+            "type": "string"
+          },
+          "modelRouting": {
+            "$ref": "#/components/schemas/ModelRouting"
+          },
+          "reasoningEffort": {
+            "type": "string"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceBindingSpec"
+            },
+            "type": "array"
+          },
+          "skillRevisions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "workerType": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workerType"
         ],
         "type": "object"
       },
@@ -1241,6 +1302,9 @@
       },
       "CreateRequestInput": {
         "properties": {
+          "agentVersion": {
+            "type": "string"
+          },
           "agentsMd": {
             "type": "string"
           },
@@ -1250,8 +1314,19 @@
             },
             "type": "array"
           },
+          "codebase": {
+            "type": "string"
+          },
           "codebaseRevisionId": {
             "type": "string"
+          },
+          "count": {
+            "default": 1,
+            "deprecated": true,
+            "description": "Deprecated for composition. Use POST /api/v1/experiments and its requests array.",
+            "maximum": 10,
+            "minimum": 1,
+            "type": "number"
           },
           "extensions": {
             "items": {
@@ -1278,6 +1353,9 @@
           },
           "model": {
             "type": "string"
+          },
+          "modelRouting": {
+            "$ref": "#/components/schemas/ModelRouting"
           },
           "persona": {
             "$ref": "#/components/schemas/Persona"
@@ -1319,6 +1397,12 @@
             "$ref": "#/components/schemas/Scenario"
           },
           "skillRevisions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "skills": {
             "items": {
               "type": "string"
             },
@@ -1846,6 +1930,10 @@
               "null"
             ]
           },
+          "matchingRequestCount": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "progress": {
             "additionalProperties": {
               "properties": {
@@ -2083,6 +2171,15 @@
                 },
                 "model": {
                   "type": "string"
+                },
+                "modelRouting": {
+                  "$ref": "#/components/schemas/ModelRouting"
+                },
+                "observedModels": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "os": {
                   "properties": {
@@ -2571,6 +2668,9 @@
           "model": {
             "type": "string"
           },
+          "modelRouting": {
+            "$ref": "#/components/schemas/ModelRouting"
+          },
           "persona": {
             "$ref": "#/components/schemas/Persona"
           },
@@ -2721,6 +2821,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "matchingRequestCount": {
+                "minimum": 0,
+                "type": "integer"
               },
               "progress": {
                 "additionalProperties": {
@@ -2959,6 +3063,15 @@
                     },
                     "model": {
                       "type": "string"
+                    },
+                    "modelRouting": {
+                      "$ref": "#/components/schemas/ModelRouting"
+                    },
+                    "observedModels": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
                     },
                     "os": {
                       "properties": {
@@ -3574,6 +3687,40 @@
         ],
         "type": "object"
       },
+      "FusionRoutingTier": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          },
+          "pickerVisible": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "tier": {
+            "$ref": "#/components/schemas/FusionTier"
+          }
+        },
+        "required": [
+          "tier",
+          "enabled",
+          "pickerVisible"
+        ],
+        "type": "object"
+      },
+      "FusionTier": {
+        "enum": [
+          "standard",
+          "high",
+          "max"
+        ],
+        "type": "string"
+      },
       "GateConfig": {
         "properties": {
           "criteria": {
@@ -4086,6 +4233,69 @@
         ],
         "type": "object"
       },
+      "ModelRouting": {
+        "additionalProperties": false,
+        "properties": {
+          "engine": {
+            "enum": [
+              "fusion"
+            ],
+            "type": "string"
+          },
+          "tier": {
+            "$ref": "#/components/schemas/FusionTier"
+          }
+        },
+        "required": [
+          "engine",
+          "tier"
+        ],
+        "type": "object"
+      },
+      "ModelRoutingCatalog": {
+        "additionalProperties": false,
+        "properties": {
+          "defaultTier": {
+            "$ref": "#/components/schemas/FusionTier"
+          },
+          "discoveredAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "engine": {
+            "enum": [
+              "fusion"
+            ],
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "available",
+              "unavailable"
+            ],
+            "type": "string"
+          },
+          "tiers": {
+            "items": {
+              "$ref": "#/components/schemas/FusionRoutingTier"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "engine",
+          "status",
+          "tiers",
+          "discoveredAt"
+        ],
+        "type": "object"
+      },
       "PaginatedRunGroupsResponse": {
         "properties": {
           "cursors": {
@@ -4472,6 +4682,9 @@
           "model": {
             "type": "string"
           },
+          "modelRouting": {
+            "$ref": "#/components/schemas/ModelRouting"
+          },
           "profileId": {
             "type": "string"
           },
@@ -4508,7 +4721,6 @@
           "profileId",
           "version",
           "workerType",
-          "model",
           "createdAt",
           "projectId"
         ],
@@ -5321,6 +5533,9 @@
           "model": {
             "type": "string"
           },
+          "modelRouting": {
+            "$ref": "#/components/schemas/ModelRouting"
+          },
           "persona": {
             "$ref": "#/components/schemas/Persona"
           },
@@ -5823,6 +6038,18 @@
                 },
                 "type": "array"
               },
+              "routingEngine": {
+                "items": {
+                  "$ref": "#/components/schemas/RunFacetBucket"
+                },
+                "type": "array"
+              },
+              "routingTier": {
+                "items": {
+                  "$ref": "#/components/schemas/RunFacetBucket"
+                },
+                "type": "array"
+              },
               "status": {
                 "items": {
                   "$ref": "#/components/schemas/RunFacetBucket"
@@ -5841,6 +6068,8 @@
               "status",
               "outcome",
               "model",
+              "routingEngine",
+              "routingTier",
               "os",
               "priority",
               "agentVersion",
@@ -5928,6 +6157,12 @@
           },
           "mcpRegistered": {
             "type": "boolean"
+          },
+          "observedModels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "os": {
             "properties": {
@@ -8602,6 +8837,9 @@
           "modelProvider": {
             "type": "string"
           },
+          "modelRoutingCatalog": {
+            "$ref": "#/components/schemas/ModelRoutingCatalog"
+          },
           "name": {
             "type": "string"
           },
@@ -10933,6 +11171,42 @@
                 "null"
               ]
             }
+          },
+          {
+            "in": "query",
+            "name": "routingEngine",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "routingTier",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              ]
+            }
           }
         ],
         "responses": {
@@ -11179,6 +11453,42 @@
               "type": [
                 "integer",
                 "null"
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "routingEngine",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "routingTier",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
               ]
             }
           }
@@ -13929,6 +14239,9 @@
                   "agentId": {
                     "type": "string"
                   },
+                  "modelRoutingCatalog": {
+                    "$ref": "#/components/schemas/ModelRoutingCatalog"
+                  },
                   "models": {
                     "items": {
                       "properties": {
@@ -14236,49 +14549,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "properties": {
-                  "agentVersion": {
-                    "type": "string"
-                  },
-                  "extensions": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": "array"
-                  },
-                  "mcpServers": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": "array"
-                  },
-                  "model": {
-                    "type": "string"
-                  },
-                  "reasoningEffort": {
-                    "type": "string"
-                  },
-                  "resources": {
-                    "items": {
-                      "$ref": "#/components/schemas/ResourceBindingSpec"
-                    },
-                    "type": "array"
-                  },
-                  "skillRevisions": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": "array"
-                  },
-                  "workerType": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "workerType",
-                  "model"
-                ],
-                "type": "object"
+                "$ref": "#/components/schemas/CreateProfileVersionInput"
               }
             }
           }
@@ -16239,6 +16510,42 @@
           },
           {
             "in": "query",
+            "name": "routingEngine",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "routingTier",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
             "name": "os",
             "required": false,
             "schema": {
@@ -16520,36 +16827,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "allOf": [
-                  {
-                    "$ref": "#/components/schemas/CreateRequestInput"
-                  },
-                  {
-                    "properties": {
-                      "agentVersion": {
-                        "type": "string"
-                      },
-                      "codebase": {
-                        "type": "string"
-                      },
-                      "count": {
-                        "default": 1,
-                        "deprecated": true,
-                        "description": "Deprecated for composition. Use POST /api/v1/experiments and its requests array.",
-                        "maximum": 10,
-                        "minimum": 1,
-                        "type": "number"
-                      },
-                      "skills": {
-                        "items": {
-                          "type": "string"
-                        },
-                        "type": "array"
-                      }
-                    },
-                    "type": "object"
-                  }
-                ]
+                "$ref": "#/components/schemas/CreateRequestInput"
               }
             }
           }

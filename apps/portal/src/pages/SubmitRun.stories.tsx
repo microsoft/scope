@@ -85,6 +85,8 @@ export const ExperimentProgressiveDisclosure: Story = {
 
     await expect(await canvas.findByText("Gate pipeline")).toBeInTheDocument();
     await expect(canvas.getByText("Which profiles should run this scenario?")).toBeVisible();
+    await expect(canvas.queryByLabelText("Model *")).not.toBeInTheDocument();
+    await expect(canvas.queryByLabelText("Fusion tier *")).not.toBeInTheDocument();
     await expect(canvas.getByText("Select at least one profile to add runs to this Experiment")).toBeVisible();
     await expect(
       canvas.getByRole("switch", { name: "Toggle advanced options" }),

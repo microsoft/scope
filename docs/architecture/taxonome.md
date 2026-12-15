@@ -213,6 +213,11 @@ Content-addressed whole-run inputs keep their saved hash and source-map checks
 without reading mutable turn locations. Validated caller request IDs survive
 absent optional wrapper metadata in completed summary members.
 
+CLI batch run wrappers include a deterministic selected-source suffix so equal
+trajectories from distinct files remain separate. Readout validation verifies
+that suffix against the exact persisted source origin while retaining the
+physical run ID in assessment evidence; unrelated run IDs remain invalid.
+
 The shared report contains `schema_version: scope/taxonomy-readout/v1`,
 `taxonomy_digest`, exact `members`, total outcome `coverage`, `failed_runs`,
 and scenario/profile `groups`. Completed, runtime-failure, missing and
