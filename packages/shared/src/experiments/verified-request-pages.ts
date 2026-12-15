@@ -10,7 +10,7 @@ import { assertExperimentRequestEntryBudget } from "./layout.js";
 import { experimentRequestIdentity } from "./routing.js";
 import type { ExperimentRequestState, FixedPayload } from "./types.js";
 
-type RequestIdentity = Pick<ExperimentRequestState, "requestId" | "runId">;
+type RequestIdentity = Pick<ExperimentRequestState, "requestId" | "runId" | "taxonomyOutcome">;
 type InsertState = (position: number, state: ExperimentRequestState) => void;
 type VectorIndex = import("node:sqlite").DatabaseSync;
 
@@ -89,6 +89,7 @@ export async function* verifiedRequestPages(
   vectorFingerprint: string,
   pageSize: number,
   populate: (insert: InsertState) => Promise<void>,
+  includeTaxonomyOutcome = false,
 ): AsyncGenerator<readonly RequestIdentity[]> {
   if (!Number.isSafeInteger(pageSize) || pageSize < 1) {
     throw new RangeError("Experiment vector pageSize must be a positive safe integer");
@@ -105,10 +106,12 @@ export async function* verifiedRequestPages(
 
       // Never re-read Mongo after verification: mutable projections may have advanced.
       let page: RequestIdentity[] = [];
-      const members = db.prepare("SELECT member FROM vector ORDER BY position");
+      const members = db.prepare(includeTaxonomyOutcome
+        ? "SELECT state AS value FROM vector ORDER BY position"
+        : "SELECT member AS value FROM vector ORDER BY position");
       for (const row of members.iterate()) {
-        const member: RequestIdentity = JSON.parse(row.member as string);
-        page.push(member);
+        const { requestId, runId, taxonomyOutcome }: RequestIdentity = JSON.parse(row.value as string);
+        page.push({ requestId, runId, ...(taxonomyOutcome && { taxonomyOutcome }) });
         if (page.length === limit) {
           yield page;
           page = [];

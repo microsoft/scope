@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -95,6 +95,22 @@ describe("Scope taxonomy CLI", () => {
     ]);
   });
 
+  it("uses exact project, attempt and opaque selectors for history browsing and downloads", async () => {
+    const fetch = vi.fn<(r: Request) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json({ data: [], nextCursor: "cursor" }))
+      .mockResolvedValueOnce(Response.json({ assessment: { outcome: "not-evaluable" } }))
+      .mockResolvedValueOnce(Response.json({ results: [] }));
+    vi.stubGlobal("fetch", fetch);
+    await run(["run", "taxonomy-history", "req", "old", "--limit", "10", "--after", "a/b", "--project", "p"]);
+    await run(["run", "taxonomy-history", "req", "old", "assessment", "--project", "p"]);
+    await run(["run", "taxonomy", "req", "old", "--assessment-id", "assessment", "--project", "p"]);
+    expect(fetch.mock.calls.map(([r]) => r.url)).toEqual([
+      `${url}/alternate/requests/req/runs/old/taxonomy-assessments?limit=10&after=a%2Fb&projectId=p`,
+      `${url}/alternate/requests/req/runs/old/taxonomy-assessments/assessment?projectId=p`,
+      `${url}/alternate/requests/req/runs/old/taxonomy-evaluation/json?assessmentId=assessment&projectId=p`,
+    ]);
+  });
+
   it.each(["complete", "corrupt"])("downloads generation-pinned complete interactive JSON (%s)", async mode => {
     const body = Buffer.from('{"schema_version":"taxonome/interactive-report/v1","title":"Complete"}');
     const fetch = vi.fn<(r: Request) => Promise<Response>>()
@@ -111,7 +127,23 @@ describe("Scope taxonomy CLI", () => {
       [`${url}/alternate/experiments/exp/taxonomy-readout/interactive/json?executionId=exec&taxonomyRevisionId=pin&generation=g1&projectId=p`, "Bearer unit-token"],
     ]);
     expect(await readFile(destination)).toEqual(mode === "complete" ? body : Buffer.from("previous complete report"));
+    if (mode === "complete" && process.platform !== "win32") expect((await stat(destination)).mode & 0o777).toBe(0o600);
     if (mode === "corrupt") expect(process.exitCode).toBe(1);
+  });
+
+  it("publishes the pinned offline HTML attachment through the same private file path as JSON", async () => {
+    const body = "<!doctype html><title>Fixture</title>";
+    const fetch = vi.fn<(r: Request) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json({ status: "done", experimentExecutionId: "exec", taxonomyRevisionId: "pin",
+        interactive: { status: "done", schemaVersion: "taxonome/interactive-report/v1", generation: "g1", memberCount: 1,
+          contentIntegrity: { sizeBytes: 2, sha256: createHash("sha256").update("{}").digest("hex") } } }))
+      .mockResolvedValueOnce(new Response(body, { headers: { "content-type": "text/html; charset=utf-8" } }));
+    vi.stubGlobal("fetch", fetch);
+    const destination = join(directory, "offline.html");
+    await run(["experiment", "taxonomy-readout", "exp", "--project", "p", "--format", "interactive-html", "-o", destination]);
+    expect(await readFile(destination, "utf8")).toBe(body);
+    expect(fetch.mock.calls[1][0].url).toContain("/interactive/html?executionId=exec&taxonomyRevisionId=pin&generation=g1");
+    if (process.platform !== "win32") expect((await stat(destination)).mode & 0o777).toBe(0o600);
   });
 
   it.each(["complete", "corrupt", "superseded"])("verifies and atomically saves multipart JSON (%s)", async mode => {

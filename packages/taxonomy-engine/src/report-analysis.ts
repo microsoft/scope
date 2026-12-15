@@ -62,11 +62,51 @@ function referenceSurfaces(reference: AnalysisReference, report: InteractiveRepo
     const evaluation = /^\/evaluations\/(\d+)(?:\/|$)/u.exec(reference.pointer);
     const fact = /^\/analysis_facts\/facts\/(\d+)(?:\/|$)/u.exec(reference.pointer);
     if (fact) return [report.analysis_facts!.facts[Number(fact[1])]?.surface_id ?? ""];
+    // These records carry their original profile owner; nested baselines are
+    // owned by the baseline itself, not the comparison that contains them.
+    const owned = /^(\/(?:profiles|comparisons|summaries)\/\d+|\/imported_results\/runs\/\d+|\/run_metrics\/(?:samples|summaries)\/\d+)(\/baseline)?(?:\/|$)/u.exec(reference.pointer);
+    if (owned) {
+      const record = resolveReportPointer(report, owned[1]! + (owned[2] ?? ""));
+      if (record && typeof record === "object") {
+        const owner = owned[1]!.startsWith("/profiles/") ? ("id" in record ? record.id : undefined)
+          : owned[1]!.startsWith("/imported_results/") ? ("profileId" in record ? record.profileId : undefined)
+            : "profile_id" in record ? record.profile_id : undefined;
+        return report.analysis_facts!.surfaces.filter(surface =>
+          typeof owner === "string" && surface.profile_ids.includes(owner)).map(surface => surface.id);
+      }
+    }
     memberId = member ? report.members[Number(member[1])]?.id
       : evaluation ? report.evaluations[Number(evaluation[1])]?.member_id : undefined;
   }
   const member = report.members.find(member => member.id === memberId);
   return report.analysis_facts!.surfaces.filter(surface => member && surface.profile_ids.includes(member.run.profile.id)).map(surface => surface.id);
+}
+
+/** Pointer ancestry uses segment boundaries, not textual prefix coincidence. */
+function containsPointer(parent: string, child: string): boolean {
+  return parent === child || parent === "" || child.startsWith(`${parent}/`);
+}
+
+/** Raw inputs and isolated fact fields do not contain the computed fact contract. */
+function referenceCoversFact(reference: AnalysisReference, factIndex: number): boolean {
+  if (reference.dataset !== "report") return false;
+  const factPointer = `/analysis_facts/facts/${factIndex}`;
+  return containsPointer(reference.pointer, factPointer);
+}
+
+/** Cancellation remains effective even if an injected transport ignores its signal. */
+async function withAnalysisSignal<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
+  let onAbort: () => void = () => {};
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(signal.reason);
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([operation, aborted]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
 }
 
 /** Structural validity is necessary, not a guarantee of semantic prose truth. */
@@ -89,6 +129,12 @@ export function validateReportSynthesis(raw: unknown, tools: ReportAnalysisTools
       tools.validateReference(reference, {
         section: "insights", item_index: itemIndex, source_index: sourceIndex, counterexample_index: counterexampleIndex,
       })));
+    for (const factId of insight.fact_ids) {
+      const factIndex = facts.facts.findIndex(fact => fact.id === factId);
+      if (!insight.sources.some(reference => referenceCoversFact(reference, factIndex))) {
+        throw new Error("Insight fact is not covered by its cited successful retrievals");
+      }
+    }
     if (!insight.sources.some(reference => referenceSurfaces(reference, report).some(id => insight.surface_ids.includes(id)))) {
       throw new Error("Insight has no source associated with its recorded surface");
     }
@@ -106,7 +152,13 @@ export function validateReportSynthesis(raw: unknown, tools: ReportAnalysisTools
       throw new Error("Recommendation friction has no source for its recorded surface");
     }
   }
-  if (/\b\d+(?:[.,]\d+)?\s*(?:%|(?:percent|tokens|seconds|turns|attempts|trajectories)\b)/i.test(JSON.stringify(synthesis))) {
+  const narrative = [
+    ...synthesis.insights.flatMap(insight => [insight.title, insight.explanation, ...insight.limitations,
+      ...insight.counterexamples.map(example => example.explanation)]),
+    ...synthesis.recommendations.flatMap(recommendation => [recommendation.title, recommendation.recorded_friction,
+      recommendation.proposed_change, recommendation.expected_benefit_hypothesis, recommendation.validation_exercise]),
+  ];
+  if (narrative.some(text => /\b\d+(?:[.,]\d+)?\s*(?:%|(?:percent(?:age)?(?:[-\s]+points?)?|tokens|seconds|turns|attempts|trajectories)\b)/i.test(text))) {
     throw new Error("Measured numeric prose is not permitted; reference verified software fact_ids");
   }
   return synthesis;
@@ -151,26 +203,40 @@ export async function generateInteractiveReport(
     }
   }
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(new Error("Analysis overall generation deadline exceeded")), 180_000);
   const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
   const tools = new ReportAnalysisTools(input, DEFAULT_ANALYSIS_TOOL_LIMITS, signal);
   const prompt = reportAnalysisPrompt(input, tools.inputHash);
   const model = options.model ?? DEFAULT_MODEL;
   const configuration = configurationDigest(model, prompt);
   const started = new Date().toISOString();
+  const timeout = setTimeout(() => controller.abort(new Error("Analysis overall generation deadline exceeded")), 180_000);
   let transport: CopilotAnalysisTransport | undefined;
   let primary: unknown;
   let output: InteractiveReport | undefined;
   try {
     // Same credential/catalog/isolation machinery and effort as behavioral assessments; no retries.
     transport = await (options.openTransport ?? openCopilotTransport)(model, undefined, { signal });
+    signal.throwIfAborted();
     const sdkTools: Tool[] = prompt.tools.map(tool => ({
       ...tool,
-      handler: async (args: unknown) => JSON.stringify(await tools.invoke(tool.name as AnalysisToolName, args)),
+      handler: async (args: unknown) => {
+        try {
+          const result = await tools.invoke(tool.name as AnalysisToolName, args);
+          if (result.status === "error" || ("fatal" in result && result.fatal === true)) {
+            const error = new Error(result.message ?? "Fatal analysis evidence failure");
+            controller.abort(error);
+            throw error;
+          }
+          return JSON.stringify(result);
+        } catch (error) {
+          controller.abort(error);
+          throw error;
+        }
+      },
     }));
-    const completion = await transport.analyze(prompt.system, prompt.user, sdkTools, signal);
+    const completion = await withAnalysisSignal(transport.analyze(prompt.system, prompt.user, sdkTools, signal), signal);
     signal.throwIfAborted();
-    if (tools.ledger.some(receipt => receipt.status === "budget" || receipt.status === "error")) throw new Error("Analysis evidence budget exhausted or worker failed");
+    if (tools.ledger.some(receipt => receipt.status === "error")) throw new Error("Analysis evidence worker failed");
     const resolved = [...new Set((completion.usages ?? []).flatMap(usage => typeof usage.model === "string" ? [usage.model] : []))];
     if (model !== "auto" && resolved.some(identity => identity !== model)) throw new Error("Analysis resolved model does not match the assessment configuration");
     if (JSON.stringify(input) !== inputJson) throw new Error("Frozen analysis input changed during inference");
@@ -195,10 +261,32 @@ export async function generateInteractiveReport(
     if (Buffer.byteLength(JSON.stringify(output)) > 128 * 1024 * 1024) throw new Error("Enriched report exceeds 128 MiB");
   } catch (error) {
     primary = error;
+  }
+  try {
+    // Keep cancellation/deadline live through cleanup and retain cleanup failures
+    // alongside the original operation failure.
+    await closeTransports(transport ? [{
+      close: async () => {
+        // A failed operation still gets a bounded cleanup attempt, rather than
+        // immediately racing an already-aborted operation signal.
+        const cleanupSignal = primary === undefined ? signal : AbortSignal.timeout(10_000);
+        let closing: Promise<void>;
+        try {
+          closing = transport!.close();
+        } catch (error) {
+          closing = Promise.reject(error);
+        }
+        const closed = await Promise.allSettled([withAnalysisSignal(closing, cleanupSignal)]);
+        const errors = closed.flatMap(result => result.status === "rejected" ? [result.reason as unknown] : []);
+        if (signal.aborted && primary === undefined && !errors.includes(signal.reason)) errors.unshift(signal.reason);
+        if (errors.length === 1) throw errors[0];
+        if (errors.length) throw new AggregateError(errors, "Analysis cancellation/cleanup failed");
+      },
+    }] : [], primary);
+    signal.throwIfAborted();
   } finally {
     clearTimeout(timeout);
   }
-  await closeTransports(transport ? [transport] : [], primary);
   if (!output) throw new Error("Analysis did not produce both validated sections");
   return { report: output, json: JSON.stringify(output), inputJson };
 }
@@ -218,8 +306,8 @@ function analysisScope(input: InteractiveReport) {
   };
 }
 
-/** Presentation-only validation rejects stale commentary; it never opens a transport. */
-export function validateExistingReportAnalysis(report: InteractiveReport): void {
+/** Recheck saved retrievals without inference before presenting commentary. */
+export async function validateExistingReportAnalysis(report: InteractiveReport): Promise<void> {
   if (!report.analysis) return;
   const { analysis, ...input } = report;
   const parsed = reportAnalysisSchema.parse(analysis);
@@ -243,6 +331,7 @@ export function validateExistingReportAnalysis(report: InteractiveReport): void 
     if (receipt.request_sha256 !== hash([receipt.tool, receipt.request]) ||
       ![tools.inputHash, ...Object.values(tools.sourceHashes)].includes(receipt.source_sha256)) throw new Error("Modified analysis retrieval provenance");
   }
+  await tools.validateRetrievals(parsed.provenance.retrievals);
   tools.ledger.push(...parsed.provenance.retrievals);
   validateReportSynthesis(parsed.synthesis, tools);
   for (const fact of input.analysis_facts?.facts ?? []) for (const pointer of fact.source_pointers) {

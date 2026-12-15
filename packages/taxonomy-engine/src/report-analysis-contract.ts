@@ -87,6 +87,16 @@ export const retrievalReceiptSchema = z.object({
     pointer: z.string(), sha256: digest,
   }).strict()),
   coverage: z.record(z.string(), z.unknown()),
+  /** Bounded failed-access response; non-evidence only, never a citation authority. */
+  failure_result: z.object({
+    status: z.enum(["invalid", "unavailable", "out-of-scope", "budget", "oversized"]),
+    complete: z.literal(false),
+    items: z.tuple([]),
+    coverage: z.record(z.string(), z.unknown()),
+    message: z.string().max(512).optional(),
+    receipt_id: id,
+    fatal: z.literal(false).optional(),
+  }).strict().optional(),
 }).strict();
 
 export const reportAnalysisSchema = z.object({

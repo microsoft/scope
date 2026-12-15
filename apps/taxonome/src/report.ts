@@ -184,9 +184,10 @@ export async function stagedDirectory(destination: string, write: (stage: string
   }
 }
 
-/** Version gate and size boundary for presentation-only commands. */
-export async function readPrepared(path: string): Promise<InteractiveReport> {
-  const value: unknown = JSON.parse((await boundedRead(path)).toString("utf8"));
+/** Keep the original bytes only after the report and its saved commentary pass validation. */
+async function readPreparedSource(path: string) {
+  const content = await boundedRead(path);
+  const value: unknown = JSON.parse(content.toString("utf8"));
   if (!value || typeof value !== "object" || !("schema_version" in value) ||
     value.schema_version !== "taxonome/interactive-report/v1") {
     throw new Error("Expected taxonome/interactive-report/v1 prepared JSON; run report prepare");
@@ -195,13 +196,18 @@ export async function readPrepared(path: string): Promise<InteractiveReport> {
   const report = value as InteractiveReport;
   if (report.analysis) {
     const { validateExistingReportAnalysis } = await import("taxonomy-engine/report-analysis");
-    validateExistingReportAnalysis(report);
+    await validateExistingReportAnalysis(report);
   }
-  return report;
+  return { report, content };
+}
+
+/** Version gate and size boundary for presentation-only consumers. */
+export async function readPrepared(path: string): Promise<InteractiveReport> {
+  return (await readPreparedSource(path)).report;
 }
 
 /** Copies trusted executable templates; report text enters only the JSON attachment. */
-async function presentationSource(root: string, data: string, live: boolean,
+async function presentationSource(root: string, content: string | Buffer, live: boolean,
   presentation: ReportPresentation = { schema_version: "taxonome/report-presentation/v1" }) {
   await mkdir(root, { recursive: true });
   for (const name of ["index.md", "report-ui.js"]) {
@@ -213,7 +219,7 @@ async function presentationSource(root: string, data: string, live: boolean,
     entryPoints: [join(templates, "theme.css")], bundle: true, minify: true,
     outfile: join(root, "theme.css"),
   });
-  await cp(data, join(root, "report.json"));
+  await writeFile(join(root, "report.json"), content);
   await writeFile(join(root, "presentation.json"), JSON.stringify(presentation));
   await build({
     entryPoints: [fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "./report-aggregation.ts" : "./report-aggregation.js", import.meta.url))],
@@ -364,7 +370,7 @@ export function registerReportCommands(cli: Command, loadTaxonomy: (options: { t
           await mkdir(join(stage, "input"));
           await writeFile(join(stage, "input/report.json"), generated.inputJson);
           await writeFile(join(stage, "report.json"), generated.json);
-          await presentationSource(join(stage, "source"), join(stage, "report.json"), false);
+          await presentationSource(join(stage, "source"), generated.json, false);
           controller.signal.throwIfAborted();
         });
       } finally {
@@ -386,11 +392,11 @@ export function registerReportCommands(cli: Command, loadTaxonomy: (options: { t
       .option("--port <port>", "Loopback preview port", "3047")
       .option("--presentation <path>", "Optional primary-outcome display label; never changes report data or grouping")
       .action(async options => {
-        const data = await readPrepared(options.data);
+        const { report: data, content } = await readPreparedSource(options.data);
         const presentation = await readPresentation(options.presentation, data);
         if (command === "build") {
           await stagedDirectory(options.output, async stage => {
-            await presentationSource(join(stage, "source"), resolve(options.data), false, presentation);
+            await presentationSource(join(stage, "source"), content, false, presentation);
             await configuration(join(stage, "observablehq.config.js"), join(stage, "source"), join(stage, "site"), options.base);
             await observable("build", join(stage, "observablehq.config.js"));
             await cp(join(stage, "site"), stage, { recursive: true });
@@ -403,7 +409,7 @@ export function registerReportCommands(cli: Command, loadTaxonomy: (options: { t
         } else {
           if (!/^\d+$/.test(options.port) || Number(options.port) < 1024 || Number(options.port) > 65535) throw new Error("--port must be 1024..65535");
           await stagedDirectory(options.output, async stage => {
-            await presentationSource(join(stage, "source"), resolve(options.data), true, presentation);
+            await presentationSource(join(stage, "source"), content, true, presentation);
             await configuration(join(stage, "observablehq.config.js"),
               resolve(options.output, "source"), resolve(options.output, "unused"), options.base);
             await writeFile(join(stage, ".taxonome-report"), "preview/v1\n");

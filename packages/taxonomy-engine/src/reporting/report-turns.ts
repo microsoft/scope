@@ -25,6 +25,9 @@ function record(value: unknown): Record<string, unknown> | undefined {
 /** Overall gate histories, not individual criterion first-pass indices, define completion. */
 function completion(gate: unknown, path: string): Completion {
   const object = record(gate);
+  if (object?.status === "unavailable") {
+    return { state: "missing", reason: "The final gate iteration was interrupted before a judgment was returned." };
+  }
   const history = object?.source_verdicts;
   if (history === undefined || history === null || (Array.isArray(history) && !history.length)) {
     return { state: "missing", reason: "Overall gate iteration history is unavailable; completion cannot be inferred from its summary or individual criteria." };

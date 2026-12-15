@@ -85,7 +85,7 @@ describe("Profile API Endpoints", () => {
       expect(res.body).toHaveProperty("name", "Test Profile");
       expect(res.body).toHaveProperty("latestVersion", 1);
       expect(profileCol.insertOne).toHaveBeenCalledOnce();
-      expect(versionCol.insertOne).toHaveBeenCalledOnce();
+      expect(versionCol.insertOne).toHaveBeenCalledWith(expect.objectContaining({ version: 1, profileName: "Test Profile" }));
     });
 
     it("resolves skill slugs to revision refs", async () => {
@@ -207,6 +207,8 @@ describe("Profile API Endpoints", () => {
 
       expect(res.status).toBe(201);
       expect(res.body.agentVersion).toBe("v1");
+      expect(mocks.profileVersionCollection.insertOne)
+        .toHaveBeenCalledWith(expect.objectContaining({ version: 2, profileName: "ACP Profile" }));
     });
   });
 

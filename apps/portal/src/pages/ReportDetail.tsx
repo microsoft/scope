@@ -18,6 +18,7 @@ import { formatDate } from "@/lib/utils";
 import { useEffect, useRef, useState } from "react";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { AgentBadge } from "@/components/AgentBadge";
+import { RetainedTaxonomeReport } from "@/components/TaxonomyInteractiveReport";
 
 export function ReportDetail() {
   const { id } = useParams<{ id: string }>();
@@ -135,19 +136,20 @@ export function ReportDetail() {
               {report.structuredArtifact && (
                 <Button variant="outline" size="sm" asChild>
                   <a
-                    href={
-                      report.experimentId && report.experimentExecutionId
-                        ? api.experimentReportStructuredUrl(
-                            report.experimentId,
-                            report.experimentExecutionId,
-                            report._id,
-                          )
-                        : api.reportStructuredUrl(report._id)
-                    }
+                    href={api.reportStructuredUrl(report._id)}
                     download
                   >
                     <Download className="mr-1 h-3.5 w-3.5" />
                     Structured JSON
+                  </a>
+                </Button>
+              )}
+              {report.status === "completed" && report.structuredArtifact?.schemaId === "taxonome/interactive-report" &&
+                report.structuredArtifact.schemaVersion === "1" && (
+                <Button variant="outline" size="sm" asChild>
+                  <a href={`/api/v1/reports/${encodeURIComponent(report._id)}/html`} download>
+                    <Download className="mr-1 h-3.5 w-3.5" />
+                    Download HTML
                   </a>
                 </Button>
               )}
@@ -208,7 +210,17 @@ export function ReportDetail() {
 
         {/* Report tab — rendered markdown */}
         <TabsContent value="report" className="mt-4">
-          {report.content ? (
+          {report.structuredArtifact?.schemaId === "taxonome/interactive-report" && report.structuredArtifact.contentIntegrity ? (
+            <Card><CardContent className="pt-6">
+              <p className="mb-4 text-sm text-muted-foreground">
+                Retained Taxonome report · original source assessments and provenance.
+                {" "}<a className="underline" href={`/api/v1/reports/${encodeURIComponent(report._id)}/markdown`}>Download Markdown</a>
+              </p>
+              <RetainedTaxonomeReport reportId={report._id}
+                contentIntegrity={report.structuredArtifact.contentIntegrity}
+                presentation={report.structuredArtifact.presentation} />
+            </CardContent></Card>
+          ) : report.content ? (
             <Card>
               <div className="flex justify-end px-6 pt-4">
                 <Button

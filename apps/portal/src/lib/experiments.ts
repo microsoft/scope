@@ -30,12 +30,28 @@ export interface ExperimentTaxonomyPin {
   contentSha256: string;
 }
 
+export interface ExperimentBaseline { profileId: string; profileVersionId: string }
+
+/** Project-scoped metadata; getting a page never downloads result bundles. */
+export interface AssessmentSummary {
+  assessmentId: string;
+  taxonomyRef?: string;
+  outcome: "completed" | "not-evaluable" | "failed";
+  resultAvailable: boolean;
+  taxonomyRevisionId?: string;
+  assessedAt?: string;
+  experimentExecutionId?: string;
+  reason?: string;
+  legacy?: boolean;
+}
+
 export interface ExperimentRevisionView {
   experimentRevisionId: string;
   revisionNumber: number;
   memberCount: number;
   reportTemplateIds?: string[];
   taxonomy?: ExperimentTaxonomyPin;
+  baseline?: ExperimentBaseline;
   membershipFingerprint?: string;
   definitionFingerprint?: string;
   createdAt?: string;
@@ -85,6 +101,7 @@ export interface ExperimentRequestSummaryView {
   skillRevisions?: string[];
   extensions?: string[];
   profileId?: string;
+  profileVersionId?: string;
   priority?: number;
   attemptNumber?: number;
   worker?: { instanceId: string; podName?: string };
@@ -101,6 +118,8 @@ export interface ExperimentExecutionView {
   requestCount: number;
   matchingRequestCount?: number;
   taxonomy?: ExperimentTaxonomyPin;
+  baseline?: ExperimentBaseline;
+  taxonomyOutputs?: { summary: boolean; comparison: boolean };
   requests: ExperimentRequestSummaryView[];
   handlerProgress: Record<string, unknown>;
   reportTemplates?: Record<string, unknown>;
@@ -114,7 +133,7 @@ export interface ExperimentExecutionView {
   discardReason?: string;
   supersededAt?: string;
   supersededByExperimentExecutionId?: string;
-  supersededReason?: "rollover" | "retry" | "membership" | "templates";
+  supersededReason?: "rollover" | "retry" | "membership" | "templates" | "taxonomy" | "baseline";
   archivedAt?: string;
 }
 
@@ -310,6 +329,22 @@ function parseTaxonomyPin(value: unknown): ExperimentTaxonomyPin | undefined {
   };
 }
 
+function parseBaseline(value: unknown): ExperimentBaseline | undefined {
+  if (value === undefined) return undefined;
+  const baseline = record(value, "experiment baseline");
+  return { profileId: requiredString(baseline, "profileId", "experiment baseline"),
+    profileVersionId: requiredString(baseline, "profileVersionId", "experiment baseline") };
+}
+
+function parseTaxonomyOutputs(value: unknown): ExperimentExecutionView["taxonomyOutputs"] {
+  if (value === undefined) return undefined;
+  const outputs = record(value, "experiment output eligibility");
+  if (typeof outputs.summary !== "boolean" || typeof outputs.comparison !== "boolean") {
+    throw new Error("Invalid experiment taxonomy output eligibility");
+  }
+  return { summary: outputs.summary, comparison: outputs.comparison };
+}
+
 function parseBlocker(value: unknown): ExperimentBlockerView {
   const item = record(value, "experiment blocker");
   return {
@@ -433,6 +468,7 @@ function parseRequestSummary(value: unknown): ExperimentRequestSummaryView {
     skillRevisions: strings("skillRevisions"),
     extensions: strings("extensions"),
     profileId: optionalString(item, "profileId"),
+    profileVersionId: optionalString(item, "profileVersionId"),
     priority:
       typeof item.priority === "number" ? item.priority : undefined,
     attemptNumber:
@@ -513,6 +549,8 @@ export function parseExperimentExecution(
         : undefined,
     requests: vector.requests,
     taxonomy: parseTaxonomyPin(execution.taxonomy),
+    baseline: parseBaseline(execution.baseline ?? (execution.taxonomy && record(execution.taxonomy, "experiment taxonomy").baseline)),
+    taxonomyOutputs: parseTaxonomyOutputs(execution.taxonomyOutputs),
     handlerProgress,
     reportTemplates,
     blocking,
@@ -532,7 +570,8 @@ export function parseExperimentExecution(
       execution.supersededReason === "rollover" ||
       execution.supersededReason === "retry" ||
       execution.supersededReason === "membership" ||
-      execution.supersededReason === "templates"
+      execution.supersededReason === "templates" ||
+      execution.supersededReason === "taxonomy" || execution.supersededReason === "baseline"
         ? execution.supersededReason
         : undefined,
     archivedAt: optionalString(execution, "archivedAt"),
@@ -592,6 +631,7 @@ export function parseExperiment(value: unknown): ExperimentView {
         : [],
       membershipFingerprint: optionalString(revision, "membershipFingerprint"),
       taxonomy: parseTaxonomyPin(revision.taxonomy),
+      baseline: parseBaseline(revision.baseline ?? (revision.taxonomy && record(revision.taxonomy, "experiment taxonomy").baseline)),
       definitionFingerprint: optionalString(revision, "definitionFingerprint"),
       createdAt: optionalString(revision, "createdAt"),
     },

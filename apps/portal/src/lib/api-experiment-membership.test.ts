@@ -54,6 +54,7 @@ describe("Experiment membership API", () => {
     const result = await api.createExperimentFromRuns({
       metadata: { name: "Existing runs" },
       requestIds: ["request-1", "request-2"],
+      baseline: "legacy-version-id",
     });
 
     expect(result.experiment.revision.revisionNumber).toBe(2);
@@ -63,12 +64,30 @@ describe("Experiment membership API", () => {
     );
     const init = apiClientMock.mock.calls[0][1] as RequestInit;
     expect(JSON.parse(String(init.body))).toEqual({
-      mode: "existing",
+      mode: "attach",
       metadata: { name: "Existing runs" },
       requests: [],
       requestIds: ["request-1", "request-2"],
       reportTemplateIds: [],
+      baseline: "legacy-version-id",
     });
+  });
+
+  it("adds independent exact profiles in one scoped and revision-guarded POST without a baseline", async () => {
+    apiClientMock.mockResolvedValue(Response.json({ experiment, attachedRequestIds: ["new-1", "new-2"] }));
+    const scenario = { task: "Compare", criteria: [] };
+    await api.createExperimentMembers("experiment-1", "revision-1", [
+      { scenario, profileId: "one@1", worker: "coder-acp-copilot", count: 2 },
+      { scenario, profileId: "two@3", count: 2 },
+    ]);
+    expect(apiClientMock).toHaveBeenCalledOnce();
+    expect(apiClientMock).toHaveBeenCalledWith("/api/v1/experiments/experiment-1/requests?projectId=project-1",
+      expect.objectContaining({ method: "POST" }));
+    expect(JSON.parse(apiClientMock.mock.calls[0][1].body)).toEqual({ mode: "create", expectedExperimentRevisionId: "revision-1",
+      requests: [
+        { scenario, profileId: "one@1", workerType: "coder-acp-copilot", count: 2 },
+        { scenario, profileId: "two@3", count: 2 },
+      ] });
   });
 
   it("does not split oversized bulk deletes into partial revisions", async () => {

@@ -56,6 +56,26 @@ export interface TaxonomyRunResult {
   };
   results: TaxonomyEvaluation[];
   metadata?: unknown;
+  assessment?: {
+    assessmentId: string; taxonomyRevisionId: string;
+    elements: { elementId: string; resultId: string; reused: boolean; originAssessmentId: string; originRevisionId: string }[];
+  };
+}
+
+/** Older bundles have no element identity metadata; never infer origin from the enclosing taxonomy. */
+function assessmentIdentity(metadata: unknown): TaxonomyRunResult["assessment"] {
+  if (!metadata || typeof metadata !== "object" || !("assessment" in metadata)) return undefined;
+  const manifest = object(metadata.assessment, "Taxonome assessment manifest");
+  if (manifest.contract !== "scope/assessment-bundle/v1" || !Array.isArray(manifest.elements)) throw new Error("Invalid assessment manifest");
+  return { assessmentId: string(manifest, "assessmentId", "assessment"), taxonomyRevisionId: string(manifest, "taxonomyRevisionId", "assessment"),
+    elements: manifest.elements.map((raw: unknown) => {
+      const row = object(raw, "element result");
+      const origin = object(row.origin, "element origin");
+      if (typeof row.reused !== "boolean") throw new Error("Invalid element reuse marker");
+      return { elementId: string(row, "elementId", "element result"), resultId: string(row, "resultId", "element result"),
+        reused: row.reused, originAssessmentId: string(origin, "assessmentId", "element origin"),
+        originRevisionId: string(origin, "taxonomyRevisionId", "element origin") };
+    }) };
 }
 
 function object(value: unknown, name: string): Record<string, unknown> {
@@ -274,5 +294,6 @@ export function parseTaxonomyRunResult(value: unknown): TaxonomyRunResult {
     },
     results,
     ...(root.metadata !== undefined ? { metadata: root.metadata } : {}),
+    assessment: assessmentIdentity(root.metadata),
   };
 }

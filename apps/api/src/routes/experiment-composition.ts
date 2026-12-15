@@ -2,6 +2,8 @@
 // Licensed under the MIT License.
 
 import { z } from "zod";
+import type { ExperimentBaseline } from "shared";
+import { resolveMemberBaseline } from "../experiment-selections.js";
 import { validateRequestModelSelection } from "shared";
 import type { RequestDocument, RouteContext } from "../route-context.js";
 import { SubmissionError } from "./requests/submission-profile.js";
@@ -26,30 +28,25 @@ export const ExperimentRequestInputSchema = SubmissionInputBaseSchema.pick({
   gates: true, agentVersion: true, reportTemplateIds: true,
 }).extend({
   workerType: z.string().trim().min(1).optional(),
-  profileId: z.string().min(1).optional(),
+  profileId: z.string({ error: "Experiment members require a profile." }).min(1, "Experiment members require a profile."),
   profileVariations: z.array(z.string().min(1)).max(24).optional(),
   count: z.number().int().min(1).max(10).default(1),
 }).strict().superRefine((entry, ctx) => {
   validateRequestModelSelection(entry, ctx);
-  if (!entry.workerType && !entry.profileId) {
-    ctx.addIssue({ code: "custom", message: "Each configuration needs workerType or profileId." });
-  }
   if (!entry.profileVariations?.length) return;
-  if (!entry.profileId) ctx.addIssue({ code: "custom", message: "Variations require a base profileId." });
   for (const field of ["workerType", "model", "modelRouting", "agentVersion", "reasoningEffort", "mcpServers", "skills", "skillRevisions", "extensions", "resources"] as const) {
     if (entry[field] !== undefined) ctx.addIssue({ code: "custom", path: [field], message: `${field} is controlled independently by each variation profile.` });
   }
 });
 
-type CompositionEntry = z.infer<typeof ExperimentRequestInputSchema>;
+export type CompositionEntry = z.infer<typeof ExperimentRequestInputSchema>;
 
 /** Resolve all configurations before the caller writes any member or publication journal. */
 export async function prepareExperimentRequests(
   ctx: RouteContext, projectId: string, experimentId: string, entries: readonly CompositionEntry[], now: Date,
-  requireBaseline = false,
-): Promise<{ requests: RequestDocument[]; baseline?: { profileId: string; profileVersionId: string } }> {
+  baselineVersionId?: string,
+): Promise<{ requests: RequestDocument[]; baseline?: ExperimentBaseline }> {
   const plans = [];
-  let baseline: { profileId: string; profileVersionId: string } | undefined;
   for (const entry of entries) {
     const materialize = await prepareSubmissionHarness(ctx, projectId, entry);
     // Keep the base and alternatives independent. Do not copy resolved fields from one to the next.
@@ -58,23 +55,16 @@ export async function prepareExperimentRequests(
       const { fields } = await resolveSubmissionConfig(
         ctx, projectId, { ...entry, profileId }, entry.workerType, Boolean(entry.profileVariations?.length),
       );
-      configs.push(fields);
-    }
-    if (requireBaseline) {
-      const base = configs[0];
-      if (!base?.profileId || !base.profileVersionId) {
-        throw new SubmissionError(400, { error: "Taxonomy comparisons require an explicitly selected base profileId for every configuration." });
+      if (!fields.profileId || !fields.profileVersionId) {
+        throw new SubmissionError(400, { error: "Experiment members require a resolved profile and exact profile version." });
       }
-      if (baseline && (baseline.profileId !== base.profileId || baseline.profileVersionId !== base.profileVersionId)) {
-        throw new SubmissionError(400, { error: "Taxonomy comparison configurations designate distinct resolved base profiles; select one exact base profile." });
-      }
-      baseline = { profileId: base.profileId, profileVersionId: base.profileVersionId };
+      configs.push({ ...fields, profileId: fields.profileId, profileVersionId: fields.profileVersionId });
     }
     plans.push({ count: entry.count, configs, materialize, reportTemplateIds: entry.reportTemplateIds });
   }
-  if (requireBaseline && !baseline) {
-    throw new SubmissionError(400, { error: "Taxonomy comparisons require a nonempty composition with an explicitly selected base profileId." });
-  }
+  // Only an explicit creation choice sets a baseline. Profile order controls expansion, not comparison.
+  const baseline = baselineVersionId === undefined ? undefined
+    : await resolveMemberBaseline(baselineVersionId, plans.flatMap(plan => plan.configs));
 
   // Only fully validated configurations get task/AGENTS.md records and exact request/run identities.
   const docs: RequestDocument[] = [];

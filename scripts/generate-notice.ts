@@ -104,6 +104,9 @@ const exclude = [
   "/^@os-theme\\/[^/]+(@.*)?$/",
   // Koffi ships the platform addons' MIT license in their parent package.
   "/^@koromix\\/koffi-[^/]+(@.*)?$/",
+  // esbuild and rollup carry the native binaries' MIT licenses. Keep the parents
+  // and Rollup plugins, not the one optional binary installed on this host.
+  "/^(?:@esbuild\\/|@rollup\\/rollup-)(?:aix|android|darwin|freebsd|linux|netbsd|openbsd|openharmony|sunos|win32)-[^/@]+(@.*)?$/",
   "/^fsevents(@.*)?$/",
 ];
 

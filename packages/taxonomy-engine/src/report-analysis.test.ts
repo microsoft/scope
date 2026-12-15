@@ -18,6 +18,14 @@ async function frozen() {
   return report;
 }
 
+/** The production allowlist always supplies handlers; narrow the optional SDK contract. */
+async function invokeTool(
+  tool: Parameters<CopilotAnalysisTransport["analyze"]>[2][number] | undefined, args: unknown,
+): Promise<unknown> {
+  if (!tool?.handler) throw new Error("Expected an analysis tool handler");
+  return tool.handler(args, {} as never);
+}
+
 describe("frozen Taxonome analysis evidence", () => {
   it("exports exact input and synthesis schemas with normalized ATIF definitions and distinct contracts", async () => {
     const report = await frozen();
@@ -240,9 +248,242 @@ describe("frozen Taxonome analysis evidence", () => {
     orphan.recommendations[0]!.insight_ids = ["insight-does-not-exist"];
     expect(() => validateReportSynthesis(orphan, tools)).toThrow("same recorded surface");
   });
+
+  it.each([
+    ["$.imported_results.runs[0]", "baseline"],
+    ["$.imported_results.runs[1]", "cli-a"],
+    ["$.run_metrics.samples[0]", "baseline"],
+    ["$.run_metrics.samples[?@.profile_id == 'cli-b']", "cli-a"],
+    ["$.run_metrics.summaries[0]", "baseline"],
+    ["$.comparisons[0]", "baseline"],
+    ["$.comparisons[?@.profile_id == 'cli-a'].baseline", "baseline"],
+  ])("associates original profile ownership for %s", async (jsonpath, profileId) => {
+    const report = await frozen();
+    const tools = new ReportAnalysisTools(report);
+    const evidence = await tools.invoke("query_report", { jsonpath, limit: 1 });
+    expect(evidence.status).toBe("ok");
+    expect(evidence.items).toHaveLength(1);
+    const surface = report.analysis_facts!.surfaces.find(surface => surface.profile_ids.includes(profileId))!;
+    const synthesis = synthesisFixture(evidence, surface.id, "");
+    synthesis.insights[0]!.kind = "example";
+    synthesis.insights[0]!.fact_ids = [];
+    expect(() => validateReportSynthesis(synthesis, tools)).not.toThrow();
+    // The nested baseline cannot inherit the containing non-baseline profile.
+    if (jsonpath.endsWith(".baseline")) {
+      const other = report.analysis_facts!.surfaces.find(surface => surface.profile_ids.includes("cli-a"))!;
+      synthesis.insights[0]!.surface_ids = [other.id];
+      synthesis.recommendations[0]!.surface_id = other.id;
+      expect(() => validateReportSynthesis(synthesis, tools)).toThrow("recorded surface");
+    }
+  });
+
+  it("requires each fact to be covered by cited evidence with exact pointer containment", async () => {
+    const report = await frozen();
+    const fact = report.analysis_facts!.facts[0]!;
+    const other = report.analysis_facts!.facts.find(candidate => candidate.surface_id === fact.surface_id && candidate.id !== fact.id)!;
+    // Keep ancestor retrieval comfortably within the real tool response limit.
+    report.analysis_facts!.facts = [fact, other];
+    const tools = new ReportAnalysisTools(report);
+    const evidence = await tools.invoke("query_report", { jsonpath: "$.analysis_facts.facts[0]" });
+    const synthesis = synthesisFixture(evidence, fact.surface_id, fact.id);
+    expect(() => validateReportSynthesis(synthesis, tools)).not.toThrow();
+    synthesis.insights[0]!.fact_ids.push(other.id);
+    expect(() => validateReportSynthesis(synthesis, tools)).toThrow("not covered");
+    // An actual retrieval of the whole facts array covers its children.
+    const ancestor = await tools.invoke("query_report", { jsonpath: "$.analysis_facts.facts", limit: 1 });
+    expect(ancestor.status).toBe("ok");
+    synthesis.insights[0]!.sources.push({ ...ancestor.items[0]!.reference, receipt_id: ancestor.receipt_id });
+    expect(() => validateReportSynthesis(synthesis, tools)).not.toThrow();
+  });
+
+  it.each([
+    "$.analysis_facts.facts[0].id",
+    "$.analysis_facts.facts[0].value",
+    "$.members[0].run",
+    "$.imported_results.runs[0]",
+  ])("does not substitute %s for a retrieved complete software fact", async jsonpath => {
+    const report = await frozen();
+    const tools = new ReportAnalysisTools(report);
+    const fact = report.analysis_facts!.facts[0]!;
+    const evidence = await tools.invoke("query_report", { jsonpath, limit: 1 });
+    expect(evidence.status).toBe("ok");
+    expect(evidence.items).toHaveLength(1);
+    const synthesis = synthesisFixture(evidence, fact.surface_id, fact.id);
+    expect(() => validateReportSynthesis(synthesis, tools)).toThrow("not covered");
+  });
+
+  it("checks measured narrative wording without scanning legal citation identities", async () => {
+    const report = await frozen();
+    report.members[0]!.id = "member-100%";
+    const tools = new ReportAnalysisTools(report);
+    const evidence = await tools.invoke("query_trajectories", { member_ids: ["member-100%"], jsonpath: "$.steps[0].step_id" });
+    const surface = report.analysis_facts!.surfaces.find(surface => surface.profile_ids.includes("baseline"))!;
+    const synthesis = synthesisFixture(evidence, surface.id, "");
+    synthesis.insights[0]!.kind = "example";
+    synthesis.insights[0]!.fact_ids = [];
+    expect(() => validateReportSynthesis(synthesis, tools)).not.toThrow();
+    for (const text of ["99 percentage points", "99 percentage-points", "99 percent", "99%"]) {
+      synthesis.recommendations[0]!.validation_exercise = `Measure an improvement of ${text}.`;
+      expect(() => validateReportSynthesis(synthesis, tools)).toThrow("numeric prose");
+    }
+  });
 });
 
 describe("analysis generation lifecycle", () => {
+  it("honors cancellation during cleanup instead of returning enriched success", async () => {
+    const controller = new AbortController();
+    const cancelled = new Error("cancelled during cleanup");
+    const close = vi.fn(async () => { controller.abort(cancelled); });
+    const report = await analysisFixture();
+    const error: unknown = await generateInteractiveReport(report, { signal: controller.signal, openTransport: async () => ({
+      complete: async () => ({ content: "" }), close,
+      analyze: async (_system, _user, tools) => {
+        const response = JSON.parse(String(await invokeTool(tools[2], { jsonpath: "$.analysis_facts.facts[0]" }))) as Awaited<ReturnType<ReportAnalysisTools["invoke"]>>;
+        const fact = response.items[0]!.value as { id: string; surface_id: string };
+        return { content: JSON.stringify(synthesisFixture(response, fact.surface_id, fact.id)) };
+      },
+    }) }).catch(error => error);
+    expect(error).toBeInstanceOf(AggregateError);
+    expect((error as AggregateError).errors).toContain(cancelled);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])("preserves cancellation and cleanup failure (synchronous: %s)", async synchronous => {
+    const controller = new AbortController();
+    const cleanupFailure = new Error("cleanup failure");
+    const cancelled = new Error("cleanup cancellation");
+    const error: unknown = await generateInteractiveReport(await analysisFixture(), {
+      signal: controller.signal, openTransport: async () => ({
+        complete: async () => ({ content: "" }),
+        close: () => {
+          controller.abort(cancelled);
+          if (synchronous) throw cleanupFailure;
+          return Promise.reject(cleanupFailure);
+        },
+        analyze: async (_system, _user, tools) => {
+          const response = JSON.parse(String(await invokeTool(tools[2], { jsonpath: "$.analysis_facts.facts[0]" }))) as Awaited<ReturnType<ReportAnalysisTools["invoke"]>>;
+          const fact = response.items[0]!.value as { id: string; surface_id: string };
+          return { content: JSON.stringify(synthesisFixture(response, fact.surface_id, fact.id)) };
+        },
+      }),
+    }).catch(error => error);
+    expect(error).toBeInstanceOf(AggregateError);
+    const errors: unknown[] = (error as AggregateError).errors;
+    const causes: unknown[] = errors.flatMap(cause => cause instanceof AggregateError ? cause.errors : [cause]);
+    expect(causes).toContain(cancelled);
+    expect(causes).toContain(cleanupFailure);
+  });
+
+  it("keeps the overall generation deadline active while cleanup is pending", async () => {
+    const report = await analysisFixture();
+    let cleanupStarted: () => void = () => {};
+    const started = new Promise<void>(resolve => { cleanupStarted = resolve; });
+    vi.useFakeTimers();
+    try {
+      const generated = generateInteractiveReport(report, { openTransport: async () => ({
+        complete: async () => ({ content: "" }),
+        close: async () => { cleanupStarted(); return new Promise<never>(() => {}); },
+        analyze: async (_system, _user, tools) => {
+          const response = JSON.parse(String(await invokeTool(tools[2], { jsonpath: "$.analysis_facts.facts[0]" }))) as Awaited<ReturnType<ReportAnalysisTools["invoke"]>>;
+          const fact = response.items[0]!.value as { id: string; surface_id: string };
+          return { content: JSON.stringify(synthesisFixture(response, fact.surface_id, fact.id)) };
+        },
+      }) });
+      const rejected = generated.catch((error: unknown) => error);
+      await started;
+      await vi.advanceTimersByTimeAsync(180_000);
+      const error = await rejected;
+      expect(error).toBeInstanceOf(AggregateError);
+      expect((error as AggregateError).errors).toContainEqual(expect.objectContaining({
+        message: "Analysis overall generation deadline exceeded",
+      }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("revalidates genuine saved paginated retrievals and recoverable invalid selections without inference", async () => {
+    const open = vi.fn(async () => ({
+      complete: async () => ({ content: "" }), close: async () => {},
+      analyze: async (_system: string, _user: string, tools: Parameters<CopilotAnalysisTransport["analyze"]>[2]) => {
+        const query = tools[2]!;
+        await invokeTool(query, { jsonpath: "$.profiles", unsupported: true });
+        await invokeTool(query, { jsonpath: "$[?length() == 0]" });
+        const first = JSON.parse(String(await invokeTool(query, { jsonpath: "$.profiles[*].id", limit: 1 }))) as Awaited<ReturnType<ReportAnalysisTools["invoke"]>>;
+        await invokeTool(query, { jsonpath: "$.profiles[*].id", limit: 1, cursor: first.next_cursor });
+        const response = JSON.parse(String(await invokeTool(query, { jsonpath: "$.analysis_facts.facts[0]" }))) as Awaited<ReturnType<ReportAnalysisTools["invoke"]>>;
+        const fact = response.items[0]!.value as { id: string; surface_id: string };
+        return { content: JSON.stringify(synthesisFixture(response, fact.surface_id, fact.id)) };
+      },
+    }));
+    const generated = await generateInteractiveReport(await analysisFixture(), { openTransport: open });
+    expect(generated.report.analysis!.provenance.retrievals.map(receipt => receipt.status)).toEqual(["invalid", "invalid", "ok", "ok", "ok"]);
+    await validateExistingReportAnalysis(generated.report);
+    expect(open).toHaveBeenCalledOnce();
+  });
+
+  it("aborts fatal evidence errors immediately even if inference never returns", async () => {
+    const close = vi.fn(async () => {});
+    const failure = new Error("explicit evidence worker failure");
+    const invoke = vi.spyOn(ReportAnalysisTools.prototype, "invoke").mockRejectedValueOnce(failure);
+    try {
+      await expect(generateInteractiveReport(await analysisFixture(), { openTransport: async () => ({
+        complete: async () => ({ content: "" }), close,
+        analyze: async (_system, _user, tools) => {
+          await invokeTool(tools[0], { pointer: "/title" }).catch(() => {});
+          return new Promise<never>(() => {});
+        },
+      }) })).rejects.toThrow("explicit evidence worker failure");
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      invoke.mockRestore();
+    }
+  });
+
+  it.each(["budget", "error"] as const)("aborts fatal %s tool results before inference completes", async status => {
+    const invoke = vi.spyOn(ReportAnalysisTools.prototype, "invoke").mockResolvedValueOnce({
+      status, complete: false, items: [], coverage: { scan_complete: false },
+      message: "Shared generation failure", receipt_id: "retrieval-1", fatal: true,
+    });
+    const close = vi.fn(async () => {});
+    try {
+      await expect(generateInteractiveReport(await analysisFixture(), { openTransport: async () => ({
+        complete: async () => ({ content: "" }), close,
+        analyze: async (_system, _user, tools) => {
+          await invokeTool(tools[0], { pointer: "/title" }).catch(() => {});
+          return new Promise<never>(() => {});
+        },
+      }) })).rejects.toThrow("Shared generation failure");
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      invoke.mockRestore();
+    }
+  });
+
+  it("allows a recoverable per-request budget failure followed by a successful narrower retrieval", async () => {
+    const report = await analysisFixture();
+    vi.useFakeTimers();
+    try {
+      const generated = await generateInteractiveReport(report, { openTransport: async () => ({
+        complete: async () => ({ content: "" }), close: async () => {},
+        analyze: async (_system, _user, tools) => {
+          // Expire the real worker's per-call deadline before a narrower read.
+          const pending = invokeTool(tools[2], { jsonpath: "$..*" });
+          await vi.advanceTimersByTimeAsync(DEFAULT_ANALYSIS_TOOL_LIMITS.callMs);
+          const limited = JSON.parse(String(await pending)) as Awaited<ReturnType<ReportAnalysisTools["invoke"]>>;
+          expect(limited.status).toBe("budget");
+          vi.useRealTimers();
+          const response = JSON.parse(String(await invokeTool(tools[2], { jsonpath: "$.analysis_facts.facts[0]" }))) as Awaited<ReturnType<ReportAnalysisTools["invoke"]>>;
+          const fact = response.items[0]!.value as { id: string; surface_id: string };
+          return { content: JSON.stringify(synthesisFixture(response, fact.surface_id, fact.id)) };
+        },
+      }) });
+      expect(generated.report.analysis).toBeDefined();
+      await validateExistingReportAnalysis(generated.report);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it.each([
     { patch: { receipt_id: "private-receipt" }, code: "receipt_unknown" },
     { patch: { dataset: "trajectory" as const }, code: "dataset_mismatch" },
@@ -257,7 +498,7 @@ describe("analysis generation lifecycle", () => {
     const close = vi.fn(async () => {});
     const analyze = vi.fn(async (_system: string, _user: string, tools: Parameters<CopilotAnalysisTransport["analyze"]>[2]) => {
       const read = tools.find(tool => tool.name === "read_report")!;
-      const raw: unknown = await read.handler({ pointer: "/analysis_facts/facts", max_items: 1 }, {} as never);
+      const raw: unknown = await invokeTool(read, { pointer: "/analysis_facts/facts", max_items: 1 });
       const result = JSON.parse(String(raw)) as Awaited<ReturnType<ReportAnalysisTools["invoke"]>>;
       const fact = result.items[0]!.value as { id: string; surface_id: string };
       const synthesis = synthesisFixture(result, fact.surface_id, fact.id);
@@ -309,7 +550,7 @@ describe("analysis generation lifecycle", () => {
           expect(tools.map(tool => tool.name)).toEqual([
             "read_report", "search_report", "query_report", "read_trajectory", "search_trajectories", "query_trajectories",
           ]);
-          const result: unknown = await tools[2]!.handler({ jsonpath: "$.analysis_facts.facts[0]" }, {} as never);
+          const result: unknown = await invokeTool(tools[2], { jsonpath: "$.analysis_facts.facts[0]" });
           const response = JSON.parse(String(result)) as Awaited<ReturnType<ReportAnalysisTools["invoke"]>>;
           const fact = response.items[0]!.value as { id: string; surface_id: string };
           return { content: JSON.stringify(synthesisFixture(response, fact.surface_id, fact.id)), usages: [{ model, inputTokens: 10, outputTokens: 20 }], modelAttempts: 2 };
@@ -324,15 +565,15 @@ describe("analysis generation lifecycle", () => {
     expect(generated.report.analysis!.provenance.input_sha256).not.toBe(evidenceDigest(generated.report));
     expect(generated.report.analysis!.markdown).toContain("## Product-surface improvements");
     expect(JSON.parse(generated.inputJson)).not.toHaveProperty("analysis");
-    validateExistingReportAnalysis(generated.report);
+    await validateExistingReportAnalysis(generated.report);
     // Presentation validates existing content without opening another SDK transport.
     expect(open).toHaveBeenCalledOnce();
     const stale = structuredClone(generated.report);
     stale.members[0]!.source = "changed";
-    expect(() => validateExistingReportAnalysis(stale)).toThrow("Stale");
+    await expect(validateExistingReportAnalysis(stale)).rejects.toThrow("Stale");
     const modifiedProvenance = structuredClone(generated.report);
     modifiedProvenance.analysis!.provenance.prompt_version = "modified";
-    expect(() => validateExistingReportAnalysis(modifiedProvenance)).toThrow("Stale");
+    await expect(validateExistingReportAnalysis(modifiedProvenance)).rejects.toThrow("Stale");
     const disabled = await generateInteractiveReport(measured, { analysis: false, openTransport: open });
     expect(disabled.report.analysis).toBeUndefined();
     expect(open).toHaveBeenCalledOnce();

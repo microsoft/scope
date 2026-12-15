@@ -124,7 +124,7 @@ before comparing it with the reviewed expectation. Invalid output scores zero.
 
 | Argument or option | Contract |
 | --- | --- |
-| `<results...>` | Result files (JSON or bounded gzip JSON), directories, unauthenticated HTTP(S) URLs, or quoted local globs. |
+| `<results...>` | Result files (JSON or bounded gzip JSON), directories discovering `.json` and `.json.gz`, unauthenticated HTTP(S) URLs, or quoted local globs. |
 | `--taxonomy <path>` | Required manifest file or unauthenticated HTTP(S) URL for digest and role-contract verification. Relative elements resolve from the actual manifest after safe redirects. |
 | `--inputs <pattern>` | Repeatable exact ATIF files/unauthenticated HTTP(S) URLs, Scope archives, or quoted local globs for evidence verification. |
 | `--plugin <specifier>` | Repeatable plugin needed to resolve a custom deterministic taxonomy. |
@@ -139,7 +139,9 @@ scenario/profile `groups`. Non-success members remain visible and do not
 create assessments. Every occurrence keeps its evidence references.
 
 Aggregate processing is in memory: retained input is limited to 128 MiB, JSON
-to 64 MiB, full Markdown to 256 KiB and each resource to 32 MiB. Excesses fail
+to 64 MiB, requested full Markdown to 256 KiB and each resource to 32 MiB.
+JSON-only readout does not render Markdown or enforce its separate limit.
+Excesses fail
 rather than truncate. The 250,000-member structural ceiling is not a
 bounded-memory guarantee. Streaming and authenticated URL loading are deferred.
 HTTP 401/403, URL userinfo and unsafe redirects fail explicitly.

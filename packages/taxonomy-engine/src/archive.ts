@@ -13,7 +13,7 @@ import {
 import { pipeline } from "node:stream/promises";
 import { extract } from "tar-stream";
 import { z } from "zod";
-import type { RunState } from "shared";
+import type { RequestDocument, RunState } from "shared";
 import { RunStateSchema } from "shared/schemas/request";
 import { loadBytes } from "./input.js";
 import {
@@ -387,7 +387,7 @@ export async function scanScopeArchive(
 
 /** Derives availability only from explicit successful run outcomes. */
 function deriveAvailableSources(
-  archive: z.infer<typeof archiveRootSchema>,
+  archive: RunAtifMetadata,
   run: Pick<RunState, "mcpRegistered" | "resources">,
   taxonomy: NormalizedTaxonomy,
 ): ScopeSource[] {
@@ -487,13 +487,21 @@ function parseToolCallJsonl(
   return calls;
 }
 
-/**
- * Stitches one validated Scope archive into a single in-memory ATIF v1.7 stream.
- *
- * @param compressed - Complete gzip/tar bytes.
- * @param taxonomy - Loaded taxonomy used to validate surfaces and final evidence.
- * @param options - Optional archive safety limits.
- */
+/** The only request fields that enrich the canonical whole-run evidence. */
+type RunAtifMetadata = Pick<RequestDocument, "_id" | "profileId" | "profileVersionId" |
+  "skillRevisions" | "mcpServers" | "extensions"> & {
+  workerType?: string;
+  scenario: { _id?: string; id?: string; name?: string; task?: string };
+  resources?: readonly (string | { slug?: string; ref?: string })[];
+};
+
+/** An independently ingested turn. Locators are provenance, never hashed evidence. */
+export interface RunAtifPart extends AtifIngestionResult<ScopeAtif> {
+  iteration: number;
+  toolCalls?: { bytes: Buffer; source: AtifSourceDescriptor };
+}
+
+/** Load the archive transport, leaving whole-run normalization to the shared stitcher. */
 export async function normalizeScopeArchiveRootResult(
   inventory: ScopeArchiveRoot,
   taxonomy: NormalizedTaxonomy,
@@ -521,7 +529,7 @@ export async function normalizeScopeArchiveRootResult(
     throw new Error("Terminal archive run is missing finishedAt");
   }
 
-  const trajectories = turns.map(turn => {
+  const trajectories: RunAtifPart[] = turns.map(turn => {
     const path = `iteration-${turn.iteration}.atif.trajectory.json`;
     const bytes = inventory.files.get(path);
     if (!bytes) {
@@ -531,14 +539,27 @@ export async function normalizeScopeArchiveRootResult(
       ...source,
       archive_entry: `${inventory.root}/${path}`,
     });
-    return {
-      iteration: turn.iteration,
-      path,
-      atif: ingested.atif,
-      provenance: ingested.provenance,
-    };
+    const callsPath = `iteration-${turn.iteration}.tool-calls.jsonl`;
+    const calls = inventory.files.get(callsPath);
+    return { iteration: turn.iteration, ...ingested, ...(calls && {
+      toolCalls: { bytes: calls, source: { ...source, archive_entry: `${inventory.root}/${callsPath}` } },
+    }) };
   });
+  return normalizeScopeRunAtif(archive, run, trajectories, taxonomy,
+    { ...source, archive_entry: `${inventory.root}/run.yaml` });
+}
 
+/** Stitch owned ingestion results; raw inputs and blob locators remain unchanged. */
+export function stitchAtifParts(
+  trajectories: readonly RunAtifPart[],
+  archiveSources: readonly ScopeSource[],
+  manifestSource: AtifSourceDescriptor,
+) {
+  if (!trajectories.length) throw new Error("At least one ATIF iteration is required");
+  if (trajectories.some(({ iteration }, i) => !Number.isSafeInteger(iteration) || iteration < 1 ||
+    (i > 0 && iteration <= trajectories[i - 1].iteration))) {
+    throw new Error("ATIF iteration numbers must be positive, unique and in order");
+  }
   const callCounts = new Map<string, number>();
   for (const { atif } of trajectories) {
     for (const step of atif.steps) {
@@ -551,14 +572,15 @@ export async function normalizeScopeArchiveRootResult(
     }
   }
   const callIdMaps = new Map<number, Map<string, string>>();
-  const canonicalCallIds = new Set<string>();
+  const canonicalCallIds = new Set([...callCounts].filter(([, count]) => count === 1).map(([id]) => id));
   for (const { iteration, atif } of trajectories) {
     const callIdMap = new Map<string, string>();
     for (const step of atif.steps) {
       for (const call of step.tool_calls ?? []) {
-        const canonical = (callCounts.get(call.tool_call_id) ?? 0) > 1
-          ? `iteration-${iteration}:${call.tool_call_id}`
-          : call.tool_call_id;
+        let canonical = call.tool_call_id;
+        if (callCounts.get(canonical)! > 1) {
+          do { canonical = `iteration-${iteration}:${canonical}`; } while (canonicalCallIds.has(canonical));
+        }
         callIdMap.set(call.tool_call_id, canonical);
         canonicalCallIds.add(canonical);
       }
@@ -570,12 +592,7 @@ export async function normalizeScopeArchiveRootResult(
   const stepMappings: AtifProvenance["mappings"][number][] = [];
   const supplementalMappings: AtifSourceMapping[] = [];
   let nextStepId = 1;
-  const archiveSources = deriveAvailableSources(archive, run, taxonomy);
   const sourceMap = new Map(archiveSources.map(source => [source.id, source]));
-  const manifestSource = {
-    ...source,
-    archive_entry: `${inventory.root}/run.yaml`,
-  };
   const sourceOrigins = new Map<string, AtifSourceMapping>(
     archiveSources.map(source => [source.id, {
       normalized_prefix: "$",
@@ -598,7 +615,8 @@ export async function normalizeScopeArchiveRootResult(
     generated_by: "scope-archive-stitching",
   });
 
-  for (const { iteration, path, atif, provenance } of trajectories) {
+  for (const { iteration, atif, provenance, toolCalls } of trajectories) {
+    const path = provenance.source.archive_entry ?? provenance.source.file ?? `iteration-${iteration}`;
     for (const [sourceIndex, availableSource] of (
       atif.extra?.scope?.available_sources ?? []
     ).entries()) {
@@ -629,17 +647,9 @@ export async function normalizeScopeArchiveRootResult(
     }
 
     const callIdMap = callIdMaps.get(iteration)!;
-    const toolCallPath = `iteration-${iteration}.tool-calls.jsonl`;
-    const extraCalls = inventory.files.has(toolCallPath)
-      ? parseToolCallJsonl(
-        inventory.files.get(toolCallPath)!,
-        toolCallPath,
-        {
-          ...source,
-          archive_entry: `${inventory.root}/${toolCallPath}`,
-        },
-      )
-      : new Map();
+    const extraCalls = toolCalls ? parseToolCallJsonl(
+      toolCalls.bytes, `iteration-${iteration}.tool-calls.jsonl`, toolCalls.source,
+    ) : undefined;
 
     for (const [originalStepIndex, originalStep] of atif.steps.entries()) {
       const step = originalStep;
@@ -682,7 +692,7 @@ export async function normalizeScopeArchiveRootResult(
       ).entries()) {
         const originalCallId = call.tool_call_id;
         call.tool_call_id = callIdMap.get(originalCallId)!;
-        const supplementalEntry = extraCalls.get(originalCallId);
+        const supplementalEntry = extraCalls?.get(originalCallId);
         const supplemental = supplementalEntry?.call;
         call.extra = {
           ...(call.extra ?? {}),
@@ -701,23 +711,19 @@ export async function normalizeScopeArchiveRootResult(
                 `$.steps[${normalizedStepIndex}].tool_calls[${callIndex}].extra.scope.response`,
               original_prefix: "$.response",
               source: {
-                ...source,
-                archive_entry: `${inventory.root}/${toolCallPath}`,
+                ...toolCalls?.source,
                 jsonl_line: supplementalEntry.line,
                 json_path_prefix: "$",
               },
             });
           }
-          extraCalls.delete(originalCallId);
         }
       }
 
       for (const result of step.observation?.results ?? []) {
         if (result.source_call_id) {
           const originalSourceCallId = result.source_call_id;
-          const rewritten = canonicalCallIds.has(originalSourceCallId)
-            ? originalSourceCallId
-            : callIdMap.get(originalSourceCallId);
+          const rewritten = callIdMap.get(originalSourceCallId);
           if (!rewritten) {
             throw new Error(
               `${path} observation references unknown or ambiguous call '${originalSourceCallId}'`,
@@ -734,19 +740,6 @@ export async function normalizeScopeArchiveRootResult(
     // intentionally ignored rather than becoming synthetic trajectory steps.
   }
 
-  const trajectoryState = run.status !== "done"
-    ? "partial"
-    : trajectories.some(({ atif }) =>
-      atif.extra?.scope?.trajectory_state === "unknown"
-    )
-      ? "unknown"
-      : trajectories.some(({ atif }) =>
-        atif.extra?.scope?.trajectory_state !== "complete"
-      )
-        ? "partial"
-        : "complete";
-  const agent = trajectories[0].atif.agent;
-  const scenario = archive.scenario;
   const availableSources = [...sourceMap.values()];
   for (const [sourceIndex, availableSource] of availableSources.entries()) {
     const origin = sourceOrigins.get(availableSource.id);
@@ -757,6 +750,29 @@ export async function normalizeScopeArchiveRootResult(
         `$.extra.scope.available_sources[${sourceIndex}]`,
     });
   }
+  const states = trajectories.map(({ atif }) => atif.extra?.scope?.trajectory_state);
+  const state = states.includes("unknown") ? "unknown" : states.some(s => s !== "complete") ? "partial" : "complete";
+  return { steps, availableSources, state, mappings: [...stepMappings, ...supplementalMappings],
+    components: trajectories.map(({ provenance }) => ({ source: provenance.source,
+      source_version: provenance.source_version, upcasters: provenance.upcasters })) };
+}
+
+/** Normalize an exact Scope attempt from either archive entries or worker blobs. */
+export function normalizeScopeRunAtif(
+  archive: RunAtifMetadata,
+  run: Pick<RunState, "_id" | "status" | "turns" | "mcpRegistered" | "resources">,
+  trajectories: readonly RunAtifPart[],
+  taxonomy: NormalizedTaxonomy,
+  manifestSource: AtifSourceDescriptor,
+): AtifIngestionResult<ScopeAtif> {
+  const expected = (run.turns ?? []).map(turn => turn.iteration).sort((a, b) => a - b);
+  if (expected.length !== trajectories.length || !expected.every((n, i) => n === trajectories[i].iteration)) {
+    throw new Error("Incomplete ATIF iteration vector for exact run");
+  }
+  const { steps, availableSources, state, mappings: stepMappings, components } =
+    stitchAtifParts(trajectories, deriveAvailableSources(archive, run, taxonomy), manifestSource);
+  const agent = trajectories[0].atif.agent;
+  const scenario = archive.scenario;
   stepMappings.push(
     {
       normalized_prefix: "$.extra.scope.trajectory_state",
@@ -797,7 +813,7 @@ export async function normalizeScopeArchiveRootResult(
     extra: {
       scope: {
         schema_version: SCOPE_ATIF_EXTENSION_VERSION,
-        trajectory_state: trajectoryState,
+        trajectory_state: run.status === "done" ? state : "partial",
         ...(scenario.task ? { task: scenario.task } : {}),
         run: {
           request_id: archive._id,
@@ -844,18 +860,8 @@ export async function normalizeScopeArchiveRootResult(
         },
       },
     },
-  }, {
-    ...source,
-    archive_entry: `${inventory.root}/run.yaml`,
-  }, [...stepMappings, ...supplementalMappings]);
-  normalized.provenance = {
-    ...normalized.provenance,
-    components: trajectories.map(trajectory => ({
-      source: trajectory.provenance.source,
-      source_version: trajectory.provenance.source_version,
-      upcasters: trajectory.provenance.upcasters,
-    })),
-  };
+  }, manifestSource, stepMappings);
+  normalized.provenance = { ...normalized.provenance, components };
   validateScopeAtif(
     normalized.atif,
     taxonomy,

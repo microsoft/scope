@@ -96,13 +96,14 @@ export function buildRunMetricData(members: readonly ReportMember[], imported: r
     const source = imported.find(item => item.id === run.id)?.source_metrics;
     const durations = source?.durations;
     const usage = definition.id === "total_tokens" ? source?.token_usage : undefined;
+    const partial = definition.id === "total_tokens" ? source?.partial_turn_tokens : undefined;
     const raw = definition.id === "elapsed_seconds" ? source?.durationMs : definition.id === "total_tokens"
-      ? usage ? usage.total_tokens : source?.tokens
+      ? partial ? partial.observed_tokens : usage ? usage.total_tokens : source?.tokens
       : durations !== null && typeof durations === "object" && !Array.isArray(durations) && "codingSeconds" in durations
         ? durations.codingSeconds : undefined;
     const numeric = typeof raw === "number" && Number.isFinite(raw) && raw >= 0 && raw <= Number.MAX_SAFE_INTEGER &&
       (definition.unit !== "tokens" || Number.isSafeInteger(raw)) ? raw / (definition.id === "elapsed_seconds" ? 1000 : 1) : undefined;
-    const state = usage && usage.state !== "complete" ? usage.state
+    const state = partial ? numeric === undefined ? "invalid" as const : "partial" as const : usage && usage.state !== "complete" ? usage.state
       : raw === undefined || raw === null ? "missing" as const
       : numeric !== undefined ? "available" as const : "invalid" as const;
     return {
@@ -110,11 +111,12 @@ export function buildRunMetricData(members: readonly ReportMember[], imported: r
       metric_id: definition.id, run_id: run.id, scenario_id: run.scenario.id, profile_id: run.profile.id,
       member_ids: members.filter(member => member.run.id === run.id && member.run.scenario.id === run.scenario.id &&
         member.run.profile.id === run.profile.id).map(member => member.id),
-      state, value: numeric,
-      source_path: usage ? "source_metrics.token_usage.total_tokens"
+      state, value: state === "available" ? numeric : undefined,
+      source_path: partial ? "source_metrics.partial_turn_tokens" : usage ? "source_metrics.token_usage.total_tokens"
         : definition.id === "total_tokens" ? "results.tokens" : definition.source_path,
-      source_value: usage ?? retainMetricSource(raw),
-      reason: usage ? usage.reason : state === "missing" ? "The explicitly unit-bearing source field is absent or null."
+      source_value: partial ?? usage ?? retainMetricSource(raw),
+      reason: partial && state === "partial" ? `Only ${partial.recorded_turns}/${partial.expected_turns} turns recorded usage; the subtotal is not an attempt total.`
+        : usage ? usage.reason : state === "missing" ? "The explicitly unit-bearing source field is absent or null."
         : state === "invalid" ? "Expected a finite non-negative number (a safe integer for tokens)." : undefined,
     };
   }));
@@ -130,7 +132,8 @@ export function buildRunMetricData(members: readonly ReportMember[], imported: r
       id: JSON.stringify([definition.id, cohort.scenario_id, cohort.profile_id]),
       ...cohort, metric_id: definition.id, population: selected.length,
       missing: selected.filter(sample => sample.state === "missing").length,
-      ...(selected.some(sample => sample.metric_id === "total_tokens" && sample.source_path === "source_metrics.token_usage.total_tokens")
+      ...(selected.some(sample => sample.metric_id === "total_tokens" &&
+        (sample.source_path === "source_metrics.token_usage.total_tokens" || sample.state === "partial"))
         ? { partial: selected.filter(sample => sample.state === "partial").length } : {}),
       invalid: selected.filter(sample => sample.state === "invalid").length,
       sample_ids: selected.map(sample => sample.id), valid_sample_ids: valid.map(sample => sample.id),

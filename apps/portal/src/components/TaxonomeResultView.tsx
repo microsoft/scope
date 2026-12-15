@@ -50,7 +50,8 @@ function AssessmentView({ assessment }: { assessment: TaxonomyAssessment }) {
   );
 }
 
-function EvaluationCard({ evaluation }: { evaluation: TaxonomyEvaluation }) {
+function EvaluationCard({ evaluation, identity }: { evaluation: TaxonomyEvaluation;
+  identity?: NonNullable<TaxonomyRunResult["assessment"]>["elements"][number] }) {
   return (
     <Card>
       <CardHeader className="pb-3">
@@ -73,6 +74,11 @@ function EvaluationCard({ evaluation }: { evaluation: TaxonomyEvaluation }) {
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
+        {identity && <div className="space-y-1 break-all text-xs">
+          <Badge variant="outline">{identity.reused ? "Reused assessment" : "New assessment"}</Badge>
+          <p>Result <code>{identity.resultId}</code></p>
+          <p>Origin: {identity.originRevisionId} · <code>{identity.originAssessmentId}</code></p>
+        </div>}
         {evaluation.implementation.handler && (
           <div className="text-xs text-muted-foreground">
             Handler: <span className="font-mono">{evaluation.implementation.handler}</span>
@@ -160,7 +166,9 @@ export function TaxonomeResultView({
     );
   }
   if (!result) return null;
-  const taxonomy = result.results[0]?.taxonomy;
+  // A reused envelope names its original taxonomy, not this generation's selection.
+  const taxonomy = result.assessment ? undefined : result.results[0]?.taxonomy;
+  const records = new Map(result.assessment?.elements.map(record => [record.elementId, record]));
   return (
     <div className="space-y-4">
       <section className="rounded-lg border p-4">
@@ -170,6 +178,7 @@ export function TaxonomeResultView({
             <p className="text-sm text-muted-foreground">
               Run {result.run.id} · {result.run.scenario.label} · {result.run.profile.label}
             </p>
+            {result.assessment && <p className="break-all text-xs">Assessment {result.assessment.assessmentId} · {result.assessment.taxonomyRevisionId}</p>}
           </div>
           {readOnlyLabel && <Badge variant="outline">{readOnlyLabel}</Badge>}
         </div>
@@ -188,6 +197,7 @@ export function TaxonomeResultView({
           <EvaluationCard
             key={`${evaluation.element.id}:${evaluation.input.sha256 ?? ""}`}
             evaluation={evaluation}
+            identity={records.get(evaluation.element.id)}
           />
         ))}
       </div>

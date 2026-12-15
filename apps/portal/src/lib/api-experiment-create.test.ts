@@ -57,13 +57,14 @@ describe("Experiment create API adapter", () => {
   it("maps worker to workerType and preserves the count and taxonomy pin for the API", async () => {
     await api.createExperiment({
       metadata: { name: "Manual" },
-      taxonomyRevisionId: "taxonomy-revision",
-      request: {
+      taxonomyRef: "ax-taxonomy@r2",
+      requests: [{
         scenario: { task: "Build it", criteria: [] },
+        profileId: "manual@1",
         worker: "coder-acp-copilot",
         model: "gpt-6.1-sol",
         count: 2,
-      },
+      }],
     });
 
     expect(apiClientMock).toHaveBeenCalledWith(
@@ -71,41 +72,39 @@ describe("Experiment create API adapter", () => {
       expect.objectContaining({ method: "POST" }),
     );
     expect(postedBody()).toEqual({
-      mode: "compose",
+      mode: "create",
       metadata: { name: "Manual" },
       requests: [
         {
           scenario: { task: "Build it", criteria: [] },
+          profileId: "manual@1",
           workerType: "coder-acp-copilot",
           model: "gpt-6.1-sol",
           count: 2,
         },
       ],
       reportTemplateIds: [],
-      taxonomyRevisionId: "taxonomy-revision",
+      taxonomyRef: "ax-taxonomy@r2",
     });
   });
 
-  it("preserves each profile version and leaves resolution and expansion to the API", async () => {
+  it("preserves independently pinned profile specs and an explicitly designated opaque baseline ID", async () => {
+    const scenario = { task: "Compare", criteria: [] };
     await api.createExperiment({
       metadata: { name: "Profiles" },
-      request: {
-        scenario: { task: "Compare", criteria: [] },
-        profileId: "base@2",
-        profileVariations: ["variation@3"],
-        count: 2,
-      },
+      baseline: "opaque-second-revision",
+      requests: [
+        { scenario, profileId: "first@2", count: 2 },
+        { scenario, profileId: "second@3", count: 2 },
+      ],
     });
 
     expect(postedBody().requests).toEqual([
-      {
-        scenario: { task: "Compare", criteria: [] },
-        profileId: "base@2",
-        profileVariations: ["variation@3"],
-        count: 2,
-      },
+      { scenario, profileId: "first@2", count: 2 },
+      { scenario, profileId: "second@3", count: 2 },
     ]);
     expect(JSON.stringify(postedBody())).not.toContain('"worker":');
+    expect(postedBody().baseline).toBe("opaque-second-revision");
   });
 
   it("sends an explicit empty Experiment without requests", async () => {

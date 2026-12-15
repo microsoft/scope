@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import { gunzipSync } from "node:zlib";
+import { Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import {
   createPromptExecutorFactory,
@@ -179,9 +180,14 @@ function acceptanceContext(input: {
       }),
     })),
   };
+  let published = Buffer.alloc(0);
   const blobStorage = {
     downloadJson: vi.fn(async () => atifWithDiscoveries(input.occurrenceCount)),
-    uploadBuffer: vi.fn<BlobStorage["uploadBuffer"]>().mockResolvedValue("https://blob/result.json.gz"),
+    uploadBuffer: vi.fn<BlobStorage["uploadBuffer"]>(async (_name, bytes) => {
+      published = Buffer.from(bytes);
+      return "https://blob/result.json.gz";
+    }),
+    openBlobReadStream: vi.fn(async () => ({ body: Readable.from([published]) })),
   };
   return { collection, db, blobStorage };
 }
@@ -276,10 +282,9 @@ describe("TaxonomeHandler", () => {
       { ...claimContext("no-atif"), blobStorage: context.blobStorage as never,
         collection: context.collection as never, db: context.db as never, log: vi.fn() },
     );
-    expect(context.collection.updateOne).toHaveBeenCalledWith(claimContext("no-atif").ownerFilter, {
-      $set: { "run.taxonomyNotEvaluable": { taxonomyRevisionId: "taxonomy-revision-1", reason: "no-atif" } },
-      $unset: { "run.taxonomyEvaluation": "" },
-    });
+    expect(context.collection.updateOne).toHaveBeenCalledWith(expect.objectContaining(claimContext("no-atif").ownerFilter),
+      expect.objectContaining({ $push: { "run.taxonomyAssessmentHistory": { $each: [expect.objectContaining({ outcome: "not-evaluable", reason: "no-atif" })] } },
+        $set: expect.objectContaining({ "run.taxonomyNotEvaluable": { taxonomyRevisionId: "taxonomy-revision-1", reason: "no-atif" } }) }));
     expect(factory).not.toHaveBeenCalled();
     expect(context.blobStorage.uploadBuffer).not.toHaveBeenCalled();
   });
@@ -297,6 +302,7 @@ describe("TaxonomeHandler", () => {
         candidate: {
           state: "completed",
           observed: true,
+          reason: "Each cited step records a discovery unrelated to the requested sort.",
           occurrences: [1, 2, 3].map((step) => ({
             evidence: [{
               role: "discovery",
@@ -331,16 +337,17 @@ describe("TaxonomeHandler", () => {
       "gzip",
     );
     expect(context.collection.updateOne).toHaveBeenCalledExactlyOnceWith(
-      claimContext("claim-1").ownerFilter,
-      {
-        $set: {
+      expect.objectContaining(claimContext("claim-1").ownerFilter),
+      expect.objectContaining({
+        $set: expect.objectContaining({
           "run.taxonomyEvaluation": expect.objectContaining({
             taxonomyRevisionId: "taxonomy-revision-1",
             url: "https://blob/result.json.gz",
           }),
-        },
-        $unset: { "run.taxonomyNotEvaluable": "" },
-      },
+        }),
+        $push: { "run.taxonomyAssessmentHistory": { $each: [expect.objectContaining({ outcome: "completed", experimentExecutionId: "execution-1" })] } },
+        $unset: expect.objectContaining({ "run.taxonomyNotEvaluable": "" }),
+      }),
     );
   });
 
@@ -357,6 +364,7 @@ describe("TaxonomeHandler", () => {
         candidate: {
           state: "completed",
           observed: true,
+          reason: "The cited discovery is unrelated to the requested task.",
           occurrences: [{
             evidence: [{
               role: "discovery",

@@ -199,46 +199,38 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
     "subcommands": {
       "add": {
         "options": [
+          "--expected-revision",
           "--project",
           "--request-id",
-          "--revision",
+          "--url",
+        ],
+      },
+      "baseline-options": {
+        "options": [
+          "--created-from",
+          "--created-to",
+          "--expected-revision",
+          "--limit",
+          "--offset",
+          "--output",
+          "--project",
+          "--search",
           "--url",
         ],
       },
       "create": {
         "options": [
-          "--agent-version",
-          "--agents-md",
-          "--codebase",
-          "--count",
-          "--criteria",
+          "--baseline",
           "--description",
+          "--dry-run",
           "--empty",
-          "--extensions",
-          "--gates",
-          "--max-iterations",
-          "--mcp-servers",
-          "--message",
-          "--model",
           "--name",
           "--output",
-          "--persona",
-          "--preview",
-          "--profile",
-          "--profile-variations-file",
           "--project",
-          "--reasoning-effort",
           "--report-template",
           "--request-id",
-          "--resource-param",
-          "--resources",
-          "--routing-tier",
-          "--scenario",
-          "--skills",
-          "--taxonomy-revision",
-          "--traits",
+          "--taxonomy-ref",
           "--url",
-          "--worker",
         ],
       },
       "delete": {
@@ -293,9 +285,9 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
       },
       "remove": {
         "options": [
+          "--expected-revision",
           "--project",
           "--request-id",
-          "--revision",
           "--url",
         ],
       },
@@ -340,6 +332,22 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
           "--url",
         ],
       },
+      "set-baseline": {
+        "options": [
+          "--baseline",
+          "--expected-revision",
+          "--project",
+          "--url",
+        ],
+      },
+      "set-taxonomy": {
+        "options": [
+          "--expected-revision",
+          "--project",
+          "--taxonomy-ref",
+          "--url",
+        ],
+      },
       "status": {
         "options": [
           "--output",
@@ -349,6 +357,7 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
       },
       "taxonomy-readout": {
         "options": [
+          "--execution",
           "--format",
           "--output",
           "--project",
@@ -963,6 +972,7 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
           "--created-after",
           "--created-before",
           "--criteria",
+          "--experiment-eligible",
           "--experiment-id",
           "--include-deleted",
           "--max-iterations",
@@ -1015,6 +1025,9 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
           "--codebase",
           "--count",
           "--criteria",
+          "--dry-run",
+          "--expected-revision",
+          "--experiment",
           "--extensions",
           "--gates",
           "--max-iterations",
@@ -1022,6 +1035,7 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
           "--message",
           "--model",
           "--no-stream",
+          "--output",
           "--persona",
           "--profile",
           "--profile-variations-file",
@@ -1039,7 +1053,17 @@ exports[`CLI command registration > full command tree matches snapshot 1`] = `
       },
       "taxonomy": {
         "options": [
+          "--assessment-id",
           "--output",
+          "--project",
+          "--url",
+        ],
+      },
+      "taxonomy-history": {
+        "options": [
+          "--after",
+          "--limit",
+          "--project",
           "--url",
         ],
       },

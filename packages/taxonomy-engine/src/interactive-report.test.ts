@@ -3,14 +3,16 @@
 
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildInteractiveReport, compareMeasure, summarizeComparisons, type ReportMeasure, type ReportMember } from "./interactive-report.js";
 import { loadTaxonomy } from "./taxonomy.js";
 import { ingestAtifJson } from "./atif/index.js";
 import { createHandlerRegistry } from "./handlers.js";
 import { createInputIdentity } from "./input-identity.js";
+import * as identities from "./input-identity.js";
 import type { Assessment } from "./assessment.js";
 import type { Evaluation } from "./engine.js";
+import { freshElementRecord } from "./assessment-reuse.js";
 
 const fixtures = fileURLToPath(new URL("../conformance/trajectory-taxonomy-format/valid/", import.meta.url));
 
@@ -115,6 +117,62 @@ describe("complete interactive report", () => {
     const input = fixture.members[0].input;
     if (input.kind !== "invalid") input.atif.steps[0].message = "Changed";
     expect(() => buildInteractiveReport({ ...fixture.options, results: [envelope] })).toThrow("no matching --inputs");
+  });
+
+  it("validates the original envelope's request and origin, not a more specific synthesized aggregate", async () => {
+    const f = await setup();
+    const first = f.members[0].input, second = f.members[1].input;
+    if (first.kind === "invalid" || second.kind === "invalid") throw new Error("Expected valid fixture inputs");
+    second.atif = first.atif;
+    first.origin = { selected_input: "first" };
+    second.origin = { selected_input: "second" };
+    first.context = { requestId: "q" };
+    const evaluation = f.evaluation(0, positive);
+    const envelope = { run: f.members[0].run, results: [evaluation] };
+
+    // The local member is unique by run, but the original hash-only result was ambiguous.
+    expect(() => buildInteractiveReport({ ...f.options, results: [envelope] })).toThrow("ambiguous");
+    const metadata = { requestId: "q", source: { input_origin: first.origin } };
+    evaluation.input = createInputIdentity(first.atif, first.context);
+    expect(buildInteractiveReport({ ...f.options, results: [{ ...envelope, metadata }] }).evaluations[0].member_id).toBe(f.members[0].id);
+    expect(() => buildInteractiveReport({ ...f.options, results: [{ ...envelope, metadata: { ...metadata, requestId: "wrong" } }] }))
+      .toThrow("exact request");
+  });
+
+  it("requires a valid complete bundle manifest before retaining a prior revision's assessment", async () => {
+    const f = await setup();
+    const member = f.members[0];
+    if (member.input.kind === "invalid") throw new Error("Expected valid fixture input");
+    const context = { runId: member.run.id, requestId: "q" };
+    member.input.context = context;
+    const input = createInputIdentity(member.input.atif, context);
+    const origin = { assessmentId: "prior", taxonomyRevisionId: "rev1", taxonomyDigest: "a".repeat(64) };
+    const results = f.taxonomy.elements.map(element => ({
+      ...f.evaluation(0, { state: "completed", observed: false }, element.id), input,
+      taxonomy: { id: f.taxonomy.id, version: "older", digest: origin.taxonomyDigest },
+    }));
+    const elements = results.map((result, index) => ({
+      ...freshElementRecord(f.taxonomy, f.taxonomy.elements[index], `el-${index}`, result, origin, "fixture-model"),
+      reused: true, originContentSha256: "b".repeat(64),
+    }));
+    const metadata = { ...context, taxonomyRevisionId: "rev2", assessment: { contract: "scope/assessment-bundle/v1",
+      assessmentId: "current", taxonomyRevisionId: "rev2", taxonomyDigest: f.taxonomy.digest, inputSha256: input.sha256, elements } };
+    const options = { ...f.options, results: [{ run: member.run, results, metadata }] };
+    expect(buildInteractiveReport(options).evaluations.map(row => row.evaluation)).toEqual(results);
+    elements[0].resultId = "c".repeat(64);
+    expect(() => buildInteractiveReport(options)).toThrow("Invalid assessment provenance");
+  });
+
+  it("does not rehash the full cohort for every evaluation", async () => {
+    const f = await setup();
+    const results = f.members.map((member, index) => ({ run: member.run, results: ["malformed", "content"].map(id =>
+      f.evaluation(index, { state: "indeterminate", reason: "Synthetic evidence" }, id)) }));
+    const hashes = vi.spyOn(identities, "createInputIdentity");
+    try {
+      expect(buildInteractiveReport({ ...f.options, results }).evaluations).toHaveLength(2 * f.members.length);
+      // Allow per-member and per-assessment verification, but not members × assessments full-input hashes.
+      expect(hashes.mock.calls.length).toBeLessThanOrEqual(2 * f.members.length + 2 * results.length * 2);
+    } finally { hashes.mockRestore(); }
   });
 
   it("retains imported verdicts without importing legacy narrative or pretending absent criteria failed", async () => {

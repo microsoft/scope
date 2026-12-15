@@ -3,6 +3,31 @@
 
 export type TaxonomySourceType = "builtin" | "user";
 
+/** Immutable gzip bundle; size and SHA-256 describe the uncompressed JSON. */
+export interface TaxonomyEvaluationRef {
+  taxonomyRevisionId?: string;
+  url: string;
+  schemaVersion: string;
+  contentSha256: string;
+  sizeBytes: number;
+}
+
+/** One publication on an exact attempt. Historical artifacts may have no revision or publication time. */
+export type TaxonomyAssessmentHistoryEntry = {
+  assessmentId: string;
+  taxonomyRevisionId?: string;
+  assessedAt?: Date;
+  /** Origin of a published assessment, not the current consumer of a reused element. */
+  experimentId?: string;
+  experimentExecutionId?: string;
+  /** Exact normalized input; absent on legacy results or when ATIF was unavailable. */
+  inputSha256?: string;
+  legacy?: true;
+} & (
+  | { outcome: "completed"; result: TaxonomyEvaluationRef; reason?: never }
+  | { outcome: "not-evaluable" | "failed"; reason: string; result?: never }
+);
+
 export interface TaxonomyPathElementReference {
   path: string;
 }

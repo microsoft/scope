@@ -178,14 +178,16 @@ export interface PromptExecutor {
 /** Removes private mutable lookup maps before invoking third-party code. */
 function deterministicHandlerInput(
   input: TaxonomyInput,
+  element: NormalizedElement,
 ): DeterministicHandlerInput {
+  const scoped = element.handlerProvider?.origin === "builtin" && element.resolvedHandler?.elementScopedInput;
   const handlerInput: DeterministicHandlerInput = {
     atif: input.atif,
     taxonomy: {
       schema_version: input.taxonomy.schema_version,
-      id: input.taxonomy.id,
-      version: input.taxonomy.version,
-      digest: input.taxonomy.digest,
+      id: scoped ? element.id : input.taxonomy.id,
+      version: scoped ? "element-context/v2" : input.taxonomy.version,
+      digest: scoped ? "0".repeat(64) : input.taxonomy.digest,
       surfaces: structuredClone(input.taxonomy.surfaces),
     },
   };
@@ -367,7 +369,7 @@ export async function evaluateElement(
         );
       }
       candidate = await element.resolvedHandler.evaluate(
-        deterministicHandlerInput(runtimeInput),
+        deterministicHandlerInput(runtimeInput, element),
         freezeTaxonomyInput(
           structuredClone(element.implementation.config),
         ),

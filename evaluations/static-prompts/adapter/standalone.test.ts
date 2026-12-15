@@ -13,6 +13,7 @@ import {
 } from "taxonomy-engine/evaluation-inputs";
 import {
   YAML_OBSERVATION_CONTRACT,
+  taxonomyPromptEvidence,
 } from "taxonomy-engine/prompt";
 import {
   agentBehaviorFixturePath,
@@ -24,6 +25,16 @@ import {
 } from "./standalone.js";
 
 describe("static prompt family composition and curated contract (offline, not model evidence)", () => {
+  it("shares the production evidence context across catalog revisions but preserves output-relevant surfaces", async () => {
+    const taxonomy = await loadAgentBehaviorTaxonomy();
+    const [input] = await loadEvaluationInputs([agentBehaviorFixturePath("skipped-invocation-inputs.jsonl")], taxonomy);
+    const context = taxonomyPromptEvidence({ atif: input.atif, taxonomy });
+    const unrelated = { ...taxonomy, id: "another-catalog", version: "2.0.0", digest: "a".repeat(64) };
+    expect(taxonomyPromptEvidence({ atif: input.atif, taxonomy: unrelated })).toBe(context);
+    expect(JSON.parse(context)).toMatchObject({ contract: "taxonome/element-context/v2",
+      taxonomy: { surfaces: taxonomy.surfaces }, atif: input.atif });
+    expect(taxonomyPromptEvidence({ atif: input.atif, taxonomy: { ...unrelated, surfaces: [] } })).not.toBe(context);
+  });
   it("requires assessment reasons across every standalone family and preserves the production correction boundary", async () => {
     const taxonomy = await loadAgentBehaviorTaxonomy();
     const repositoryRoot = fileURLToPath(new URL("../../../", import.meta.url));

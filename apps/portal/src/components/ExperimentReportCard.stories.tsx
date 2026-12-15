@@ -107,6 +107,27 @@ export const Completed: Story = {
   },
 };
 
+export const TaxonomeHtmlDownload: Story = {
+  tags: ["ai-generated", "needs-work"],
+  args: (() => {
+    const groups = groupExperimentReports([{
+      ...report,
+      structuredArtifact: {
+        schemaId: "taxonome/interactive-report", schemaVersion: "1",
+        contentType: "application/json", url: "stored-report.json",
+      },
+    }]);
+    return { groups, selection: resolveExperimentReportSelection(groups) };
+  })(),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(canvas.getByRole("link", { name: "Download HTML" })).toHaveAttribute(
+      "href", "/api/v1/reports/report-1/html",
+    );
+    await expect(canvas.getByRole("link", { name: "Structured JSON" })).toBeVisible();
+  },
+};
+
 export const Processing: Story = {
   args: {
     groups: [],

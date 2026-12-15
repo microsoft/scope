@@ -3,6 +3,7 @@
 
 import type { AnyBulkWriteOperation, Collection } from "mongodb";
 import type { ExperimentDocument, ExperimentRequestState, RequestDocument, RunState } from "shared";
+import { bsonSize, EXPERIMENT_STORAGE_PROFILE, legacyTaxonomyAssessment } from "shared";
 import { CLAIM_BATCH_SIZE } from "./experiment-request-claims.js";
 
 /** A legacy done-without-result stamp or an artifact from a different pin is not evidence. */
@@ -40,8 +41,9 @@ export async function armPublishedTaxonomyRuns(
       const rows = await requests.find({
         ...scope, _id: { $in: batch.map(member => member.requestId) },
       }, { projection: {
-        _id: 1, experimentId: 1, "run._id": 1, "run.handlerStatus.pp-taxonomy": 1,
+        _id: 1, experimentId: 1, experimentMembershipRevisionNumber: 1, "run._id": 1, "run.handlerStatus.pp-taxonomy": 1,
         "run.taxonomyTarget": 1, "run.taxonomyEvaluation": 1, "run.taxonomyNotEvaluable": 1,
+        "run.taxonomyAssessmentHistory": 1,
       } }).toArray();
       byId = new Map(rows.map(row => [row._id, row]));
     }
@@ -51,12 +53,43 @@ export async function armPublishedTaxonomyRuns(
       const run = request?.run;
       if (!run || run._id !== runId || request.experimentId !== experiment.experimentId) continue;
       const state = run.handlerStatus?.["pp-taxonomy"];
-      const matching = hasPinnedOutcome(run, pin.taxonomyRevisionId);
       const target = run.taxonomyTarget;
+      const currentEntry = run.taxonomyAssessmentHistory?.find(row => row.result
+        ? row.result.contentSha256 === run.taxonomyEvaluation?.contentSha256 && row.result.url === run.taxonomyEvaluation.url
+        : row.outcome === "not-evaluable" && row.taxonomyRevisionId === run.taxonomyNotEvaluable?.taxonomyRevisionId);
+      // Reattaching modern evidence to a different target must check the actual
+      // normalized input and resolved evaluator settings, not just the catalog ID.
+      const matching = hasPinnedOutcome(run, pin.taxonomyRevisionId) &&
+        (!currentEntry || currentEntry.legacy || (target?.experimentId === experiment.experimentId &&
+          target.taxonomyRevisionId === pin.taxonomyRevisionId));
       if (target?.experimentId === experiment.experimentId && target.taxonomyRevisionId === pin.taxonomyRevisionId) {
         // A rolling-upgrade scheduler can leave an unbound queued/failed row.
         // Never displace a bound live claim or retry a genuine failure here.
-        if (!state || (state.status === "done" ? matching : state.taxonomyExecutionId === target.experimentExecutionId)) continue;
+        if (!state || (state.status === "done" ? matching : state.taxonomyExecutionId === target.experimentExecutionId)) {
+          // A baseline-only edit must leave the producer's target (and claim) intact,
+          // but still fence a delayed publisher from an earlier membership/pin.
+          if ((request.experimentMembershipRevisionNumber ?? 0) < experiment.revision.revisionNumber) {
+            writes.push({ updateOne: { filter: { ...scope, _id: requestId, "run._id": runId, "run.taxonomyTarget": target },
+              update: { $max: { experimentMembershipRevisionNumber: experiment.revision.revisionNumber } } } });
+          }
+          continue;
+        }
+      }
+
+      const active = run.taxonomyEvaluation;
+      const orphan = !matching && active && !run.taxonomyAssessmentHistory?.some(entry =>
+        entry.result?.contentSha256 === active.contentSha256)
+        ? legacyTaxonomyAssessment(active) : undefined;
+      if (orphan) {
+        // Check the whole request, not the narrow projection used by bulk arming.
+        const whole = alreadyRead ? request : await requests.findOne({ ...scope, _id: requestId, "run._id": runId });
+        if (!whole?.run) continue;
+        const updated = { ...whole.run, taxonomyAssessmentHistory: [...(whole.run.taxonomyAssessmentHistory ?? []), orphan],
+          taxonomyTarget: { ...pin, experimentId: experiment.experimentId, experimentExecutionId: experiment.execution.experimentExecutionId } };
+        delete updated.taxonomyEvaluation;
+        if (bsonSize({ ...whole, run: updated }) > EXPERIMENT_STORAGE_PROFILE.maxDocumentBytes) {
+          throw new Error("Cannot preserve legacy taxonomy assessment: request exceeds BSON document limit");
+        }
       }
 
       // Re-arm exactly once per pin. CAS on the observed handler and target prevents
@@ -66,8 +99,11 @@ export async function armPublishedTaxonomyRuns(
           ...scope, _id: requestId, "run._id": runId,
           "run.taxonomyTarget": run.taxonomyTarget ?? { $exists: false },
           "run.handlerStatus.pp-taxonomy": state ?? { $exists: false },
+          "run.taxonomyEvaluation": active ?? { $exists: false },
         },
         update: {
+          $max: { experimentMembershipRevisionNumber: experiment.revision.revisionNumber },
+          ...(orphan && { $push: { "run.taxonomyAssessmentHistory": orphan } }),
           $set: {
             "run.taxonomyTarget": { ...pin, experimentId: experiment.experimentId,
               experimentExecutionId: experiment.execution.experimentExecutionId },
@@ -76,7 +112,7 @@ export async function armPublishedTaxonomyRuns(
             }),
           },
           ...(!matching && { $unset: {
-            "run.handlerStatus.pp-taxonomy": "", "run.taxonomyEvaluation": "", "run.taxonomyNotEvaluable": "",
+            "run.handlerStatus.pp-taxonomy": "", "run.taxonomyEvaluation": "", "run.taxonomyNotEvaluable": "", "run.taxonomyAssessmentCheckpoint": "",
           } }),
         },
       } });

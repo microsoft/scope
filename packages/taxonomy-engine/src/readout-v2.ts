@@ -23,6 +23,7 @@ import {
   type SucceededEvaluation,
 } from "./engine.js";
 import { createInputIdentity } from "./input-identity.js";
+import { validateAssessmentManifest } from "./assessment-reuse.js";
 import type { InputIdentity } from "./assessment.js";
 import type { InputIdentityContext } from "./input-identity.js";
 import {
@@ -178,6 +179,49 @@ export interface InvalidReadoutInput {
 
 export type ReadoutInput = ValidReadoutInput | InvalidReadoutInput;
 
+/** Interactive aggregates group by physical member, but each evaluation must validate against its original envelope and input. */
+export interface ReadoutEvaluationBinding {
+  envelope: Pick<ReadoutRunV2, "run" | "metadata">;
+  input: ReadoutInput;
+}
+
+/** Validated identities are cached for this immutable input snapshot only. */
+interface ReadoutInputIndex {
+  readonly byKey: ReadonlyMap<string, ValidReadoutInput>;
+  readonly byHash: ReadonlyMap<string, readonly ValidReadoutInput[]>;
+  readonly identities: ReadonlyMap<ValidReadoutInput, InputIdentity>;
+}
+
+/** Recompute each input identity once; reject supplied metadata conflicts and ambiguous source keys. */
+function createReadoutInputIndex(inputs: readonly ReadoutInput[]): ReadoutInputIndex {
+  const byKey = new Map<string, ValidReadoutInput>();
+  const byHash = new Map<string, ValidReadoutInput[]>();
+  const identities = new Map<ValidReadoutInput, InputIdentity>();
+  for (const input of inputs) {
+    if (input.kind === "invalid") continue;
+    const identity = createInputIdentity(input.atif, input.context);
+    if (input.identity && (input.identity.normalization !== identity.normalization ||
+        input.identity.sha256 !== identity.sha256 ||
+        (["trajectory_id", "session_id", "request_id", "run_id", "archive_root"] as const).some(field =>
+          input.identity?.[field] !== undefined && input.identity[field] !== identity[field]))) {
+      throw new Error(`Readout evidence '${input.source}' supplied identity metadata that does not match its normalized ATIF`);
+    }
+    identities.set(input, identity);
+    const sameHash = byHash.get(identity.sha256) ?? [];
+    sameHash.push(input);
+    byHash.set(identity.sha256, sameHash);
+    const key = input.origin
+      ? `${atifInputOriginKey(input.origin)}\0${identity.sha256}`
+      : `${identity.sha256}\0${identity.request_id ?? ""}\0${identity.run_id ?? ""}`;
+    const existing = byKey.get(key);
+    if (existing && existing.source !== input.source) {
+      throw new Error(`Readout evidence identity '${key}' is duplicated between '${existing.source}' and '${input.source}'`);
+    }
+    byKey.set(key, input);
+  }
+  return { byKey, byHash, identities };
+}
+
 const readoutRunSchema = taxonomyRunResultSchema;
 
 const hasGlobMagic = (pattern: string) => /[*?[\]{}]/.test(pattern);
@@ -267,7 +311,7 @@ export async function resolveReadoutFiles(
         matches.push(path);
       } else if (details?.isDirectory()) {
         const children = (await readdir(path))
-          .filter(name => name.endsWith(".json"))
+          .filter(name => name.endsWith(".json") || name.endsWith(".json.gz"))
           .map(name => resolve(path, name))
           .sort();
         for (const child of children) {
@@ -290,6 +334,7 @@ export async function loadReadoutCollection(
   patterns: readonly string[],
   cwd = process.cwd(),
   signal?: AbortSignal,
+  retain?: (value: unknown) => void,
 ): Promise<unknown[]> {
   const files = await resolveReadoutFiles(patterns, cwd);
   const values: unknown[] = [];
@@ -298,6 +343,7 @@ export async function loadReadoutCollection(
     const value = await readResultFile(file, true, signal);
     retainedBytes += Buffer.byteLength(JSON.stringify(value));
     if (retainedBytes > 128 * 1024 * 1024) throw new Error("Report exceeds the retained input byte limit");
+    retain?.(value);
     if (Array.isArray(value)) values.push(...value);
     else values.push(value);
     if (values.length > 250_000) throw new Error("Report exceeds the in-memory member limit");
@@ -311,6 +357,7 @@ export async function loadReadoutInputs(
   taxonomy: NormalizedTaxonomy,
   cwd = process.cwd(),
   signal?: AbortSignal,
+  retain?: (value: unknown) => void,
 ): Promise<ReadoutInput[]> {
   if (!patterns.length) {
     throw new Error("At least one --inputs pattern is required");
@@ -342,6 +389,10 @@ export async function loadReadoutInputs(
   }
 
   const inputs: ReadoutInput[] = [];
+  const append = (input: ReadoutInput) => {
+    retain?.(input);
+    inputs.push(input);
+  };
   let retainedBytes = 0;
   for (const file of [...files].sort()) {
     let canonicalFile = file;
@@ -357,7 +408,7 @@ export async function loadReadoutInputs(
       }, { signal });
     } catch (error) {
       signal?.throwIfAborted();
-      inputs.push({
+      append({
         kind: "invalid",
         source: `${file}#input`,
         root: "input",
@@ -374,7 +425,7 @@ export async function loadReadoutInputs(
     for (const source of loaded) {
       const origin = createAtifInputOrigin(canonicalFile, source);
       if (source.error) {
-        inputs.push({
+        append({
           kind: "invalid",
           source: file,
           root: source.root,
@@ -399,7 +450,7 @@ export async function loadReadoutInputs(
       }
       retainedBytes += Buffer.byteLength(JSON.stringify(source.atif));
       if (retainedBytes > 128 * 1024 * 1024) throw new Error("Report exceeds the retained input byte limit");
-      inputs.push({
+      append({
         kind: "valid",
         atif: source.atif,
         ...(source.provenance
@@ -472,6 +523,7 @@ export function buildReadoutV2(
   value: unknown,
   taxonomy: NormalizedTaxonomy,
   inputs: readonly ReadoutInput[],
+  bindings?: ReadonlyMap<string, ReadonlyMap<string, ReadoutEvaluationBinding>>,
 ) {
   const values = Array.isArray(value) ? value : [value];
   const runs: ReadoutRunV2[] = [];
@@ -493,47 +545,7 @@ export function buildReadoutV2(
     runs.push(readoutRunSchema.parse(item));
   }
 
-  const inputsByKey = new Map<string, ValidReadoutInput>();
-  const inputsByHash = new Map<string, ValidReadoutInput[]>();
-  for (const input of inputs) {
-    if (input.kind === "invalid") continue;
-    const recomputed = createInputIdentity(input.atif, input.context);
-    if (
-      input.identity &&
-      (
-        input.identity.normalization !== recomputed.normalization ||
-        input.identity.sha256 !== recomputed.sha256 ||
-        ([
-          "trajectory_id",
-          "session_id",
-          "request_id",
-          "run_id",
-          "archive_root",
-        ] as const).some(field =>
-          input.identity?.[field] !== undefined &&
-          input.identity[field] !== recomputed[field]
-        )
-      )
-    ) {
-      throw new Error(
-        `Readout evidence '${input.source}' supplied identity metadata that does not match its normalized ATIF`,
-      );
-    }
-    const hash = recomputed.sha256;
-    const sameHash = inputsByHash.get(hash) ?? [];
-    sameHash.push(input);
-    inputsByHash.set(hash, sameHash);
-    const key = input.origin
-      ? `${atifInputOriginKey(input.origin)}\0${hash}`
-      : `${hash}\0${recomputed.request_id ?? ""}\0${recomputed.run_id ?? ""}`;
-    const existing = inputsByKey.get(key);
-    if (existing && existing.source !== input.source) {
-      throw new Error(
-        `Readout evidence identity '${key}' is duplicated between '${existing.source}' and '${input.source}'`,
-      );
-    }
-    inputsByKey.set(key, input);
-  }
+  const inputIndex = createReadoutInputIndex(inputs);
 
   for (const input of inputs) {
     if (input.kind !== "invalid") continue;
@@ -575,9 +587,10 @@ export function buildReadoutV2(
       throw new Error(`Run '${run.run.id}' contains duplicate element results`);
     }
     const matchedInputs = new Map<string, ScopeAtif>();
-    for (const evaluation of run.results) {
-      if (evaluation.taxonomy.digest !== taxonomy.digest || evaluation.taxonomy.id !== taxonomy.id ||
-          evaluation.taxonomy.version !== taxonomy.version) {
+    const manifest = validateAssessmentManifest(run.metadata, run.results, taxonomy);
+    for (const [index, evaluation] of run.results.entries()) {
+      if (!manifest?.elements[index].reused && (evaluation.taxonomy.digest !== taxonomy.digest || evaluation.taxonomy.id !== taxonomy.id ||
+          evaluation.taxonomy.version !== taxonomy.version)) {
         throw new Error(
           `Readout result taxonomy digest '${evaluation.taxonomy.digest}' does not match '${taxonomy.digest}'`,
         );
@@ -588,7 +601,9 @@ export function buildReadoutV2(
           `Readout result references unknown element '${evaluation.element.id}'`,
         );
       }
-      const metadata = run.metadata as Record<string, unknown> | undefined;
+      const binding = bindings?.get(run.run.id)?.get(element.id);
+      const original = binding?.envelope ?? run;
+      const metadata = original.metadata as Record<string, unknown> | undefined;
       const sourceMetadata = metadata?.source as
         | Record<string, unknown>
         | undefined;
@@ -602,21 +617,21 @@ export function buildReadoutV2(
       if (sourceMetadata?.input_origin !== undefined && !originResult.success) throw new Error("Invalid readout source origin");
       // CLI batch wrappers are source-scoped; the retained assessment still belongs
       // to the physical run, which is independently checked against matched ATIF below.
-      if (evaluation.input.run_id !== undefined && evaluation.input.run_id !== run.run.id &&
-          (!origin || sourceScopedRunId(evaluation.input.run_id, origin) !== run.run.id)) {
+      if (evaluation.input.run_id !== undefined && evaluation.input.run_id !== original.run.id &&
+          (!origin || sourceScopedRunId(evaluation.input.run_id, origin) !== original.run.id)) {
         throw new Error("Readout evaluation does not belong to its exact run");
       }
       if (typeof metadata?.requestId === "string" && evaluation.input.request_id !== undefined &&
           evaluation.input.request_id !== metadata.requestId) {
         throw new Error("Readout evaluation does not belong to its exact request");
       }
-      const candidates = (inputsByHash.get(evaluation.input.sha256) ?? []).filter(input => {
-        const identity = createInputIdentity(input.atif, input.context);
+      const candidates = origin ? [] : (inputIndex.byHash.get(evaluation.input.sha256) ?? []).filter(input => {
+        const identity = inputIndex.identities.get(input)!;
         return (["request_id", "run_id", "archive_root"] as const).every(field =>
           evaluation.input[field] === undefined || evaluation.input[field] === identity[field]);
       });
       const matched = origin
-        ? inputsByKey.get(
+        ? inputIndex.byKey.get(
           `${atifInputOriginKey(origin)}\0${evaluation.input.sha256}`,
         )
         : candidates.length === 1 ? candidates[0] : undefined;
@@ -630,10 +645,10 @@ export function buildReadoutV2(
           `Readout result input '${evaluation.input.sha256}' has no matching --inputs evidence`,
         );
       }
-      const matchedIdentity = createInputIdentity(
-        matched.atif,
-        matched.context,
-      );
+      if (binding && binding.input !== matched) {
+        throw new Error("Readout evaluation does not match the selected physical member input");
+      }
+      const matchedIdentity = inputIndex.identities.get(matched)!;
       if (evaluation.input.normalization !== matchedIdentity.normalization) {
         throw new Error("Readout result normalization contract mismatch");
       }

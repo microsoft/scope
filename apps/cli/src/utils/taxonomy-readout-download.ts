@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, writeFileSync } from "node:fs";
+import { createReadStream } from "node:fs";
 import { open, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -85,11 +85,15 @@ export async function downloadPartitionedReadout(
     }
   }
 
-  // Keep the destination (including stdout) untouched on a stale generation, corrupt part, or failed download.
+  await publishReadout(parts(), output);
+}
+
+/** Stage privately in the destination directory: only a complete, verified write replaces the old file. */
+async function publishReadout(bytes: Iterable<Uint8Array> | AsyncIterable<Uint8Array>, output?: string): Promise<void> {
   const temp = join(output ? dirname(resolve(output)) : tmpdir(), `.scope-taxonomy-${randomUUID()}.partial`);
   const file = await open(temp, "wx", 0o600);
   try {
-    await pipeline(Readable.from(parts(), { objectMode: false }), file.createWriteStream());
+    await pipeline(Readable.from(bytes, { objectMode: false }), file.createWriteStream());
     if (output) await rename(temp, resolve(output));
     else await pipeline(createReadStream(temp), process.stdout, { end: false });
   } finally {
@@ -122,17 +126,26 @@ function completeReference(value: unknown) {
 
 /** Download the same complete generation as Portal, never arbitrary artifact-selected URLs. */
 export async function downloadCompleteTaxonomyReadout(
-  url: string, path: string, projectId: string, output?: string,
+  url: string, path: string, projectId: string, output?: string, executionId?: string, html = false,
 ): Promise<void> {
-  const statusResponse = await apiFetch(url, path, { projectId });
+  const statusResponse = await apiFetch(url, executionId ? `${path}?executionId=${encodeURIComponent(executionId)}` : path, { projectId });
   if (!statusResponse.ok) throw await readApiError(statusResponse);
   const status: unknown = await statusResponse.json();
   const reference = completeReference(status);
+  if (executionId && reference.experimentExecutionId !== executionId) throw new Error("Readout execution mismatch");
   const params = new URLSearchParams({ executionId: reference.experimentExecutionId,
     taxonomyRevisionId: reference.taxonomyRevisionId, generation: reference.generation });
-  const completePath = `${path}/interactive/json?${params}`;
+  const completePath = `${path}/interactive/${html ? "html" : "json"}?${params}`;
   const response = await apiFetch(url, completePath, { projectId });
   if (!response.ok) throw await readApiError(response);
+  if (html) {
+    if (!output) throw new Error("Offline HTML requires an output file");
+    if (response.headers.get("content-type")?.split(";")[0] !== "text/html") throw new Error("Invalid offline HTML response");
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of responseBytes(response, 128 * 1024 * 1024)) chunks.push(chunk);
+    await publishReadout(chunks, output);
+    return;
+  }
   if (response.headers.has("X-Taxonome-Parts")) {
     await downloadPartitionedReadout(response, url, completePath, projectId, output, reference);
     return;
@@ -143,6 +156,6 @@ export async function downloadCompleteTaxonomyReadout(
   if (content.length !== reference.sizeBytes || createHash("sha256").update(content).digest("hex") !== reference.sha256) {
     throw new Error("Complete readout size or SHA-256 mismatch");
   }
-  if (output) writeFileSync(resolve(output), content);
+  if (output) await publishReadout([content], output);
   else process.stdout.write(content);
 }

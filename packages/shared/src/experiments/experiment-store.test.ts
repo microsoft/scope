@@ -318,6 +318,7 @@ describe("ExperimentStore exact vector pages", () => {
       requestId: `req\0-${i}`, runId: `run"é-${i}`,
       dependencies: [{ handlerId: "obs", state: "ready", updatedAt: root.createdAt }],
       blockers: [],
+      ...(i === 0 && { taxonomyOutcome: { taxonomyRevisionId: "rev", assessmentId: "selected" } }),
     }));
     const chunks = chunkCollection();
     const payload = await new FixedPayloadStore(chunks as unknown as Collection).prepareRequests({
@@ -370,6 +371,12 @@ describe("ExperimentStore exact vector pages", () => {
       offset += page.length;
     }
     expect(sizes).toEqual([17, 17, 17, 17, 17, 12]);
+    // Generic consumers get only identities; Taxonome additionally receives
+    // the selection from the same verified snapshot, even after archival.
+    for await (const page of store(storage === "chunked").iterateExecutionRequestPages(input, 17, true)) {
+      expect(page[0].taxonomyOutcome).toEqual({ taxonomyRevisionId: "rev", assessmentId: "selected" });
+      break;
+    }
   });
 
   it("distinguishes verified empty vectors from missing executions and invalid page sizes", async () => {

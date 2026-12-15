@@ -15,6 +15,7 @@ COPY packages/shared/package.json ./packages/shared/
 COPY packages/telemetry/package.json ./packages/telemetry/
 COPY packages/db-migrations/package.json ./packages/db-migrations/
 COPY packages/taxonomy-engine/package.json ./packages/taxonomy-engine/
+COPY packages/taxonome-report/package.json ./packages/taxonome-report/
 COPY packages/ax-taxonomy/package.json ./packages/ax-taxonomy/
 COPY apps/api/package.json ./apps/api/
 
@@ -36,6 +37,13 @@ COPY packages/taxonomy-engine/src ./packages/taxonomy-engine/src/
 COPY packages/ax-taxonomy/tsconfig.json ./packages/ax-taxonomy/
 COPY packages/ax-taxonomy/src ./packages/ax-taxonomy/src/
 RUN pnpm --filter taxonomy-engine build && pnpm --filter ax-taxonomy build
+COPY packages/taxonome-report/tsconfig.json ./packages/taxonome-report/
+COPY packages/taxonome-report/src ./packages/taxonome-report/src/
+COPY packages/taxonome-report/scripts ./packages/taxonome-report/scripts/
+COPY apps/taxonome/report ./apps/taxonome/report/
+COPY apps/taxonome/src/report-*.ts ./apps/taxonome/src/
+COPY apps/portal/src/styles/scope-theme.css ./apps/portal/src/styles/scope-theme.css
+RUN pnpm --filter taxonome-report build
 COPY apps/api/tsconfig.json ./apps/api/
 COPY apps/api/src ./apps/api/src/
 
@@ -67,6 +75,7 @@ COPY packages/shared/package.json ./packages/shared/
 COPY packages/telemetry/package.json ./packages/telemetry/
 COPY packages/db-migrations/package.json ./packages/db-migrations/
 COPY packages/taxonomy-engine/package.json ./packages/taxonomy-engine/
+COPY packages/taxonome-report/package.json ./packages/taxonome-report/
 COPY packages/ax-taxonomy/package.json ./packages/ax-taxonomy/
 COPY apps/api/package.json ./apps/api/
 
@@ -77,6 +86,7 @@ COPY --from=builder /app/packages/telemetry/dist ./packages/telemetry/dist/
 COPY --from=builder /app/packages/db-migrations/dist ./packages/db-migrations/dist/
 COPY --from=builder /app/packages/ax-taxonomy/taxonomy ./packages/ax-taxonomy/taxonomy/
 COPY --from=builder /app/packages/taxonomy-engine/dist ./packages/taxonomy-engine/dist/
+COPY --from=builder /app/packages/taxonome-report/dist ./packages/taxonome-report/dist/
 COPY --from=builder /app/packages/ax-taxonomy/dist ./packages/ax-taxonomy/dist/
 COPY --from=builder /app/apps/api/dist ./apps/api/dist/
 

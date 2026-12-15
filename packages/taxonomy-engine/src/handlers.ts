@@ -39,6 +39,9 @@ export interface HandlerConfigSchema<Config> {
 
 /** Pure deterministic implementation resolved by an origin-independent ID. */
 export interface DeterministicHandler<Config = unknown, Output = unknown> {
+  /** Reviewed built-ins may opt out of catalog identity: they see only their
+   * element ID, the input contract version, a constant digest and declared surfaces. */
+  elementScopedInput?: boolean;
   /** Validates and normalizes the handler's YAML configuration. */
   configSchema: HandlerConfigSchema<Config>;
   /**

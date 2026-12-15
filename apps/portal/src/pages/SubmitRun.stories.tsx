@@ -71,6 +71,8 @@ export const ExperimentProgressiveDisclosure: Story = {
       "Compare authentication approaches",
     );
     await expect(canvas.queryByLabelText("Tags")).not.toBeInTheDocument();
+    await expect(canvas.getByText("Add runs before selecting a baseline.")).toBeVisible();
+    await expect(canvas.queryByLabelText("Baseline profile version")).not.toBeInTheDocument();
     await expect(canvas.queryByText("Gate pipeline")).not.toBeInTheDocument();
     await expect(
       canvas.queryByRole("switch", { name: "Toggle advanced options" }),
@@ -82,14 +84,18 @@ export const ExperimentProgressiveDisclosure: Story = {
     );
 
     await expect(await canvas.findByText("Gate pipeline")).toBeInTheDocument();
+    await expect(canvas.getByText("Which profiles should run this scenario?")).toBeVisible();
+    await expect(canvas.queryByLabelText("Model *")).not.toBeInTheDocument();
+    await expect(canvas.queryByLabelText("Fusion tier *")).not.toBeInTheDocument();
+    await expect(canvas.getByText("Select at least one profile to add runs to this Experiment")).toBeVisible();
     await expect(
       canvas.getByRole("switch", { name: "Toggle advanced options" }),
     ).toBeInTheDocument();
     await expect(
       canvas.getByRole("button", {
-        name: /Create experiment with 5 runs/,
+        name: /Create experiment with 0 runs/,
       }),
-    ).toBeInTheDocument();
+    ).toBeDisabled();
 
     await expect(canvas.queryByText(/record-only criteria/)).not.toBeInTheDocument();
   },

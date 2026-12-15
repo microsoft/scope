@@ -20,6 +20,7 @@ import type {
   ExperimentReportSelection,
 } from "@/lib/experiment-reports";
 import { formatDate } from "@/lib/utils";
+import { RetainedTaxonomeReport } from "@/components/TaxonomyInteractiveReport";
 
 interface ExperimentReportCardProps {
   experimentId: string;
@@ -164,6 +165,15 @@ export function ExperimentReportCard({
                     Structured JSON
                   </Button>
                 )}
+                {report.status === "completed" && report.structuredArtifact?.schemaId === "taxonome/interactive-report" &&
+                  report.structuredArtifact.schemaVersion === "1" && (
+                  <Button variant="outline" size="sm" asChild>
+                    <a href={`/api/v1/reports/${encodeURIComponent(report._id)}/html`} download>
+                      <Download className="mr-1 h-3.5 w-3.5" />
+                      Download HTML
+                    </a>
+                  </Button>
+                )}
                 <Button variant="outline" size="sm" asChild>
                   <Link
                     to={`/reports/${report._id}?experimentId=${encodeURIComponent(experimentId)}&experimentExecutionId=${encodeURIComponent(experimentExecutionId)}`}
@@ -214,6 +224,16 @@ export function ExperimentReportCard({
             <p className="text-sm text-destructive">
               {report.error ?? "Readout generation failed."}
             </p>
+          </div>
+        ) : report?.structuredArtifact?.schemaId === "taxonome/interactive-report" && report.structuredArtifact.contentIntegrity ? (
+          <div>
+            <p className="mb-4 text-sm text-muted-foreground">
+              Retained Taxonome report · original source assessments and provenance.
+              {" "}<a className="underline" href={`/api/v1/reports/${encodeURIComponent(report._id)}/markdown`}>Download Markdown</a>
+            </p>
+            <RetainedTaxonomeReport reportId={report._id}
+              contentIntegrity={report.structuredArtifact.contentIntegrity}
+              presentation={report.structuredArtifact.presentation} />
           </div>
         ) : report?.content ? (
           <div className="prose min-h-44 max-w-none dark:prose-invert">

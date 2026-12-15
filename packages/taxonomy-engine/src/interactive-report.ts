@@ -5,7 +5,8 @@ import { z } from "zod";
 import { canonicalJsonSha256 } from "./canonical-json.js";
 import { createInputIdentity } from "./input-identity.js";
 import { buildEvidenceIndex, parseDefiniteJsonPath } from "./evidence.js";
-import { buildReadoutV2, taxonomyRunResultSchema, type ReadoutInput } from "./readout-v2.js";
+import { buildReadoutV2, reportMemberOutcomeSchema, taxonomyRunResultSchema, type ReadoutEvaluationBinding, type ReadoutInput } from "./readout-v2.js";
+import { validateAssessmentManifest } from "./assessment-reuse.js";
 import type { Evaluation } from "./engine.js";
 import type { NormalizedTaxonomy } from "./taxonomy.js";
 import { buildRunMetricData, retainMetricSource } from "./interactive-report-metrics.js";
@@ -26,6 +27,9 @@ export const importedRunSchema = z.object({
   source_metrics: z.object({
     tokens: z.unknown().optional(), durations: z.unknown().optional(), durationMs: z.unknown().optional(),
     token_usage: attemptTokenUsageSchema.optional(),
+    /** Scope's observed subtotal when only some coding turns recorded usage. */
+    partial_turn_tokens: z.object({ recorded_turns: z.number().int().nonnegative(), expected_turns: z.number().int().positive(),
+      observed_tokens: z.unknown() }).optional(),
   }).optional(),
 });
 export type ImportedReportRun = z.infer<typeof importedRunSchema>;
@@ -35,6 +39,8 @@ export interface ReportMember {
   id: string;
   run: z.infer<typeof taxonomyRunResultSchema>["run"];
   input: ReadoutInput;
+  /** Explicit non-success terminal outcome from an exact Scope selection, distinct from ATIF availability. */
+  outcome?: z.infer<typeof reportMemberOutcomeSchema>;
 }
 
 /** Authoritative profile identity; the baseline is selected by ID, never ordering. */
@@ -176,58 +182,67 @@ export function buildInteractiveReport(options: {
   });
   const identities = members.map(member => member.input.kind === "invalid"
     ? undefined : createInputIdentity(member.input.atif, member.input.context));
+  // Physical roots may share a run, so a run key narrows candidates but never proves ownership.
+  const memberIndicesByRun = new Map<string, number[]>();
+  for (const [index, member] of members.entries()) {
+    const indices = memberIndicesByRun.get(member.run.id) ?? [];
+    indices.push(index);
+    memberIndicesByRun.set(member.run.id, indices);
+  }
   const records: Array<{
     id: string; envelope_id: string; member_id: string; evaluation: Evaluation;
     resolved_evidence: Array<{ path: string; role: string; occurrence: number; node: unknown }>;
   }> = [];
   const memberResults = new Map(members.map(member => [member.id, [] as Evaluation[]]));
+  const memberMetadata = new Map<string, Record<string, unknown>>();
+  const bindings = new Map(members.map(member => [member.id, new Map<string, ReadoutEvaluationBinding>()]));
 
   for (const [envelopeIndex, envelope] of envelopes.entries()) {
-    if (!members.some(member => member.run.id === envelope.run.id &&
-      member.run.profile.id === envelope.run.profile.id &&
-      member.run.scenario.id === envelope.run.scenario.id)) {
+    const runIndices = memberIndicesByRun.get(envelope.run.id);
+    if (!runIndices?.some(index => members[index].run.profile.id === envelope.run.profile.id &&
+      members[index].run.scenario.id === envelope.run.scenario.id)) {
       throw new Error(`Result envelope '${envelope.run.id}' has no compatible selected member`);
     }
-    for (const evaluation of envelope.results) {
-      buildReadoutV2([{ ...envelope, results: [evaluation] }], taxonomy, validInputs);
-      const element = taxonomy.elementById.get(evaluation.element.id)!;
-      if (evaluation.taxonomy.id !== taxonomy.id || evaluation.taxonomy.version !== taxonomy.version ||
+    // Validate original manifest membership before the aggregate re-keys envelopes to physical members.
+    const assessment = validateAssessmentManifest(envelope.metadata, envelope.results, taxonomy);
+    for (const [index, evaluation] of envelope.results.entries()) {
+      const element = taxonomy.elementById.get(evaluation.element.id);
+      if (!element) throw new Error(`Unknown evaluation element '${evaluation.element.id}'`);
+      if ((!assessment?.elements[index].reused && (evaluation.taxonomy.id !== taxonomy.id || evaluation.taxonomy.version !== taxonomy.version)) ||
         evaluation.element.label !== element.label || evaluation.element.category_id !== element.category_id) {
         throw new Error(`Evaluation '${envelope.run.id}/${element.id}' identity metadata differs from the pinned taxonomy`);
       }
-      const candidates = members.filter((member, index) => {
+      const candidates = runIndices.filter(index => {
+        const member = members[index];
         const identity = identities[index];
-        if (!identity || identity.sha256 !== evaluation.input.sha256 ||
-          member.run.id !== envelope.run.id) return false;
+        if (!identity || identity.sha256 !== evaluation.input.sha256) return false;
         const source = envelope.metadata as { source?: { input_origin?: unknown } } | undefined;
         return source?.source?.input_origin === undefined ||
           (member.input.origin !== undefined &&
             canonicalJsonSha256(source.source.input_origin) === canonicalJsonSha256(member.input.origin));
       });
       if (candidates.length !== 1) {
-        throw new Error(`Evaluation '${envelope.run.id}/${evaluation.element.id}' must identify exactly one selected member (found ${candidates.length})`);
+        throw new Error(`Evaluation '${envelope.run.id}/${evaluation.element.id}' ${
+          candidates.length ? "is ambiguous across selected inputs" : "has no matching --inputs evidence"}`);
       }
-      const member = candidates[0];
+      const member = members[candidates[0]];
+      if (assessment) memberMetadata.set(member.id, envelope.metadata as Record<string, unknown>);
       if (member.run.profile.id !== envelope.run.profile.id ||
         member.run.scenario.id !== envelope.run.scenario.id) {
         throw new Error(`Evaluation '${envelope.run.id}' has incompatible scenario/profile metadata`);
       }
-      if (memberResults.get(member.id)!.some(item => item.element.id === evaluation.element.id)) {
+      const memberBindings = bindings.get(member.id)!;
+      if (memberBindings.has(element.id)) {
         throw new Error(`Duplicate assessment for member '${member.id}' element '${evaluation.element.id}'`);
       }
       memberResults.get(member.id)!.push(evaluation);
-      const evidenceIndex = member.input.kind === "invalid" ? undefined : buildEvidenceIndex(member.input.atif);
-      const resolvedEvidence = evaluation.status === "succeeded" && evaluation.result.state === "completed" && evaluation.result.observed
-        ? evaluation.result.occurrences.flatMap((occurrence, index) => occurrence.evidence.map(reference => ({
-          path: reference.path, role: reference.role, occurrence: index,
-          node: structuredClone(evidenceIndex!.get(parseDefiniteJsonPath(reference.path).canonical)!.node),
-        }))) : [];
+      memberBindings.set(element.id, { envelope, input: member.input });
       records.push({
         id: `evaluation-${records.length + 1}`,
         envelope_id: `envelope-${envelopeIndex + 1}`,
         member_id: member.id,
         evaluation: structuredClone(evaluation),
-        resolved_evidence: resolvedEvidence,
+        resolved_evidence: [],
       });
     }
   }
@@ -257,11 +272,30 @@ export function buildInteractiveReport(options: {
   }));
 
   // This projection changes aggregation grain, not persisted evaluation granularity.
-  const aggregate = buildReadoutV2(members.map(member => ({
-    run: { ...member.run, id: member.id },
-    results: memberResults.get(member.id),
-    metadata: { source: { input_origin: member.input.origin } },
-  })), taxonomy, validInputs);
+  const aggregate = buildReadoutV2(members.map(member => {
+    const run = { ...member.run, id: member.id };
+    const results = memberResults.get(member.id)!;
+    if (member.outcome) {
+      if (results.length) throw new Error(`Non-success member '${member.id}' contains evaluations`);
+      return { ...member.outcome, run };
+    }
+    return { run, results, metadata: { ...memberMetadata.get(member.id), source: { input_origin: member.input.origin } } };
+  }), taxonomy, validInputs, bindings);
+
+  // Resolve only validated citations, using one node index per member with positive findings.
+  const evidenceIndexes = new Map<string, ReturnType<typeof buildEvidenceIndex>>();
+  for (const record of records) {
+    const { evaluation, member_id } = record;
+    if (evaluation.status !== "succeeded" || evaluation.result.state !== "completed" || !evaluation.result.observed) continue;
+    const input = bindings.get(member_id)!.get(evaluation.element.id)!.input;
+    if (input.kind === "invalid") throw new Error(`Observed evaluation belongs to invalid member '${member_id}'`);
+    const index = evidenceIndexes.get(member_id) ?? buildEvidenceIndex(input.atif);
+    evidenceIndexes.set(member_id, index);
+    record.resolved_evidence = evaluation.result.occurrences.flatMap((occurrence, i) => occurrence.evidence.map(reference => ({
+      path: reference.path, role: reference.role, occurrence: i,
+      node: structuredClone(index.get(parseDefiniteJsonPath(reference.path).canonical)!.node),
+    })));
+  }
   const imported = (options.importedRuns ?? []).map(run => {
     const parsed = importedRunSchema.parse(run);
     if (parsed.source_metrics) parsed.source_metrics = {
@@ -270,6 +304,8 @@ export function buildInteractiveReport(options: {
       ...(Object.hasOwn(parsed.source_metrics, "durationMs")
         ? { durationMs: retainMetricSource(parsed.source_metrics.durationMs) } : {}),
       ...(parsed.source_metrics.token_usage ? { token_usage: parsed.source_metrics.token_usage } : {}),
+      ...(parsed.source_metrics.partial_turn_tokens ? { partial_turn_tokens: { ...parsed.source_metrics.partial_turn_tokens,
+        observed_tokens: retainMetricSource(parsed.source_metrics.partial_turn_tokens.observed_tokens) } } : {}),
     };
     return parsed;
   });

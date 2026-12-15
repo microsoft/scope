@@ -42,11 +42,21 @@ boundary with an explicitly supplied isolated Copilot analysis transport and the
 same assessment model configuration. Its nine curated cases are in
 `datasets/standalone/taxonome-report-analysis.jsonl`; the manifest carries the semantic
 rubric. `adapter/report-analysis.test.ts` exercises production composition and
-actual evidence-tool receipts offline. Engine/SDK/compiled-browser tests cover
-failure, schema, staleness and rendering contracts. Run
+actual evidence-tool receipts offline. Case-specific controls retrieve contrasting
+outcomes and per-step model labels, round-trip genuine citations and software-fact
+support, reject model-authored measured prose, recover from invalid JSONPath,
+distinguish valid no-match results, page a complete selection, enforce a tiny
+shared call budget, and reject cancellation, an expired mocked deadline and
+ordinary stale input. The citation row keeps ID `tra-citations`; its case label
+is now `citations-numeric-refs`, not a claim that the fixture itself fabricates
+references. Receipt-integrity invariants use defensive implementation and
+ordinary valid controls, not artifact-tampering exercises.
+Engine/SDK/compiled-browser tests cover failure, schema, staleness and rendering contracts. Run
 `pnpm --filter static-prompt-evals test:ts` for offline composition checks.
-These checks use authored synthetic responses and **are not live synthesis
-quality evidence**. Live grading must separately judge evidence entailment,
+Prompt composition also checks the compact full-population count/index contract
+and UTF-8 envelope ceiling; the initial prompt does not grow with per-member
+identities or assessment slots. These checks use authored synthetic responses
+and **are not live synthesis quality evidence**. Live grading must separately judge evidence entailment,
 counterexample usefulness and actionable surface recommendations; it requires
 usable Copilot credentials and does not fabricate success when unavailable.
 
@@ -69,7 +79,10 @@ the production path uses `trajectory_context:string -> observation:json`, Ax
 parsing, and a forward-scoped client-side Taxonome assertion. The input field
 name intentionally does not overlap assessment property names; composition
 tests ensure Ax rendering preserves the exact lower-case nested key
-`evidence`.
+`evidence`. The `taxonome/element-context/v2` composition case also changes the
+enclosing catalog ID, version and digest while keeping the element and evidence
+fixed: the resulting model context must be identical. Changing declared
+surfaces must change it. Catalog provenance remains in the result envelope.
 
 All five standalone targets now require the shared assessment-level `reason`
 on every fresh output (1–2000 characters, non-whitespace). Positive explanations

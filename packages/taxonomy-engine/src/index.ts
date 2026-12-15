@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 export * from "./engine.js";
+export * from "./assessment-reuse.js";
 export * from "./atif/index.js";
 export * from "./assessment.js";
 export * from "./canonical-json.js";

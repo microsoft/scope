@@ -9,6 +9,9 @@ const run = (id: string, experimentId?: string): Run => ({
   _id: id,
   id,
   workerType: "copilot",
+  run: { _id: `${id}-attempt`, attemptNumber: 1, status: "queued" },
+  profileId: "base",
+  profileVersionId: "base@1",
   createdAt: "2026-10-16T00:00:00.000Z",
   experimentId,
 });
@@ -32,5 +35,12 @@ describe("existing-run Experiment eligibility", () => {
     expect(result.eligible).toBe(false);
     expect(result.assignedCount).toBe(1);
     expect(result.reason).toContain("already assigned");
+  });
+
+  it.each([{ profileId: undefined }, { profileVersionId: "" }])("disables a mixed selection when a recorded profile ID is missing (%o)", missing => {
+    const selection = [run("eligible"), { ...run("inline"), ...missing }];
+    const result = getExistingRunMembershipEligibility(new Set(selection.map(row => row._id)), selection);
+    expect(result.eligible).toBe(false);
+    expect(result.reason).toBe("1 selected run lacks a recorded profile or exact profile revision.");
   });
 });

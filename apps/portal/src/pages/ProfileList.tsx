@@ -7,7 +7,6 @@ import { useNavigate, useOutlet, useParams } from "react-router-dom";
 import { api } from "@/lib/api";
 import type { ProfileWithVersion } from "@/types";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Plus, Trash2 } from "lucide-react";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -15,7 +14,7 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { toast } from "sonner";
-import { formatDate } from "@/lib/utils";
+import { inProfileDateRange, profileColumns, ProfileFilterControls } from "@/components/profile-table/ProfileTableFields";
 import {
   ListLayout,
   FilterRail,
@@ -35,7 +34,11 @@ import {
 import { HelpTooltip } from "@/components/HelpTooltip";
 import { AgentBadge } from "@/components/AgentBadge";
 
-const FILTER_KEYS = ["worker"] as const;
+const FILTER_KEYS = ["worker", "createdFrom", "createdTo"] as const;
+
+const profileFields = profileColumns<ProfileWithVersion>(p => ({
+  name: p.name, version: p.version?.version, createdAt: p.createdAt,
+}), { version: "Version", versionPrefix: "v", created: "Profile created (UTC)" });
 
 const COLUMN_DEFS: CustomizeColumnsOption[] = [
   { id: "name", label: "Name", required: true },
@@ -45,7 +48,7 @@ const COLUMN_DEFS: CustomizeColumnsOption[] = [
   { id: "mcpServers", label: "MCP Servers" },
   { id: "skills", label: "Skills" },
   { id: "extensions", label: "Extensions" },
-  { id: "created", label: "Created" },
+  { id: "created", label: "Profile created (UTC)" },
   { id: "actions", label: "Actions" },
 ];
 
@@ -132,6 +135,7 @@ export function ProfileList() {
     const workers = state.getFilterList("worker");
     const q = state.search.trim().toLowerCase();
     return (profiles as ProfileWithVersion[]).filter((p) => {
+      if (!inProfileDateRange(p.createdAt, state.getFilter("createdFrom") ?? "", state.getFilter("createdTo") ?? "")) return false;
       if (workers.length > 0 && (!p.version?.workerType || !workers.includes(p.version.workerType))) {
         return false;
       }
@@ -182,20 +186,8 @@ export function ProfileList() {
   }, []);
 
   const columns: DataTableColumn<ProfileWithVersion>[] = [
-    {
-      id: "name",
-      header: "Name",
-      sortable: true,
-      cell: (p) => <span className="font-medium">{p.name}</span>,
-    },
-    ...(!columnVisibility.isHidden("version") ? [{
-      id: "version",
-      header: "Version",
-      width: "90px",
-      cell: (p: ProfileWithVersion) => (
-        <Badge variant="secondary">v{p.version.version}</Badge>
-      ),
-    }] : []),
+    profileFields.name,
+    ...(!columnVisibility.isHidden("version") ? [profileFields.version] : []),
     ...(!columnVisibility.isHidden("worker") ? [{
       id: "worker",
       header: "Worker",
@@ -240,15 +232,7 @@ export function ProfileList() {
         <span className="text-sm">{p.version.extensions?.length ?? 0}</span>
       ),
     }] : []),
-    ...(!columnVisibility.isHidden("created") ? [{
-      id: "created",
-      header: "Created",
-      sortable: true,
-      width: "160px",
-      cell: (p: ProfileWithVersion) => (
-        <span className="text-xs text-muted-foreground">{formatDate(p.createdAt)}</span>
-      ),
-    }] : []),
+    ...(!columnVisibility.isHidden("created") ? [profileFields.created] : []),
     {
       id: "actions",
       header: "",
@@ -311,9 +295,6 @@ export function ProfileList() {
       }
       filterRail={
         <FilterRail
-          search={state.search}
-          onSearchChange={state.setSearch}
-          searchPlaceholder="Search profiles…"
           footer={
             <div className="flex items-center justify-between gap-2">
               <ClearFiltersLink
@@ -324,6 +305,9 @@ export function ProfileList() {
             </div>
           }
         >
+          <ProfileFilterControls dateLabel="Profile created" filters={{ search: state.search,
+            createdFrom: state.getFilter("createdFrom") ?? "", createdTo: state.getFilter("createdTo") ?? "" }}
+            onChange={(key, value) => key === "search" ? state.setSearch(value) : state.setFilter(key, value || null)} />
           <FilterSection title="Worker" storageKey="profiles-worker">
             <CheckboxFilterGroup
               options={workerOptions}

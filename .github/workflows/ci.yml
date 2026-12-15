@@ -85,8 +85,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build shared packages
-        run: pnpm --filter shared --filter github-auth build
+      - name: Build unit-test prerequisites
+        run: pnpm --filter shared --filter github-auth --filter taxonome-report... build
 
       - name: Run tests with coverage
         run: pnpm test:coverage

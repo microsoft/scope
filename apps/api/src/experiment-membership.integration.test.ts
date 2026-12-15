@@ -31,7 +31,7 @@ describe.runIf(uri)("existing Experiment membership on MongoDB", () => {
   /** Seed real standalone requests; no Experiment metadata is inferred from their configuration. */
   async function seed(ids: string[]) {
     await requests.insertMany(ids.map((_id): RequestDocument => ({
-      _id, projectId: scope.projectId, workerType: "worker", priority: 2,
+      _id, projectId: scope.projectId, workerType: "worker", profileId: "fixture", profileVersionId: "fixture@1", priority: 2,
       createdAt: new Date(0), scenario: { task: "preserve this", criteria: [] },
       run: { _id: `run:${_id}`, attemptNumber: 1, status: "done", logsUrl: "" },
     })));
@@ -194,7 +194,8 @@ describe.runIf(uri)("existing Experiment membership on MongoDB", () => {
     expect(findOne).not.toHaveBeenCalled();
     expect(find.mock.calls[0]).toEqual([
       { projectId: "p", _id: { $in: ["new"] }, deletedAt: { $exists: false } },
-      { projection: { _id: 1, projectId: 1, "run._id": 1, deletedAt: 1, experimentId: 1, experimentClaimFence: 1, experimentMembershipOperationId: 1 } },
+      { projection: { _id: 1, projectId: 1, "run._id": 1, deletedAt: 1, experimentId: 1, profileId: 1, profileVersionId: 1,
+        experimentClaimFence: 1, experimentMembershipOperationId: 1 } },
     ]);
 
     const expectedExperimentRevisionId = result.experiment.revision.experimentRevisionId;

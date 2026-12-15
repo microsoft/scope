@@ -10,3 +10,4 @@ export * from "./lifecycle-target-store.js";
 export * from "./experiment-store.js";
 export * from "./taxonomy-expectation-store.js";
 export * from "./taxonomy-readout-job.js";
+export * from "./exact-profile-versions.js";

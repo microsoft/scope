@@ -1,19 +1,15 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { Command, Option } from "commander";
 import { registerExperimentTaxonomyReadout } from "./taxonomy.js";
 import EventSource from "eventsource";
 import { stringify as stringifyYaml } from "yaml";
-import { resolveScenarioAndPersona } from "../config-loader.js";
-import { apiFetch, getApiBasePath } from "../utils/api-client.js";
+import { apiFetch, getApiBasePath, readApiError } from "../utils/api-client.js";
 import { requireProjectId } from "../utils/config.js";
 import { formatData, isMachineReadable } from "../utils/formatters.js";
-import { parseGatesOption } from "../utils/gates.js";
 import { configureHelp } from "../utils/helpFormatter.js";
-import { buildResourceBindingSpecs, collectRepeatable } from "../utils/resources.js";
+import { collectRepeatable } from "../utils/resources.js";
 import {
   getDefaultApiUrl,
   normalizeUrl,
@@ -49,6 +45,9 @@ interface ExperimentLifecycle {
 }
 
 interface ExperimentExecution {
+  taxonomyOutputs?: { summary: boolean; comparison: boolean };
+  taxonomy?: TaxonomyPin;
+  baseline?: Baseline;
   experimentExecutionId: string;
   attemptNumber: number;
   version?: number;
@@ -73,7 +72,7 @@ interface ExperimentExecution {
   discardReason?: string;
   supersededAt?: string;
   supersededByExperimentExecutionId?: string;
-  supersededReason?: "rollover" | "retry" | "membership" | "templates";
+  supersededReason?: "rollover" | "retry" | "membership" | "templates" | "taxonomy" | "baseline";
   archivedAt?: string;
 }
 
@@ -96,6 +95,24 @@ interface ExperimentRequestSummary {
   modelRouting?: ModelRouting;
   observedModels?: string[];
   profileId?: string;
+  profileVersionId?: string;
+}
+
+interface TaxonomyPin { taxonomyRevisionId: string; ref: string; contentSha256: string }
+interface Baseline { profileId: string; profileVersionId: string }
+
+/** Legacy represented versions retain their exact selector even when display metadata is unavailable. */
+interface BaselineOption extends Baseline {
+  name?: string;
+  version?: number;
+  createdAt?: string;
+}
+
+interface BaselineOptionsPage {
+  data: BaselineOption[];
+  total: number;
+  /** The selected baseline can fall outside this filtered page. */
+  baseline?: BaselineOption;
 }
 
 interface ExperimentView {
@@ -107,6 +124,8 @@ interface ExperimentView {
     revisionNumber: number;
     memberCount: number;
     reportTemplateIds: string[];
+    taxonomy?: TaxonomyPin;
+    baseline?: Baseline;
     membershipFingerprint?: string;
     definitionFingerprint?: string;
     createdAt?: string;
@@ -163,6 +182,18 @@ function numberField(value: JsonRecord, key: string, name: string): number {
   return field;
 }
 
+function selections(item: JsonRecord): { taxonomy?: TaxonomyPin; baseline?: Baseline } {
+  const pin = item.taxonomy === undefined ? undefined : asRecord(item.taxonomy, "taxonomy selection");
+  const raw = item.baseline ?? pin?.baseline;
+  const base = raw === undefined ? undefined : asRecord(raw, "baseline selection");
+  return {
+    ...(pin && { taxonomy: { taxonomyRevisionId: stringField(pin, "taxonomyRevisionId", "taxonomy")!,
+      ref: stringField(pin, "ref", "taxonomy")!, contentSha256: stringField(pin, "contentSha256", "taxonomy")! } }),
+    ...(base && { baseline: { profileId: stringField(base, "profileId", "baseline")!,
+      profileVersionId: stringField(base, "profileVersionId", "baseline")! } }),
+  };
+}
+
 function parseBlocker(value: unknown): ExperimentBlocker {
   const blocker = asRecord(value, "experiment blocker");
   return {
@@ -201,6 +232,7 @@ function parseRequestSummary(value: unknown): ExperimentRequestSummary {
         )
       : undefined,
     profileId: stringField(request, "profileId", "experiment request", true),
+    profileVersionId: stringField(request, "profileVersionId", "experiment request", true),
   };
 }
 
@@ -238,7 +270,12 @@ function parseExecution(value: unknown): ExperimentExecution {
   const report = execution.report === undefined
     ? undefined
     : asRecord(execution.report, "experiment report");
+  const outputs = execution.taxonomyOutputs === undefined ? undefined : asRecord(execution.taxonomyOutputs, "taxonomy outputs");
+  if (outputs && (typeof outputs.summary !== "boolean" || typeof outputs.comparison !== "boolean")) {
+    throw new Error("Invalid experiment taxonomy output eligibility");
+  }
   return {
+    ...(outputs && { taxonomyOutputs: { summary: outputs.summary === true, comparison: outputs.comparison === true } }),
     experimentExecutionId: stringField(
       execution,
       "experimentExecutionId",
@@ -264,6 +301,7 @@ function parseExecution(value: unknown): ExperimentExecution {
         : undefined,
     requestOffset: typeof execution.requestOffset === "number" ? execution.requestOffset : undefined,
     requests: requestVector.requests,
+    ...selections(execution),
     handlerProgress: progress,
     reportTemplates: asRecord(
       execution.reportTemplates ?? {},
@@ -298,7 +336,8 @@ function parseExecution(value: unknown): ExperimentExecution {
       execution.supersededReason === "rollover" ||
       execution.supersededReason === "retry" ||
       execution.supersededReason === "membership" ||
-      execution.supersededReason === "templates"
+      execution.supersededReason === "templates" ||
+      execution.supersededReason === "taxonomy" || execution.supersededReason === "baseline"
         ? execution.supersededReason
         : undefined,
     archivedAt: stringField(execution, "archivedAt", "experiment execution", true),
@@ -337,6 +376,7 @@ function parseExperiment(value: unknown): ExperimentView {
       ),
     },
     revision: {
+      ...selections(revision),
       experimentRevisionId: stringField(
         revision,
         "experimentRevisionId",
@@ -502,17 +542,9 @@ async function json(response: Response): Promise<unknown> {
 }
 
 async function throwApiError(response: Response): Promise<never> {
-  const value = await json(response);
-  const body = asRecord(value, "error");
-  throw new Error(
-    typeof body.error === "string" ? body.error : `HTTP ${response.status}`,
-  );
-}
-
-function resolveTextOrFile(input: string): string {
-  return input.startsWith("@")
-    ? readFileSync(resolve(input.slice(1)), "utf8")
-    : input;
+  const error = await readApiError(response);
+  if (error.status === 409) throw new Error(`HTTP 409 Conflict: ${error.message}`);
+  throw error;
 }
 
 const fields: DisplayField[] = [
@@ -608,173 +640,132 @@ function printMemberDetail(
   }
 }
 
-function addRunConfigurationOptions(command: Command): Command {
-  return command
-    .option("-s, --scenario <path>", "Scenario YAML file")
-    .option("-p, --persona <path>", "Persona YAML file")
-    .option("-t, --traits <path>", "Traits YAML file")
-    .option("-m, --message <message>", "Task prompt")
-    .option("-w, --worker <worker>", "Registered worker ID")
-    .option("-c, --criteria <criteria...>", "Evaluation criteria")
-    .option("--max-iterations <number>", "Max judge iterations", Number.parseInt)
-    .option("--model <model>", "Coding-agent model")
-    .addOption(
-      new Option(
-        "--routing-tier <tier>",
-        "Copilot Fusion automatic routing tier"
-      ).choices(["standard", "high", "max"])
-    )
-    .option("--reasoning-effort <level>", "Reasoning effort")
-    .option("--mcp-servers <slugs...>", "MCP server slugs")
-    .option("--skills <slugs...>", "Skill slugs")
-    .option("--codebase <ref>", "Codebase revision reference")
-    .option("--resources <specs...>", "Resource binding specs")
-    .option(
-      "--resource-param <slug>:<KEY>=<VALUE>",
-      "Resource parameter override (repeatable)",
-      collectRepeatable,
-      [],
-    )
-    .option("--extensions <ids...>", "VS Code extension IDs")
-    .option("--agent-version <version>", "Agent version")
-    .option("--profile <id>", "Base profile ID or version ref")
-    .option(
-      "--profile-variations-file <path>",
-      "JSON file containing profile variation refs",
-    )
-    .option(
-      "--agents-md <text|@file>",
-      "AGENTS.md content; prefix a path with @",
-    )
-    .option("--gates <jsonOrFile>", "Gate configuration JSON or file")
-    .option(
-      "--count <number>",
-      "Occurrences per configuration (1-10)",
-      (value: string) => Number.parseInt(value, 10),
-    );
+/** The guard identifies a required current revision, not a historical edit target. */
+export function expectedRevisionOption(): Option {
+  return new Option("--expected-revision <uuid>", "Require this current Experiment revision (default: look it up before the operation)");
 }
 
-function buildRequest(options: Record<string, unknown>): {
-  request: JsonRecord;
-  profileCount: number;
-  occurrences: number;
-} {
-  let message =
-    typeof options.message === "string" ? options.message : undefined;
-  let criteria = Array.isArray(options.criteria)
-    ? options.criteria.filter((item): item is string => typeof item === "string")
-    : undefined;
-  let personaInstructions: string | undefined;
-  let persona: Record<string, unknown> | undefined;
-  if (typeof options.scenario === "string") {
-    const resolved = resolveScenarioAndPersona(
-      options.scenario,
-      typeof options.persona === "string" ? options.persona : undefined,
-      typeof options.traits === "string" ? options.traits : undefined,
-    );
-    message ??= resolved.task;
-    if (!criteria?.length) criteria = resolved.criteria;
-    personaInstructions = resolved.personaInstructions;
-    persona = resolved.persona;
+interface ExperimentTarget {
+  url?: string;
+  /** Scope both the optional guard read and the operation to this project. */
+  projectId: string;
+  experimentId: string;
+  /** When supplied, send verbatim without first reading the Experiment. */
+  expectedRevision?: string;
+}
+
+/** Capture one guard for the entire operation. Never re-read or replay on a conflict. */
+async function guardedExperiment({ url, projectId, experimentId, expectedRevision }: ExperimentTarget) {
+  const path = `/experiments/${encodeURIComponent(experimentId)}`;
+  if (expectedRevision !== undefined) return { path, expectedExperimentRevisionId: expectedRevision };
+
+  const response = await apiFetch(url, `${path}?requestLimit=0`, { projectId });
+  if (!response.ok) await throwApiError(response);
+  const current = asRecord(await json(response), "experiment");
+  return { path, expectedExperimentRevisionId: stringField(asRecord(current.revision, "revision"), "experimentRevisionId", "revision")! };
+}
+
+/** Send one membership or selection intent against the captured revision. */
+async function writeExperimentChange(
+  target: ExperimentTarget, field: "requests" | "taxonomy" | "baseline",
+  method: "POST" | "DELETE" | "PUT", intent: JsonRecord,
+): Promise<unknown> {
+  const { path, expectedExperimentRevisionId } = await guardedExperiment(target);
+  const response = await apiFetch(target.url, `${path}/${field}`, {
+    method, projectId: target.projectId, headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ expectedExperimentRevisionId, ...intent }),
+  });
+  if (!response.ok) await throwApiError(response);
+  return json(response);
+}
+
+type MembershipChange =
+  | { mode: "attach"; requestIds: string[] }
+  | { mode: "create"; requests: JsonRecord[] }
+  | { requestIds: string[] };
+
+/** Keep newly added IDs separate from the (possibly paginated) entire member vector. */
+async function changeExperimentMembership(target: ExperimentTarget, intent: MembershipChange) {
+  const adding = "mode" in intent;
+  const raw = await writeExperimentChange(target, "requests", adding ? "POST" : "DELETE", intent);
+  const result = asRecord(raw, "experiment membership");
+  const requestIds = adding ? result.attachedRequestIds ?? result.requestIds : result.detachedRequestIds;
+  if (!Array.isArray(requestIds) || !requestIds.every((id): id is string => typeof id === "string")) {
+    throw new Error("Invalid experiment membership request IDs");
   }
-  if (!message?.trim()) {
-    throw new Error("--message or --scenario is required unless --empty is used");
+  return { experiment: parseExperiment(result.experiment), requestIds };
+}
+
+const submitGuidance = "To submit new runs, use `scope run submit --experiment <id>` with your run configuration.";
+
+/** Preview unresolved intent without looking up a revision or expanding member configurations. */
+function printExperimentPreview(preview: {
+  body: JsonRecord;
+  expandedRunCount: number;
+  attachedRequestCount?: number;
+  experimentId?: string;
+  revisionLookupAtSubmit?: boolean;
+}, format: OutputFormat): void {
+  if (format === "json" || format === "yaml") {
+    console.log(format === "json" ? JSON.stringify(preview, null, 2) : stringifyYaml(preview).trimEnd());
+    return;
+  }
+  const columns = [
+    ...(preview.experimentId ? [{ key: "experimentId", label: "Experiment" }] : []),
+    { key: "expandedRunCount", label: "New runs" },
+    ...(preview.attachedRequestCount !== undefined ? [{ key: "attachedRequestCount", label: "Existing requests to attach" }] : []),
+    ...(preview.revisionLookupAtSubmit ? [{ key: "revisionLookupAtSubmit", label: "Look up revision at submit" }] : []),
+    { key: "body", label: "Request body", formatter: () => JSON.stringify(preview.body) },
+  ];
+  console.log(formatData([preview], columns, format));
+}
+
+/**
+ * Submit one unexpanded configuration through native membership, never standalone creation.
+ * Only interactive receipts return IDs to follow; previews and machine output are complete.
+ */
+export async function submitExperimentRuns(
+  target: ExperimentTarget, request: JsonRecord, dryRun = false, format: OutputFormat = "table",
+): Promise<string[] | undefined> {
+  const intent = { mode: "create" as const, requests: [request] };
+  if (dryRun) {
+    const profileCount = 1 + (Array.isArray(request.profileVariations) ? request.profileVariations.length : 0);
+    printExperimentPreview({
+      experimentId: target.experimentId,
+      expandedRunCount: (typeof request.count === "number" ? request.count : 1) * profileCount,
+      ...(target.expectedRevision === undefined && { revisionLookupAtSubmit: true }),
+      body: { expectedExperimentRevisionId: target.expectedRevision, ...intent },
+    }, format);
+    return;
   }
 
-  const occurrences =
-    typeof options.count === "number" ? options.count : 1;
-  if (!Number.isInteger(occurrences) || occurrences < 1 || occurrences > 10) {
-    throw new Error("--count must be an integer between 1 and 10");
-  }
-
-  const request: JsonRecord = {
-    scenario: { task: message.trim(), criteria: criteria ?? [] },
+  const { experiment, requestIds } = await changeExperimentMembership(target, intent);
+  const receipt = {
+    experimentId: experiment.experimentId,
+    experimentRevisionId: experiment.revision.experimentRevisionId,
+    experimentExecutionId: experiment.execution.experimentExecutionId,
+    requestIds,
   };
-  const copyString = (source: string, target = source): void => {
-    if (typeof options[source] === "string" && options[source]) {
-      request[target] = options[source];
-    }
-  };
-  copyString("model");
-  copyString("worker", "workerType");
-  copyString("reasoningEffort");
-  copyString("agentVersion");
-  copyString("profile", "profileId");
-  copyString("codebase");
-  if (typeof options.routingTier === "string") {
-    if (typeof options.model === "string") {
-      throw new Error("--model and --routing-tier are mutually exclusive");
-    }
-    if (typeof options.reasoningEffort === "string") {
-      throw new Error(
-        "--reasoning-effort cannot be used with --routing-tier"
-      );
-    }
-    request.modelRouting = {
-      engine: "fusion",
-      tier: options.routingTier,
-    };
+  if (format === "json" || format === "yaml") {
+    console.log(format === "json" ? JSON.stringify(receipt, null, 2) : stringifyYaml(receipt).trimEnd());
+    return;
   }
-  if (typeof options.maxIterations === "number") {
-    request.maxIterations = options.maxIterations;
-  }
-  if (personaInstructions) request.personaInstructions = personaInstructions;
-  if (persona) request.persona = persona;
-  if (occurrences > 1) request.count = occurrences;
-  for (const field of ["mcpServers", "skills", "extensions"] as const) {
-    if (Array.isArray(options[field]) && options[field].length > 0) {
-      request[field] = options[field];
-    }
-  }
-  const resources = buildResourceBindingSpecs(
-    Array.isArray(options.resources)
-      ? options.resources.filter(
-          (item): item is string => typeof item === "string",
-        )
-      : undefined,
-    Array.isArray(options.resourceParam)
-      ? options.resourceParam.filter(
-          (item): item is string => typeof item === "string",
-        )
-      : [],
-  );
-  if (resources) request.resources = resources;
-  if (typeof options.agentsMd === "string") {
-    const content = resolveTextOrFile(options.agentsMd);
-    if (content.trim()) request.agentsMd = content;
-  }
-  if (typeof options.gates === "string") {
-    request.gates = parseGatesOption(
-      options.gates,
-      typeof options.maxIterations === "number"
-        ? options.maxIterations
-        : undefined,
-    );
+  if (format === "tsv") {
+    console.log(formatData([receipt], [
+      { key: "experimentId", label: "Experiment" },
+      { key: "experimentRevisionId", label: "Revision" },
+      { key: "experimentExecutionId", label: "Execution" },
+      { key: "requestIds", label: "Request IDs", formatter: () => JSON.stringify(requestIds) },
+    ], format));
+    return;
   }
 
-  let profileCount = typeof options.profile === "string" ? 1 : 0;
-  if (typeof options.profileVariationsFile === "string") {
-    if (typeof options.profile !== "string") {
-      throw new Error(
-        "--profile is required with --profile-variations-file",
-      );
-    }
-    const parsed: unknown = JSON.parse(
-      readFileSync(resolve(options.profileVariationsFile), "utf8"),
-    );
-    if (!Array.isArray(parsed) || !parsed.every((item) => typeof item === "string")) {
-      throw new Error("profile variations file must be a JSON string array");
-    }
-    request.profileVariations = parsed;
-    profileCount += parsed.length;
-  }
-  if (profileCount === 0) profileCount = 1;
-
-  return {
-    request,
-    profileCount,
-    occurrences,
-  };
+  console.log(`${successText("Submitted:")} ${requestIds.length} new ${requestIds.length === 1 ? "request" : "requests"}`);
+  console.log(`${label("Experiment:")} ${value(receipt.experimentId)}`);
+  console.log(`${label("Revision:")} ${value(receipt.experimentRevisionId)} (${value(`r${experiment.revision.revisionNumber}`)})`);
+  console.log(`${label("Execution:")} ${value(receipt.experimentExecutionId)}`);
+  console.log(`${label("Request IDs:")} ${requestIds.join(", ")}`);
+  return requestIds;
 }
 
 export function registerExperimentCommands(program: Command): void {
@@ -785,37 +776,21 @@ export function registerExperimentCommands(program: Command): void {
   configureHelp(experiment);
   registerExperimentTaxonomyReadout(experiment);
 
-  const create = addRunConfigurationOptions(
-    withProjectOption(
-      withOutputOption(
-        experiment
-          .command("create")
-          .description("Create an experiment from a run configuration")
-          .requiredOption("--name <name>", "Experiment name")
-          .option("--description <text>", "Experiment description")
-          .option(
-            "--report-template <id>",
-            "Select a manual Experiment report template (repeatable)",
-            collectRepeatable,
-            [],
-          )
-          .option(
-            "--taxonomy-revision <id>",
-            "Pin one exact taxonomy revision database ID",
-          )
-          .option("--empty", "Create an explicit empty experiment")
-          .option(
-            "--request-id <id>",
-            "Create from an existing standalone request (repeatable)",
-            collectRepeatable,
-            [],
-          )
-          .option(
-            "--preview",
-            "Print the composition and request body without creating",
-          )
-          .option("-u, --url <url>", "API base URL", getDefaultApiUrl()),
-      ),
+  const create = withProjectOption(
+    withOutputOption(
+      experiment
+        .command("create")
+        .description("Create an empty Experiment or attach existing standalone requests")
+        .showHelpAfterError(submitGuidance)
+        .requiredOption("--name <name>", "Experiment name")
+        .option("--description <text>", "Experiment description")
+        .option("--report-template <id>", "Select a manual Experiment report template (repeatable)", collectRepeatable, [])
+        .option("--taxonomy-ref <ref>", "Pin a project-scoped exact taxonomy revision (e.g. ax-taxonomy@r1)")
+        .option("--baseline <version-id>", "Exact member profile version ID (e.g. base@1)")
+        .option("--empty", "Explicitly create an empty Experiment (the default with no request IDs)")
+        .option("--request-id <id>", "Attach an existing standalone request (repeatable)", collectRepeatable, [])
+        .option("--dry-run", "Print the run counts and proposed request body without creating the Experiment")
+        .option("-u, --url <url>", "API base URL", getDefaultApiUrl()),
     ),
   );
 
@@ -826,111 +801,25 @@ export function registerExperimentCommands(program: Command): void {
         name: options.name,
         ...(options.description ? { description: options.description } : {}),
       };
-      if (options.empty) {
-        const conflicting = [
-          "scenario",
-          "message",
-          "worker",
-          "criteria",
-          "profile",
-          "profileVariationsFile",
-          "count",
-        ].filter((key) => options[key] !== undefined);
-        if (conflicting.length > 0) {
-          throw new Error(
-            `--empty cannot be combined with run configuration options: ${conflicting.join(", ")}`,
-          );
-        }
-      }
-      const requestIds = Array.isArray(options.requestId)
-        ? options.requestId as string[]
-        : [];
+      const requestIds = options.requestId as string[];
       if (options.empty && requestIds.length > 0) {
         throw new Error("--empty cannot be combined with --request-id");
       }
-      if (requestIds.length > 0) {
-        const conflicting = [
-          "scenario",
-          "message",
-          "worker",
-          "criteria",
-          "profile",
-          "profileVariationsFile",
-          "count",
-        ].filter((key) => options[key] !== undefined);
-        if (conflicting.length > 0) {
-          throw new Error(
-            `--request-id cannot be combined with run configuration options: ${conflicting.join(", ")}`,
-          );
-        }
-      }
-      const built =
-        options.empty || requestIds.length > 0
-          ? undefined
-          : buildRequest(options);
-      const body = options.empty
-        ? {
-            mode: "empty" as const,
-            metadata,
-            requests: [],
-            requestIds: [],
-            reportTemplateIds: options.reportTemplate as string[],
-            ...(options.taxonomyRevision
-              ? { taxonomyRevisionId: options.taxonomyRevision as string }
-              : {}),
-          }
-        : requestIds.length > 0
-          ? {
-              mode: "existing" as const,
-              metadata,
-              requests: [],
-              requestIds,
-              reportTemplateIds: options.reportTemplate as string[],
-              ...(options.taxonomyRevision
-                ? { taxonomyRevisionId: options.taxonomyRevision as string }
-                : {}),
-            }
-          : {
-            mode: "compose" as const,
-            metadata,
-            requests: [built!.request],
-            requestIds: [],
-            reportTemplateIds: options.reportTemplate as string[],
-            ...(options.taxonomyRevision
-              ? { taxonomyRevisionId: options.taxonomyRevision as string }
-              : {}),
-          };
-      const expandedRunCount = built
-        ? built.profileCount * built.occurrences
-        : 0;
-      if (options.preview) {
-        const preview = {
-          expandedRunCount,
+      if (!requestIds.length && options.baseline !== undefined) throw new Error("Add runs before selecting a baseline");
+      const body = {
+        mode: requestIds.length ? "attach" : "empty",
+        metadata,
+        ...(requestIds.length ? { requestIds } : {}),
+        reportTemplateIds: options.reportTemplate as string[],
+        ...(options.taxonomyRef && { taxonomyRef: options.taxonomyRef }),
+        ...(options.baseline !== undefined && { baseline: options.baseline }),
+      };
+      if (options.dryRun) {
+        printExperimentPreview({
+          expandedRunCount: 0,
+          attachedRequestCount: requestIds.length,
           body,
-        };
-        const format = (options.output ?? "json") as OutputFormat;
-        if (format === "json") {
-          console.log(JSON.stringify(preview, null, 2));
-          return;
-        }
-        if (format === "yaml") {
-          console.log(stringifyYaml(preview).trimEnd());
-          return;
-        }
-        console.log(
-          formatData(
-            [preview],
-            [
-              { key: "expandedRunCount", label: "Runs" },
-              {
-                key: "body",
-                label: "Create body",
-                formatter: () => JSON.stringify(body),
-              },
-            ],
-            format,
-          ),
-        );
+        }, options.output);
         return;
       }
       const response = await apiFetch(
@@ -978,11 +867,8 @@ export function registerExperimentCommands(program: Command): void {
     withProjectOption(
       command
         .argument("<id>", "Experiment ID")
-        .requiredOption(
-          "--revision <id>",
-          "Expected current Experiment revision ID",
-        )
-        .requiredOption(
+        .addOption(expectedRevisionOption())
+        .option(
           "--request-id <id>",
           "Request ID (repeatable)",
           collectRepeatable,
@@ -993,28 +879,14 @@ export function registerExperimentCommands(program: Command): void {
       try {
         const projectId = requireProjectId(options.project);
         const requestIds = options.requestId as string[];
-        const response = await apiFetch(
-          options.url,
-          `/experiments/${encodeURIComponent(id)}/requests`,
-          {
-            method,
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              expectedExperimentRevisionId: options.revision,
-              requestIds,
-            }),
-            projectId,
-          },
+        if (!requestIds.length) throw new Error(`--request-id is required to ${method === "POST" ? "attach" : "remove"} existing requests`);
+        const { experiment: updated, requestIds: ids } = await changeExperimentMembership(
+          { url: options.url, projectId, experimentId: id, expectedRevision: options.expectedRevision },
+          method === "POST" ? { mode: "attach", requestIds } : { requestIds },
         );
-        if (!response.ok) await throwApiError(response);
-        const result = asRecord(
-          await json(response),
-          `experiment membership ${verb}`,
-        );
-        const updated = parseExperiment(result.experiment);
         console.log(
           successText(
-            `${requestIds.length} request${requestIds.length === 1 ? "" : "s"} ${verb}`,
+            `${ids.length} request${ids.length === 1 ? "" : "s"} ${verb}`,
           ),
         );
         console.log(
@@ -1037,7 +909,8 @@ export function registerExperimentCommands(program: Command): void {
     experiment
       .command("add")
       .alias("move")
-      .description("Move standalone requests into an Experiment"),
+      .description("Attach existing standalone requests without submitting new runs")
+      .showHelpAfterError(submitGuidance),
     "POST",
     "added",
   );
@@ -1048,6 +921,73 @@ export function registerExperimentCommands(program: Command): void {
     "DELETE",
     "removed",
   );
+
+  for (const field of ["taxonomy", "baseline"] as const) {
+    const edit = withProjectOption(experiment.command(`set-${field} <id>`)
+      .description(`Select or change the current Experiment ${field}`)
+      .addOption(expectedRevisionOption())
+      .option("-u, --url <url>", "API base URL", getDefaultApiUrl()));
+    if (field === "taxonomy") edit.requiredOption("--taxonomy-ref <ref>", "Exact taxonomy ref (slug@rN)");
+    else edit.requiredOption("--baseline <version-id>", "Exact member profile version ID (e.g. base@1)");
+    edit.action(async (id, options) => {
+      try {
+        const updated = await writeExperimentChange(
+          { url: options.url, projectId: requireProjectId(options.project), experimentId: id, expectedRevision: options.expectedRevision },
+          field, "PUT", field === "taxonomy" ? { taxonomyRef: options.taxonomyRef } : { baseline: options.baseline },
+        );
+        console.log(JSON.stringify(updated, null, 2));
+      } catch (error) {
+        console.error(errorText("Error:"), error instanceof Error ? error.message : error);
+        process.exitCode = 1;
+      }
+    });
+  }
+
+  withProjectOption(withOutputOption(experiment.command("baseline-options <id>")
+    .description("List exact profile revisions represented in an Experiment")
+    .addOption(expectedRevisionOption())
+    .option("--search <name>", "Search by profile name")
+    .option("--created-from <YYYY-MM-DD>", "First profile revision creation day (UTC, inclusive)")
+    .option("--created-to <YYYY-MM-DD>", "Last profile revision creation day (UTC, inclusive)")
+    .option("--offset <number>", "Skip this many matching revisions (default: 0)")
+    .option("--limit <number>", "Maximum matching revisions (1–100; default: 25)")
+    .option("-u, --url <url>", "API base URL", getDefaultApiUrl()),
+  )).action(async (id: string, options) => {
+    try {
+      const projectId = requireProjectId(options.project);
+      const { path, expectedExperimentRevisionId } = await guardedExperiment({
+        url: options.url, projectId, experimentId: id, expectedRevision: options.expectedRevision,
+      });
+      const params = new URLSearchParams({ expectedExperimentRevisionId });
+      for (const key of ["search", "createdFrom", "createdTo", "offset", "limit"]) {
+        if (options[key] !== undefined) params.set(key, options[key]);
+      }
+
+      const response = await apiFetch(options.url, `${path}/represented-profile-revisions?${params}`, { projectId });
+      if (!response.ok) await throwApiError(response);
+      const page: BaselineOptionsPage = await response.json();
+      const format = options.output as OutputFormat;
+      if (format === "json" || format === "yaml") {
+        // Keep the guard and total so scripts can safely page or select without a second lookup.
+        const result = { expectedExperimentRevisionId, ...page };
+        console.log(format === "json" ? JSON.stringify(result, null, 2) : stringifyYaml(result).trimEnd());
+        return;
+      }
+      console.log(formatData(page.data, [
+        { key: "name", label: "Profile" }, { key: "version", label: "Revision" },
+        { key: "createdAt", label: "Revision created (UTC)" }, { key: "profileVersionId", label: "Exact version ID" },
+      ], format));
+      if (format === "table") {
+        console.log(`Experiment revision: ${expectedExperimentRevisionId} · ${page.total} matching profile revisions`);
+        if (page.baseline) console.log(`Current baseline: ${page.baseline.profileVersionId}`);
+        const nextOffset = Number(options.offset ?? 0) + page.data.length;
+        if (page.data.length && nextOffset < page.total) console.log(`Next page: --offset ${nextOffset} --expected-revision ${expectedExperimentRevisionId}`);
+      }
+    } catch (error) {
+      console.error(errorText("Error:"), error instanceof Error ? error.message : error);
+      process.exitCode = 1;
+    }
+  });
 
   withProjectOption(
     experiment

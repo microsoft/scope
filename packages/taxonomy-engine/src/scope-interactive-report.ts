@@ -3,7 +3,7 @@
 
 import { buildInteractiveReport, type ImportedReportRun, type ReportMember, type ReportProfile } from "./interactive-report.js";
 import { prepareTaxonomyReportSources, type TaxonomyReportOptions, type TaxonomyReportMember } from "./report.js";
-import { taxonomyRunResultSchema } from "./readout-v2.js";
+import { reportMemberOutcomeSchema } from "./readout-v2.js";
 
 /** Complete publication is bounded independently from the summary/download population. */
 export const INTERACTIVE_REPORT_LIMITS = Object.freeze({ members: 10_000, jsonBytes: 128 * 1024 * 1024 });
@@ -29,13 +29,25 @@ export async function generateScopeInteractiveReport(options: ScopeInteractiveRe
       !options.members.some(member => member.run.profile.id === options.baselineProfileId)) {
     throw new Error("The designated exact baseline profile is not present in the selected members");
   }
-  const { taxonomy, values, inputs } = await prepareTaxonomyReportSources(options, true);
+  const metadataBytes = Buffer.byteLength(JSON.stringify({
+    title: options.title, profiles, importedRuns: options.importedRuns,
+    comparisonContexts: options.comparisonContexts, provenance: options.provenance,
+  }));
+  const { taxonomy, values, inputs } = await prepareTaxonomyReportSources(options, true, metadataBytes);
+  const outcomes = new Map<string, NonNullable<ReportMember["outcome"]>>();
+  const results: unknown[] = [];
+  for (const value of values) {
+    const outcome = reportMemberOutcomeSchema.safeParse(value);
+    if (outcome.success) outcomes.set(outcome.data.run.id, outcome.data);
+    else results.push(value);
+  }
+  const inputsByMember = new Map(inputs.map(input => [JSON.stringify(input.kind === "invalid"
+    ? [input.requestId, input.runId] : [input.context?.requestId, input.context?.runId]), input]));
   const members: ReportMember[] = options.members.map(member => {
-    const input = inputs.find(value => value.kind !== "invalid" &&
-      value.context?.requestId === member.requestId && value.context.runId === member.run.id);
+    const input = inputsByMember.get(JSON.stringify([member.requestId, member.run.id]));
     return {
       // One selected Scope attempt is one merged member; preserve its physical identity.
-      id: member.run.id, run: member.run,
+      id: member.run.id, run: member.run, outcome: outcomes.get(member.run.id),
       input: input ?? {
         kind: "invalid", source: `Scope exact member ${JSON.stringify([member.requestId, member.run.id])}`,
         root: member.run.id, requestId: member.requestId, runId: member.run.id,
@@ -43,7 +55,6 @@ export async function generateScopeInteractiveReport(options: ScopeInteractiveRe
       },
     };
   });
-  const results: unknown[] = values.filter(value => taxonomyRunResultSchema.safeParse(value).success);
   // Root-level processing failures stay associated with a member, never become element assessments.
   for (const [index, member] of options.members.entries()) {
     if (member.state !== "runtime-failure") continue;

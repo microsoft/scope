@@ -97,15 +97,14 @@ export const ASSESSMENT_OUTPUT_EXAMPLES = [
   { state: "indeterminate", reason: "<why evidence is insufficient>" },
 ] as const;
 
-/** Serializes normalized ATIF and public taxonomy identity for one prompt call. */
+/** The element program supplies its instructions. Only surfaces, not the enclosing
+ * catalog's identity or siblings, are inputs to its classification. */
 export function taxonomyPromptEvidence(input: TaxonomyInput): string {
   return JSON.stringify({
+    contract: "taxonome/element-context/v2",
     atif: input.atif,
     taxonomy: {
       schema_version: input.taxonomy.schema_version,
-      id: input.taxonomy.id,
-      version: input.taxonomy.version,
-      digest: input.taxonomy.digest,
       surfaces: input.taxonomy.surfaces,
     },
     input: createInputIdentity(input.atif),

@@ -85,6 +85,7 @@ export const ProfileVersionResponseSchema = z
   .object({
     _id: z.string(),
     profileId: z.string(),
+    profileName: z.string().optional(),
     version: z.number(),
     workerType: z.string(),
     model: z.string().optional(),

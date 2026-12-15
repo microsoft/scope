@@ -1,7 +1,7 @@
 # Experiments Architecture
 
-> **Status:** Foundation, built-in readout, and existing-run membership
-> revisions, current as of October 2026.
+> **Status:** Immutable Experiment revisions with native and attached members,
+> independent taxonomy and baseline selections, and exact execution readouts.
 
 Experiments are project-scoped, named benchmark compositions. An Experiment
 stores durable metadata, one immutable revision, and one current processing
@@ -67,6 +67,7 @@ An **Experiment revision** describes the composition itself:
 - immutable creation time.
 - an optional exact taxonomy pin:
   `{ taxonomyRevisionId, ref, contentSha256 }`.
+- an optional `baseline: { profileId, profileVersionId }`, independent of the pin.
 
 An **Experiment execution** is one processing attempt over that revision:
 
@@ -75,27 +76,43 @@ An **Experiment execution** is one processing attempt over that revision:
 - the exact request/run vector and its `vectorFingerprint`;
 - handler status, blockers, and processing timestamps;
 - freeze, discard, and supersession state.
-- the same bounded exact taxonomy pin copied from its revision.
+- the same optional taxonomy pin and baseline copied from its revision.
 
 ### Exact taxonomy selection and typed readout
 
-Taxonomy-enabled Experiments select one immutable `taxonomyRevisionId`.
-Creation verifies the revision belongs to the Experiment project, resolves
+Taxonomy-enabled Experiments select one immutable `taxonomyRef` (for example
+`ax-taxonomy@r2`). The API looks up the published ref in the Experiment's
+project; a database ID, bare name, or moving alias is not accepted. The API resolves
 its exact element references and handler configurations, and requires a
-registered opt-in `pp-taxonomy` producer (v2+) with its `pp-atif` prerequisite.
+registered history-capable opt-in `pp-taxonomy` producer (v3+) with its `pp-atif` prerequisite.
 It stores the canonical ref and content SHA alongside the database ID. Membership,
 report-template, and execution retries preserve that pin; no execution
 duplicates the taxonomy's element vector.
 
-Taxonomy comparisons designate the already-selected composition base before
-variation/repetition fan-out. The API resolves its existing `profileId` and
-immutable `profileVersionId` and stores only that reference under
-`taxonomy.baseline` on the revision/execution pin; the existing definition
-fingerprint and publication CAS include it. Entries must designate the same
-exact resolved base. Distinct bases, base-less configurations, empty creation,
-and from-existing creation with a taxonomy are ordinary validation errors,
-not requests to infer a baseline. No second selector, profile snapshot,
-backfill, or migration is introduced. Non-taxonomy creation is unchanged.
+A baseline selector is one exact member profile version ID: send
+`"baseline": "base@1"` on create or on the revision-guarded baseline `PUT`.
+The API looks for that ID verbatim among represented members, including queued
+members. It reads the lineage from the member rather than parsing the ID or
+resolving a catalog alias. Repeated matches for the same lineage are valid;
+a missing or conflicting owner is rejected before publication. Opaque legacy
+version IDs work the same way. For native creation the API resolves every configuration,
+including its variations, before allocating or inserting requests. Omitting
+`baseline` leaves it unset, even for a single profile. An explicit baseline may
+be any represented version, regardless of its position in the composition;
+an unrepresented version is rejected. Adding runs to an existing Experiment
+never sets or changes its baseline. New members require a profile even when no
+taxonomy is pinned. Existing-run creation never derives a baseline, and an empty Experiment
+may select a taxonomy but cannot select a baseline.
+
+The revision and execution each store the resolved `baseline` separately from
+`taxonomy`. Legacy `taxonomy.baseline` snapshots remain readable; a successor
+copies the value to the standalone field, without rewriting the archive.
+Both selections participate in the revision definition fingerprint. Editing
+one preserves the other and the exact request/run vector. A real edit archives
+the current execution and publishes a successor under the revision and execution
+CAS. An identical current selection is a no-op; an obsolete revision is `409`.
+Neither edit submits coding. A baseline edit retains bound assessment outcomes
+and in-flight work. A pin edit starts with unbound outcomes for the new taxonomy.
 
 Each exact request/run pair is evaluated by `pp-taxonomy` from its ATIF
 artifacts, without a Judge service or user-selected observation criteria. The complete SDK
@@ -131,7 +148,9 @@ this typed readout; there is no bounded-memory large-population guarantee.
 Generic readouts and template reports do not wait for
 Taxonome unless their own registrations declare it.
 
-The worker also publishes a **separate complete artifact**,
+The summary is eligible with a pin and a nonempty membership, regardless of
+baseline. The worker also publishes a **separate complete artifact** when a
+baseline is present,
 `taxonome/interactive-report/v1`, through
 `generateScopeInteractiveReport()`. It reuses the exact ATIF/result loader and
 the shared interactive builder; it does not evaluate again or substitute the
@@ -143,6 +162,7 @@ projected; absent coding time stays missing. Incomplete/unversioned or mixed
 execution contexts are explicit and cannot support cross-profile deltas.
 
 `execution.taxonomyReadout.interactive` independently records `done`,
+`waiting` (`baseline-required`, without making a builder call),
 `unavailable` (over the 10,000-member safety limit), or bounded `failed`.
 Complete JSON is capped at 128 MiB. A complete-generation failure does not
 discard valid summary JSON/Markdown; cancellation or lost ownership cannot
@@ -156,6 +176,10 @@ The authenticated, project-scoped download is
 Multipart downloads use the existing verified index/byte-fragment protocol
 with optional `part`. OpenAPI distinguishes complete/index JSON from binary
 fragments; the complete document's domain shape remains engine-owned.
+A sibling `/interactive/html` route uses the same four selectors and produces
+a self-contained attachment from the verified original JSON, never from the
+summary Markdown. The shared offline exporter accepts up to 32 MiB of source
+JSON and limits concurrent exports; larger publications remain downloadable as JSON.
 A changed execution/pin/generation fails instead of
 substituting current data. Portal joins bytes before UTF-8 decoding and checks
 the full size/hash and complete schema before injecting the document into the
@@ -164,6 +188,10 @@ HTML, scripts and URLs never become executable input. Unmount/account change
 cancels loading and disposes the isolated runtime, including delayed mounts;
 finding navigation and light/dark changes update the mounted controller rather
 than resetting report filters.
+
+Status and summary JSON/Markdown accept an optional exact `executionId`.
+An omitted selector keeps the current-execution contract; an explicit selector
+can read an archive but never substitutes another execution's bytes.
 
 CLI parity uses
 `scope experiment taxonomy-readout <id> --format interactive-json -o report.json`;
@@ -474,6 +502,19 @@ archived exact vectors remain authoritative; `request.experimentId` is only a
 denormalized lookup field. An empty membership revision remains visible and
 non-dispatchable, and a later add can resume it with another revision.
 
+For **native additions**, the API first checks the expected revision and combined
+expanded limit, then resolves the entire batch with the same composition resolver
+as creation. Private `native-request` records in the existing chunk collection
+hold the resolved documents under a unique successor owner. A membership CAS
+reserves the complete exact vector and its native-addition fingerprint. Only
+then may repair upsert those new IDs in `requests`, already owned by the
+Experiment and ineligible for coding dispatch. An interrupted or concurrent
+repair uses the same IDs and `$setOnInsert`, not a second composition.
+Publication and guarded cleanup release the new requests for coding and retire
+the private plans. An attach never inserts or requeues a coding request. Neither
+operation changes taxonomy or baseline; removing the last representative of a
+baseline clears it in the removal revision without selecting a replacement.
+
 ## Collection and index ownership
 
 | Collection | Owner and contents | Indexes |
@@ -491,10 +532,11 @@ intentionally leaves removal to a manual operation in `down()`.
 Migration `036-add-experiment-lifecycle-indexes.ts` owns lifecycle repair and
 provenance indexes using Cosmos-compatible single-field definitions.
 
-History paging filters by Experiment and sorts only on descending
-`attemptNumber`. The initial execution is attempt 1; each successful rollover
-CAS installs exactly its predecessor's number plus one. The cursor is an
-exclusive upper bound, so an attempt archived during paging cannot appear twice.
+History paging filters by project, Experiment and revision and sorts only on
+descending `attemptNumber` inside each revision, newest revision first.
+Retry/drift advances the attempt; a definition or membership change starts
+attempt 1 of a new revision. The opaque cursor carries both revision and
+exclusive attempt bound so earlier reports remain reachable after such edits.
 Migration 039 also verifies an exact history sort index, the request
 correlation and creation repair indexes, and chunk indexes for member paging.
 
@@ -636,7 +678,7 @@ All routes require `?projectId=`:
 
 | Method | Route | Behavior |
 | --- | --- | --- |
-| `POST` | `/api/v1/experiments` | Create from composed definitions, explicitly empty membership, or `{ mode: "existing", metadata, requestIds }` |
+| `POST` | `/api/v1/experiments` | Create with explicit `mode: "create"`, `"attach"`, or `"empty"` |
 | `GET` | `/api/v1/experiments` | Cursor-page finalized Experiments; `includeDeleted=true` includes lifecycle records |
 | `GET` | `/api/v1/experiments/:id` | Read the public Experiment and current execution; `includeDeleted=true` reads a deleted record |
 | `DELETE` | `/api/v1/experiments/:id` | Start or resume a recoverable cascading delete and return `202` |
@@ -645,19 +687,29 @@ All routes require `?projectId=`:
 | `GET` | `/api/v1/experiments/:id/executions` | List current and archived execution summaries |
 | `GET` | `/api/v1/experiments/:id/executions/:experimentExecutionId` | Read one exact current or archived execution |
 | `POST` | `/api/v1/experiments/:id/retry` | Start a new processing attempt for the current exact vector |
-| `POST` | `/api/v1/experiments/:id/requests` | Add or move standalone requests in one complete-set revision |
+| `POST` | `/api/v1/experiments/:id/requests` | Add native configurations (`mode: "create"`, `requests`) or attach standalone requests (`mode: "attach"`, `requestIds`) in one revision; `201` returns the Experiment and `attachedRequestIds` |
+| `GET` | `/api/v1/experiments/:id/represented-profile-revisions` | List distinct baseline candidates for the guarded current revision; name and UTC revision-date filters apply before offset/limit |
+| `POST` | `/api/v1/experiments/represented-profile-revisions/preview` | Read-only baseline choices from explicit standalone request IDs before creating an Experiment |
+| `PUT` | `/api/v1/experiments/:id/taxonomy` | Select or replace the exact project-scoped `taxonomyRef` |
+| `PUT` | `/api/v1/experiments/:id/baseline` | Select or replace an exact represented `baseline` |
 | `DELETE` | `/api/v1/experiments/:id/requests` | Remove members to standalone status in one complete-set revision |
 | `PUT` | `/api/v1/experiments/:id/report-templates` | Replace the complete selectable manual-template set and publish a revision |
 | `POST` | `/api/v1/experiments/:id/executions/:experimentExecutionId/reports/:templateId/retry` | Append a retry version using the execution's frozen template identity |
 
 Creation metadata requires `name` and accepts an optional `description`.
-Compose mode accepts one or more **unexpanded configurations**. Each entry
-selects an inline `workerType` or a saved `profileId`; there is no shared
+Create mode accepts one or more **unexpanded configurations**. Each entry
+requires a saved `profileId`; inline `workerType`/model settings do not
+substitute for a recorded profile revision. There is no shared
 `worker` query parameter. An entry with `count: 2` and two `profileVariations`
 creates six members: two base, two first variation, two second variation.
 Variation entries omit profile-controlled fields. The API expands all entries in
 order and enforces the 250,000-member limit on their combined expanded vector.
-Existing mode requires one or more standalone request IDs; empty mode requires no configurations or request IDs.
+Attach mode requires one or more standalone request IDs with a recorded
+profile and exact version. All selected additions are validated before any
+claim or publication. Pre-rule members may remain and historical vectors are
+never rewritten to enforce admission. Empty mode requires
+no configurations or request IDs. Unknown fields, obsolete mode names and a
+database `taxonomyRevisionId` selector are rejected before publication.
 
 Bulk request deletion (`DELETE /api/v1/requests/bulk`) accepts 1–100 unique
 IDs. The Portal rejects a larger selection rather than splitting it into
@@ -671,7 +723,7 @@ No member, Experiment or publication intent is inserted until **all** entries
 resolve. As with ordinary submissions, resolving input references may populate
 reusable catalog records (for example a skill revision or a typed gate prompt).
 
-Membership mutation requires the expected current revision ID. Every selected
+Membership and selection mutations require `expectedExperimentRevisionId`. Every selected
 request must exist in the same project with a current run. Duplicate IDs,
 cross-project or missing requests, already-assigned requests, and
 Experiment-to-Experiment reassignment fail the complete operation. Direct
@@ -688,7 +740,10 @@ and linked request summaries when available. Creation additionally returns
 hydration. Experiment and exact-execution detail accept `requestOffset`
 (zero-based, default 0) and `requestLimit` (0–100, default 25; 0 returns
 metadata only). Each page preserves vector order and the full `requestCount`.
-Member summaries include at most 256 Unicode code points of the task; open the
+Member summaries include `profileId` and `profileVersionId` when configured.
+Each execution exposes `taxonomyOutputs.summary` and `taxonomyOutputs.comparison`
+to distinguish eligible output types from the separately published readout's
+readiness. Member summaries include at most 256 Unicode code points of the task; open the
 linked request for its complete prompt and run transcript.
 Missing and deleted members keep their exact IDs and positions. If a newer
 run has replaced the selected one, the API reads only history matching the
@@ -699,25 +754,36 @@ stored run and its parent request, never the newer run's status.
 The CLI provides:
 
 ```text
-scope experiment create
+scope experiment create --name <name> [--taxonomy-ref <ref>]
+scope run submit --experiment <experiment-id> --profile <profile> --message <task> [--expected-revision <id>]
 scope experiment create --name <name> --request-id <request-id> [--request-id ...]
-scope experiment add <experiment-id> --revision <revision-id> --request-id <request-id> [--request-id ...]
-scope experiment move <experiment-id> --revision <revision-id> --request-id <request-id> [--request-id ...]
-scope experiment remove <experiment-id> --revision <revision-id> --request-id <request-id> [--request-id ...]
+scope experiment add <experiment-id> [--expected-revision <id>] --request-id <request-id> [--request-id ...]
+scope experiment move <experiment-id> [--expected-revision <id>] --request-id <request-id> [--request-id ...]
+scope experiment remove <experiment-id> [--expected-revision <id>] --request-id <request-id> [--request-id ...]
+scope experiment set-baseline <experiment-id> --baseline <version-id> [--expected-revision <id>]
+scope experiment baseline-options <experiment-id> [--search <name>] [--created-from <YYYY-MM-DD>] [--created-to <YYYY-MM-DD>]
+scope run list --experiment-eligible
+scope experiment set-taxonomy <experiment-id> --taxonomy-ref <ref> [--expected-revision <id>]
 scope experiment list
 scope experiment get <experiment-id>
 scope experiment executions <experiment-id> [experiment-execution-id]
 scope experiment retry <experiment-id> --execution <current-execution-id>
-scope experiment reports set <experiment-id> --revision <revision-id> --template <template-id> [...]
-scope experiment report retry <experiment-id> --execution <execution-id> --template <template-id>
+scope experiment report-templates <experiment-id> --revision <revision-id> --template <template-id> [...]
+scope experiment report-retry <experiment-id> --execution <execution-id> --template <template-id>
 scope experiment delete <experiment-id> [--no-wait]
 scope experiment restore <experiment-id> [--no-wait]
 scope experiment status <experiment-id>
 ```
 
-Creation reuses run configuration flags, adds Experiment metadata, supports
-composition preview, explicit empty creation, and creation from existing
-standalone requests. `add`/`move` and `remove` accept repeatable request IDs and
+The CLI infers `empty` or `attach` and sends the mode explicitly. Neither
+`experiment create` nor `experiment add` accepts run configuration. New member
+configurations are submitted through `run submit --experiment` in a single
+guarded native addition. If `--expected-revision` is omitted, the CLI reads
+the current Experiment revision immediately before sending the write; it
+never retries a conflict against a newer revision. Both create and member
+submission support `--dry-run` to print the proposed request locally. Neither
+command calls the Scope API in a dry run, so no revision lookup is needed.
+`add`/`move` and `remove` accept repeatable request IDs and
 print the resulting revision and execution identities. Every command requires
 project scope.
 
@@ -809,7 +875,14 @@ historical correlation that has no Experiment document is view-only and cannot
 trigger retry.
 
 The Runs list can bulk-create an Experiment from eligible standalone selections
-or move them into an existing Experiment. The current attempt's Runs tab can
+or move them into an existing Experiment. The Experiment's **Attach existing runs**
+dialog reuses the Runs table and filters; eligible profile-backed standalone
+requests are filtered before pagination, and selection survives page changes.
+The baseline picker lists distinct represented revisions with profile names
+and revision dates, not all catalog profiles. Its search and date range apply
+before pagination. Taxonomy search is independent of the selected pin; a user
+must choose a result or enter and select a historical ref before saving.
+The current attempt's Runs tab can
 select and remove members back to standalone status in one revision-guarded
 operation; historical attempts remain read-only. Conflicts keep the selection
 visible, identify ineligible requests and owners, and avoid partial navigation.

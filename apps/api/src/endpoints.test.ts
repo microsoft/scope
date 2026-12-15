@@ -7,7 +7,7 @@ import { app, _injectTestDependencies } from "./index.js";
 import { useTestServer } from "./test-server.js";
 import { _resetRunFacetsCacheForTests } from "./routes/requests/index.js";
 import { createAllMockDependencies, createMockCollection } from "./test-helpers.js";
-import { ExperimentStore } from "shared";
+import { encodeCursor, ExperimentStore } from "shared";
 import { ExperimentMembershipCoordinator } from "./experiment-membership.js";
 
 const TEST_PROJECT_ID = "test-project";
@@ -794,7 +794,7 @@ describe("API Endpoints", () => {
       ).expect(200);
       expect(mocks.collection.find).toHaveBeenCalledWith(expect.objectContaining({
         projectId: TEST_PROJECT_ID, submissionId: null, experimentId: { $regex: "^exp\\.1" },
-      }));
+      }), { projection: { "run.taxonomyAssessmentHistory": 0, "run.taxonomyAssessmentCheckpoint": 0 } });
     });
 
     it("calls aggregate pipeline when groupBy is provided", async () => {
@@ -834,6 +834,7 @@ describe("API Endpoints", () => {
       await request(testServer()).get(`/api/v1/requests?status=done&projectId=${TEST_PROJECT_ID}`);
       expect(mocks.collection.find).toHaveBeenCalledWith(
         expect.objectContaining({ "run.status": "done" }),
+        expect.any(Object),
       );
     });
 
@@ -849,6 +850,7 @@ describe("API Endpoints", () => {
       await request(testServer()).get(`/api/v1/requests?outcome=succeeded&projectId=${TEST_PROJECT_ID}`);
       expect(mocks.collection.find).toHaveBeenCalledWith(
         expect.objectContaining({ "run.outcome": "succeeded" }),
+        expect.any(Object),
       );
     });
 
@@ -882,6 +884,7 @@ describe("API Endpoints", () => {
           "run.outcome": "succeeded",
           workerType: "coder-acp-copilot",
         }),
+        expect.any(Object),
       );
     });
 
@@ -901,7 +904,31 @@ describe("API Endpoints", () => {
       await request(testServer()).get(`/api/v1/requests?status=done&status=pending&projectId=${TEST_PROJECT_ID}`);
       expect(mocks.collection.find).toHaveBeenCalledWith(
         expect.objectContaining({ "run.status": { $in: ["done", "pending"] } }),
+        expect.any(Object),
       );
+    });
+
+    it("scopes eligible candidates, totals, and both cursor probes before limiting a searched page", async () => {
+      mockFindChain([{ _id: "r2", createdAt: new Date("2026-10-01") }]);
+      const after = encodeCursor({ _id: "r3", id: "r3" });
+      await request(testServer()).get("/api/v1/requests").query({
+        projectId: TEST_PROJECT_ID, experimentEligible: "true", sortBy: "id", limit: 1,
+        profileId: "base", search: "calculator", after,
+      }).expect(200);
+
+      // The exact profile and standalone predicates must not overwrite search, project or profile filters.
+      const recordedId = { $gt: "" };
+      const eligible = { experimentId: { $exists: false }, "run._id": recordedId, profileId: recordedId, profileVersionId: recordedId };
+      const search = expect.objectContaining({ $or: expect.arrayContaining([{ "scenario.task": { $regex: "calculator", $options: "i" } }]) });
+      const base = { projectId: TEST_PROJECT_ID, deletedAt: { $exists: false }, profileId: "base" };
+      expect(mocks.collection.countDocuments).toHaveBeenCalledWith({ ...base, $and: expect.arrayContaining([eligible, search]) });
+
+      // A seek must never admit a candidate outside that same population, even for prev/next probes.
+      const filters = vi.mocked(mocks.collection.find).mock.calls.map(([filter]) => filter);
+      expect(filters).toHaveLength(3);
+      for (const [index, seek] of [{ _id: { $lt: "r3" } }, { _id: { $lt: "r2" } }, { _id: { $gt: "r2" } }].entries()) {
+        expect(filters[index]).toEqual({ ...base, $and: expect.arrayContaining([eligible, search, seek]) });
+      }
     });
 
     it("accepts comma-separated multi-value selections", async () => {
@@ -909,6 +936,7 @@ describe("API Endpoints", () => {
       await request(testServer()).get(`/api/v1/requests?outcome=succeeded,failed&projectId=${TEST_PROJECT_ID}`);
       expect(mocks.collection.find).toHaveBeenCalledWith(
         expect.objectContaining({ "run.outcome": { $in: ["succeeded", "failed"] } }),
+        expect.any(Object),
       );
     });
 
@@ -945,6 +973,7 @@ describe("API Endpoints", () => {
           "run.os.platform": "linux",
           agentVersion: "copilot-0.0.415",
         }),
+        expect.any(Object),
       );
     });
 
@@ -952,15 +981,16 @@ describe("API Endpoints", () => {
       mockFindChain();
       await request(testServer()).get(
         `/api/v1/requests?routingEngine=fusion&routingTier=high&routingTier=max&projectId=${TEST_PROJECT_ID}`,
-      );
+      ).expect(200);
       expect(mocks.collection.find).toHaveBeenCalledWith(
-        expect.objectContaining({
+        {
+          projectId: TEST_PROJECT_ID,
+          deletedAt: { $exists: false },
           "modelRouting.engine": "fusion",
           "modelRouting.tier": { $in: ["high", "max"] },
-        }),
+        },
+        { projection: { "run.taxonomyAssessmentHistory": 0, "run.taxonomyAssessmentCheckpoint": 0 } },
       );
-      const filter = (mocks.collection.find as any).mock.calls.at(-1)[0];
-      expect(filter).not.toHaveProperty("model");
     });
 
     it("coerces a priority filter to a number", async () => {
@@ -968,6 +998,7 @@ describe("API Endpoints", () => {
       await request(testServer()).get(`/api/v1/requests?priority=3&projectId=${TEST_PROJECT_ID}`);
       expect(mocks.collection.find).toHaveBeenCalledWith(
         expect.objectContaining({ priority: 3 }),
+        expect.any(Object),
       );
     });
 

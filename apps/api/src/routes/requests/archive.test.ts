@@ -331,6 +331,18 @@ beforeEach(() => {
 // ─── Tests ──────────────────────────────────────────────────────────────────
 
 describe("run import/export — validation (POST /api/v1/runs/upload)", () => {
+  it("rejects a referenced but absent iteration ATIF without publishing a partial run", async () => {
+    const target = makeRequestCollection();
+    const fixture = makeFixtureRun("missing-atif");
+    Object.assign(fixture.run.turns[0], { atifUrl: "iteration-1.atif.trajectory.json" });
+    const archive = await buildTarGz({ "missing-atif/run.yaml": JSON.stringify(fixture) });
+    const response = await request(buildApp(target)).post(`/api/v1/runs/upload?projectId=${TEST_PROJECT_ID}`)
+      .attach("archive", archive, "archive.tar.gz");
+    expect(response.status).toBe(400);
+    expect(response.body.error).toContain("Missing bundled ATIF for iteration 1");
+    expect(target.docs.has("missing-atif")).toBe(false);
+  });
+
   it("returns 400 when run.yaml is missing", async () => {
     const app = buildApp(makeRequestCollection());
     // A subdir without run.yaml inside — pipeline ingests no artifacts and
@@ -562,6 +574,7 @@ describe("run import/export — round-trip (export → import)", () => {
     fixture.run.turns[0].rawChatUrl = blobUrl("snapshots", `${id}/iteration-1/chat-export.json`);
     fixture.run.turns[0].chatResultUrl = blobUrl("snapshots", `${id}/iteration-1/chat-result.json`);
     fixture.run.turns[0].toolCallsUrl = blobUrl("snapshots", `${id}/iteration-1/tool-calls.jsonl`);
+    fixture.run.turns[0].atifUrl = blobUrl("snapshots", `${id}/original-attempt/iteration-1/atif.trajectory.json`);
 
     // Seed source blobs. Contents are arbitrary bytes — the export/import
     // pipeline treats every file as opaque, so a marker string per slot is
@@ -575,6 +588,7 @@ describe("run import/export — round-trip (export → import)", () => {
       [`snapshots/${id}/run.chat-export.json`]: Buffer.from('{"chat":"top"}'),
       [`snapshots/${id}/iteration-1/chat-result.json`]: Buffer.from('{"result":"per-iter"}'),
       [`snapshots/${id}/iteration-1/tool-calls.jsonl`]: Buffer.from('{"tool":"a"}\n{"tool":"b"}\n'),
+      [`snapshots/${id}/original-attempt/iteration-1/atif.trajectory.json`]: Buffer.from('{"steps":[]}'),
       [`logs/${id}/runs/${id}/run.jsonl`]: Buffer.from('{"level":"info","message":"hi"}\n'),
     };
     for (const [k, v] of Object.entries(blobs)) blobStore.set(k, v);
@@ -607,6 +621,7 @@ describe("run import/export — round-trip (export → import)", () => {
       [`${id}/run.chat-export.json`]: `snapshots/${id}/run.chat-export.json`,
       [`${id}/iteration-1.chat-result.json`]: `snapshots/${id}/iteration-1/chat-result.json`,
       [`${id}/iteration-1.tool-calls.jsonl`]: `snapshots/${id}/iteration-1/tool-calls.jsonl`,
+      [`${id}/iteration-1.atif.trajectory.json`]: `snapshots/${id}/original-attempt/iteration-1/atif.trajectory.json`,
       [`${id}/logs.jsonl`]: `logs/${id}/runs/${id}/run.jsonl`,
     };
     expect(Object.keys(entries).sort()).toEqual(Object.keys(expectedArchiveEntries).sort());
@@ -630,6 +645,7 @@ describe("run import/export — round-trip (export → import)", () => {
     // Each ingested artifact must land at the importer's canonical blob
     // name with byte-equal contents.
     const expectedReuploads: Record<string, Buffer> = {
+      [`snapshots/${id}/iteration-1/atif.trajectory.json`]: blobs[`snapshots/${id}/original-attempt/iteration-1/atif.trajectory.json`],
       [`snapshots/${id}/iteration-1/workspace.tar.gz`]: innerIterTar,
       [`snapshots/${id}/iteration-1/capture.har`]: blobs[`snapshots/${id}/iteration-1/network.har`],
       [`snapshots/${id}/capture.har`]: blobs[`snapshots/${id}/run.har`],
@@ -660,6 +676,7 @@ describe("run import/export — round-trip (export → import)", () => {
     expect(reinserted.run.turns[0].toolCallsUrl).toMatch(
       new RegExp(`/snapshots/${id}/iteration-1/tool-calls\\.jsonl$`),
     );
+    expect(reinserted.run.turns[0].atifUrl).toBe(blobUrl("snapshots", `${id}/iteration-1/atif.trajectory.json`));
     expect(reinserted.run.turns[0].chatResultUrl).toMatch(
       new RegExp(`/snapshots/${id}/iteration-1/chat-result\\.json$`),
     );

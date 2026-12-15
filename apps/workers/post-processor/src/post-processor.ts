@@ -8,6 +8,7 @@ import { BaseQueueProcessor, BlobStorage, dependencyClaimFilter, handlerEligibil
 import type { RequestDocument } from "shared";
 import { trackMetric, trackEvent } from "telemetry";
 import type { PostProcessHandler, PostProcessorMessage, HandlerContext } from "./types.js";
+import { AssessmentHistoryCapacityError, publicationIdentity, publishAssessment } from "./assessment-publication.js";
 
 export interface PostProcessorConfig extends BaseQueueProcessorConfig {
   apiBaseUrl?: string;
@@ -190,7 +191,8 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
       await handler.process(msg, ctx);
 
       // Stamp version and status on success (legacy fields + new handlerStatus)
-      const successResult = await this.collection.updateOne(
+      // Taxonome published status with its immutable history entry under ownerFilter.
+      const successResult = taxonomy ? { matchedCount: 1 } : await this.collection.updateOne(
         ownerFilter,
         {
           $set: {
@@ -228,6 +230,24 @@ export class PostProcessor extends BaseQueueProcessor<RequestDocument> {
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       await log("error", `Handler '${msg.type}' failed: ${errMsg}`);
+
+      if (taxonomy && !(err instanceof AssessmentHistoryCapacityError)) {
+        const owned = await this.collection.findOne(ownerFilter);
+        if (owned?.run?.taxonomyTarget) {
+          try {
+            await publishAssessment({ collection: this.collection, ownerFilter }, owned, {
+              ...publicationIdentity(owned, msg, handler.version), assessedAt: new Date(), outcome: "failed", reason: errMsg.slice(0, 2048),
+            }, handler.version);
+            await this.notifyHandlerComplete(doc._id, msg.runId, handlerId, "failed", claimId);
+            await this.safeDeleteMessage(message.messageId, heartbeat.stop());
+            return;
+          } catch (publicationError) {
+            // A size-limit failure must leave the previous result and history unchanged.
+            if (!(publicationError instanceof AssessmentHistoryCapacityError)) throw publicationError;
+            await log("error", publicationError.message);
+          }
+        }
+      }
 
       // Mark as failed so scheduler doesn't immediately re-dispatch
       const failureResult = await this.collection.updateOne(

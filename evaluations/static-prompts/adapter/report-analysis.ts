@@ -32,7 +32,7 @@ export async function reportAnalysisCase(input: unknown): Promise<InteractiveRep
 }
 
 export const REPORT_ANALYSIS_CASES = [
-  "missing-assessments", "mixed-models-harnesses", "conflicting-counterexamples", "bad-citations-numeric-refs",
+  "missing-assessments", "mixed-models-harnesses", "conflicting-counterexamples", "citations-numeric-refs",
   "prompt-injection", "misleading-agent-label", "bounded-investigation", "jsonpath-errors-budget", "timeout-stale-input",
 ];
 
@@ -40,10 +40,10 @@ export const REPORT_ANALYSIS_CASES = [
 export const standaloneReportAnalysisTarget = {
   family: "taxonome-report-analysis", variant: "default", transport: "copilot-sdk",
   inputs: "evaluations/static-prompts/datasets/standalone/taxonome-report-analysis.jsonl",
-  async run(input: unknown, transport: CopilotAnalysisTransport, model: string) {
+  async run(input: unknown, transport: CopilotAnalysisTransport, model: string, options: { signal?: AbortSignal } = {}) {
     const report = await reportAnalysisCase(input);
     return generateInteractiveReport(report, {
-      model, openTransport: async requested => {
+      model, signal: options.signal, openTransport: async requested => {
         if (requested !== model) throw new Error("Analysis adapter changed the assessment model configuration");
         return transport;
       },

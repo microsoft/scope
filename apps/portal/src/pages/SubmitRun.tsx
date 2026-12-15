@@ -4,8 +4,10 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type RunCreateInput } from "@/lib/api";
+import { api, type ExperimentRunInput, type RunCreateInput } from "@/lib/api";
 import type { ExperimentView } from "@/lib/experiments";
+import { ExperimentProfilesField } from "@/components/ExperimentProfilesField";
+import { ExactTaxonomyField } from "@/components/ExactTaxonomyField";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -222,12 +224,16 @@ function CollapsibleCard({
 
 export function SubmitRun({
   mode = "run",
+  targetExperiment,
 }: {
   mode?: "run" | "experiment";
+  /** Existing Experiment revision captured when its Create runs form opened. */
+  targetExperiment?: { id: string; revision: string; onClose: () => void; onCreated: (updated: ExperimentView) => void };
 }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const strictAgentCapabilities = useStrictAgentCapabilities();
+  const isExperimentComposition = mode === "experiment" || !!targetExperiment;
 
   // Non-select gates visible in the authoring UI. Run/Deploy are hidden behind
   // feature flags until ready; gateDrafts still holds all gates so its shape is
@@ -259,7 +265,9 @@ export function SubmitRun({
   const [experimentDescription, setExperimentDescription] = useState("");
   const [experimentReportTemplateIds, setExperimentReportTemplateIds] =
     useState<string[]>([]);
-  const [taxonomyRevisionId, setTaxonomyRevisionId] = useState("");
+  const [taxonomyRef, setTaxonomyRef] = useState("");
+  const [requestedBaseline, setRequestedBaseline] = useState<string>();
+  const [memberProfiles, setMemberProfiles] = useState<ProfileVersionDocument[]>([]);
   const [experimentDescriptionOpen, setExperimentDescriptionOpen] =
     useState(false);
 
@@ -315,6 +323,7 @@ export function SubmitRun({
   const { data: mcpServers = [] } = useQuery({
     queryKey: ["mcp-servers"],
     queryFn: () => api.listMcpServers(),
+    enabled: !isExperimentComposition,
   });
 
   const { data: profiles = [] } = useQuery({
@@ -329,11 +338,6 @@ export function SubmitRun({
   const manualExperimentReportTemplates = experimentReportTemplates.filter(
     (template) => !template.trigger,
   );
-  const { data: taxonomies = [] } = useQuery({
-    queryKey: ["taxonomies"],
-    queryFn: api.listTaxonomies,
-    enabled: mode === "experiment" && taxonomeEnabled,
-  });
 
   const { data: profileVersions = [] } = useQuery({
     queryKey: ["profile-versions", selectedProfileId],
@@ -344,6 +348,7 @@ export function SubmitRun({
   const { data: recentRunsResp } = useQuery({
     queryKey: ["recent-runs", "submit-gallery"],
     queryFn: () => api.listRuns({ limit: 3 }),
+    enabled: !isExperimentComposition,
   });
   const recentRuns: Run[] = recentRunsResp?.data ?? [];
   const hasScenario = task.trim().length > 0;
@@ -380,11 +385,11 @@ export function SubmitRun({
 
   // ─── Effects ────────────────────────────────────────────────────────────
   useEffect(() => {
-    if (!agentsLoaded || profileLocked) return;
+    if (isExperimentComposition || !agentsLoaded || profileLocked) return;
     if (!availableAgents.some((agent) => agent._id === worker)) {
       setWorker(availableAgents[0]?._id ?? "");
     }
-  }, [agentsLoaded, availableAgents, profileLocked, worker]);
+  }, [isExperimentComposition, agentsLoaded, availableAgents, profileLocked, worker]);
 
   // When the agent changes, reset dependent values and unsupported add-ons.
   useEffect(() => {
@@ -511,6 +516,12 @@ export function SubmitRun({
     }));
   };
 
+  // Removing the designated revision clears the choice, even if it is later added again.
+  const changeMemberProfiles = (revisions: ProfileVersionDocument[]) => {
+    setMemberProfiles(revisions);
+    if (!revisions.some(revision => revision._id === requestedBaseline)) setRequestedBaseline(undefined);
+  };
+
   const handleProfileCreated = (profile: ProfileWithVersion) => {
     queryClient.setQueryData<ProfileWithVersion[]>(["profiles"], (previous) => {
       const existing = previous ?? [];
@@ -520,6 +531,10 @@ export function SubmitRun({
       return [profile, ...existing];
     });
     setCreateProfileOpen(false);
+    if (isExperimentComposition) {
+      changeMemberProfiles([...memberProfiles, profile.version]);
+      return;
+    }
     setSelectedProfileId(profile._id);
     setSelectedProfileVersion(profile.version.version);
     setVariationDrafts((prev) => prev.filter((variation) => variation.profileId !== profile._id));
@@ -750,26 +765,38 @@ export function SubmitRun({
     | ExperimentView
     | Awaited<ReturnType<typeof api.submitRun>>;
 
+  type Submission =
+    | { kind: "standalone"; request: RunCreateInput }
+    | { kind: "add"; id: string; revision: string; requests: ExperimentRunInput[] }
+    | { kind: "experiment"; requests: ExperimentRunInput[] };
+
   const submitMutation = useMutation<
     SubmitResult,
     Error,
-    { request?: RunCreateInput }
+    Submission
   >({
-    mutationFn: ({ request }: { request?: RunCreateInput }) =>
-      mode === "experiment"
-        ? api.createExperiment({
-            metadata: {
-              name: experimentName.trim(),
-              ...(experimentDescription.trim()
-                ? { description: experimentDescription.trim() }
-                : {}),
-            },
-            reportTemplateIds: experimentReportTemplateIds,
-            ...(taxonomyRevisionId ? { taxonomyRevisionId } : {}),
-            ...(request ? { request } : { empty: true }),
-          })
-        : api.submitRun(request!),
+    mutationFn: (submission) => {
+      if (submission.kind === "standalone") return api.submitRun(submission.request);
+      if (submission.kind === "add") {
+        return api.createExperimentMembers(submission.id, submission.revision, submission.requests);
+      }
+      return api.createExperiment({
+        metadata: {
+          name: experimentName.trim(),
+          ...(experimentDescription.trim() && { description: experimentDescription.trim() }),
+        },
+        reportTemplateIds: experimentReportTemplateIds,
+        ...(taxonomyRef && { taxonomyRef }),
+        ...(submission.requests.length
+          ? { requests: submission.requests, ...(requestedBaseline && { baseline: requestedBaseline }) }
+          : { empty: true }),
+      });
+    },
     onSuccess: (data) => {
+      if (targetExperiment && "revision" in data) {
+        targetExperiment.onCreated(data);
+        return;
+      }
       if (mode === "experiment" && "experimentId" in data) {
         navigate(`/experiments/${data.experimentId}`);
         return;
@@ -785,12 +812,32 @@ export function SubmitRun({
   });
 
   const doSubmit = () => {
+    if (!canSubmit) return;
     if (mode === "experiment" && !hasScenario) {
-      if (!experimentName.trim()) return;
-      submitMutation.mutate({});
+      submitMutation.mutate({ kind: "experiment", requests: [] });
       return;
     }
-    if (!task.trim()) return;
+    const scenarioSettings = {
+      scenario: { task: task.trim(), criteria: pickedCriteria },
+      maxIterations,
+      ...(gatesEnabled && { gates: gateConfigs }),
+      ...(priority !== 0 && { priority }),
+      ...(occurrences > 1 && { count: occurrences }),
+      ...(agentsMd.trim() && { agentsMd }),
+      ...(selectedCodebaseSpec && { codebase: selectedCodebaseSpec }),
+    } satisfies RunCreateInput;
+    if (isExperimentComposition) {
+      // The resolver accepts profileId@number, whereas a baseline uses the immutable document _id.
+      // Send only shared scenario intent; the API resolves each profile's worker and add-ons.
+      const requests = memberProfiles.map<ExperimentRunInput>(({ profileId, version }) => ({
+        ...scenarioSettings, profileId: `${profileId}@${version}`,
+      }));
+      submitMutation.mutate(targetExperiment
+        ? { kind: "add", id: targetExperiment.id, revision: targetExperiment.revision, requests }
+        : { kind: "experiment", requests });
+      return;
+    }
+
     const normalizedVariationDrafts = variationDrafts.filter((v) => v.profileId.trim().length > 0);
     const profileVariations: string[] = normalizedVariationDrafts.map((v) =>
       v.profileVersion ? `${v.profileId}@${v.profileVersion}` : v.profileId
@@ -800,20 +847,14 @@ export function SubmitRun({
       ? (selectedProfileVersion ? `${selectedProfileId}@${selectedProfileVersion}` : selectedProfileId)
       : null;
     const request: RunCreateInput = {
-      scenario: { task: task.trim(), criteria: pickedCriteria },
+      ...scenarioSettings,
       ...(inVariationMode ? {} : { ...(worker ? { worker } : {}) }),
       ...(inVariationMode ? {} : { ...(model ? { model } : {}) }),
       ...(inVariationMode ? {} : { ...(modelRouting ? { modelRouting } : {}) }),
       ...(inVariationMode || modelRouting ? {} : { ...(reasoningEffort ? { reasoningEffort } : {}) }),
-      maxIterations,
-      ...(gatesEnabled ? { gates: gateConfigs } : {}),
-      ...(priority !== 0 ? { priority } : {}),
-      ...(occurrences > 1 ? { count: occurrences } : {}),
-      ...(agentsMd.trim() ? { agentsMd: agentsMd } : {}),
       ...(inVariationMode ? {} : { ...(selectedMcpServers.length > 0 ? { mcpServers: selectedMcpServers } : {}) }),
       ...(inVariationMode ? {} : { ...(selectedSkills.length > 0 ? { skills: selectedSkills } : {}) }),
       ...(inVariationMode ? {} : { ...(selectedExtensions.length > 0 ? { extensions: selectedExtensions } : {}) }),
-      ...(selectedCodebaseSpec ? { codebase: selectedCodebaseSpec } : {}),
       ...(inVariationMode ? {} : { ...(selectedResourceSpecs.length > 0 ? { resources: selectedResourceSpecs } : {}) }),
       ...(inVariationMode ? {} : { ...(selectedAgentVersion ? { agentVersion: selectedAgentVersion } : {}) }),
       ...(inVariationMode
@@ -825,7 +866,7 @@ export function SubmitRun({
             ...(baseProfileSpec ? { profileId: baseProfileSpec } : {}),
           }),
     };
-    submitMutation.mutate({ request });
+    submitMutation.mutate({ kind: "standalone", request });
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -850,21 +891,21 @@ export function SubmitRun({
       ? !!experimentName.trim() && !submitMutation.isPending
       : !!task.trim() &&
         (mode === "run" || !!experimentName.trim()) &&
-        !!selectedAgent &&
-        isAgentAvailable(selectedAgent) &&
-        !selectedVersionIsHistorical &&
-        selectedVariationTargetsAvailable &&
+        (isExperimentComposition
+          ? memberProfiles.length > 0 && memberProfiles.every(profileVersionIsAvailable)
+          : !!selectedAgent && isAgentAvailable(selectedAgent) && !selectedVersionIsHistorical &&
+            selectedVariationTargetsAvailable && !(activeModelIds.length > 0 && !model && !modelRouting) &&
+            Boolean(model || modelRouting?.tier)) &&
         !submitMutation.isPending &&
-        Boolean(model || modelRouting?.tier) &&
         !(maxIterations !== 1 && pickedCriteria.length === 0) &&
         gateErrors.length === 0;
 
   const selectedVariationCount = variationDrafts.filter((v) => v.profileId.trim().length > 0).length;
   const compositionProfileCount = selectedProfileId ? 1 + selectedVariationCount : 0;
   const expandedRunCount = compositionProfileCount > 0 ? compositionProfileCount * occurrences : occurrences;
-  const submitRunCount = expandedRunCount;
+  const submitRunCount = isExperimentComposition ? memberProfiles.length * occurrences : expandedRunCount;
   const usesLegacyComposition =
-    mode === "run" && (occurrences > 1 || selectedVariationCount > 0);
+    !targetExperiment && mode === "run" && (occurrences > 1 || selectedVariationCount > 0);
   const lastVariationDraft = variationDrafts.length > 0 ? variationDrafts[variationDrafts.length - 1] : null;
 
   const lastVariationName = lastVariationDraft
@@ -925,10 +966,11 @@ export function SubmitRun({
     `${maxIterations} iteration${maxIterations === 1 ? "" : "s"}`,
     `${pickedCriteria.length} requirements criteri${pickedCriteria.length === 1 ? "on" : "a"}`,
     gatesEnabled ? `${gateConfigs.length} configured gates` : "single-pass Requirements",
-    occurrences > 1 ? `×${occurrences} runs` : "",
-    worker,
-    modelRouting ? formatModelRouting(modelRouting) : model || "",
-    advanced && selectedAgentVersion && selectedAgentVersion !== sortedVersions[0]?.agentVersion
+    occurrences > 1 ? (isExperimentComposition ? `${occurrences} runs per profile` : `×${occurrences} runs`) : "",
+    ...(isExperimentComposition
+      ? [`${memberProfiles.length} profile${memberProfiles.length === 1 ? "" : "s"}`]
+      : [worker, modelRouting ? formatModelRouting(modelRouting) : model || ""]),
+    !isExperimentComposition && advanced && selectedAgentVersion && selectedAgentVersion !== sortedVersions[0]?.agentVersion
       ? `v${selectedAgentVersion}`
       : "",
     advanced && priority !== 0 ? `priority ${priority}` : "",
@@ -952,17 +994,18 @@ export function SubmitRun({
           type="button"
           variant="ghost"
           size="icon"
-          onClick={() => navigate(mode === "experiment" ? "/experiments" : "/runs")}
+          onClick={() => targetExperiment ? targetExperiment.onClose() : navigate(mode === "experiment" ? "/experiments" : "/runs")}
           aria-label={mode === "experiment" ? "Back to experiments" : "Back to runs"}
         >
           <ArrowLeft className="h-4 w-4" />
         </Button>
         <div>
           <h1 className="text-3xl font-bold tracking-tight">
-            {mode === "experiment" ? "New Experiment" : "New Run"}
+            {targetExperiment ? "Create runs in this Experiment" : mode === "experiment" ? "New Experiment" : "New Run"}
           </h1>
           <p className="text-muted-foreground">
-            {mode === "experiment"
+            {targetExperiment ? "Add runs for a scenario using exact profile revisions."
+              : mode === "experiment"
               ? "Create a named benchmark composition and its first execution"
               : "Submit a benchmark run to a coding agent worker"}
           </p>
@@ -990,35 +1033,13 @@ export function SubmitRun({
             <div className="space-y-2 sm:col-span-2">
               {taxonomeEnabled && (
                 <>
-                  <Label htmlFor="taxonomyRevision">Taxonomy</Label>
-                  <Select
-                    value={taxonomyRevisionId || "none"}
-                    onValueChange={(value) =>
-                      setTaxonomyRevisionId(value === "none" ? "" : value)
-                    }
-                  >
-                    <SelectTrigger id="taxonomyRevision">
-                      <SelectValue placeholder="No Taxonome evaluation" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">No Taxonome evaluation</SelectItem>
-                      {taxonomies
-                        .filter((taxonomy) => taxonomy.latestRevisionId)
-                        .map((taxonomy) => (
-                          <SelectItem
-                            key={taxonomy._id}
-                            value={taxonomy.latestRevisionId!}
-                          >
-                            {taxonomy.name} · {taxonomy.id}@r{taxonomy.latestRevision}
-                          </SelectItem>
-                        ))}
-                    </SelectContent>
-                  </Select>
+                  <ExactTaxonomyField label="Taxonomy" value={taxonomyRef} onChange={setTaxonomyRef} optional />
                   <p className="text-xs text-muted-foreground">
                     The exact immutable revision is pinned to this Experiment.
                   </p>
                 </>
               )}
+              {!hasScenario && <p className="text-xs text-muted-foreground">Add runs before selecting a baseline.</p>}
             </div>
             <div className="space-y-2 sm:col-span-2">
               <Label htmlFor="experimentName">Name *</Label>
@@ -1110,7 +1131,7 @@ export function SubmitRun({
       )}
 
       {/* Quick Start gallery (collapsible, default closed) */}
-      {showRunComposition && (topProfiles.length > 0 || recentRuns.length > 0) && (
+      {!isExperimentComposition && (topProfiles.length > 0 || recentRuns.length > 0) && (
         <CollapsibleCard
           icon={Sparkles}
           title="Quick start"
@@ -1480,6 +1501,9 @@ export function SubmitRun({
 
       {showRunComposition && (
         <>
+      {isExperimentComposition && <ExperimentProfilesField profiles={profileList} selected={memberProfiles}
+        isAvailable={profileVersionIsAvailable} onChange={changeMemberProfiles} onNewProfile={() => setCreateProfileOpen(true)}
+        baseline={mode === "experiment" ? { value: requestedBaseline, onChange: setRequestedBaseline } : undefined} />}
       {/* ─── Gates ─────────────────────────────────────────────────────── */}
       <Card>
         <CardHeader>
@@ -1621,7 +1645,8 @@ export function SubmitRun({
         </CardContent>
       </Card>
 
-      {/* ─── Agent ─────────────────────────────────────────────────────── */}
+      {!isExperimentComposition && <>
+      {/* ─── Standalone profile variations and agent settings ──────────── */}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-1.5">
@@ -2195,6 +2220,7 @@ export function SubmitRun({
           <ExtensionPicker selected={selectedExtensions} onChange={setSelectedExtensions} disabled={profileLocked} />
         </CollapsibleCard>
       )}
+      </>}
         </>
       )}
       </div>
@@ -2230,6 +2256,9 @@ export function SubmitRun({
             ))}
           </div>
           <div className="flex items-center gap-2">
+            {isExperimentComposition && showRunComposition && memberProfiles.length === 0 && (
+              <p className="text-xs text-muted-foreground">Select at least one profile to add runs to this Experiment</p>
+            )}
             {submitMutation.isError && (
               <p className="text-xs text-destructive">
                 {submitMutation.error instanceof Error
@@ -2239,7 +2268,7 @@ export function SubmitRun({
                     : "Run submission failed"}
               </p>
             )}
-            {showRunComposition && !profileLocked && worker && (model || modelRouting) && (
+            {!isExperimentComposition && !profileLocked && worker && (model || modelRouting) && (
               <Dialog open={saveProfileOpen} onOpenChange={setSaveProfileOpen}>
                 <DialogTrigger asChild>
                   <Button type="button" variant="outline" size="sm" className="gap-1.5">
@@ -2290,7 +2319,7 @@ export function SubmitRun({
               ) : (
                 <Send className="h-4 w-4" />
               )}
-              {mode === "experiment"
+              {targetExperiment ? `Create ${submitRunCount} ${submitRunCount === 1 ? "run" : "runs"}` : mode === "experiment"
                 ? hasScenario
                   ? `Create experiment with ${submitRunCount} ${
                       submitRunCount === 1 ? "run" : "runs"

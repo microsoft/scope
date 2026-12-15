@@ -589,7 +589,8 @@ apiRoute(ctx.app, ctx.registry, {
   handler: async (req, res) => {
     const { id } = req.params;
 
-    const resource = await ctx.requestCollection.findOne({ _id: id });
+    const resource = await ctx.requestCollection.findOne({ _id: id },
+      { projection: { "run.taxonomyAssessmentHistory": 0, "run.taxonomyAssessmentCheckpoint": 0 } });
 
     if (!resource) {
       res.status(404).json({ error: "Request not found" });
@@ -718,8 +719,21 @@ apiRoute(ctx.app, ctx.registry, {
     for (const [field, prefix] of [["submissionId", submissionIdFilter], ["experimentId", experimentIdFilter]] as const) {
       if (prefix) flat[field] = prefix === EMPTY_FILTER_VALUE ? null : { $regex: `^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}` };
     }
-    if (!includeDeleted) {
+    const experimentEligible = req.query.experimentEligible === "true";
+    if (!includeDeleted || experimentEligible) {
       flat.deletedAt = { $exists: false };
+    }
+    if (experimentEligible) {
+      // Match the attach operation's standalone claim and exact attempt/profile requirements.
+      // Keep these conjuncts independent of explicit experimentId/profileId filters.
+      // String range comparison skips missing, null and empty IDs without three regex scans.
+      const recordedId = { $gt: "" };
+      and.push({
+        experimentId: { $exists: false },
+        "run._id": recordedId,
+        profileId: recordedId,
+        profileVersionId: recordedId,
+      });
     }
 
     // Free-text search across run id / task / model / worker (Cosmos has no $text).
@@ -972,7 +986,8 @@ apiRoute(ctx.app, ctx.registry, {
       queryFilter = composeFilter();
     }
 
-    const resources = await ctx.requestCollection.find(queryFilter).sort(sort).limit(limit).toArray();
+    const resources = await ctx.requestCollection.find(queryFilter,
+      { projection: { "run.taxonomyAssessmentHistory": 0, "run.taxonomyAssessmentCheckpoint": 0 } }).sort(sort).limit(limit).toArray();
 
     if (needsReverse) {
       resources.reverse();
@@ -1871,6 +1886,8 @@ function canonicalBlobTarget(
   if (m) return { container: "snapshots", blobPath: `${runId}/iteration-${m[1]}/chat-result.json`, contentType: "application/json", iteration: Number(m[1]) };
   m = filename.match(/^iteration-(\d+)\.tool-calls\.jsonl$/);
   if (m) return { container: "snapshots", blobPath: `${runId}/iteration-${m[1]}/tool-calls.jsonl`, contentType: "application/x-ndjson", iteration: Number(m[1]) };
+  m = filename.match(/^iteration-(\d+)\.atif\.trajectory\.json$/);
+  if (m) return { container: "snapshots", blobPath: `${runId}/iteration-${m[1]}/atif.trajectory.json`, contentType: "application/json", iteration: Number(m[1]) };
   // logs.jsonl is intentionally NOT mapped here. Its canonical blob path
   // embeds the per-attempt `run._id` from run.yaml, which we don't know
   // during the streaming pass. The pipeline stages it to a tmp file and
@@ -2001,6 +2018,9 @@ async function finalizePendingRun(
     if (chatRes) (turn as { chatResultUrl?: string }).chatResultUrl = chatRes;
     const tc = run.artifacts.get(`iteration-${N}.tool-calls.jsonl`);
     if (tc) (turn as { toolCallsUrl?: string }).toolCallsUrl = tc;
+    const atif = run.artifacts.get(`iteration-${N}.atif.trajectory.json`);
+    if (atif) turn.atifUrl = atif;
+    else if (turn.atifUrl) throw new ImportError(400, `Missing bundled ATIF for iteration ${N}`);
   }
   const topHar = run.artifacts.get("run.har");
   if (topHar) runState.harUrl = topHar;
@@ -2458,7 +2478,8 @@ apiRoute(ctx.app, ctx.registry, {
   errorResponses: { 404: { description: "Request not found" } },
   handler: async (req, res) => {
     const { id } = req.params;
-    const request = await ctx.requestCollection.findOne({ _id: id });
+    const request = await ctx.requestCollection.findOne({ _id: id },
+      { projection: { "run.taxonomyAssessmentHistory": 0, "run.taxonomyAssessmentCheckpoint": 0 } });
     if (!request) {
       res.status(404).json({ error: "Request not found" });
       return;
@@ -2481,7 +2502,8 @@ apiRoute(ctx.app, ctx.registry, {
   errorResponses: { 404: { description: "Request or run not found" } },
   handler: async (req, res) => {
     const { id, runId } = req.params;
-    const request = await ctx.requestCollection.findOne({ _id: id });
+    const request = await ctx.requestCollection.findOne({ _id: id },
+      { projection: { "run.taxonomyAssessmentHistory": 0, "run.taxonomyAssessmentCheckpoint": 0 } });
     if (!request) {
       res.status(404).json({ error: "Request not found" });
       return;

@@ -384,6 +384,20 @@ export const InteractiveTaxonomyPopulationLimit: Story = {
   },
 };
 
+export const SummaryBeforeBaseline: Story = {
+  ...MultipartTaxonomyReadout,
+  parameters: { msw: { handlers: [
+    http.get("/api/v1/experiments/experiment-demo/taxonomy-readout", () => HttpResponse.json({
+      experimentExecutionId: multipartExecution.experimentExecutionId, taxonomyRevisionId: taxonomy.taxonomyRevisionId,
+      status: "done", interactive: { status: "waiting", reason: "baseline-required" },
+    })), ...MultipartTaxonomyReadout.parameters!.msw.handlers,
+  ] } },
+  play: async ({ canvas }) => {
+    await expect(await canvas.findByText(/Select a member baseline/)).toBeVisible();
+    await expect(canvas.getByRole("link", { name: "Markdown" })).toBeVisible();
+  },
+};
+
 export const CompleteInteractiveTaxonomyReport: Story = {
   ...MultipartTaxonomyReadout,
   beforeEach: () => { setApiTokenProvider(() => "storybook-test-token"); return () => resetApiClient(); },

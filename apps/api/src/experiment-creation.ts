@@ -337,6 +337,7 @@ export async function publishExperimentCreation(input: {
   metadata: ExperimentMetadata;
   reportTemplateIds?: string[];
   taxonomy?: ExperimentRevision["taxonomy"];
+  baseline?: ExperimentRevision["baseline"];
   definitionFingerprint: string;
   now: Date;
   requestDocs: RequestDocument[];
@@ -351,6 +352,7 @@ export async function publishExperimentCreation(input: {
       revisionNumber: 1, experimentRevisionId: input.experimentRevisionId,
       reportTemplateIds: input.reportTemplateIds ?? [],
       ...(input.taxonomy ? { taxonomy: input.taxonomy } : {}),
+      ...(input.baseline ? { baseline: input.baseline } : {}),
       definitionFingerprint: input.definitionFingerprint, memberCount: members.length,
       membershipFingerprint: fingerprintExperimentRequestVector(members), createdAt: input.now,
     },
@@ -420,7 +422,7 @@ export async function repairExperimentCreations(
       // Include soft-deleted members: their immutable identities are still required to release survivors.
       // Marking never changes deletedAt or run status. The lookup and projection exclude unrelated runs/config.
       const rows = await requests.find({
-        experimentId, projectId,
+        experimentId, projectId, experimentRequestIndex: { $exists: true },
       }, { projection: { _id: 1, experimentRequestIndex: 1, experimentExpectedRequestCount: 1, experimentInitialRunId: 1 } })
         .limit(count + 1).toArray();
       if (rows.length !== count) throw new Error(`Incomplete creation: found ${rows.length} of ${count} members`);

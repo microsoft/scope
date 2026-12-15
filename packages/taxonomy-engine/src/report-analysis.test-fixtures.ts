@@ -9,6 +9,7 @@ import { ingestAtifJson } from "./atif/index.js";
 import { loadTaxonomy } from "./taxonomy.js";
 import type { ReportSynthesis } from "./report-analysis-contract.js";
 import type { AnalysisReference, ToolResult } from "./report-analysis-tools.js";
+import { generateInteractiveReport } from "./report-analysis.js";
 
 /** Tiny checked-in evidence fixture, with mixed contexts, missing slots and an unavailable member. */
 export async function analysisFixture(options: { conflicting?: boolean } = {}): Promise<InteractiveReport> {
@@ -61,4 +62,22 @@ export function synthesisFixture(result: ToolResult, surfaceId: string, factId: 
       insight_ids: ["insight-friction"], sources: [reference],
     }],
   };
+}
+
+/** Authored commentary with a real, replayable software-fact receipt. Never opens an SDK client. */
+export async function savedAnalysisFixture() {
+  return generateInteractiveReport(await analysisFixture(), {
+    model: "fixture-assessment-model",
+    openTransport: async () => ({
+      complete: async () => { throw new Error("No assessment permitted"); },
+      close: async () => {},
+      analyze: async (_system, _user, tools) => {
+        const query = tools.find(tool => tool.name === "query_report");
+        if (!query?.handler) throw new Error("Missing query_report handler");
+        const result: ToolResult = JSON.parse(String(await query.handler({ jsonpath: "$.analysis_facts.facts[0]" }, {} as never)));
+        const fact = result.items[0]!.value as { id: string; surface_id: string };
+        return { content: JSON.stringify(synthesisFixture(result, fact.surface_id, fact.id)) };
+      },
+    }),
+  });
 }

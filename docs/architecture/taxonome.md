@@ -111,7 +111,88 @@ The worker publishes the complete bounded run reference atomically only while
 the exact run and `pp-taxonomy` claim still match. Duplicate queue delivery,
 stale claims, and historical attempts therefore cannot overwrite one another.
 
+The archive loader and worker normalize the same ordered set of iterations.
+Each trajectory is validated before its steps are renumbered and colliding
+tool-call IDs and observations are remapped. Original iteration, step, call,
+and optional tool-call JSONL locations remain in the source map. An absent
+trajectory among otherwise present iterations is an incomplete input, not a
+successful assessment of the whole run. The gzip bundle's `metadata.wholeRunInput`
+retains the normalized ATIF and source map with separate SHA-256 hashes.
+Report generation checks both and needs no mutable trajectory URL to reopen a
+published assessment. Pre-snapshot results still require their matching inputs.
+Importing a terminal run archive restores each `iteration-N.atif.trajectory.json`
+into the destination storage and binds the turn to those bytes. A turn claiming
+an ATIF that is missing from its archive is rejected rather than reading a
+source-environment URL.
+
+The latest `taxonomy-evaluation` reference, `/json` and `/content` downloads
+read the exact run's `taxonomyEvaluation` pointer without retrieving its history.
+Run history is a separate, read-only view. For current and archived attempts alike,
+`GET /api/v1/requests/:id/runs/:runId/taxonomy-assessments?projectId=…` lists
+published assessments newest first. The default page size is 50 (maximum 100);
+pass `after=<nextCursor>` to continue. Listing never opens a result blob.
+Select `…/taxonomy-assessments/:assessmentId?projectId=…` for the outcome and,
+when present, its verified result. An unknown ID returns 404, never the latest
+assessment. The download routes also accept `assessmentId` to select an earlier
+bundle; a known terminal outcome without a bundle returns 409 on download.
+A pre-history result is readable as `legacy-<contentSha256>` without backfilling
+on GET or inventing a missing taxonomy revision or date.
+
+Run Details → Taxonomy opens the active assessment. Its header picker loads
+history metadata on demand, including the project-scoped taxonomy `ref` when
+available. Selecting an entry pins `runId` and `assessmentId` in the URL and
+switches both the result panel and download to that entry. **View latest
+assessment** clears the assessment selection without switching coding attempts.
+
 ### Shared report generation
+
+Scope snapshots represented profile names and exact revision numbers into new
+interactive publications, separately from their opaque filter values and the
+baseline. Prefer the name recorded on the immutable profile revision; older
+records can use the owning profile's name at report generation. Missing legacy
+metadata does not select a newer profile version. Existing report bytes are not
+rewritten. The Portal and offline HTML render the same labels and start with
+**All profiles**.
+
+An existing retained report can also be associated with an exact project,
+Experiment and execution through an ordinary completed `ReportDocument`. Its
+`structuredArtifact` references the unchanged complete JSON. The standalone
+report page and Experiment Reports panel use the shared trusted interactive
+Taxonome renderer when recorded integrity metadata is available; stored Markdown
+remains downloadable. This association
+does not create a taxonomy pin, assert merged-run evaluation compatibility, or
+run a model. Retained provenance and original assessment coverage must remain
+explicit in the report. `GET /api/v1/reports/:id/markdown` downloads the stored
+Markdown verbatim without regeneration; the existing structured download
+proxies the original JSON bytes.
+The report detail page uses the immutable report-ID download route, just like
+its detail fetch, so direct links render and download correctly even when no
+project (or a different project) is selected in the Portal.
+
+Completed Taxonome report attachments also expose **Download HTML** in both
+views. `GET /api/v1/reports/:id/html` resolves the immutable report UUID, loads
+the stored JSON through the existing blob client, checks recorded size/SHA-256
+when supplied, validates the canonical complete-report schema, and preserves
+the original bytes and optional `structuredArtifact.presentation` settings.
+It calls `taxonome-report/export`, not a model or a new aggregation pipeline.
+The package's `exportTaxonomeHtml()` and memory-bounded
+`exportTaxonomeHtmlInWorker()` are reusable by Node consumers without a running
+Scope instance. A build-time bundle of the existing trusted renderer, Vega and
+styles is embedded alongside inert base64 JSON/presentation data.
+
+The attachment opens directly via `file://` in a JavaScript-enabled modern
+browser, with charts, filters, evidence and a byte-identical original-JSON
+download available offline. External original-source links still require
+network access when followed. It contains the full retained evidence: review
+the data before sharing. API responses force an HTML attachment with a safe
+filename, `nosniff`, sandbox CSP and private/no-store caching; downloaded HTML
+also blocks network connections through its own CSP. Exports admit one request
+per API process (otherwise `429` with `Retry-After`), bound original input at
+32 MiB for this single-file export (independent of the larger interactive-loader
+boundary), and isolate validation/render packaging in a 256 MiB worker heap.
+Unsupported sizes/working sets return actionable `413` responses; invalid
+source data/integrity returns `422`. Disconnects cancel work. No compiler,
+Scope login, CDN, AI call, or background processing is needed after download.
 
 The CLI and Scope use `taxonomy-engine.generateTaxonomyReport()` for one
 loading/validation/aggregation/JSON/Markdown pipeline. Scope only selects exact
@@ -126,6 +207,11 @@ does not embed request/run identifiers. URLs are transport, not evidence
 identity: normalized hashes, supplied identities and any intrinsic identifiers
 must agree. Merged turns retain the existing evaluation hash and canonical
 evidence indices; diagnostics map those indices back to the original turn.
+Each raw turn's available intrinsic request/run identifiers are checked before
+stitching or reopening a historical merge; missing identifiers remain supported.
+Content-addressed whole-run inputs keep their saved hash and source-map checks
+without reading mutable turn locations. Validated caller request IDs survive
+absent optional wrapper metadata in completed summary members.
 
 CLI batch run wrappers include a deterministic selected-source suffix so equal
 trajectories from distinct files remain separate. Readout validation verifies
@@ -141,14 +227,29 @@ assessments. All occurrence evidence references are retained, including those
 without a source attribution.
 
 Scope automatically admits the initial report after all exact pinned results
-or terminal outcomes are ready. Completion events and a durable poll recover
-missed events/restarts. Admission, renewable worker leases and publication
+or terminal outcomes are ready. A legacy result without assessment history
+must first be bound by reconciliation before initial admission, including
+when a member moves between same-pin Experiments. The worker's original
+assessment ownership and manifest checks remain required.
+Admission is driven by the API dispatcher's durable poll, not a completion-event
+subscription; subsequent sweeps discover ready executions and recover restarts.
+Admission, renewable worker leases and publication
 guard the exact execution, vector, pin and generation; manual retry recovers
 failures. Generic narrative readouts remain independent.
+Before binding an unbound outcome, reconciliation and readiness consult the
+registered ATIF version and auto-backfill policy. Upgrade-eligible or unstamped
+live failures remain pending; current-version and archived failures are terminal.
+Unknown registration cannot prove that a live failure is final. Already saved
+exact assessment selections remain immutable through later producer upgrades.
+Scenario grouping derives a content key from historical task text when present,
+consistently for requests with or without a task document ID; stored assessment
+identities and hashes are not rewritten.
 
 Taxonomy YAML (including safe relative element references), ATIF and saved
 result inputs support local files and unauthenticated HTTP(S). Relative
-elements resolve against the actual manifest after safe redirects. URLs are
+elements resolve against the actual manifest after safe redirects. Initial
+element requests and every redirect hop stay within its origin and directory.
+URLs are
 transport, not evidence identity. Userinfo, unsafe redirects and HTTP auth
 failures are explicit errors; token plumbing is deferred. Scope's exact
 revision export and exact-attempt ATIF/result routes can be used in an
@@ -157,11 +258,21 @@ settings absent), never by disabling authentication on shared deployments.
 
 This API uses the existing array/map-based `buildReadoutV2()` and
 `readoutMarkdownV2()`. It is limited to 128 MiB retained input, 64 MiB JSON,
-256 KiB full Markdown, 32 MiB per resource and the native 250,000-member
+256 KiB requested full Markdown, 32 MiB per resource and the native 250,000-member
 structural ceiling. It fails rather than silently truncating. It does not
 promise bounded-memory support for large experiments. Streaming, incremental
-aggregation, disk-backed processing, authenticated input, charts and HTML
-exports are deferred. Generic artifact partitioning is transport only.
+aggregation, disk-backed processing and authenticated input are deferred.
+Generic artifact partitioning is transport only.
+Retained-input accounting covers every outcome's task, grouping, references
+and errors, plus evidence and source provenance. The interactive pipeline also
+accounts for imported runs, comparison contexts, profiles and publication
+provenance. Its optional preparation/output failure is explicit and does not
+discard valid summary JSON or Markdown.
+Input identities are recomputed once per immutable aggregation snapshot and
+cached for origin/hash lookup without relaxing ambiguity or evidence checks.
+`generateTaxonomyReport({ ..., markdown: false })` skips Markdown and its limit.
+Scope still requests both summary outputs; CLI readout renders Markdown only
+with `--markdown`. Result directory discovery includes `.json` and `.json.gz`.
 
 Real Scope-hosted URL parity is opt-in:
 `TAXONOME_REPORT_TEST_MONGO_URI` and
@@ -818,6 +929,17 @@ inventing an explanation; fresh output and resume validation remain strict.
 
 ## Prompt execution, inputs, optimization, and readout
 
+The `taxonome/element-context/v2` request includes normalized ATIF, its identity
+and declared surfaces, alongside the element's actual instructions and output
+contract. The enclosing catalog ID, version, digest and sibling definitions are
+provenance, not model inputs. This allows Scope to reuse one exact element
+revision across taxonomy edits without changing its original result envelope.
+Prompt reuse also requires a known model (not `auto`) and matching adapter,
+provider and contract fingerprints. Third-party deterministic handlers retain
+their public taxonomy-aware API and are never treated as taxonomy-independent.
+See [artifact publication](post-processing.md#artifact-publication) for the
+run-owned history, checkpoint and stale-worker fences.
+
 The prompt element's YAML instructions and canonical assessment schema are
 wrapped in a generic immutable trust boundary. The Ax signature is
 `trajectory_context:string -> observation:json`: the input field deliberately
@@ -1052,6 +1174,10 @@ another model submission.
 An SDK-level evidence-tool execution failure stops generation immediately;
 it is not a successful evidence response containing an explicit
 `invalid`, `unavailable` or zero-match result.
+Cancellation and the original overall deadline remain live through transport
+cleanup and are checked again before returning enriched output. When an
+operation already failed, cleanup gets a separate bounded ten-second attempt;
+its errors remain attached to the original failure.
 
 Citation rejection reports a structured reason code distinguishing an unknown,
 unsuccessful or empty receipt, dataset/member/pointer/digest mismatches, and
@@ -1072,18 +1198,28 @@ assessments, missing slots and input artifacts are not replaced. Product
 surfaces intentionally pool model/harness contexts including baseline;
 coverage, eligibility, units, observed context counts and descriptive
 context-mix limitations remain explicit. No matched-context or causal claim
-is introduced. No target context distribution is assumed.
+is introduced. No target context distribution is assumed. Context counts
+partition each balance cell by its original attempts' profile-to-analysis-surface
+ownership. Equal unversioned inventories can share a balance column without
+moving their attempts onto the baseline or another exact analysis surface;
+versioned product surfaces still pool their original contexts.
 
 Preparation preserves this snapshot as `input/report.json` and publishes
 a new enriched `report.json`. There is no public analysis sidecar.
 `interactiveReportSchema`, normalized ATIF validators and owned Scope extension
 validators export machine-readable JSON Schemas with their referenced
-definitions. The initial prompt contains those schemas, a section/member/
-availability index, SHA-256, trusted interpretation rules and the separate
+definitions. The initial prompt contains those schemas, a bounded section/
+population/availability index, SHA-256, trusted interpretation rules and the separate
 synthesis schema, **not** the potentially 128-MiB report. Opaque extension and
 source/provenance payloads remain recorded JSON, not inferred schema fields.
 Member input identities bind normalized ATIF; retained upcast/source mappings
 distinguish normalized/generated locations from original evidence.
+The index retains exact member/input-state/assessment-state counts and pointers
+for paginated discovery, not a first-N sample or every member's assessment slots.
+All original members remain addressable through the tools. Before opening the
+transport, composition rejects an initial system/user/tool-definition envelope
+over 128 KiB UTF-8, including the complete authoritative schemas. This is a byte
+preflight, not a model-specific token estimate.
 
 The six read-only tools are `read_report`, `search_report`, `query_report`,
 `read_trajectory`, `search_trajectories` and `query_trajectories`. They accept
@@ -1098,25 +1234,49 @@ separately to each selected normalized ATIF document. JSONPath is selection,
 not analytics: `count()` is a filter function; match counts are JSON nodes,
 not attempts or prevalence.
 
-Each access runs in a terminable memory-bounded worker. Defaults share
-forty-eight calls, 768 KiB returned UTF-8 bytes and two minutes of evidence
+Each access runs in a terminable memory-bounded worker, with at most two active
+workers per process. Other admitted calls wait under the existing cancellation
+and deadline bounds; no worker pool or extra inference retry is introduced.
+Member selection uses exact-ID indexes rather than repeated full-cohort lookups.
+Defaults share forty-eight calls, 768 KiB returned UTF-8 bytes and two minutes of evidence
 wall time; each response is at most 32 KiB and each worker has a four-second
 deadline and bounded traversal/output work. Expression length is 2,048
 characters. Complete selection precedes output pagination, preserving original
 values/identities/paths. Cursors bind to one exact request and snapshot.
 Oversized values require a narrower pointer/query/page; they are never silently
-truncated. Unavailable, invalid, out-of-scope and budget results are distinct
+truncated. JSONPath syntax is checked even when every selected trajectory is
+unavailable. Search hits reuse the same normalized-to-original source mapping
+as query results. Unavailable, invalid, out-of-scope and budget results are distinct
 from a valid zero-match scan. Available traces without formal assessments stay
-illustrative. No access creates an assessment.
+illustrative. No access creates an assessment. Recoverable request-local limits
+can be followed by a narrower request; exhausted shared budgets and internal
+tool failures abort generation immediately.
+
+Population disclosures always retain exact counts and scan completeness.
+Complete selected/available/unavailable identity arrays remain when their
+encoded block fits the smaller of 4 KiB and one quarter of the response limit.
+Otherwise the arrays are omitted explicitly, not truncated, and expose exact
+paginated member-discovery pointers; explicit selections still intersect those
+population queries with their requested member IDs. Their omission does not
+reduce the scanned selection, change evidence pagination or imply unavailable
+members were inspected.
 
 The retrieval ledger records actual requests, status, exact expression,
 source/result hashes, returned locators/digests, covered member populations,
 scan completeness and explicit page offsets/continuation. Synthesis is restricted to insights and
 recommendations; citations must match successful retrieval receipts and resolve
 within the exact snapshot. Insight/fact/surface identities and recommendation
-links are validated. Measured values are rendered from retained software facts,
-not model-authored numeric prose. Structural citation validity does not prove
-semantic entailment; the static prompt family has curated quality inputs and
+links are validated. Every referenced fact must be contained in a successful
+cited retrieval of its complete software fact contract (including value,
+aggregation and eligibility), either directly or in a returned ancestor object.
+An isolated fact field or raw measurement/source pointer does not substitute
+for retrieving that fact. Recorded attempt,
+metric-sample/summary and comparison records resolve through their original
+profile ownership; nested baseline records keep the baseline's own owner.
+Measured values are rendered from retained software facts, not model-authored
+numeric prose. Numeric checks examine narrative fields, including percentage-point
+wording, without interpreting opaque source IDs or pointers as prose.
+Structural citation validity does not prove semantic entailment; the static prompt family has curated quality inputs and
 a separate semantic rubric.
 
 Both sections compose atomically. Missing credentials, invalid output or
@@ -1127,7 +1287,23 @@ versions and hashes, requested model, observed resolved model identities,
 available usage (otherwise unknown/null), exact grouping/scenario/baseline/
 member scope and completion horizons, timestamps and retrievals. Saved analysis is rejected when
 its input/configuration or trusted composition is stale; rebuilding never
-repairs it with inference.
+repairs it with inference. Prompt composition is now
+`taxonome/report-analysis-prompt/v2`; previously enriched v1-prompt artifacts
+are stale and need an explicit generation step, or a deterministic `--no-analysis`
+report. The report and analysis data schema identifiers remain unchanged.
+An original deterministic `input/report.json` needs no regeneration or
+commentary validation. Historical source JSON downloads remain byte-identical.
+
+`validateExistingReportAnalysis()` is asynchronous: callers must await it.
+Build, preview and offline HTML export await validation **before** rendering
+enriched content and retain the original validated bytes for the attachment.
+Validation re-executes successful requests and follows their recorded pagination
+against the frozen snapshot in bounded evidence workers; it performs no
+inference. It checks recorded request/result hashes, selection/page continuity,
+returned source locations and coverage, not just whether a locator names a real
+node. This is deterministic artifact consistency, not a cryptographic signature
+or proof of who created the artifact. Recoverable non-success responses retain
+bounded non-evidence envelopes and never authorize citations.
 
 The shared compiled renderer reads `analysis` from report data and inserts
 **Analysis & insights** and **Product-surface improvements** immediately after
@@ -1187,6 +1363,15 @@ present even with no supplied evaluation. A single assessment is never copied
 onto multiple trajectories. Full local normalized evidence and pre-resolved
 nodes allow inspection without Scope downloads or a second JSONPath parser.
 
+The interactive builder validates assessments together in the member-grain
+aggregate. It keeps the original envelope's run, request and input-origin
+binding for each assessment; a synthetic member ID is not a substitute for
+that binding. Scope aggregate coverage retains each selected terminal state
+(`completed`, `missing`, `runtime-failure`, `not-evaluable`) independently
+of trajectory availability. Malformed retained evidence on an *unassessed*
+member is diagnosed on that member. It does not erase the other members or
+turn a transport, cancellation, ownership or byte-limit failure into success.
+
 Dataset exclusions happen before preparation, not through a default UI filter.
 Retain only selected members, matching evaluations, imported attempts, profile
 versions and source payloads in the generated report. Reuse unchanged matching
@@ -1197,6 +1382,12 @@ must not remain in downloaded JSON, local evidence or aggregates.
 
 For imported criteria/gates, pass rate is `pass / (pass + fail)`. Absent,
 skipped and other verdicts are not failures and do not enter that denominator.
+Scope retains interrupted turns in the raw history but marks their gate and
+its final criteria `unavailable`; they have no returned judgment. New partial
+turns carry `judgmentUnavailable`. For older records, only the loop's explicit
+terminal coding/snapshot/judge errors identify an interruption. Legacy
+gate-only verdicts and single-turn pass-through are not reclassified just
+because criterion details are absent.
 For taxonomy behavior, prevalence is `observed / (observed + negative)`.
 Comparisons require the same scenario, metric kind/key and direction, with
 nonempty fully assessed cohorts on both sides. Otherwise they are **Not
@@ -1465,6 +1656,17 @@ to samples and every denominator. Original profile/attempt IDs, exact source
 paths, first-pass citation and the readable full gate history remain inspectable.
 This metric is derived only in report presentation: downloaded JSON retains
 the unchanged original histories, not a new persisted metric or schema.
+
+The Scenario filter defaults to **All scenarios** in the standalone, Portal
+and offline renderers. For a multi-scenario report this view counts the full
+selected population, shows comparisons labelled by scenario, and makes all
+matching evidence inspectable. In **Population by scenario**, names are plain
+text. Choose **Show only this scenario** in a row's last column to set the
+report-wide Scenario dropdown without changing the Profile or other filters.
+Choose **All scenarios** in the dropdown to return to the cross-scenario view.
+A single scenario shows its detailed distributions, context balance and
+completion horizon; these are not pooled across different tasks. A report with
+just one scenario retains those details even when the filter says All scenarios.
 
 **Completion by turn** reuses those first-overall-gate-pass samples, but includes
 known noncompleters in a fixed denominator per product configuration. At integer
@@ -1816,6 +2018,20 @@ exports stay invalid, not guessed totals. Native attempt counters that
 cover only one iteration are not a complete-total fallback. Without an
 audited source policy, absent run totals remain missing.
 
+For Scope-native attempts, token counters covering only some turns are retained
+in `source_metrics.partial_turn_tokens` with the observed subtotal and recorded
+versus expected turn counts. A historical multi-turn aggregate without
+per-turn coverage likewise cannot establish a complete sample. These subtotals
+are inspectable but never enter complete attempt medians.
+
+The embedded report package uses the same compiled, trusted template, renderer
+and styles under normal imports and the workspace `source` condition; build `taxonome-report`
+before importing it. Navigating to a saved assessment selects its scenario
+and clears conflicting filters, preserving compatible filters and the baseline.
+CLI complete JSON file downloads, including single-part responses, stage
+verified bytes in a private sibling file before replacing the destination.
+The pinned offline HTML attachment likewise uses a private atomic file write.
+
 The SPFx export contains 50 token measurements and 20 explicitly
 unit-bearing coding durations. Its other 30 coding-duration slots are
 missing, not zero. Each sample retains original run/profile/scenario and
@@ -1922,6 +2138,10 @@ The workspace's `source` export lets Vitest resolve mocked host imports before
 generated output exists on a clean checkout. Actual browser mounting still
 requires the explicit template build; the source condition does not compile
 templates at runtime.
+
+The template compiler resolves shared projection imports through its own
+workspace dependencies. Portal's isolated container build therefore needs the
+trusted CLI source wrappers, but not an installed Taxonome CLI workspace.
 
 Browser-safe metric summaries use the
 `taxonomy-engine/interactive-report-metrics` subpath. Its `source` condition

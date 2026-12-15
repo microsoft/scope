@@ -239,7 +239,8 @@ export class FixedPayloadStore {
     payload: FixedPayload<ExperimentRequestState>,
     vectorFingerprint: string,
     pageSize: number,
-  ): AsyncIterable<readonly Pick<ExperimentRequestState, "requestId" | "runId">[]> {
+    includeTaxonomyOutcome = false,
+  ): AsyncIterable<readonly Pick<ExperimentRequestState, "requestId" | "runId" | "taxonomyOutcome">[]> {
     return verifiedRequestPages(payload, vectorFingerprint, pageSize, async (insert) => {
       if (payload.storage === "inline") {
         for (const [position, entry] of payload.entries.entries()) {
@@ -256,7 +257,7 @@ export class FixedPayloadStore {
           insert(position, state);
         }
       }
-    });
+    }, includeTaxonomyOutcome);
   }
 
   /** Each read is pinned to the descriptor's immutable identity and payload generation. */

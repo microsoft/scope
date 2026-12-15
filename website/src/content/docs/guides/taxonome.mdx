@@ -146,10 +146,11 @@ described below. Generic narrative readouts are independent.
 
 For up to 10,000 selected members, Scope also publishes the complete interactive
 dataset and renders this same trusted Observable report inside the Reports tab.
-The existing selected Base Profile supplies the pinned comparison reference;
-there is no second baseline picker. All taxonomy composition entries must name
-the same resolved base profile version. Empty or from-existing compositions
-cannot silently guess that reference.
+The comparison requires an exact member profile revision as its baseline.
+Choose one explicitly when creating the Experiment, or select it later in
+the **Runs** tab. Adding runs never sets or changes the baseline. Assessments and summary
+downloads do not require a baseline. Changing only the baseline compares the
+saved results without evaluating the members again.
 
 The separate complete download is available through
 `scope experiment taxonomy-readout "$EXPERIMENT_ID" --project "$SCOPE_PROJECT" --format interactive-json -o interactive-report.json`.
@@ -224,7 +225,25 @@ the static build directory beneath `/spfx/` on your own HTTP server; its
 generated data and required assets are packaged locally. An ordinary
 Markdown viewer cannot execute the Observable cells.
 
-The report starts with an **Overview** containing the primary outcome and a compact surface-combination
+The **Scenario** filter starts at **All scenarios**. In a multi-scenario report,
+the overview lists each task's population. Coverage and evidence span the selected
+profiles and behaviors across tasks; rates and baseline comparisons are labelled
+by scenario rather than averaged. In **Population by scenario**, choose **Show
+only this scenario** at the end of a row to inspect that task's completion
+horizon, distributions, and evidence. This sets the **Scenario** dropdown
+without changing your other filters. Select **All scenarios** to return.
+
+The **Profile** filter starts at **All profiles**. Newly generated Scope comparisons
+show the profile name and exact revision when that metadata is available.
+Choosing one revision narrows the evidence without changing the saved baseline.
+These names travel in the report, including the offline HTML download.
+
+To review a run's assessments, open **Run Details → Taxonomy** and use the selector
+in the evaluation header. Select a saved assessment to switch the result and
+download together; **View latest assessment** returns to the active result for
+the same coding attempt.
+
+For a single scenario, the **Overview** contains the primary outcome and a compact surface-combination
 table: each profile's outcome rate, Multi-Turn lift, behavioral-assessment coverage, turn
 distribution, coding duration and reported tokens. Expand a combination to inspect its individual
 variants. With **Aggregate versions** on, raw eligible records pool across

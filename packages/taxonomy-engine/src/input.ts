@@ -6,6 +6,21 @@ import { open } from "node:fs/promises";
 const MAX_BYTES = 2 * 1024 * 1024;
 const TRANSIENT = new Set([429, 500, 502, 503, 504]);
 
+/** Apply resource-specific containment before fetching an initial URL or redirect hop. */
+function assertResourceRoot(url: URL, root?: string): void {
+  if (!root) return;
+  const directory = new URL(root);
+  const unsafeSegment = url.pathname.split("/").some(segment => {
+    let decoded: string;
+    try { decoded = decodeURIComponent(segment); }
+    catch { return true; }
+    return decoded === ".." || decoded === "." || decoded.includes("/") || decoded.includes("\\");
+  });
+  if (url.origin !== directory.origin || !url.pathname.startsWith(directory.pathname) || unsafeSegment) {
+    throw new Error("Resource URL escapes its permitted origin or directory");
+  }
+}
+
 /** Carries retry metadata for HTTP responses without exposing the requested URL. */
 class HttpFailure extends Error {
   /**
@@ -30,6 +45,7 @@ async function downloadAttempt(location: string, byteLimit: number, timeoutMs: n
   if (url.username || url.password) {
     throw new Error("ATIF URL userinfo is not supported");
   }
+  assertResourceRoot(url, options.resourceRoot);
 
   const controller = new AbortController();
   const cancel = () => controller.abort(options.signal?.reason);
@@ -65,6 +81,7 @@ async function downloadAttempt(location: string, byteLimit: number, timeoutMs: n
       ) {
         throw new Error("Unsafe ATIF redirect");
       }
+      assertResourceRoot(nextUrl, options.resourceRoot);
       url = nextUrl;
     }
 
@@ -123,6 +140,8 @@ export interface ResourceLoadOptions {
   signal?: AbortSignal;
   /** Actual resource after safe redirects, used as the base for relative references. */
   onResolved?: (location: string) => void;
+  /** HTTP(S) directory URL confining the initial resource and every redirect hop. */
+  resourceRoot?: string;
 }
 
 /**

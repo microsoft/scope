@@ -12,6 +12,7 @@ import {
   PROCESSING_LEASE_MS,
   FixedPayloadStore,
   fingerprintExperimentPayload,
+  selectExecutionAssessment,
   type ExperimentBlocker,
   type ExperimentDocument,
   type ExperimentExecutionHistoryDocument,
@@ -259,7 +260,9 @@ export class ExperimentCoordinator {
         type: { $in: ["post-process-handler", "experiment-handler"] },
       }).toArray();
       const consumers = registrations.filter((doc) => doc.type === "experiment-handler");
-      const producers = requiredProducers(consumers, registrations.filter((doc) => doc.type === "post-process-handler"));
+      const producerRegistrations = registrations.filter((doc) => doc.type === "post-process-handler");
+      const producers = requiredProducers(consumers, producerRegistrations);
+      const atifHandler = producerRegistrations.find((doc) => doc._id === "pp-atif");
       const taxonomyRevisionId = experiment.execution.taxonomy?.taxonomyRevisionId;
 
       if (runVectorChanged) {
@@ -290,15 +293,20 @@ export class ExperimentCoordinator {
       }
 
       await armPublishedTaxonomyRuns(this.collections.requests, experiment, requests, byId);
-      const projected = requests.map((request) =>
-        this.projectRequest(
+      const currentPin = experiment.execution.taxonomy;
+      const executionId = experiment.execution.experimentExecutionId;
+      const projected = requests.map((request) => {
+        const state = this.projectRequest(
           request.requestId,
           request.runId,
           byId.get(request.requestId),
           producers,
           taxonomyRevisionId,
-        ),
-      );
+        );
+        const taxonomyOutcome = currentPin && selectExecutionAssessment(byId.get(request.requestId)?.run,
+          currentPin, experimentId, executionId, request.taxonomyOutcome, atifHandler);
+        return taxonomyOutcome ? { ...state, taxonomyOutcome } : state;
+      });
       const blockers = projected
         .flatMap((request) => request.blockers)
         .slice(0, 32);

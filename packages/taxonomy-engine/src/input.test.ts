@@ -2,8 +2,8 @@
 // Licensed under the MIT License.
 
 import { createServer, type Server } from "node:http";
-import { afterEach, expect, it } from "vitest";
-import { loadJson } from "./input.js";
+import { afterEach, expect, it, vi } from "vitest";
+import { loadJson, loadBytes } from "./input.js";
 const servers: Server[] = [];
 
 // Each test owns a loopback server; force-close connections so timeout scenarios cannot leak handles.
@@ -13,6 +13,25 @@ afterEach(async () => {
     server.closeAllConnections();
   });
   servers.length = 0;
+  vi.unstubAllGlobals();
+});
+
+it("retains normal in-directory redirects under an explicit resource root without network access", async () => {
+  const locations: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: URL) => {
+    locations.push(url.href);
+    return locations.length === 1
+      ? new Response(null, { status: 302, headers: { Location: "elements/item.yaml" } })
+      : new Response("id: element");
+  }));
+  const bytes = await loadBytes("https://catalog.example/revisions/r1/item.yaml", {
+    resourceRoot: "https://catalog.example/revisions/r1/",
+  });
+  expect(bytes.toString()).toBe("id: element");
+  expect(locations).toEqual([
+    "https://catalog.example/revisions/r1/item.yaml",
+    "https://catalog.example/revisions/r1/elements/item.yaml",
+  ]);
 });
 
 /**

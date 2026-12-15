@@ -4,8 +4,9 @@
 import type { DequeuedMessageItem } from "@azure/storage-queue";
 import { createAgentBehaviorHandlerRegistry } from "ax-taxonomy";
 import {
-  TaxonomyReadoutJobSchema, type ExperimentDocument, type LogEvent, type RequestDocument,
+  TaxonomyReadoutJobSchema, readExactProfileVersions, type ExperimentDocument, type LogEvent, type RequestDocument,
   type RunHistoryDocument, type VisibilityHeartbeat, type TaxonomyRevisionDocument, type TaxonomyElementRevisionDocument,
+  type HandlerServiceDocument,
 } from "shared";
 import { ReadoutQueueProcessor } from "./readout-queue-processor.js";
 import { processTaxonomyReadout } from "./taxonomy-readout.js";
@@ -24,6 +25,10 @@ export class RegisteredReadoutQueueProcessor extends ReadoutQueueProcessor {
     } else {
       await processTaxonomyReadout({
         experiments: this.collection, store: this.experimentStore(), storage: this.blobStorage,
+        profileVersions: (projectId, selections) => readExactProfileVersions(this.db, projectId, selections),
+        atifHandler: async () => await this.db.collection<HandlerServiceDocument>("services").findOne({
+          _id: "pp-atif", type: "post-process-handler",
+        }) ?? undefined,
         taxonomy: async (projectId, pin) => {
           const revision = await this.db.collection<TaxonomyRevisionDocument>("taxonomy-revisions").findOne({
             _id: pin.taxonomyRevisionId, projectId, ref: pin.ref, contentSha256: pin.contentSha256,
@@ -43,20 +48,20 @@ export class RegisteredReadoutQueueProcessor extends ReadoutQueueProcessor {
             workerType: 1, model: 1, agentVersion: 1, reasoningEffort: 1, agentsMdPromptId: 1, personaInstructions: 1,
             mcpServers: 1, skillRevisions: 1, codebaseRevisionId: 1, resources: 1, extensions: 1, maxIterations: 1,
             "run.workerVersion": 1, "run.startedAt": 1, "run.finishedAt": 1,
-            "run.attemptNumber": 1, "run.outcome": 1, "run.error": 1,
+            "run.attemptNumber": 1, "run.outcome": 1, "run.error": 1, "run.errorCode": 1,
             "run.tokenUsage": 1, "run.turns.atifUrl": 1, "run.turns.iteration": 1, "run.turns.gate": 1,
-            "run.turns.passed": 1, "run.turns.criteriaResults": 1,
+            "run.turns.passed": 1, "run.turns.criteriaResults": 1, "run.turns.judgmentUnavailable": 1, "run.turns.tokenUsage": 1,
             "run.handlerStatus.pp-atif": 1, "run.handlerStatus.pp-taxonomy": 1, "run.taxonomyTarget": 1,
-            "run.taxonomyEvaluation": 1, "run.taxonomyNotEvaluable": 1 }, limit: ids.length },
+            "run.taxonomyEvaluation": 1, "run.taxonomyNotEvaluable": 1, "run.taxonomyAssessmentHistory": 1 }, limit: ids.length },
         ).toArray(),
         history: (projectId, pairs) => this.db.collection<RunHistoryDocument>("runs").find(
           { projectId, $or: pairs.map(({ requestId, runId }) => ({ _id: runId, requestId })) },
           { projection: { requestId: 1, status: 1, tokenUsage: 1, startedAt: 1, finishedAt: 1, workerVersion: 1,
-            attemptNumber: 1, outcome: 1, error: 1,
+            attemptNumber: 1, outcome: 1, error: 1, errorCode: 1,
             "turns.atifUrl": 1, "turns.iteration": 1,
-            "turns.gate": 1, "turns.passed": 1, "turns.criteriaResults": 1,
+            "turns.gate": 1, "turns.passed": 1, "turns.criteriaResults": 1, "turns.judgmentUnavailable": 1, "turns.tokenUsage": 1,
             "handlerStatus.pp-atif": 1, "handlerStatus.pp-taxonomy": 1, taxonomyTarget: 1,
-            taxonomyEvaluation: 1, taxonomyNotEvaluable: 1 }, limit: pairs.length },
+            taxonomyEvaluation: 1, taxonomyNotEvaluable: 1, taxonomyAssessmentHistory: 1 }, limit: pairs.length },
         ).toArray(),
       }, job.data);
     }

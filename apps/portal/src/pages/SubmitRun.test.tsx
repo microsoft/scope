@@ -26,6 +26,8 @@ vi.mock("@/lib/api", () => ({
     listRuns: vi.fn(async () => ({ data: [] })),
     listModels: vi.fn(async () => []),
     listTaxonomies: vi.fn(async () => []),
+    listReportTemplates: vi.fn(async () => []),
+    createExperimentMembers: vi.fn(),
     createExperiment: vi.fn(async () => ({ experimentId: "experiment-1" })),
   },
 }));
@@ -110,9 +112,6 @@ vi.mock("@/components/ResourcePicker", () => ({
 vi.mock("@/components/ExtensionPicker", () => ({
   ExtensionPicker: () => null,
 }));
-vi.mock("@/components/ProfilePicker", () => ({
-  ProfilePicker: () => null,
-}));
 vi.mock("@/components/ProfileCreateForm", () => ({
   ProfileCreateForm: () => null,
 }));
@@ -122,13 +121,14 @@ vi.mock("@/components/AgentBadge", () => ({
 
 import { SubmitRun } from "./SubmitRun";
 import { api } from "@/lib/api";
+import { parseExperiment } from "@/lib/experiments";
 
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
 });
 
-function renderSubmitRun(mode?: "experiment") {
+function renderSubmitRun(mode?: "experiment", targetExperiment?: ComponentProps<typeof SubmitRun>["targetExperiment"]) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -136,7 +136,7 @@ function renderSubmitRun(mode?: "experiment") {
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
-        <SubmitRun mode={mode} />
+        <SubmitRun mode={mode} targetExperiment={targetExperiment} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -179,9 +179,43 @@ describe("SubmitRun legacy composition guidance", () => {
   });
 });
 
+/** Give each profile its own immutable ID; revision 1 of Contrast is not the catalog head. */
+function setupExperimentProfiles() {
+  const version = { _id: "opaque-original-version", profileId: "recorded", version: 1, workerType: "coder-acp-copilot",
+    model: "gpt-6.1-sol", agentVersion: "copilot-dev", createdAt: "2026-10-29T00:00:00Z" };
+  const older = { ...version, _id: "opaque-earlier-contrast", profileId: "contrast", model: "other-model" };
+  const head = { ...older, _id: "opaque-head-contrast", version: 2 };
+  vi.mocked(api.listProfiles).mockResolvedValueOnce([
+    { _id: "recorded", name: "Recorded", latestVersion: 1, version, createdAt: version.createdAt },
+    { _id: "contrast", name: "Contrast", latestVersion: 2, version: head, createdAt: head.createdAt },
+  ]);
+  vi.mocked(api.listProfileVersions).mockImplementation(async id => id === "recorded" ? [version] : [head, older]);
+  vi.mocked(api.listAgents).mockResolvedValueOnce([{
+    _id: "coder-acp-copilot", name: "GitHub Copilot CLI", supportedModels: ["gpt-6.1-sol"], available: true,
+    versions: [{ agentVersion: "copilot-dev", workerVersion: "dev", components: {}, gitCommit: "dev",
+      buildTime: version.createdAt, imageTag: "dev", status: "active", queueName: "queue-copilot", createdAt: version.createdAt }],
+    createdAt: version.createdAt,
+  }]);
+}
+
+async function addRevision(user: ReturnType<typeof userEvent.setup>, name: string, version: number) {
+  const search = screen.getByRole("textbox", { name: "Profiles" });
+  await user.type(search, name);
+  await user.click(await screen.findByText(name, { selector: "li p" }));
+  await user.click(await screen.findByRole("button", { name: `Add ${name} · revision ${version}` }));
+}
+
+/** Leave all worker-owned configuration to the exact revisions. */
+function fillScenario() {
+  fireEvent.change(screen.getByLabelText(/Task/), { target: { value: "Compare" } });
+  fireEvent.change(screen.getByLabelText("Max iterations"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("Occurrences"), { target: { value: "1" } });
+}
+
 describe("SubmitRun Experiment composition", () => {
-  it("submits an exact taxonomy pin without offering or sending Judge observations", async () => {
+  it("pins a taxonomy and explicitly designates the sole revision without sending Judge observations", async () => {
     const user = userEvent.setup();
+    setupExperimentProfiles();
     vi.mocked(api.listTaxonomies).mockResolvedValueOnce([{
       _id: "root-1",
       projectId: "project-1",
@@ -196,29 +230,6 @@ describe("SubmitRun Experiment composition", () => {
       elementCount: 1,
       createdAt: "2026-10-29T00:00:00Z",
       updatedAt: "2026-10-29T00:00:00Z",
-    }]);
-    vi.mocked(api.listAgents).mockResolvedValue([{
-      _id: "coder-acp-copilot",
-      name: "GitHub Copilot CLI",
-      description: "Copilot worker",
-      modelProvider: "github-copilot",
-      supportedModels: ["gpt-6.1-sol"],
-      defaultModel: "gpt-6.1-sol",
-      available: true,
-      capabilities: {},
-      versions: [{
-        agentVersion: "copilot-dev",
-        workerVersion: "development",
-        components: {},
-        gitCommit: "development",
-        buildTime: new Date().toISOString(),
-        imageTag: "development",
-        status: "active",
-        queueName: "queue-coder-acp-copilot",
-        createdAt: new Date().toISOString(),
-      }],
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
     }]);
     renderSubmitRun("experiment");
 
@@ -239,9 +250,13 @@ describe("SubmitRun Experiment composition", () => {
     await user.click(screen.getByRole("combobox", { name: "Taxonomy" }));
     await user.click(await screen.findByRole("option", { name: /ax-taxonomy@r2/ }));
 
-    const submit = await screen.findByRole("button", {
+    await addRevision(user, "Recorded", 1);
+    const submit = screen.getByRole("button", {
       name: /Create experiment with 1 run/,
     });
+    // The configuration addresses profile@revision, but the explicit baseline retains the returned exact version ID.
+    await user.click(screen.getByRole("button", { name: "Baseline profile version" }));
+    await user.click(await screen.findByRole("radio", { name: "Recorded · revision 1" }));
     await waitFor(() =>
       expect((submit as HTMLButtonElement).disabled).toBe(false)
     );
@@ -251,20 +266,82 @@ describe("SubmitRun Experiment composition", () => {
       expect(api.createExperiment).toHaveBeenCalledWith({
         metadata: { name: "Copilot comparison" },
         reportTemplateIds: [],
-        taxonomyRevisionId: "revision-2",
-        request: expect.objectContaining({
+        taxonomyRef: "ax-taxonomy@r2",
+        baseline: "opaque-original-version",
+        requests: [{
           scenario: {
             task: "Build a hello-world CLI",
             criteria: [],
           },
-          worker: "coder-acp-copilot",
-          model: "gpt-6.1-sol",
-          agentVersion: "copilot-dev",
+          profileId: "recorded@1",
           maxIterations: 1,
-        }),
+        }],
       });
-      expect(vi.mocked(api.createExperiment).mock.calls[0]?.[0].request).not.toHaveProperty("observations");
     });
+  });
+
+  it.each(["unset", "second selected", "designated revision removed"])("creates with the baseline %s", async choice => {
+    const user = userEvent.setup();
+    setupExperimentProfiles();
+    renderSubmitRun("experiment");
+    fireEvent.change(screen.getByLabelText("Name *"), { target: { value: "Comparison" } });
+    fillScenario();
+    await addRevision(user, "Recorded", 1);
+    const chooser = screen.getByRole("button", { name: "Baseline profile version" });
+    expect(chooser.textContent).toContain("No baseline");
+    if (choice !== "unset") {
+      // Choose the earlier exact revision of the second profile, not its head or the first selected profile.
+      await addRevision(user, "Contrast", 1);
+      await user.click(chooser);
+      await user.click(await screen.findByRole("radio", { name: "Contrast · revision 1" }));
+      if (choice === "designated revision removed") {
+        await user.click(screen.getByRole("button", { name: "Remove Contrast · revision 1" }));
+      }
+    }
+
+    const withPeer = choice === "second selected";
+    await user.click(screen.getByRole("button", { name: withPeer ? /Create experiment with 2 runs/ : /Create experiment with 1 run/ }));
+
+    const common = { scenario: { task: "Compare", criteria: [] }, maxIterations: 1 };
+    await waitFor(() => expect(api.createExperiment).toHaveBeenCalledWith({
+      metadata: { name: "Comparison" }, reportTemplateIds: [],
+      requests: [{ ...common, profileId: "recorded@1" }, ...(withPeer ? [{ ...common, profileId: "contrast@1" }] : [])],
+      ...(withPeer && { baseline: "opaque-earlier-contrast" }),
+    }));
+  });
+
+  it.each([false, true])("adds one or several peers under the captured revision guard (multiple: %s)", async multiple => {
+    const user = userEvent.setup();
+    setupExperimentProfiles();
+    const onCreated = vi.fn();
+    // A prior baseline may be absent or outside this selection; display the API result without changing it.
+    const updated = parseExperiment({ experimentId: "e", projectId: "p", metadata: { name: "Compare" },
+      revision: { experimentRevisionId: "next", revisionNumber: 2, memberCount: multiple ? 3 : 1,
+        ...(multiple && { baseline: { profileId: "outside", profileVersionId: "outside-exact" } }) },
+      execution: { experimentExecutionId: "exec", attemptNumber: 1, requests: [], createdAt: "now" }, createdAt: "now" });
+    vi.mocked(api.createExperimentMembers).mockResolvedValueOnce(updated);
+    renderSubmitRun(undefined, { id: "e", revision: "opened-revision", onClose: vi.fn(), onCreated });
+    fillScenario();
+
+    expect(screen.getByText("Which profiles should run this scenario?")).toBeTruthy();
+    expect(screen.getByText("Select at least one profile to add runs to this Experiment")).toBeTruthy();
+    const blocked = screen.getByRole("button", { name: /Create 0 runs/ }) as HTMLButtonElement;
+    expect(blocked.disabled).toBe(true);
+    fireEvent.submit(blocked.form!);
+    expect(api.createExperimentMembers).not.toHaveBeenCalled();
+
+    await addRevision(user, "Recorded", 1);
+    if (multiple) await addRevision(user, "Contrast", 1);
+    expect(document.body.textContent).not.toMatch(/\b(base|baseline|alternative|variations?)\b/i);
+    await user.click(screen.getByRole("button", { name: multiple ? /Create 2 runs/ : /Create 1 run/ }));
+
+    const common = { scenario: { task: "Compare", criteria: [] }, maxIterations: 1 };
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(updated));
+    expect(api.createExperimentMembers).toHaveBeenCalledOnce();
+    expect(api.createExperimentMembers).toHaveBeenCalledWith("e", "opened-revision", [
+      { ...common, profileId: "recorded@1" }, ...(multiple ? [{ ...common, profileId: "contrast@1" }] : []),
+    ]);
+    expect(api.createExperiment).not.toHaveBeenCalled();
   });
 
   it("keeps the optional description collapsed and retains its value across toggles", async () => {
@@ -319,7 +396,7 @@ describe("SubmitRun Experiment composition", () => {
     ).toBeTruthy();
     expect(
       screen.getByRole("button", {
-        name: /Create experiment with 5 runs/,
+        name: /Create experiment with 0 runs/,
       }),
     ).toBeTruthy();
   });

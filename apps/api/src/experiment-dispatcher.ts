@@ -113,12 +113,14 @@ export class ExperimentDispatcher {
     }
   }
 
-  /** Completion events and the durable poll use identical initial admission and delivery. */
+  /** Initial admission is poll-driven; this dispatcher is not subscribed to producer completion events. */
   private async dispatchTaxonomyReadout(projectId: string, experimentId: string, pending?: TaxonomyReadoutJob): Promise<void> {
     try {
+      const atifHandler = pending ? undefined : await this.services.findOne({ _id: "pp-atif", type: "post-process-handler" });
       const job = pending ?? await scheduleInitialTaxonomyReadout({
         experiments: this.experiments, executions: this.executions, chunks: this.chunks,
-      }, this.requests, this.history, projectId, experimentId);
+      }, this.requests, this.history, projectId, experimentId,
+      atifHandler?.type === "post-process-handler" ? atifHandler : undefined);
       if (!job) return;
       const service = await this.services.findOne({ _id: "pp-readout", type: "experiment-handler" });
       if (service?.type === "experiment-handler") await this.enqueue(service, job);
