@@ -7,6 +7,7 @@ import { gzip } from "node:zlib";
 import { normalizePinnedAgentBehaviorTaxonomy } from "ax-taxonomy";
 import {
   evaluate,
+  mergeAtifDocuments,
   parseScopeAtif,
   taxonomyRunResultSchema,
   type PromptExecutor,
@@ -27,7 +28,7 @@ import type {
   PostProcessHandler,
   PostProcessorMessage,
 } from "../types.js";
-import { readHandlerDocument } from "shared";
+import { readHandlerDocument, taxonomyReportRun } from "shared";
 import { resolveTaxonomeModel } from "../taxonomy-config.js";
 
 const gzipAsync = promisify(gzip);
@@ -75,21 +76,6 @@ export function createPromptExecutorFactory(
 }
 
 const defaultPromptExecutorFactory = createPromptExecutorFactory();
-
-function mergeAtif(values: unknown[]): unknown {
-  if (values.length === 1) return values[0];
-  const documents = values.map((value) => {
-    if (!value || typeof value !== "object" || Array.isArray(value)) {
-      throw new Error("ATIF artifact must be a JSON object");
-    }
-    return value as Record<string, unknown>;
-  });
-  const first = structuredClone(documents[0]!);
-  first.steps = documents.flatMap((document) =>
-    Array.isArray(document.steps) ? document.steps : [],
-  );
-  return first;
-}
 
 /** Evaluates one exact run with one exact pinned taxonomy revision. */
 export class TaxonomeHandler implements PostProcessHandler {
@@ -155,7 +141,7 @@ export class TaxonomeHandler implements PostProcessHandler {
     const atifDocuments = await Promise.all(
       atifUrls.map((url) => ctx.blobStorage.downloadJson(url)),
     );
-    const atif = parseScopeAtif(mergeAtif(atifDocuments), {
+    const atif = parseScopeAtif(mergeAtifDocuments(atifDocuments), {
       label: `${message.requestId}/${message.runId}`,
     });
 
@@ -170,20 +156,8 @@ export class TaxonomeHandler implements PostProcessHandler {
         undefined,
         { requestId: message.requestId, runId: message.runId },
       );
-      const scenario = request.scenario;
       const result = taxonomyRunResultSchema.parse({
-        run: {
-          id: message.runId,
-          scenario: {
-            id: message.requestId,
-            label: "Scope scenario",
-            ...(scenario.task ? { task: scenario.task } : {}),
-          },
-          profile: {
-            id: request.profileId ?? "unprofiled",
-            label: request.profileId ?? "Unprofiled",
-          },
-        },
+        run: taxonomyReportRun(message.runId, message.requestId, request),
         results,
         metadata: {
           requestId: message.requestId,

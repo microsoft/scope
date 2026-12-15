@@ -109,6 +109,23 @@ pnpm --silent taxonome readout "$RESULTS/*.json" \
 
 Keep the glob quoted so Taxonome resolves it. Readout prints JSON to stdout and writes the Markdown preview through `--markdown`. Count occurrences as findings: several evidence references inside one occurrence still describe one finding. Inspect coverage, indeterminate assessments, and failed runs alongside positive counts.
 
+The readout pipeline reuses saved evaluations and makes no AI calls. Taxonomy
+YAML, referenced elements, result JSON/gzip and exact ATIF inputs may also be
+unauthenticated HTTP(S) URLs. Relative elements resolve from the actual
+manifest after safe redirects; resources requiring authentication fail
+explicitly. Authenticated access is deferred.
+
+Scope uses this same Taxonome-owned pipeline, automatically generating the
+initial Experiment report when all exact pinned evaluations or terminal
+outcomes are ready. The Reports card downloads shared JSON and Markdown;
+Retry remains recovery. The JSON includes member outcomes and coverage, not
+the former Scope-specific envelope. Generic narrative readouts are independent.
+
+Aggregation remains in memory, with explicit 128 MiB retained-input, 64 MiB
+JSON, 256 KiB full-Markdown and 32 MiB resource limits. Reports fail at those
+limits instead of dropping findings or evidence. Large-experiment streaming,
+authenticated inputs, charts and HTML export are not supported by this work.
+
 ## Run prompt elements
 
 Authenticate GitHub CLI using an account entitled to the chosen Copilot model:

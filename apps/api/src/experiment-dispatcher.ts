@@ -10,6 +10,7 @@ import type {
   RequestDocument,
   ServiceHandlerDocument,
   TaxonomyReadoutJob,
+  RunHistoryDocument,
 } from "shared";
 import { ExperimentStore, pendingTaxonomyReadout } from "shared";
 import { creationIntents } from "./experiment-creation.js";
@@ -19,6 +20,7 @@ import {
   type ExperimentTemplateDispatchMessage,
 } from "./experiment-coordinator.js";
 import { ExperimentLifecycleCoordinator } from "./experiment-lifecycle.js";
+import { scheduleInitialTaxonomyReadout } from "./taxonomy-readout-scheduler.js";
 
 const DEFAULT_POLL_INTERVAL_MS = 30_000;
 
@@ -41,6 +43,7 @@ export class ExperimentDispatcher {
   private readonly coordinator: ExperimentCoordinator;
   private readonly lifecycle: ExperimentLifecycleCoordinator;
   private readonly services: Collection<ServiceHandlerDocument>;
+  private readonly history: Collection<RunHistoryDocument>;
 
   constructor(
     private readonly requests: Collection<RequestDocument>,
@@ -54,6 +57,7 @@ export class ExperimentDispatcher {
     private readonly repairReportOutbox?: (limit: number) => Promise<void>,
   ) {
     this.services = db.collection<ServiceHandlerDocument>("services");
+    this.history = db.collection<RunHistoryDocument>("runs");
     this.coordinator = new ExperimentCoordinator(
       {
         creationIntents: creationIntents(db),
@@ -105,6 +109,21 @@ export class ExperimentDispatcher {
         request.projectId,
         request.experimentId,
       );
+      await this.dispatchTaxonomyReadout(request.projectId, request.experimentId);
+    }
+  }
+
+  /** Completion events and the durable poll use identical initial admission and delivery. */
+  private async dispatchTaxonomyReadout(projectId: string, experimentId: string, pending?: TaxonomyReadoutJob): Promise<void> {
+    try {
+      const job = pending ?? await scheduleInitialTaxonomyReadout({
+        experiments: this.experiments, executions: this.executions, chunks: this.chunks,
+      }, this.requests, this.history, projectId, experimentId);
+      if (!job) return;
+      const service = await this.services.findOne({ _id: "pp-readout", type: "experiment-handler" });
+      if (service?.type === "experiment-handler") await this.enqueue(service, job);
+    } catch (error) {
+      console.error("[ExperimentDispatcher] Typed readout readiness/delivery will be retried:", error);
     }
   }
 
@@ -194,14 +213,7 @@ export class ExperimentDispatcher {
       for (const candidate of candidates) {
         // Independent, retryable outbox: neither job's success nor service readiness gates the generic readout.
         const job = pendingTaxonomyReadout(candidate);
-        if (job) {
-          try {
-            const service = await this.services.findOne({ _id: "pp-readout", type: "experiment-handler" });
-            if (service?.type === "experiment-handler") await this.enqueue(service, job);
-          } catch (error) {
-            console.error("[ExperimentDispatcher] Typed readout notice will be retried:", error);
-          }
-        }
+        if (job || !candidate.execution?.taxonomyReadout) await this.dispatchTaxonomyReadout(candidate.projectId, candidate._id, job);
         try {
           await this.coordinator.reconcile(candidate.projectId, candidate._id);
         } catch (error) {

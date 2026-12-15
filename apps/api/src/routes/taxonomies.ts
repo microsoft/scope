@@ -711,9 +711,21 @@ export function registerTaxonomyRoutes(ctx: RouteContext): void {
           res.status(404).json({ error: "Taxonomy revision not found" });
           return;
         }
-        res.type("application/yaml").send(
-          stringifyYaml(portableTaxonomyRevision(revision)),
-        );
+        // Export one complete exact pin. Never make a URL consumer resolve database refs as latest.
+        const refs = revision.elements.map(element => {
+          if (!("ref" in element)) throw new Error("Stored taxonomy revision contains an unresolved path");
+          return element.ref;
+        });
+        const elements = await ctx.taxonomyElementRevisionStore.getByRefs(revision.projectId, refs);
+        const byRef = new Map(elements.map(element => [element.ref, element]));
+        const resolved = refs.map(ref => {
+          const element = byRef.get(ref);
+          if (!element) throw new Error(`Pinned taxonomy element '${ref}' was not found`);
+          return portableElement(element);
+        });
+        res.type("application/yaml").send(stringifyYaml({
+          ...portableTaxonomyRevision(revision), elements: resolved,
+        }));
       } catch (error) {
         next(error);
       }

@@ -80,7 +80,7 @@ describe("typed Taxonome readout routes", () => {
   });
 
   it.each(["json", "markdown"] as const)("downloads only bounded, verified %s as an attachment", async format => {
-    const bytes = Buffer.from(format === "json" ? '{"runs":[]}' : "# Readout\n");
+    const bytes = Buffer.from(format === "json" ? '{"schema_version":"scope/taxonomy-readout/v1","members":[]}' : "# Readout\n");
     const ref = {
       status: "done", experimentExecutionId: "exec", taxonomyRevisionId: "rev", vectorFingerprint: "vector",
       [`${format}Url`]: "blob", [`${format}Integrity`]: { sizeBytes: bytes.length, sha256: taxonomySha256(bytes) },
@@ -104,7 +104,7 @@ describe("typed Taxonome readout routes", () => {
 
   /** Stage two authenticated descriptor levels as they would be published by the winning worker. */
   function multipart() {
-    const bytes = Buffer.from('{"runs":[\n{"requestId":"🌍"},\n{"requestId":"β"}\n]}');
+    const bytes = Buffer.from('{"members":[\n{"request_id":"🌍"},\n{"request_id":"β"}\n]}');
     const partBytes = 17;
     const blobs = new Map<string, Buffer>();
     const integrity = (b: Buffer) => ({ sizeBytes: b.length, sha256: taxonomySha256(b) });

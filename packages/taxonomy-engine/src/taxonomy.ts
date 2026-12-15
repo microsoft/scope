@@ -1,10 +1,11 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { lstat, readFile, realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { isAlias, parseDocument, visit } from "yaml";
 import { z } from "zod";
+import { loadBytes } from "./input.js";
 import {
   evidenceConstraintSchema,
   evidenceRoleSchema,
@@ -150,6 +151,8 @@ export interface TaxonomyLoadLimits {
 
 /** Dependencies required to resolve deterministic implementations while loading. */
 export interface TaxonomyLoadOptions {
+  /** Cancels taxonomy and referenced-element acquisition. */
+  signal?: AbortSignal;
   /** Combined built-in/local/package registry. */
   handlers: HandlerRegistry;
   /** Complete authored element replacements keyed by exact element ID. */
@@ -355,19 +358,38 @@ async function readYamlFile(
   path: string,
   limits: Required<TaxonomyLoadLimits>,
   state: { totalBytes: number },
+  signal?: AbortSignal,
 ): Promise<unknown> {
-  const stat = await lstat(path);
-  if (!stat.isFile() || stat.isSymbolicLink()) {
-    throw new Error(`Taxonomy path must be a regular non-symlink file: ${path}`);
+  if (!/^https?:\/\//i.test(path)) {
+    const stat = await lstat(path);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      throw new Error(`Taxonomy path must be a regular non-symlink file: ${path}`);
+    }
   }
-  if (stat.size > limits.maxFileBytes) {
-    throw new Error(`Taxonomy YAML exceeds ${limits.maxFileBytes} bytes: ${path}`);
-  }
-  state.totalBytes += stat.size;
+  const bytes = await loadBytes(path, { maxBytes: limits.maxFileBytes, signal });
+  state.totalBytes += bytes.length;
   if (state.totalBytes > limits.maxTotalBytes) {
     throw new Error(`Taxonomy YAML aggregate exceeds ${limits.maxTotalBytes} bytes`);
   }
-  return parseSafeYamlText(await readFile(path, "utf8"), path);
+  return parseSafeYamlText(bytes.toString("utf8"), path);
+}
+
+/** URL references remain relative, same-origin and beneath the actual manifest directory. */
+function resolveElementUrl(manifest: string, authoredPath: string): string {
+  let decoded: string;
+  try { decoded = decodeURIComponent(authoredPath); }
+  catch { throw new Error(`Unsafe taxonomy element path '${authoredPath}'`); }
+  if (!decoded || decoded.startsWith("/") || decoded.includes("\\") ||
+      decoded.split(/[/?#]/).includes("..") || /^[a-z][a-z\d+.-]*:/i.test(decoded) ||
+      decoded.includes("?") || decoded.includes("#")) {
+    throw new Error(`Unsafe taxonomy element path '${authoredPath}'`);
+  }
+  const base = new URL(".", manifest);
+  const target = new URL(authoredPath, base);
+  if (target.origin !== base.origin || !target.pathname.startsWith(base.pathname)) {
+    throw new Error(`Taxonomy element path escapes taxonomy root: '${authoredPath}'`);
+  }
+  return target.href;
 }
 
 /** Resolves a referenced element beneath the taxonomy root without traversal/symlink escape. */
@@ -494,15 +516,24 @@ export async function loadTaxonomy(
     maxTotalBytes: options.limits?.maxTotalBytes ?? 4 * 1024 * 1024,
     maxReferences: options.limits?.maxReferences ?? 100,
   };
-  const unresolvedManifestPath = resolve(path);
-  if ((await lstat(unresolvedManifestPath)).isSymbolicLink()) {
+  const remote = /^https?:\/\//i.test(path);
+  const unresolvedManifestPath = remote ? path : resolve(path);
+  if (!remote && (await lstat(unresolvedManifestPath)).isSymbolicLink()) {
     throw new Error(`Taxonomy manifest cannot be a symlink: ${path}`);
   }
-  const manifestPath = await realpath(unresolvedManifestPath);
+  let manifestPath = remote ? path : await realpath(unresolvedManifestPath);
   const root = dirname(manifestPath);
   const byteState = { totalBytes: 0 };
+  // Redirect resolution must happen before expanding relative element paths.
+  const manifestBytes = remote ? await loadBytes(path, {
+    maxBytes: limits.maxFileBytes, signal: options.signal,
+    onResolved: location => { manifestPath = location; },
+  }) : undefined;
+  if (manifestBytes) byteState.totalBytes += manifestBytes.length;
+  if (byteState.totalBytes > limits.maxTotalBytes) throw new Error("Taxonomy YAML aggregate exceeds the byte limit");
   const document = taxonomyDocumentSchema.parse(
-    await readYamlFile(manifestPath, limits, byteState),
+    manifestBytes ? parseSafeYamlText(manifestBytes.toString("utf8"), manifestPath)
+      : await readYamlFile(manifestPath, limits, byteState, options.signal),
   );
 
   const authoredElements: z.infer<typeof authoredElementSchema>[] = [];
@@ -514,14 +545,15 @@ export async function loadTaxonomy(
         throw new Error(`Taxonomy exceeds maximum reference count ${limits.maxReferences}`);
       }
 
-      const elementPath = await resolveElementPath(root, reference.data.path);
+      const elementPath = remote ? resolveElementUrl(manifestPath, reference.data.path)
+        : await resolveElementPath(root, reference.data.path);
       if (loadedReferences.has(elementPath)) {
         throw new Error(`Duplicate or cyclic taxonomy element reference '${reference.data.path}'`);
       }
       loadedReferences.add(elementPath);
       authoredElements.push(
         parseAuthoredElement(
-          await readYamlFile(elementPath, limits, byteState),
+          await readYamlFile(elementPath, limits, byteState, options.signal),
           reference.data.path,
         ),
       );

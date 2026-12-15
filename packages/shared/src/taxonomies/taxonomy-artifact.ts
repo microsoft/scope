@@ -32,11 +32,14 @@ export function taxonomySha256(bytes: Buffer): string {
 type BlobReader = Pick<BlobStorage, "openBlobReadStream">;
 
 /** Cap the actual stream as well as Content-Length, and cancel the Azure read on every exit. */
-export async function readTaxonomyBytes(storage: BlobReader, url: string, limit: number): Promise<Buffer> {
+export async function readTaxonomyBytes(storage: BlobReader, url: string, limit: number, signal?: AbortSignal): Promise<Buffer> {
   if (!Number.isSafeInteger(limit) || limit < 0 || limit > TAXONOMY_PARTS.partBytes) {
     throw new RangeError("Invalid taxonomy artifact byte limit");
   }
   const abort = new AbortController();
+  const cancel = () => abort.abort(signal?.reason);
+  signal?.throwIfAborted();
+  signal?.addEventListener("abort", cancel, { once: true });
   try {
     const { body, contentLength } = await storage.openBlobReadStream(url, abort.signal);
     try {
@@ -61,9 +64,11 @@ export async function readTaxonomyBytes(storage: BlobReader, url: string, limit:
       body.destroy();
     }
   } catch (error) {
+    signal?.throwIfAborted();
     if (error instanceof TaxonomyArtifactError) throw error;
     throw new TaxonomyArtifactError(502, "Taxonomy artifact is unavailable");
   } finally {
+    signal?.removeEventListener("abort", cancel);
     abort.abort();
   }
 }

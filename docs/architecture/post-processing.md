@@ -138,6 +138,15 @@ Historical run attempts retain their own references.
 
 ## Typed Experiment readout
 
+The initial readout is scheduled automatically when every member of the
+execution's immutable request/run vector has either its pinned evaluation or an
+explicit terminal outcome. Completion events and the API dispatcher's durable
+poll share the same readiness scan. The initial outbox write requires an absent
+readout under the exact execution/version/pin/vector CAS, so concurrent scans
+admit one generation. Failed generations are not automatically replaced;
+manual retry remains recovery. Pending or retryable live producers wait, while
+terminal failures, no-ATIF members and unavailable exact attempts stay visible.
+
 `POST …/taxonomy-readout/retry` returns HTTP 202 `processing` after recording
 durable intent on the current pinned execution. Poll `GET …/taxonomy-readout`
 for `done` or `failed`. The dispatcher sends a notice on the registered
@@ -159,12 +168,30 @@ silently published as `missing`. Waiting jobs retry after 30 seconds and fail
 after 24 hours if still waiting. An archived run that cannot be re-armed may
 be `missing`. Generic readout and template jobs never wait for this check.
 
-Generation represents **every exact pair**, up to the Experiment limit of
-250,000, in one logical `scope/taxonomy-experiment-readout/v1` JSON document.
-Each evidence blob still has independent compressed and expanded byte limits
-and at most 4,096 element results. Markdown is a preview of up to 32 members
-(256 KiB); its counts cover the full vector. Stored errors are capped at
-2,048 characters. No synthesis model is invoked.
+Taxonome's `generateTaxonomyReport()` owns loading, normalization, validation,
+aggregation and rendering. Scope supplies the selected exact pairs, stored
+evaluations, pinned taxonomy/element documents and exact-turn trajectory
+references; it does not build a second report. The shared API uses the existing
+in-memory `buildReadoutV2()` and `readoutMarkdownV2()` and never calls
+`evaluate()` or opens a model transport.
+
+The JSON is Taxonome's `scope/taxonomy-readout/v1`, with `taxonomy_digest`,
+`members`, total outcome `coverage`, `failed_runs`, and scenario/profile
+`groups`. It is not wrapped in the former Scope experiment envelope. Behavior
+coverage includes non-success members in its denominators, without fabricated
+assessments. Every occurrence retains evidence references, including findings
+with no source attribution. Raw trajectories are not embedded. Scenario
+grouping uses the historical task-prompt identity (derived from the immutable
+task when absent); profiles use their exact version when available.
+
+The native 250,000-member structural limit remains, but this is **not** a
+bounded-memory implementation or a promise to report that population.
+Retained inputs are limited to 128 MiB, JSON to 64 MiB, and complete Markdown
+to 256 KiB. Excesses fail explicitly; no findings or evidence are truncated.
+Each stored evaluation additionally retains its compressed/expanded size
+limits and at most 4,096 element results. Stored operational errors are capped
+at 2,048 characters. Streaming/incremental/disk-backed report processing is
+deferred.
 
 Up to 32 MiB, `GET …/taxonomy-readout/json` remains an ordinary JSON file.
 For larger output it returns a `scope/taxonomy-readout-parts/v1` index and
@@ -175,11 +202,12 @@ through `partCount - 1`; fragments are **not** standalone JSON and can split
 a UTF-8 character. The CLI performs this reassembly and verification for
 `--format json`. A superseded generation returns 409 instead of mixing parts.
 
-The worker writes 64 KiB blocks into immutable parts of at most 32 MiB.
+The transport writes 64 KiB blocks into immutable parts of at most 32 MiB.
 The execution holds only the verified root reference, generation and count,
 not per-member or per-part arrays. A bounded two-level index authenticates
 each fragment. Every download verifies its byte count and hash before
 sending bytes; no request needs the entire multipart document in memory.
+This bounded download transport does not make report generation streaming.
 Generation and lease IDs, lifecycle state, pin, and vector guard publication.
 Legacy summaries without integrity metadata must be regenerated to download.
 
