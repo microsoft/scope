@@ -184,7 +184,7 @@ export async function stagedDirectory(destination: string, write: (stage: string
   }
 }
 
-/** Retain the exact source bytes that passed validation, including asynchronous commentary replay. */
+/** Keep the original bytes only after the report and its saved commentary pass validation. */
 async function readPreparedSource(path: string) {
   const content = await boundedRead(path);
   const value: unknown = JSON.parse(content.toString("utf8"));

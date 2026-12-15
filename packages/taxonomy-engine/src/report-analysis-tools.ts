@@ -303,7 +303,7 @@ export class ReportAnalysisTools {
         (receipt.status !== "ok" && !receipt.failure_result)) {
         throw new Error("Saved evidence has no bounded replayable retrieval outcome; regenerate analysis");
       }
-      // Values are intentionally absent from successful receipts; replay accounts for their full bytes.
+      // Successful receipts omit values; re-executing the request accounts for their full bytes.
       const envelope = receipt.status === "ok"
         ? { receipt_id: receipt.id, status: receipt.status, complete: receipt.complete,
           items: receipt.locations.map(reference => ({ reference })), coverage: receipt.coverage }
@@ -316,8 +316,8 @@ export class ReportAnalysisTools {
     }
     const ordered = [...receipts].sort((left, right) => Number(left.id.slice(10)) - Number(right.id.slice(10)));
     const remainingMs = this.started + this.limits.totalMs - Date.now();
-    if (remainingMs <= 0 || this.signal?.aborted) throw new Error("Saved evidence replay deadline or cancellation budget exhausted");
-    const replay = new ReportAnalysisTools(this.report, { ...this.limits, totalMs: remainingMs }, this.signal);
+    if (remainingMs <= 0 || this.signal?.aborted) throw new Error("Saved evidence validation deadline or cancellation budget exhausted");
+    const validator = new ReportAnalysisTools(this.report, { ...this.limits, totalMs: remainingMs }, this.signal);
     for (const [index, receipt] of ordered.entries()) {
       if (receipt.id !== `retrieval-${index + 1}` || !Object.hasOwn(reportAnalysisToolSchemas, receipt.tool)) {
         throw new Error("Saved evidence has an invalid retrieval identity or tool");
@@ -329,9 +329,9 @@ export class ReportAnalysisTools {
         const rejected = z.object({ rejected_arguments_sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict()
           .safeParse(receipt.request).success;
         const failure = receipt.failure_result;
-        const sourceHashes = [replay.inputHash];
+        const sourceHashes = [validator.inputHash];
         if (tool === "read_trajectory" && parsed.success && "member_id" in parsed.data) {
-          const hash = replay.sourceHashes[parsed.data.member_id];
+          const hash = validator.sourceHashes[parsed.data.member_id];
           if (hash) sourceHashes.push(hash);
         }
         // Failed accesses may retain bounded diagnostics but can never confer citation authority.
@@ -345,15 +345,15 @@ export class ReportAnalysisTools {
           !sourceHashes.includes(receipt.source_sha256) || evidenceDigest(failure) !== receipt.result_sha256) {
           throw new Error("Saved evidence has no valid bounded non-authorizing failure receipt; regenerate analysis");
         }
-        replay.calls++;
-        replay.bytes += Buffer.byteLength(JSON.stringify(failure));
-        if (replay.bytes > replay.limits.bytes) throw new Error("Saved evidence exceeds the shared retrieval byte budget");
-        replay.ledger.push(receipt);
+        validator.calls++;
+        validator.bytes += Buffer.byteLength(JSON.stringify(failure));
+        if (validator.bytes > validator.limits.bytes) throw new Error("Saved evidence exceeds the shared retrieval byte budget");
+        validator.ledger.push(receipt);
         continue;
       }
       if (!normalized || receipt.failure_result) throw new Error("Saved evidence has no replayable closed-schema request");
-      await replay.invoke(tool, receipt.request);
-      if (evidenceDigest(replay.ledger.at(-1)) !== evidenceDigest(receipt)) {
+      await validator.invoke(tool, receipt.request);
+      if (evidenceDigest(validator.ledger.at(-1)) !== evidenceDigest(receipt)) {
         throw new Error("Saved evidence does not match bounded execution against this report snapshot");
       }
     }

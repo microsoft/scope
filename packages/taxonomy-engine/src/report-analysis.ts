@@ -306,7 +306,7 @@ function analysisScope(input: InteractiveReport) {
   };
 }
 
-/** Await bounded, model-free saved retrieval replay before presenting commentary. */
+/** Recheck saved retrievals without inference before presenting commentary. */
 export async function validateExistingReportAnalysis(report: InteractiveReport): Promise<void> {
   if (!report.analysis) return;
   const { analysis, ...input } = report;

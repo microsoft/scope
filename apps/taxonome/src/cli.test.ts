@@ -290,73 +290,39 @@ describe("YAML/archive/plugin CLI process contract", () => {
     }
   });
 
-  it("rejects invalid file-list source combinations before execution", async () => {
-        const directory = await mkdtemp(join(tmpdir(), "taxonome-list-options-"));
-        try {
-          const list = join(directory, "paths.txt");
-          await writeFile(
-            list,
-            "packages/ax-taxonomy/fixtures/timeout.atif.json\n",
-          );
-          const common = [
-            "--taxonomy",
-            "packages/ax-taxonomy/taxonomy/taxonomy.yaml",
-            "--output-dir",
-            join(directory, "out"),
-          ];
-          for (const [args, expected] of [
-            [["run", ...common], "exactly one run input source"],
-            [[
-              "run",
-              "packages/ax-taxonomy/fixtures/timeout.atif.json",
-              "--files-from",
-              list,
-              ...common,
-            ], "exactly one run input source"],
-            [[
-              "run",
-              "--files-from",
-              list,
-              "--files-from",
-              list,
-              ...common,
-            ], "only once"],
-            [["run", "--null", ...common], "--null requires"],
-          ] as const) {
-            await expect(runCli([...args])).rejects.toMatchObject({
-              code: 1,
-              stdout: "",
-              stderr: expect.stringContaining(expected),
-            });
-          }
-          await expect(runCli([
-            "run",
-            "--files-from",
-            list,
-            "--taxonomy",
-            "packages/ax-taxonomy/taxonomy/taxonomy.yaml",
-          ])).rejects.toMatchObject({
-            code: 1,
-            stdout: "",
-            stderr: expect.stringContaining("requires --output-dir"),
-          });
-          const malformedNul = await runCliWithStdin([
-            "run",
-            "--files-from",
-            "-",
-            "--null",
-            ...common,
-          ], Buffer.from(
-            "packages/ax-taxonomy/fixtures/timeout.atif.json\0\0",
-          ));
-          expect(malformedNul.code).toBe(1);
-          expect(malformedNul.stdout).toBe("");
-          expect(malformedNul.stderr).toContain(
-            "record 2: empty interior path record",
-          );
-        } finally {
-          await rm(directory, { recursive: true, force: true });
-        }
+  describe("invalid file-list source combinations", () => {
+    const input = "packages/ax-taxonomy/fixtures/timeout.atif.json";
+    const run = ["run", "--taxonomy", "packages/ax-taxonomy/taxonomy/taxonomy.yaml"];
+    let directory: string;
+    let list: string;
+    let output: string[];
+
+    beforeAll(async () => {
+      directory = await mkdtemp(join(tmpdir(), "taxonome-list-options-"));
+      list = join(directory, "paths.txt");
+      output = ["--output-dir", join(directory, "out")];
+      await writeFile(list, `${input}\n`);
+    });
+    afterAll(async () => { await rm(directory, { recursive: true, force: true }); });
+
+    it.each([
+      { invalid: "no source", args: () => output, message: "exactly one run input source" },
+      { invalid: "both sources", args: () => [input, "--files-from", list, ...output], message: "exactly one run input source" },
+      { invalid: "duplicate lists", args: () => ["--files-from", list, "--files-from", list, ...output], message: "only once" },
+      { invalid: "--null without a list", args: () => ["--null", ...output], message: "--null requires" },
+      { invalid: "a list without --output-dir", args: () => ["--files-from", list], message: "requires --output-dir" },
+    ])("rejects $invalid before execution", async ({ args, message }) => {
+      await expect(runCli([...run, ...args()])).rejects.toMatchObject({
+        code: 1, stdout: "", stderr: expect.stringContaining(message),
+      });
+    });
+
+    it("rejects an empty interior record in NUL-delimited stdin", async () => {
+      const result = await runCliWithStdin([...run, "--files-from", "-", "--null", ...output], Buffer.from(`${input}\0\0`));
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("record 2: empty interior path record");
+    });
   });
 
   it("rejects list-source/output collisions before execution", async () => {

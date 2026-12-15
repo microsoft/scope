@@ -981,15 +981,16 @@ describe("API Endpoints", () => {
       mockFindChain();
       await request(testServer()).get(
         `/api/v1/requests?routingEngine=fusion&routingTier=high&routingTier=max&projectId=${TEST_PROJECT_ID}`,
-      );
+      ).expect(200);
       expect(mocks.collection.find).toHaveBeenCalledWith(
-        expect.objectContaining({
+        {
+          projectId: TEST_PROJECT_ID,
+          deletedAt: { $exists: false },
           "modelRouting.engine": "fusion",
           "modelRouting.tier": { $in: ["high", "max"] },
-        }),
+        },
+        { projection: { "run.taxonomyAssessmentHistory": 0, "run.taxonomyAssessmentCheckpoint": 0 } },
       );
-      const filter = (mocks.collection.find as any).mock.calls.at(-1)[0];
-      expect(filter).not.toHaveProperty("model");
     });
 
     it("coerces a priority filter to a number", async () => {

@@ -28,7 +28,8 @@ it("keeps ordinary Runs filters in the URL and limits the profile requirement to
   vi.spyOn(api, "listProfiles").mockResolvedValue([]);
   vi.spyOn(api, "listModels").mockResolvedValue([]);
   vi.spyOn(api, "listRunFacets").mockResolvedValue({ total: 1, facets: {
-    workerType: [], status: [{ value: "queued", count: 1 }], outcome: [], profileId: [], model: [], os: [], priority: [], agentVersion: [],
+    workerType: [], status: [{ value: "queued", count: 1 }], outcome: [], profileId: [], model: [],
+    routingEngine: [], routingTier: [], os: [], priority: [], agentVersion: [],
   } });
   // The host's system-version query only needs the capability flag.
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });

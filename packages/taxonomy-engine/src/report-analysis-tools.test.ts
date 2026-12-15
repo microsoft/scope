@@ -135,7 +135,7 @@ describe("bounded report evidence contracts", () => {
     await expect(bounded.validateRetrievals(bounded.ledger)).resolves.toBeUndefined();
   });
 
-  it("replays ordinary receipts and continuation cursors through the same bounded evaluator", async () => {
+  it("validates ordinary receipts and continuation cursors through the same bounded evaluator", async () => {
     const report = await analysisFixture();
     const tools = new ReportAnalysisTools(report, FIXTURE_LIMITS);
     await tools.invoke("read_report", { pointer: "/title", max_items: 0 });
@@ -151,10 +151,10 @@ describe("bounded report evidence contracts", () => {
       "invalid", "ok", "ok", "ok", "ok", "unavailable", "ok", "ok", "invalid",
     ]);
 
-    // Completion order is not receipt admission order; replay uses the original call IDs.
-    const replay = new ReportAnalysisTools(report, FIXTURE_LIMITS);
-    await expect(replay.validateRetrievals([...tools.ledger].reverse())).resolves.toBeUndefined();
-    expect(replay.ledger).toEqual([]);
+    // Completion order is not receipt admission order; validation uses the original call IDs.
+    const validator = new ReportAnalysisTools(report, FIXTURE_LIMITS);
+    await expect(validator.validateRetrievals([...tools.ledger].reverse())).resolves.toBeUndefined();
+    expect(validator.ledger).toEqual([]);
   }, 30_000);
 
   it("preflights saved call and retained-byte bounds using genuine ordinary receipts", async () => {
