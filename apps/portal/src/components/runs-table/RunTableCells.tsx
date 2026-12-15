@@ -25,11 +25,13 @@ import {
 import { formatId, truncate } from "@/lib/utils";
 import type {
   OsInfo,
+  ModelRouting,
   Run,
   RunOutcome,
   RunState,
   TaxonomyHandlerSummary,
 } from "@/types";
+import { formatModelRouting } from "@/types";
 
 export interface RunTableItem {
   requestId: string;
@@ -40,6 +42,8 @@ export interface RunTableItem {
   experimentId?: string;
   workerType?: string;
   model?: string;
+  modelRouting?: ModelRouting;
+  observedModels?: string[];
   reasoningEffort?: string;
   agentVersion?: string;
   os?: OsInfo;
@@ -67,6 +71,8 @@ export function runTableItemFromRun(run: Run): RunTableItem {
     experimentId: run.experimentId,
     workerType: run.workerType,
     model: run.model,
+    modelRouting: run.modelRouting,
+    observedModels: run.run?.observedModels,
     reasoningEffort: run.reasoningEffort,
     agentVersion: run.agentVersion,
     os: run.run?.os,
@@ -364,16 +370,29 @@ export function RunPriorityCell({ item }: { item: RunTableItem }) {
 }
 
 export function RunModelCell({ item }: { item: RunTableItem }) {
-  if (!item.model) return <EmptyRunCell />;
+  const requested = item.modelRouting
+    ? formatModelRouting(item.modelRouting)
+    : item.model;
+  const observed = item.observedModels?.join(", ");
+  if (!requested && !observed) return <EmptyRunCell />;
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span className="block max-w-[120px] cursor-default truncate font-mono text-xs">
-          {item.model}
-        </span>
-      </TooltipTrigger>
-      <TooltipContent className="text-xs">{item.model}</TooltipContent>
-    </Tooltip>
+    <div className="max-w-[160px] space-y-0.5">
+      {requested && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span className="block cursor-default truncate font-mono text-xs">
+              {requested}
+            </span>
+          </TooltipTrigger>
+          <TooltipContent className="text-xs">
+            Requested: {requested}
+          </TooltipContent>
+        </Tooltip>
+      )}
+      <span className="block truncate text-[11px] text-muted-foreground">
+        Observed: {observed ?? "unknown"}
+      </span>
+    </div>
   );
 }
 

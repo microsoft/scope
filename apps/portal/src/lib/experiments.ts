@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import type { TaxonomyHandlerSummary } from "@/types";
+import type { ModelRouting, TaxonomyHandlerSummary } from "@/types";
 
 export const LEGACY_REQUEST_COMPOSITION_DEPRECATION =
   "legacy-request-composition" as const;
@@ -76,6 +76,8 @@ export interface ExperimentRequestSummaryView {
   outcome?: string;
   workerType?: string;
   model?: string;
+  modelRouting?: ModelRouting;
+  observedModels?: string[];
   reasoningEffort?: string;
   agentVersion?: string;
   os?: { platform: string; release: string; arch: string };
@@ -97,6 +99,7 @@ export interface ExperimentExecutionView {
   version?: number;
   readiness?: string;
   requestCount: number;
+  matchingRequestCount?: number;
   taxonomy?: ExperimentTaxonomyPin;
   requests: ExperimentRequestSummaryView[];
   handlerProgress: Record<string, unknown>;
@@ -375,6 +378,30 @@ function parseRequestSummary(value: unknown): ExperimentRequestSummaryView {
           resultAvailable: value.resultAvailable === true,
         };
       })();
+  const routingValue = item.modelRouting;
+  const modelRouting =
+    routingValue === undefined
+      ? undefined
+      : (() => {
+          const value = record(routingValue, "experiment request routing");
+          const engine = requiredString(
+            value,
+            "engine",
+            "experiment request routing"
+          );
+          const tier = requiredString(
+            value,
+            "tier",
+            "experiment request routing"
+          );
+          if (
+            engine !== "fusion" ||
+            (tier !== "standard" && tier !== "high" && tier !== "max")
+          ) {
+            throw new Error("Invalid experiment request routing");
+          }
+          return { engine, tier } satisfies ModelRouting;
+        })();
   const strings = (key: string): string[] | undefined => {
     const candidate = item[key];
     if (candidate === undefined) return undefined;
@@ -393,6 +420,12 @@ function parseRequestSummary(value: unknown): ExperimentRequestSummaryView {
     outcome: optionalString(item, "outcome"),
     workerType: optionalString(item, "workerType"),
     model: optionalString(item, "model"),
+    modelRouting,
+    observedModels: Array.isArray(item.observedModels)
+      ? item.observedModels.filter(
+          (model): model is string => typeof model === "string"
+        )
+      : undefined,
     reasoningEffort: optionalString(item, "reasoningEffort"),
     agentVersion: optionalString(item, "agentVersion"),
     os,
@@ -474,6 +507,10 @@ export function parseExperimentExecution(
       typeof execution.version === "number" ? execution.version : undefined,
     readiness: optionalString(execution, "readiness"),
     requestCount: typeof execution.requestCount === "number" ? execution.requestCount : vector.requestCount,
+    matchingRequestCount:
+      typeof execution.matchingRequestCount === "number"
+        ? execution.matchingRequestCount
+        : undefined,
     requests: vector.requests,
     taxonomy: parseTaxonomyPin(execution.taxonomy),
     handlerProgress,

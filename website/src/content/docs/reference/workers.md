@@ -14,6 +14,7 @@ conceptual overview.
 | --- | :---: | :---: | :---: |
 | Drives | GitHub Copilot via ACP | Anthropic Claude Code via ACP | Electron VS Code with driver extension |
 | Models | Copilot model list | Claude Code model list | VS Code model list |
+| Fusion automatic routing | ✅ (verified CLI versions) | — | — |
 | Pin `agentVersion` | ✅ | ✅ | ✅ |
 | MCP servers | ✅ | ✅ | ✅ |
 | Copilot skills | ✅ | — | ✅ (when running Copilot) |
@@ -23,6 +24,10 @@ conceptual overview.
 For per-agent model lists, open the profile editor in the
 Portal — the model dropdown reflects what the chosen coding
 agent currently advertises.
+
+Supported Copilot CLI versions also advertise a live Fusion tier catalog.
+Scope exposes enabled, picker-visible public tier names in provider order and
+does not substitute a fallback list when discovery fails.
 
 ## Worker IDs
 

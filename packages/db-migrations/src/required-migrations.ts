@@ -57,4 +57,5 @@ export const REQUIRED_MIGRATIONS: readonly string[] = [
   "042-normalize-restored-experiments.ts",
   "043-recover-manual-report-delivery.ts",
   "044-verify-taxonomy-indexes.ts",
+  "045-add-routing-filter-indexes.ts",
 ];

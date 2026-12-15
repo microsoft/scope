@@ -37,6 +37,14 @@ export async function reconcileModels(
       ...(m.capabilities ? { capabilities: m.capabilities } : {}),
     })),
     scannedAt: scanResult.scannedAt.toISOString(),
+    ...(scanResult.modelRoutingCatalog
+      ? {
+          modelRoutingCatalog: {
+            ...scanResult.modelRoutingCatalog,
+            discoveredAt: scanResult.modelRoutingCatalog.discoveredAt.toISOString(),
+          },
+        }
+      : {}),
   };
 
   const response = await fetch(url, {

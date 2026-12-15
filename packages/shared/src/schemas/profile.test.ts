@@ -8,6 +8,7 @@ import {
   ProfileResponseSchema,
   ProfileVersionResponseSchema,
   ProfileWithVersionResponseSchema,
+  CreateProfileVersionInputSchema,
 } from "./profile.js";
 
 describe("CreateProfileInputSchema", () => {
@@ -62,6 +63,47 @@ describe("CreateProfileInputSchema", () => {
       workerType: "coder-acp-copilot",
     };
     const result = CreateProfileInputSchema.safeParse(input);
+    expect(result.success).toBe(false);
+  });
+
+  it.each(["standard", "high", "max"] as const)(
+    "accepts a Fusion %s routing profile",
+    (tier) => {
+      const result = CreateProfileInputSchema.safeParse({
+        name: `Fusion ${tier}`,
+        workerType: "coder-acp-copilot",
+        modelRouting: { engine: "fusion", tier },
+      });
+      expect(result.success).toBe(true);
+    }
+  );
+
+  it("rejects fixed model and routing together", () => {
+    const result = CreateProfileInputSchema.safeParse({
+      name: "Conflicting Profile",
+      workerType: "coder-acp-copilot",
+      model: "gpt-5.3-codex",
+      modelRouting: { engine: "fusion", tier: "high" },
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects reasoning effort with routing", () => {
+    const result = CreateProfileInputSchema.safeParse({
+      name: "Invalid Fusion Profile",
+      workerType: "coder-acp-copilot",
+      modelRouting: { engine: "fusion", tier: "max" },
+      reasoningEffort: "high",
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects auto as a persisted fixed model", () => {
+    const result = CreateProfileInputSchema.safeParse({
+      name: "Legacy Auto Profile",
+      workerType: "coder-acp-copilot",
+      model: "auto",
+    });
     expect(result.success).toBe(false);
   });
 
@@ -140,7 +182,7 @@ describe("ProfileVersionResponseSchema", () => {
     expect(result.success).toBe(true);
   });
 
-  it("requires model field", () => {
+  it("requires exactly one model selection field", () => {
     const data = {
       _id: "pv-123",
       profileId: "p-123",
@@ -150,6 +192,30 @@ describe("ProfileVersionResponseSchema", () => {
     };
     const result = ProfileVersionResponseSchema.safeParse(data);
     expect(result.success).toBe(false);
+  });
+
+  it("parses a routed profile version response", () => {
+    const result = ProfileVersionResponseSchema.safeParse({
+      _id: "pv-fusion",
+      projectId: "proj-test",
+      profileId: "p-123",
+      version: 2,
+      workerType: "coder-acp-copilot",
+      modelRouting: { engine: "fusion", tier: "max" },
+      createdAt: "2025-01-01T00:00:00Z",
+    });
+    expect(result.success).toBe(true);
+  });
+});
+
+describe("CreateProfileVersionInputSchema", () => {
+  it("round-trips an immutable routing choice", () => {
+    const result = CreateProfileVersionInputSchema.parse({
+      workerType: "coder-acp-copilot",
+      modelRouting: { engine: "fusion", tier: "high" },
+    });
+    expect(result.modelRouting).toEqual({ engine: "fusion", tier: "high" });
+    expect(result.model).toBeUndefined();
   });
 });
 

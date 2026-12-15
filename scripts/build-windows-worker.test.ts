@@ -74,4 +74,27 @@ describe("Windows local image validation", () => {
       }
     }
   });
+
+  it("keeps the dependency installer valid after Windows Docker shell quote processing", () => {
+    const source = readFileSync("apps/workers/coder-acp-copilot-windows/Dockerfile.deps", "utf8");
+    // The legacy Windows builder strips double-quote delimiters before PowerShell parses shell-form RUN.
+    const installCommand = source.slice(source.indexOf("RUN ") + 4)
+      .replace(/\\\r?\n\s*/g, " ")
+      .replace(/"/g, "");
+    const result = spawnSync("pwsh", ["-NoLogo", "-NoProfile", "-Command", `
+      $tokens = $null
+      $parseErrors = $null
+      $null = [System.Management.Automation.Language.Parser]::ParseInput(
+        $env:INSTALL_COMMAND, [ref]$tokens, [ref]$parseErrors
+      )
+      if ($parseErrors.Count -gt 0) { throw ($parseErrors.Message -join '; ') }
+    `], {
+      env: { ...process.env, INSTALL_COMMAND: installCommand },
+      encoding: "utf8",
+      timeout: 10000,
+    });
+
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+  });
 });

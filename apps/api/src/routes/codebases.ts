@@ -15,6 +15,7 @@ import {
 import { apiRoute } from "../openapi/api-route.js";
 import type { RouteContext } from "../route-context.js";
 import { ProjectIdQuerySchema, getQueryProjectId } from "../utils/project-scope.js";
+import { parseQueryLimit } from "../utils/query-limit.js";
 import {
   createCodebaseArchiveUploader,
   downloadCodebaseArchive,
@@ -295,7 +296,7 @@ export function registerCodebasesRoutes(ctx: RouteContext): void {
           return;
         }
         const limitStr = req.query.limit as string | undefined;
-        const limit = Math.min(Math.max(parseInt(limitStr ?? "50", 10), 1), 200);
+        const limit = parseQueryLimit(limitStr, 50, 200);
         const revisions = await ctx.codebaseRevisionStore.listByCodebase(codebase._id, { limit });
         res.json(revisions);
       } catch (error) {

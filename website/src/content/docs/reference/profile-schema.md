@@ -28,7 +28,8 @@ its description without affecting past runs.
 | `id` | string | auto | Version identifier, returned on creation. |
 | `profileId` | string | auto | Parent profile ID. |
 | `workerType` | string | yes | One of the supported worker IDs — see [Workers reference](/reference/workers/). |
-| `model` | string | yes | Model identifier accepted by the chosen worker. |
+| `model` | string | conditional | Fixed model identifier accepted by the chosen worker. Exactly one of `model` or `modelRouting` is required. |
+| `modelRouting` | object | conditional | Automatic routing intent. Currently `{ "engine": "fusion", "tier": "standard" | "high" | "max" }` for supported Copilot CLI versions. |
 | `agentVersion` | string | no | Pinned agent version (worker-specific). Recommended for benchmarks. |
 | `mcpServers` | string[] | no | List of MCP server slugs registered in your deployment. |
 | `skillRevisions` | string[] | no | Copilot skill references. Unpinned paths are resolved to commits at version-creation time. |
@@ -53,6 +54,18 @@ See [Coding agents & capabilities](/reference/workers/).
 The set of valid model identifiers depends on the worker. Use the
 Portal's profile editor to see the current list, or check the worker's
 section in the Workers reference.
+
+### `modelRouting`
+
+Automatic routing is separate from a fixed model and is never stored as
+`model: "auto"`. The selected public tier is persisted with the immutable
+profile version. New versions require a tier currently advertised by the
+worker's live catalog; historical unavailable tiers remain visible but cannot
+be selected for a new version.
+
+Fusion routing owns the concrete per-step model and reasoning effort, so a
+profile version cannot combine `modelRouting` with `model` or
+`reasoningEffort`.
 
 ### `agentVersion`
 
@@ -93,11 +106,14 @@ VS Code Copilot accepts them.
 
 ```json
 {
-  "model": "gpt-4o",
-  "agentVersion": "1.95.2",
+  "workerType": "coder-acp-copilot",
+  "modelRouting": {
+    "engine": "fusion",
+    "tier": "high"
+  },
+  "agentVersion": "1.0.124",
   "mcpServers": ["filesystem", "github"],
-  "skillRevisions": ["github/vercel-labs/agent-skills/azure"],
-  "extensions": ["ms-python.python", "esbenp.prettier-vscode"]
+  "skillRevisions": ["github/vercel-labs/agent-skills/azure"]
 }
 ```
 
