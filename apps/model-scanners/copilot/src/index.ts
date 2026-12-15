@@ -13,6 +13,7 @@ import {
   fetchAgentsByProvider,
 } from "model-scanning";
 import { scanCopilotModels } from "./scan.js";
+import { scanFusionRoutingCatalog } from "./fusion-routing.js";
 import { isCapiHmacEnabled, withCapiGatewayFetch } from "./capi-gateway.js";
 
 const PROVIDER = "github-copilot";
@@ -26,6 +27,7 @@ async function main(): Promise<void> {
   console.log(`Mode: ${dryRun ? "dry-run" : "live"}`);
 
   let scanResult;
+  let catalogToken: string | null = null;
   if (isCapiHmacEnabled()) {
     // CAPI HMAC (integration) auth: the gateway signs the request, so the
     // catalog is the integration's rather than a user token's.
@@ -36,11 +38,22 @@ async function main(): Promise<void> {
     console.log("Acquiring token for copilot-models capability...");
     const tokenStart = Date.now();
     const token = await new TokenManagerClient().acquireToken("copilot-models");
+    catalogToken = token;
     trackMetric({ name: "model_scanner.token_acquisition_ms", value: Date.now() - tokenStart, properties: { service: "model-scanner-copilot", provider: PROVIDER } });
     console.log("Token acquired.");
 
     console.log("Scanning GitHub Copilot models...");
     scanResult = await scanCopilotModels(token);
+  }
+  scanResult.modelRoutingCatalog = await scanFusionRoutingCatalog(catalogToken);
+  if (scanResult.modelRoutingCatalog.status === "available") {
+    console.log(
+      `Found Fusion tiers: ${scanResult.modelRoutingCatalog.tiers.map((tier) => tier.tier).join(", ")}`,
+    );
+  } else {
+    console.warn(
+      `Fusion routing unavailable: ${scanResult.modelRoutingCatalog.error ?? "no named tiers"}`,
+    );
   }
   console.log(`Found ${scanResult.models.length} models:`);
   for (const model of scanResult.models) {

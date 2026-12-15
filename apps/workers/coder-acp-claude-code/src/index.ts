@@ -5,6 +5,16 @@ import { CodingAgentQueueProcessor, WorkerProcessor, WorkerProcessorOptions, Wor
 import { initTelemetry, trackMetric, trackTrace, trackEvent } from "telemetry";
 import { runACPSession } from "./acp-client.js";
 import dotenv from "dotenv";
+import { pathToFileURL } from "node:url";
+import {
+  assertNoPublishChannelCollision,
+  createConcealedStore,
+  interpolateMcpServerConfigs,
+  runResourceSetups,
+  runResourceTeardowns,
+  type ResourceConfig,
+  type ResourceRunOutcome,
+} from "shared";
 
 dotenv.config();
 
@@ -34,7 +44,7 @@ function isFirstAiCallSignal(msg: string): boolean {
   return false;
 }
 
-class ClaudeCodeProcessor implements WorkerProcessor {
+export class ClaudeCodeProcessor implements WorkerProcessor {
   readonly workerName = WORKER_NAME;
   readonly skillAgentType = "claude-code" as const;
   workspacePath: string | undefined = undefined;
@@ -42,6 +52,17 @@ class ClaudeCodeProcessor implements WorkerProcessor {
   private mcpConfigs: McpServerConfig[] = [];
   private static coldStartTracked = false;
   private kubedock: KubedockClient | null = null;
+  private provisionedResources: ResourceConfig[] = [];
+  private resourceEnv: Record<string, string> = {};
+  private concealedNames: string[] = [];
+  /** Outlives setup so resource-installed wrappers can read it during agent turns. */
+  private concealedStore: Awaited<ReturnType<typeof createConcealedStore>> | null = null;
+  private resourceOutcomes: ResourceRunOutcome[] = [];
+  private mcpRegistered = false;
+
+  getRunObservations(): { resources: ResourceRunOutcome[]; mcpRegistered: boolean } {
+    return { resources: this.resourceOutcomes, mcpRegistered: this.mcpRegistered };
+  }
 
   getAgentVersion(): string {
     return AGENT_VERSION;
@@ -70,18 +91,102 @@ class ClaudeCodeProcessor implements WorkerProcessor {
     }
 
     this.mcpConfigs = options?.mcpServerConfigs ?? [];
+    this.resourceEnv = {};
+    this.concealedNames = [];
+    this.resourceOutcomes = [];
+    this.mcpRegistered = false;
+
+    // Resources must be ready before MCP registration opens connections to them.
+    const resources = options?.resourceConfigs ?? [];
+    if (resources.length > 0) {
+      this.concealedStore = await createConcealedStore();
+      const publicValues: Record<string, string> = {};
+      try {
+        for (const resource of resources) {
+          const outcome: ResourceRunOutcome = {
+            ref: resource.ref,
+            slug: resource.slug,
+            revisionId: resource.revisionId,
+            setupSucceeded: false,
+            published: [],
+            ...(resource.params ? { params: resource.params } : {}),
+          };
+          this.resourceOutcomes.push(outcome);
+          const { values, concealed } = await runResourceSetups([resource], {
+            cwd: this.workspacePath,
+            env: {
+              WORKER_NAME: this.workerName,
+              ...(process.env.DOCKER_HOST ? { DOCKER_HOST: process.env.DOCKER_HOST } : {}),
+            },
+            log: (level, message) => log(level, message),
+            concealedEnvPath: this.concealedStore.path,
+            // Track before execution: even a failing script may have provisioned state.
+            onProvisioned: (attempted) => this.provisionedResources.push(attempted),
+          });
+          Object.assign(publicValues, values);
+          assertNoPublishChannelCollision(publicValues, concealed);
+          this.resourceEnv = { ...publicValues, ...concealed };
+          this.concealedNames = Object.keys(concealed);
+          outcome.setupSucceeded = true;
+          outcome.published = resource.exports;
+        }
+      } catch (error) {
+        const outcome = this.resourceOutcomes.at(-1);
+        const message = error instanceof Error ? error.message : String(error);
+        if (outcome) outcome.error = message;
+        await log("error", `Resource setup failed: ${message}`);
+        await this.releaseResources(log);
+        throw error;
+      }
+    }
+
     if (this.mcpConfigs.length > 0) {
       if (!McpGatewayClient.isEnabled()) {
         throw new Error("MCP servers configured but MCP_GATEWAY_URL is not set — cannot proceed without gateway");
       }
+      // Secret hydration has already completed in the queue processor.
+      this.mcpConfigs = interpolateMcpServerConfigs(this.mcpConfigs, this.resourceEnv);
       this.gateway = new McpGatewayClient();
       await log("info", "Registering MCP servers with gateway", { count: this.mcpConfigs.length, servers: this.mcpConfigs.map((s) => s.name) });
       await this.gateway.purgeAll();
-      for (const config of this.mcpConfigs) await this.gateway.registerServer(config);
+      for (const config of this.mcpConfigs) {
+        await this.gateway.registerServer(config);
+        this.mcpRegistered = true;
+      }
+    }
+  }
+
+  /** Release attempted resources once, including partially failed setups. */
+  private async releaseResources(log: WorkerLogFn): Promise<void> {
+    const resources = this.provisionedResources;
+    this.provisionedResources = [];
+    for (const outcome of this.resourceOutcomes) {
+      if (resources.some((resource) => resource.revisionId === outcome.revisionId)) {
+        outcome.teardownRan = true;
+      }
+    }
+    try {
+      await runResourceTeardowns(resources, {
+        cwd: this.workspacePath ?? process.cwd(),
+        env: {
+          WORKER_NAME: this.workerName,
+          ...(process.env.DOCKER_HOST ? { DOCKER_HOST: process.env.DOCKER_HOST } : {}),
+        },
+        log: (level, message) => log(level, message),
+        concealedEnvPath: this.concealedStore?.path,
+      });
+    } finally {
+      await this.concealedStore?.dispose();
+      this.concealedStore = null;
+      this.resourceEnv = {};
+      this.concealedNames = [];
     }
   }
 
   async teardown(log: WorkerLogFn): Promise<void> {
+    // Teardown scripts still need their containers and the concealed store.
+    await this.releaseResources(log);
+
     // Clean up containers spawned during this run
     if (this.kubedock) {
       try {
@@ -183,6 +288,12 @@ class ClaudeCodeProcessor implements WorkerProcessor {
 
       // Run ACP session with Claude Code
       const env: Record<string, string> = {
+        ...Object.fromEntries(
+          Object.entries(this.resourceEnv).filter(([name]) => !this.concealedNames.includes(name)),
+        ),
+        // Resource exports must not replace the agent's real authentication.
+        ANTHROPIC_API_KEY: "",
+        CLAUDE_CODE_OAUTH_TOKEN: "",
         [envVarName]: tokenResponse.value,
         ...(process.env.DOCKER_HOST ? { DOCKER_HOST: process.env.DOCKER_HOST } : {}),
       };
@@ -319,7 +430,9 @@ async function main(): Promise<void> {
   await queueProcessor.start();
 }
 
-main().catch((error) => {
-  console.error("coder-acp-claude-code failed to start:", error);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => {
+    console.error("coder-acp-claude-code failed to start:", error);
+    process.exit(1);
+  });
+}

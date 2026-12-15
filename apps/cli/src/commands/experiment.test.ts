@@ -275,7 +275,10 @@ describe("experiment commands", () => {
         "executions",
         "experiment-1",
         "execution-1",
-        "--request-offset", "20", "--request-limit", "10", "--output", "json",
+        "--request-offset", "20", "--request-limit", "10",
+        "--routing-engine", "fusion",
+        "--routing-tier", "high", "max",
+        "--output", "json",
         "--project",
         "project-1",
         "--url",
@@ -285,7 +288,7 @@ describe("experiment commands", () => {
     );
 
     expect(requests[0]?.url).toBe(
-      "http://localhost:3100/api/v1/experiments/experiment-1/executions/execution-1?requestOffset=20&requestLimit=10&projectId=project-1",
+      "http://localhost:3100/api/v1/experiments/experiment-1/executions/execution-1?requestOffset=20&requestLimit=10&routingEngine=fusion&routingTier=high&routingTier=max&projectId=project-1",
     );
     expect(JSON.parse(String(log.mock.calls[0][0]))).toMatchObject([{
       requestCount: 21, requestOffset: 20, requests: [{ requestId: "last", runId: "old-attempt" }],

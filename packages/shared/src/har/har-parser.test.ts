@@ -670,6 +670,40 @@ describe("sanitizeHar", () => {
     expect(sanitized.log.entries[0].response.headers[0].value).toBe("[REDACTED]");
   });
 
+  it("redacts the Fusion session token while preserving routing evidence", () => {
+    const har = makeHar([
+      makeEntry({
+        url: "/model/fusion",
+        responseBody: {
+          fusion_mode: "hydrafusion",
+          policy: { version: "1" },
+          session: {
+            id: "session-id",
+            token: "sensitive-session-token",
+          },
+          steps: [{ model_id: "gpt-6-luna" }],
+        },
+      }),
+    ]);
+
+    const sanitized = sanitizeHar(har);
+    const responseBody = sanitized.log.entries[0].response.content.text;
+    const parsed = JSON.parse(responseBody ?? "{}") as Record<string, unknown>;
+
+    expect(parsed).toMatchObject({
+      fusion_mode: "hydrafusion",
+      policy: { version: "1" },
+      session: {
+        id: "session-id",
+        token: "[REDACTED]",
+      },
+      steps: [{ model_id: "gpt-6-luna" }],
+    });
+    expect(har.log.entries[0].response.content.text).toContain(
+      "sensitive-session-token",
+    );
+  });
+
   it("does not mutate the original HAR object", () => {
     const har = makeHar([
       makeEntryWithHeaders({

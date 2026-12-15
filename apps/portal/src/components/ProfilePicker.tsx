@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Search } from "lucide-react";
 
-import type { ProfileWithVersion } from "@/types";
+import { formatModelRouting, type ProfileWithVersion } from "@/types";
 import { Input } from "@/components/ui/input";
 import { truncate } from "@/lib/utils";
 import { AgentBadge } from "@/components/AgentBadge";
@@ -38,7 +38,12 @@ export function ProfilePicker({
       const id = profile._id.toLowerCase();
       const worker = profile.version.workerType.toLowerCase();
       const workerName = workerNameById?.get(profile.version.workerType)?.toLowerCase() ?? "";
-      const model = profile.version.model.toLowerCase();
+      const model = (
+        profile.version.model ??
+        (profile.version.modelRouting
+          ? formatModelRouting(profile.version.modelRouting)
+          : "")
+      ).toLowerCase();
       return (
         name.includes(normalized) ||
         id.includes(normalized) ||
@@ -149,7 +154,12 @@ export function ProfilePicker({
                       triggerLink={false}
                       className="text-xs"
                     />
-                    <span>· {profile.version.model}</span>
+                    <span>
+                      ·{" "}
+                      {profile.version.modelRouting
+                        ? formatModelRouting(profile.version.modelRouting)
+                        : profile.version.model}
+                    </span>
                   </div>
                 </li>
               );

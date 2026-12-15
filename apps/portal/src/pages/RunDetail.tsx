@@ -38,6 +38,7 @@ import { AgentBadge } from "@/components/AgentBadge";
 import { SkillRevisionLinks } from "@/components/SkillRevisionLinks";
 import { AlertTriangle, ArrowLeft, Copy, Check, Sparkles, CheckCircle2, XCircle, MinusCircle, FileText, Plus, Download, Loader2, Archive, Video, LayoutGrid, List, Puzzle, RotateCcw, ChevronDown, Clock, Pause, Play, ArrowUpDown, X, Boxes } from "lucide-react";
 import { formatDate, formatId, formatDuration, cn } from "@/lib/utils";
+import { formatModelRouting } from "@/types";
 import {
   GATE_METADATA,
   GATE_ORDER,
@@ -719,17 +720,29 @@ export function RunDetail() {
                 label="Worker"
                 value={<AgentBadge agentId={run.workerType} version={run.agentVersion} />}
               />
-              {run.model && (
+              {(run.model || run.modelRouting) && (
                 <MetaItem
-                  label="Model"
+                  label="Requested model"
                   value={
                     <span className="font-mono">
-                      {run.model}
-                      {run.reasoningEffort && ` (${run.reasoningEffort})`}
+                      {run.modelRouting
+                        ? formatModelRouting(run.modelRouting)
+                        : run.model}
+                      {!run.modelRouting &&
+                        run.reasoningEffort &&
+                        ` (${run.reasoningEffort})`}
                     </span>
                   }
                 />
               )}
+              <MetaItem
+                label="Observed models"
+                value={
+                  <span className="font-mono">
+                    {run.run?.observedModels?.join(", ") ?? "Unknown"}
+                  </span>
+                }
+              />
               {run.agentVersion && (
                 <MetaItem
                   label="Version"
@@ -1500,12 +1513,22 @@ export function RunDetail() {
                       className="font-medium"
                     />
                   </div>
-                  {run.model && (
+                  {(run.model || run.modelRouting) && (
                     <div>
-                      <span className="text-muted-foreground">Model:</span>{" "}
-                      <span className="font-mono font-medium">{run.model}</span>
+                      <span className="text-muted-foreground">Requested model:</span>{" "}
+                      <span className="font-mono font-medium">
+                        {run.modelRouting
+                          ? formatModelRouting(run.modelRouting)
+                          : run.model}
+                      </span>
                     </div>
                   )}
+                  <div>
+                    <span className="text-muted-foreground">Observed models:</span>{" "}
+                    <span className="font-mono font-medium">
+                      {run.run?.observedModels?.join(", ") ?? "Unknown"}
+                    </span>
+                  </div>
                   {run.reasoningEffort && (
                     <div>
                       <span className="text-muted-foreground">Reasoning Effort:</span>{" "}

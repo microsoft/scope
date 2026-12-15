@@ -82,6 +82,7 @@ See [Managing codebases](/guides/managing-codebases/).
 | Flag | Purpose |
 | --- | --- |
 | `--model <model>` | Override the model (e.g. `gpt-4o`) |
+| `--routing-tier <tier>` | Use Copilot Fusion automatic routing with `standard`, `high`, or `max` |
 | `--mcp-servers <slugs...>` | Attach MCP servers to this run |
 | `--skills <slugs...>` | Attach skills |
 | `--codebase <ref>` | Seed the workspace from a codebase slug, numbered ref, or revision ID |
@@ -113,8 +114,15 @@ scope run list
 scope run list -w coder-acp-copilot        # filter by worker
 scope run list --experiment-id <id>         # filter by experiment
 scope run list --submission-id <id>         # filter by legacy request batch
+scope run list --routing-engine fusion      # requested automatic routing
+scope run list --routing-tier high max      # OR within requested tiers
 scope run list -o json                      # machine-readable
 ```
+
+`--model` and `--routing-tier` are mutually exclusive. Routed runs display
+their requested engine and tier separately from observed concrete model
+evidence; if the worker emitted no evidence, the observed model remains
+unknown.
 
 ## Get full run details
 
