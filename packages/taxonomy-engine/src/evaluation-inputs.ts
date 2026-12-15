@@ -330,10 +330,16 @@ export function checkEvaluationInput(
         `${evaluation.element.id}: execution failed (${evaluation.error.code}): ${evaluation.error.message}`,
       );
     } else {
-      errors.push(
-        ...assertObservation(evaluation.result, expected)
-          .map(error => `${evaluation.element.id}: ${error}`),
-      );
+      // Scoring a new evaluation must not accept historical reasonless output.
+      const parsed = assessmentSchema.safeParse(evaluation.result);
+      if (!parsed.success) {
+        errors.push(`${evaluation.element.id}: assessment failed the current producer contract`);
+      } else {
+        errors.push(
+          ...assertObservation(parsed.data, expected)
+            .map(error => `${evaluation.element.id}: ${error}`),
+        );
+      }
     }
   }
   return errors;

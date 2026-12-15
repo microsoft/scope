@@ -78,7 +78,7 @@ describe("generic evaluation inputs and ground truth", () => {
       "input-01": {
         "test-observation": {
           state: "completed",
-          observed: false,
+          observed: false, reason: "The supplied fixture trajectory does not establish this behavior.",
         },
       },
     };
@@ -99,7 +99,7 @@ describe("generic evaluation inputs and ground truth", () => {
         sha256: "a".repeat(64),
       },
       status: "succeeded",
-      result: { state: "completed", observed: false },
+      result: { state: "completed", observed: false, reason: "The supplied fixture trajectory does not establish this behavior." },
     };
 
     expect(checkEvaluationInput(row, [], groundTruth)).toEqual([
@@ -113,13 +113,13 @@ describe("generic evaluation inputs and ground truth", () => {
   it("requires reviewed occurrence grouping and role-qualified references", () => {
     expect(assertObservation({
       state: "completed",
-      observed: true,
+      observed: true, reason: "The cited evidence establishes this fixture behavior.",
       occurrences: [{
         evidence: [{ role: "call", path: "$.steps[1].tool_calls[0]" }],
       }],
     }, {
       state: "completed",
-      observed: true,
+      observed: true, reason: "The cited evidence establishes this fixture behavior.",
       occurrences: [{
         evidence: [{ role: "call", path: "$.steps[1].tool_calls[1]" }],
       }],
@@ -142,13 +142,13 @@ describe("generic evaluation inputs and ground truth", () => {
       await writeFile(
         join(directory, "a-ground-truth.json"),
         JSON.stringify({
-          a: { "test-observation": { state: "completed", observed: false } },
+          a: { "test-observation": { state: "completed", observed: false, reason: "The supplied fixture trajectory does not establish this behavior." } },
         }),
       );
       await writeFile(
         join(directory, "b-ground-truth.json"),
         JSON.stringify({
-          b: { "test-observation": { state: "completed", observed: false } },
+          b: { "test-observation": { state: "completed", observed: false, reason: "The supplied fixture trajectory does not establish this behavior." } },
         }),
       );
 
@@ -225,7 +225,7 @@ describe("generic evaluation inputs and ground truth", () => {
         join(directory, "one-ground-truth.json"),
         JSON.stringify({
           duplicate: {
-            "test-observation": { state: "completed", observed: false },
+            "test-observation": { state: "completed", observed: false, reason: "The supplied fixture trajectory does not establish this behavior." },
           },
         }),
       );
@@ -233,7 +233,7 @@ describe("generic evaluation inputs and ground truth", () => {
         join(directory, "two-ground-truth.json"),
         JSON.stringify({
           duplicate: {
-            "test-observation": { state: "completed", observed: false },
+            "test-observation": { state: "completed", observed: false, reason: "The supplied fixture trajectory does not establish this behavior." },
           },
         }),
       );

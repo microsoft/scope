@@ -25,6 +25,9 @@ Run commands with stdout and stderr attached to a real terminal. The examples re
 | `eval` | Compare assessments with reviewed ground truth over declared evaluation inputs. |
 | `optimize` | Optimize prompt instructions with Ax GEPA; write standard element YAML and its provenance manifest. |
 | `readout <results...>` | Revalidate saved results and exact input evidence, then compute deterministic counts. |
+| `report prepare` | Prepare a complete deterministic JSON dataset and trusted Observable Markdown source. |
+| `report build` | Build a portable interactive Vega/Observable static site from prepared data. |
+| `report preview` | Watch trusted templates using saved data on a loopback development server. |
 
 Choose a taxonomy with `--taxonomy`; the CLI does not infer a default manifest. There are no `list` or `validate` commands.
 
@@ -129,18 +132,194 @@ before comparing it with the reviewed expectation. Invalid output scores zero.
 
 Readout has no `--json` switch because it emits JSON by default. It rechecks exact-input binding, assessments, typed references, and constraints rather than trusting result payloads. Failed runs produce a nonzero exit status. Inspect failures and coverage as well as occurrence totals.
 
-CLI and Scope share `generateTaxonomyReport()`. It reuses saved evaluations
-without classification or AI calls. JSON is the shared
-`scope/taxonomy-readout/v1` report: `taxonomy_digest`, exact `members`, outcome
-`coverage`, `failed_runs`, and scenario/profile `groups`. Non-success members
-remain visible and do not create assessments. Every occurrence keeps its
-evidence references, including unattributed findings.
+CLI `readout` and Scope share `generateTaxonomyReport()`, without classification
+or AI calls. Its JSON is the aggregate `scope/taxonomy-readout/v1` report:
+`taxonomy_digest`, exact `members`, outcome `coverage`, `failed_runs`, and
+scenario/profile `groups`. Non-success members remain visible and do not
+create assessments. Every occurrence keeps its evidence references.
 
-Processing is in memory: retained input is limited to 128 MiB, JSON to 64 MiB,
-full Markdown to 256 KiB and each resource to 32 MiB. Excesses fail rather
-than truncate. The 250,000-member structural ceiling is not a bounded-memory
-support guarantee. Streaming and authenticated URL loading are deferred.
+Aggregate processing is in memory: retained input is limited to 128 MiB, JSON
+to 64 MiB, full Markdown to 256 KiB and each resource to 32 MiB. Excesses fail
+rather than truncate. The 250,000-member structural ceiling is not a
+bounded-memory guarantee. Streaming and authenticated URL loading are deferred.
 HTTP 401/403, URL userinfo and unsafe redirects fail explicitly.
+
+## `report`
+
+All three report commands are deterministic and make no evaluator or
+report-generation AI calls. Missing evaluations are a valid explicit state,
+not a reason to synthesize assessments. The existing aggregate-only
+`readout` output is not the complete interactive dataset.
+
+### `report prepare`
+
+| Option | Contract |
+| --- | --- |
+| `--taxonomy <path>` | Required pinned manifest; digest, element identities, assessments and evidence are revalidated. |
+| `--baseline-profile <id>` | Required exact reference profile identity. An absent baseline produces Not comparable measurements. |
+| `--output <directory>` | Required prepared data/source destination. |
+| `--inputs <path>` | Repeatable exact ATIF/archive path or quoted glob; cannot accompany `--legacy-zip`. |
+| `--results <path>` | Repeatable stored result files, directories or quoted globs; optional, with missing evaluations explicit. |
+| `--legacy-zip <path>` | Legacy structured readout plus trajectory ZIP; ignores macOS sidecars and rejects unsafe/unsupported JSON. |
+| `--scenario-id <id>` | Required explicit scenario association with `--legacy-zip`. |
+| `--headline-criterion <name>` | Exact imported criterion to lead the first comparison table; renderer remains data-driven. |
+| `--directions <path>` | JSON map of taxonomy element IDs to `higher`, `lower` or `undirected`; unknown element IDs fail. Default: undirected. |
+| `--plugin <specifier>` | Repeatable trusted taxonomy verification plugin; no handler evaluation is run. |
+
+Preparation writes the complete JSON data and a `source/` directory containing
+Observable Markdown, the trusted UI module, CSS, copied data and bundled
+Vega. It emits JSON paths/counts/summaries on stdout. All evaluations are
+retained in full, not fetched later from Scope.
+
+### `report build` and `report preview`
+
+| Option | Contract |
+| --- | --- |
+| `--data <path>` | Required prepared interactive-report JSON; no input/evaluation refresh. |
+| `--output <directory>` | Required static-site destination (`build`) or watch workspace (`preview`). |
+| `--base <path>` | Deployment prefix: `/` or slash-separated URL-safe segments ending in `/`, e.g. `/spfx/`. Default `/`. |
+| `--port <port>` | Preview port, integer 1024–65535; default 3047. Preview binds `127.0.0.1`. |
+| `--presentation <path>` | Optional authored primary-outcome label, separate from measurements; grouping always uses recorded profile configuration. |
+
+Presentation files optionally declare
+`"schema_version": "taxonome/report-presentation/v1"`. `primary_outcome`
+contains `kind` (`taxonomy`, `imported-criterion` or `imported-gate`),
+`metric_key` and a friendly `label`; the exact kind/key must already exist
+in the report. Other fields, including the former `profile_surfaces`
+configuration, are rejected.
+
+Prepared/build/preview source packages include a separate
+`presentation.json` and the trusted comparison helper; measured values
+still come only from complete `report.json`. With no display configuration,
+the original primary label remains. Legacy extension strings stay untyped;
+profile names never establish product identities.
+
+The first table groups automatically by recorded `tools`, `resources`,
+`skills`/`skillRevisions`, `mcpServers`/`mcp_servers` and `extensions` in
+profile metadata, supporting flat snapshots, nested Scope profile versions
+and `configured_capabilities`. Complete resource bindings/parameters remain
+significant; object-key order is canonicalized and array order preserved.
+Model configuration, harness settings, instructions and bookkeeping
+IDs/names do not enter surface identity. Expanded variants show their
+recorded context and full product configuration. Missing inventories stay
+separate; supplied partial inventories are labeled as recorded, not complete.
+Omitted optional capabilities count as empty only on
+structurally complete Scope version snapshots. Generic preparation retains
+declared ATIF inventory and rejects conflicting inventories under one
+profile identity rather than overwriting them.
+
+Visual groups never pool rates, populations or medians. Every variant
+preserves its original denominator and metric n.
+Charts and the secondary measurement picker are under expandable details.
+Only actual comparable non-baseline alternatives appear; unavailable
+measurements remain documented, and a missing primary stays Not comparable.
+There is no manual assignment editor or saved grouping state. Opaque legacy
+strings are not parsed into product identities or instruction fragments;
+different recorded configurations remain distinct. The exact baseline stays
+separate.
+
+The programmatic complete-source contract additionally supports
+`importedResultKind: "scope-attempts"` (one record per actual attempt),
+`comparisonContexts` (complete per-profile recorded contexts; unequal model,
+harness or instruction contexts suppress deltas), and `metricLimitations`
+(element-ID reasons for known telemetry gaps). These are builder/data fields,
+not additional CLI flags. Original assessments and counts remain intact;
+affected comparisons retain `measurement_limitation`/`not_comparable_reason`
+and null deltas. Exact `source_metrics.durationMs` adds an elapsed-seconds
+distribution with original source values, distinct from coding seconds.
+Current/total trajectory and attempt denominators are shown separately.
+
+For known session-local inclusive-prompt sources, programmatic adapters can
+use `aggregateAttemptTokenUsage` and retain its result in
+`source_metrics.token_usage`. Per-call reconciliation, distinct sessions
+and non-overlapping timestamps guard against cumulative/double-counted
+exports. Prompt plus completion is summed once per session, not cached
+tokens again. Partial attempt subtotals remain inspectable but never enter
+complete-token medians; native counters covering only one turn are not a
+fallback attempt total. This is not an implicit CLI inference rule.
+
+`build` stages Framework output before replacing an owned destination. Its
+portable directory contains the HTML entry point, hashed local data/modules/
+runtime/style assets and retained source. Serve it over HTTP beneath the
+configured deployment prefix. Vega is explicitly bundled/imported; Markdown
+Vega fences do not execute charts. This is not a single-file HTML export.
+
+`preview` copies the data once and watches symlinked trusted presentation
+templates. Layout edits refresh the same local URL without evaluating or
+regenerating data. Run it persistently for user review; restart to pick up a
+deliberate data refresh. The preview URL defaults to
+`http://127.0.0.1:3047/`. Default remote fonts are disabled. Framework may
+resolve optional-library metadata during build/startup, honoring an explicit
+HTTPS `npm_config_registry`; report contents are never uploaded.
+
+Both preparation and builds preserve previous valid output when input,
+staging or Framework execution fails. They only replace directories marked
+as Taxonome-owned, emit diagnostics on stderr and fail nonzero on actual
+errors. Missing taxonomy coverage is a successful phase-1 product.
+
+### Interactive JSON v1
+
+The schema identifier is `taxonome/interactive-report/v1`.
+
+| Field | Meaning |
+| --- | --- |
+| `taxonomy`, `profiles`, `scenarios`, `baseline_profile_id`, `headline_metric` | Exact comparison identities, taxonomy digest/elements, explicit directions and first-view measurement selection. |
+| `members` | Complete selected trajectory/root manifest, run associations, normalized identities/hashes, input state/provenance, full local evidence and one explicit coverage slot per element. |
+| `evaluations`, `envelopes` | Full validated evaluation payloads, implementation provenance and exact original envelope/member associations, plus pre-resolved readable evidence nodes. An assessment is retained once, never replicated across trajectories. |
+| `failures`, `failure_records` | Original persisted root errors and exact member associations, without inventing element assessments. |
+| `imported_results` | Separately typed structured legacy run criteria/gates; no imported AI narrative measurements. |
+| `run_metrics` | Complete run-level coding-seconds/token samples with source paths, raw values, member IDs and available/missing/invalid states; deterministic quartiles, whiskers, density and exact contributing sample IDs. Raw source fields also remain in `imported_results.runs[].source_metrics`. |
+| `aggregates` | Shared behavior/source readout aggregates at trajectory/member grain; its source `run_id` references member IDs. |
+| `comparisons`, `summaries` | Counts, explicit units/direction, exact baseline values, percentage-point deltas, verdicts and contributing record references. |
+| `provenance`, `methodology` | Source inventory/hash and denominator/interpretation definitions. |
+
+Coverage distinguishes `observed`, `negative`, `indeterminate`,
+`inapplicable`, `failed`, `missing` and `not-evaluable`. Criteria/gate pass
+rates use `pass / (pass + fail)`; taxonomy prevalence uses
+`observed / (observed + negative)`. Deltas are
+`100 × (profile_rate − baseline_rate)` percentage points. Comparisons require
+matching scenario/metric/direction and nonempty fully assessed populations
+on both sides; absent assessments, skipped verdicts or missing baseline data
+are never favorable zeroes. A lower-is-better taxonomy frequency must have
+an explicit `lower` direction. Undirected frequencies are differences only.
+Mixed dimensions remain visible; no weighted quality score, causal effect,
+statistical significance or unsupported paired-A/B claim is computed.
+
+Every chart has a table equivalent. Filters affect only the view;
+record/evidence navigation uses packaged data without Scope downloads.
+HTML and Vega share Scope Portal's canonical light/dark palette and font
+stacks. Prepare/build bundle the shared stylesheet locally, without a
+Portal runtime or remote font dependency. Presentation-only changes do not
+regenerate report JSON or taxonomy evaluations.
+Run-metric violins use `results.durations.codingSeconds` and
+`results.tokens`: coding-stage seconds are not elapsed wall-clock time, and
+reported tokens are not money. Unqualified duration aliases are retained
+without inferring units. Zero values are valid; non-finite, negative,
+unsafe-range values and fractional token counts are explicitly invalid.
+The SPFx example has 20 valid seconds samples, 30 missing seconds fields
+and 50 token samples. All valid samples and tails remain plotted; no
+outliers are excluded. R-7 quartiles and observed 1.5 IQR whiskers accompany
+a 64-point Gaussian KDE with robust Silverman bandwidth. Width is
+normalized per profile. Fewer than three or constant samples omit density;
+empty metric views show a missing-count table without an invented axis.
+Plot dots and native run-table actions select exact packaged evidence.
+Charts use full wrapped names and separate median annotations. Profiles
+without valid measurements do not consume empty violin columns; notices
+count unavailable profiles and missing/invalid runs, and every cohort stays
+in the tables and JSON. **Full range** is the default. The optional
+**Central range** axis window uses the padded, rounded extent of observed
+cohort whiskers and explicitly counts off-window samples. It never refits
+density or changes summary statistics. Scenario/profile changes reset the
+window to full range; chart regions support keyboard horizontal scrolling.
+
+The implementation is intentionally in-memory: ZIP/prepared-file reads,
+serialized complete JSON and ZIP retained JSON are bounded at 128 MiB;
+members/result envelopes and
+ZIP entries at 10,000. Unsupported boundaries fail explicitly without
+sampling or truncation. Existing ATIF/archive loader limits still apply;
+complete-report size is checked after serialization, not through streaming.
+Large-scale streaming, narrative augmentation and
+Scope hosting/publication are separate workstreams.
 
 ## Credentials and terminal behavior
 

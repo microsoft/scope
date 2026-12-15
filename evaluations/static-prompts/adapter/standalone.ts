@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import {
+  assessmentSchema,
   evaluate,
   parseScopeAtif,
   validateScopeAtif,
@@ -50,13 +51,26 @@ function createStandaloneTarget(
           `${evaluation.error.validation_errors?.map(item => item.code).join(", ") ?? ""}`,
         );
       }
-      return evaluation.result;
+      // Standalone targets expose only fresh producer output, never legacy reads.
+      return assessmentSchema.parse(evaluation.result);
     },
   } as const;
 }
 
 /** JSONL target registry for standalone SDK-only families (not the Azure runner). */
 export const standaloneTargets = {
+  "taxonome-malformed-invocation/default": createStandaloneTarget(
+    "taxonome-malformed-invocation",
+    "beh-malformed-invocation",
+    "packages/ax-taxonomy/fixtures/malformed-invocation-inputs.jsonl",
+    "packages/ax-taxonomy/fixtures/malformed-invocation-ground-truth.json",
+  ),
+  "taxonome-discovered/default": createStandaloneTarget(
+    "taxonome-discovered",
+    "beh-discovered",
+    "packages/ax-taxonomy/fixtures/native-discovery-inputs.jsonl",
+    "packages/ax-taxonomy/fixtures/native-discovery-ground-truth.json",
+  ),
   "taxonome-skipped-invocation/default": createStandaloneTarget(
     "taxonome-skipped-invocation",
     "beh-skipped-invocation",

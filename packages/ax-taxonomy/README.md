@@ -6,6 +6,15 @@ Timeout handlers. The generic loader, evaluation engine, Copilot transport,
 optimization support, and CLI remain in `taxonomy-engine` and `taxonome`.
 Elements implement the normative
 [Trajectory Taxonomy Format](../../docs/architecture/trajectory-taxonomy-format.md).
+Every newly generated assessment includes one assessment-level `reason`
+(1–2000 characters): positives connect citations/roles to the finding;
+negatives explain non-establishment within the supplied trajectory. Deterministic
+handlers use the same strict contract. Historical reasonless completed results
+remain readable without synthesized explanations, but are not valid fresh or
+resumable output. The shared prompt contract hash changes; taxonomy YAML/digests
+do not. Prompt-element `eval` commands below call models and may incur cost;
+offline prompt composition is checked with
+`pnpm --filter static-prompt-evals test:ts` from the repository root.
 
 ## Evaluate the catalog
 
@@ -83,9 +92,21 @@ contaminate JSON stdout. Progress and diagnostics remain on stderr.
 
 ## Authentication and artifacts
 
-Discovered, Malformed Invocation, and Timeout are deterministic and require no
-credentials. Eligible Skipped Invocation, Wrong Discovery, and Content Misused
-inputs may make model calls.
+Timeout is deterministic and requires no credentials.
+Discovered, Skipped Invocation, Wrong Discovery, Content Misused and Malformed Invocation may make model
+calls. Discovery classifiers inspect native ATIF and cite containing steps, not
+only `extra.scope.discoveries`. Configuration or mentions alone are not discovery;
+uncertain evidence is indeterminate. Successful invocation proves encounter by that
+call, not an earlier event. The historical annotation-only discovered handler remains
+available for old pinned taxonomies.
+
+Malformed Invocation uses native calls/arguments, matching recorded tool
+definitions and grounded parser observations. It cites the exact call plus an
+optional same-call validation result, without requiring Scope annotations.
+Auth/permission/not-found/network/runtime/business errors are not malformed
+syntax. Missing schemas/results or ambiguous evidence remain indeterminate;
+positive evidence can survive partial traces. The old deterministic malformed
+handler remains available for historical pinned taxonomies.
 
 Taxonome uses the first non-empty `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, or
 `GITHUB_TOKEN`; otherwise it reads the active account through `gh auth token`.
@@ -107,7 +128,7 @@ Use deterministic elements to process a multi-run export without credentials:
 ```bash
 taxonome run submission.tar.gz \
   --taxonomy packages/ax-taxonomy/taxonomy/taxonomy.yaml \
-  --elements beh-discovered,beh-malformed-invocation,beh-timeout \
+  --elements beh-timeout \
   --output-dir ./taxonome-results \
   --concurrency 4
 

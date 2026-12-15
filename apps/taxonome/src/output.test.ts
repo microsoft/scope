@@ -68,6 +68,27 @@ describe("Taxonome human output", () => {
     expect(output).toContain("Timeout (beh-timeout): deterministic (scope/timeout-v1)");
     expect(output).toContain("Observed: yes");
     expect(output).toContain("call=$.steps[1].tool_calls[0]");
+    expect(output).not.toContain("Reason:");
+  });
+
+  it.each([true, false])("renders the genuine assessment-level reason for observed=%s", observed => {
+    if (positive.status !== "succeeded") throw new Error("Expected succeeded fixture");
+    const reason = observed
+      ? "The cited call records a timeout that interrupted progress."
+      : "This supplied trajectory does not establish a timeout.";
+    const evaluation: Evaluation = {
+      ...positive,
+      result: observed
+        ? { ...positive.result, reason }
+        : { state: "completed", observed: false, reason },
+    };
+    const output = renderRunHuman(
+      { id: "fixture", version: "1" },
+      { id: "run", scenario: { id: "s", label: "Scenario" }, profile: { id: "p", label: "Profile" } },
+      [evaluation],
+    );
+    expect(output).toContain(`Reason: ${reason}`);
+    expect(evaluation.result.reason).toBe(reason);
   });
 
   it("separates runtime failures from detector-quality counts", () => {

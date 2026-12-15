@@ -27,5 +27,9 @@ export function requiresRecordedDiscovery(
   ) {
     return undefined;
   }
-  return { state: "completed", observed: false };
+  return {
+    state: "completed",
+    observed: false,
+    reason: "The supplied complete trajectory records no discovery events required by this element.",
+  };
 }

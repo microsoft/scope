@@ -34,7 +34,7 @@ describe("explicit Taxonome plugins", () => {
     await mkdir(join(cwd, "dist"));
     await writeFile(
       join(cwd, "dist", "helper.mjs"),
-      'export const observed = {state:"completed",observed:true,occurrences:[{evidence:[{role:"call",path:"$.steps[0].tool_calls[0]"}]}]};',
+      'export const observed = {state:"completed",observed:true,reason:"The cited call establishes this fixture behavior.",occurrences:[{evidence:[{role:"call",path:"$.steps[0].tool_calls[0]"}]}]};',
     );
     await writeFile(
       join(cwd, "dist", "handlers.mjs"),
@@ -85,7 +85,7 @@ export default {
   handlers: {
     "acme/package-v1": {
       configSchema: { parse(value) { return value ?? {}; } },
-      evaluate() { return {state:"completed",observed:false}; }
+      evaluate() { return {state:"completed",observed:false,reason:"The supplied trajectory does not establish this fixture behavior."}; }
     }
   }
 };`);

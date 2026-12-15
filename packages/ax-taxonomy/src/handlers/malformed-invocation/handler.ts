@@ -47,7 +47,10 @@ function evaluateMalformedInvocation(
   }
 
   if (occurrences.length) {
-    return { state: "completed", observed: true, occurrences };
+    return {
+      state: "completed", observed: true, occurrences,
+      reason: "Each occurrence connects its call to that call's recorded input-validation issues, establishing an invalid invocation.",
+    };
   }
   if (
     input.atif.extra?.scope?.trajectory_state !== "complete" ||
@@ -58,7 +61,10 @@ function evaluateMalformedInvocation(
       reason: "Tool-call input validation evidence is incomplete or unknown.",
     };
   }
-  return { state: "completed", observed: false };
+  return {
+    state: "completed", observed: false,
+    reason: "The supplied complete trajectory records no invalid input validations; any recorded calls have valid input-validation status.",
+  };
 }
 
 /** Registry entry referenced by YAML as `scope/malformed-invocation-v1`. */

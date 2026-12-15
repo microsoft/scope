@@ -50,7 +50,7 @@ const validResult = {
         normalization: "scope/taxonome-normalized-atif/v1",
         sha256: "b".repeat(64),
       },
-      result: { state: "completed", observed: false },
+      result: { state: "completed", observed: false, reason: "Synthetic fixture has no matching observation." },
     },
   ],
 };

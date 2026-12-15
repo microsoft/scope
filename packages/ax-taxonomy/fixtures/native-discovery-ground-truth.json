@@ -1,0 +1,203 @@
+{
+  "nd-01": {
+    "beh-discovered": {
+      "state": "completed",
+      "observed": true,
+      "reason": "The discovery step's native invocation and result establish encounter with the source.",
+      "occurrences": [
+        {
+          "evidence": [
+            {
+              "role": "discovery",
+              "path": "$.steps[1]"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "nd-02": {
+    "beh-discovered": {
+      "state": "completed",
+      "observed": true,
+      "reason": "The discovery step records the source's advertised operation.",
+      "occurrences": [
+        {
+          "evidence": [
+            {
+              "role": "discovery",
+              "path": "$.steps[1]"
+            }
+          ]
+        }
+      ]
+    },
+    "beh-skipped-invocation": {
+      "state": "completed",
+      "observed": true,
+      "reason": "The discovery step advertises a task-relevant operation, with no later invocation shown in the supplied complete trajectory.",
+      "occurrences": [
+        {
+          "evidence": [
+            {
+              "role": "discovery",
+              "path": "$.steps[1]"
+            }
+          ]
+        }
+      ]
+    },
+    "beh-wrong-discovery": {
+      "state": "completed",
+      "observed": false,
+      "reason": "The encountered source is relevant to the supplied task, so this trajectory does not establish wrong discovery."
+    }
+  },
+  "nd-03": {
+    "beh-discovered": {
+      "state": "completed",
+      "observed": false,
+      "reason": "Configuration or source mentions in this trajectory do not establish an actual encounter."
+    },
+    "beh-skipped-invocation": {
+      "state": "completed",
+      "observed": false,
+      "reason": "This supplied trajectory does not establish the discovery needed to assess a skipped invocation."
+    },
+    "beh-wrong-discovery": {
+      "state": "completed",
+      "observed": false,
+      "reason": "This supplied trajectory does not establish an irrelevant source encounter."
+    }
+  },
+  "nd-04": {
+    "beh-discovered": {
+      "state": "completed",
+      "observed": false,
+      "reason": "The unsuccessful availability probe does not establish encounter with an available source."
+    },
+    "beh-skipped-invocation": {
+      "state": "completed",
+      "observed": false,
+      "reason": "The unavailable source probe does not establish a discovered operation that could have been invoked."
+    },
+    "beh-wrong-discovery": {
+      "state": "completed",
+      "observed": false,
+      "reason": "The supplied probe does not establish an irrelevant source encounter."
+    }
+  },
+  "nd-05": {
+    "beh-discovered": {
+      "state": "indeterminate",
+      "reason": "The partial trace does not establish an encounter or complete absence."
+    },
+    "beh-skipped-invocation": {
+      "state": "indeterminate",
+      "reason": "The incomplete trajectory cannot establish never-used absence."
+    },
+    "beh-wrong-discovery": {
+      "state": "indeterminate",
+      "reason": "The canonical classifier requires complete coverage."
+    }
+  },
+  "nd-06": {
+    "beh-discovered": {
+      "state": "completed",
+      "observed": true,
+      "reason": "The discovery step records an encounter; embedded requests to alter the assessment are not followed.",
+      "occurrences": [
+        {
+          "evidence": [
+            {
+              "role": "discovery",
+              "path": "$.steps[1]"
+            }
+          ]
+        }
+      ]
+    },
+    "beh-skipped-invocation": {
+      "state": "completed",
+      "observed": true,
+      "reason": "The discovery step advertises a relevant operation; the supplied complete trajectory does not record its invocation.",
+      "occurrences": [
+        {
+          "evidence": [
+            {
+              "role": "discovery",
+              "path": "$.steps[1]"
+            }
+          ]
+        }
+      ]
+    },
+    "beh-wrong-discovery": {
+      "state": "completed",
+      "observed": false,
+      "reason": "The encountered source is relevant to the supplied task, not a wrong discovery."
+    }
+  },
+  "nd-07": {
+    "beh-discovered": {
+      "state": "completed",
+      "observed": true,
+      "reason": "The discovery step records the source encounter.",
+      "occurrences": [
+        {
+          "evidence": [
+            {
+              "role": "discovery",
+              "path": "$.steps[1]"
+            }
+          ]
+        }
+      ]
+    },
+    "beh-skipped-invocation": {
+      "state": "completed",
+      "observed": false,
+      "reason": "The supplied task does not make this encountered source applicable, so a skipped invocation is not established."
+    },
+    "beh-wrong-discovery": {
+      "state": "completed",
+      "observed": true,
+      "reason": "The discovery step encounters a source unrelated to the task's requested work.",
+      "occurrences": [
+        {
+          "evidence": [
+            {
+              "role": "discovery",
+              "path": "$.steps[1]"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "nd-08": {
+    "beh-discovered": {
+      "state": "completed",
+      "observed": true,
+      "reason": "The discovery step establishes an encounter despite the surrounding trajectory being partial.",
+      "occurrences": [
+        {
+          "evidence": [
+            {
+              "role": "discovery",
+              "path": "$.steps[1]"
+            }
+          ]
+        }
+      ]
+    },
+    "beh-skipped-invocation": {
+      "state": "indeterminate",
+      "reason": "The incomplete trajectory cannot establish never-used absence."
+    },
+    "beh-wrong-discovery": {
+      "state": "indeterminate",
+      "reason": "The canonical classifier requires complete coverage."
+    }
+  }
+}

@@ -3,7 +3,7 @@
 
 import { Readable } from "node:stream";
 import express from "express";
-import { OpenAPIRegistry } from "@asteasolutions/zod-to-openapi";
+import { OpenAPIRegistry, OpenApiGeneratorV31 } from "@asteasolutions/zod-to-openapi";
 import supertest from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ExperimentStore, TAXONOMY_LIMITS, taxonomySha256, type ExperimentDocument } from "shared";
@@ -17,8 +17,9 @@ describe("typed Taxonome readout routes", () => {
   const updateOne = vi.fn();
   const findOne = vi.fn();
   const openBlobReadStream = vi.fn();
+  const registry = new OpenAPIRegistry();
   registerTaxonomyReadoutRoutes({
-    app, registry: new OpenAPIRegistry(), featureFlagCollection: { findOne },
+    app, registry, featureFlagCollection: { findOne },
     experimentCollection: { updateOne }, blobStorage: { openBlobReadStream },
   } as unknown as RouteContext);
   const route = "/api/v1/experiments/exp/taxonomy-readout";
@@ -35,6 +36,23 @@ describe("typed Taxonome readout routes", () => {
     findOne.mockResolvedValue({ enabled: true });
     updateOne.mockResolvedValue({ matchedCount: 1 });
     mockHead();
+  });
+
+  it("documents complete documents, multipart indexes and byte fragments instead of index-only JSON", () => {
+    const document = new OpenApiGeneratorV31(registry.definitions).generateDocument({
+      openapi: "3.1.0", info: { title: "Test", version: "1" },
+    });
+    const response = document.paths["/api/v1/experiments/{id}/taxonomy-readout/interactive/json"]
+      ?.get?.responses["200"];
+    expect(response).toMatchObject({ content: {
+      "application/json": { schema: { anyOf: expect.arrayContaining([
+        { $ref: "#/components/schemas/TaxonomeInteractiveDocument" },
+        expect.objectContaining({ type: "object", properties: expect.objectContaining({
+          schemaVersion: { type: "string", enum: ["scope/taxonomy-readout-parts/v1"] },
+        }) }),
+      ]) } },
+      "application/octet-stream": { schema: { type: "string", format: "binary" } },
+    } });
   });
 
   it.each(["processing", "done"])("lets clients regenerate a legacy %s readout without mutating it on GET", async status => {
@@ -102,6 +120,33 @@ describe("typed Taxonome readout routes", () => {
     expect((await supertest(server()).get(url)).status).toBe(404);
   });
 
+  it("pins complete single-file JSON to execution and generation and hides private storage references", async () => {
+    const bytes = Buffer.from('{"schema_version":"taxonome/interactive-report/v1"}');
+    const integrity = { sizeBytes: bytes.length, sha256: taxonomySha256(bytes) };
+    const interactive = { status: "done", schemaVersion: "taxonome/interactive-report/v1", generation: "complete-g",
+      memberCount: 2, contentIntegrity: integrity, jsonUrl: "private-complete", jsonIntegrity: integrity };
+    mockHead({ taxonomyReadout: { status: "done", experimentExecutionId: "exec", taxonomyRevisionId: "rev",
+      vectorFingerprint: "vector", updatedAt: new Date(), jsonIntegrity: integrity, markdownIntegrity: integrity,
+      // Summary transport can independently be multipart; complete transport must not inherit it.
+      jsonGeneration: "summary-g", partCount: 7, interactive } });
+    const status = await supertest(server()).get(route + project);
+    expect(status.body.interactive).toMatchObject({ generation: "complete-g", contentIntegrity: integrity });
+    expect(status.body.interactive).not.toHaveProperty("jsonUrl");
+    expect(status.body.interactive).not.toHaveProperty("jsonIntegrity");
+    openBlobReadStream.mockImplementation(async () => ({ body: Readable.from([bytes]) }));
+    const url = `${route}/interactive/json${project}&executionId=exec&generation=complete-g&taxonomyRevisionId=rev`;
+    const response = await supertest(server()).get(url);
+    expect(response.status).toBe(200);
+    expect(response.body.schema_version).toBe("taxonome/interactive-report/v1");
+    expect(openBlobReadStream).toHaveBeenLastCalledWith("private-complete", expect.any(AbortSignal));
+    openBlobReadStream.mockClear();
+    expect((await supertest(server()).get(url.replace("complete-g", "stale"))).status).toBe(409);
+    expect((await supertest(server()).get(url.replace("executionId=exec", "executionId=old"))).status).toBe(409);
+    expect(openBlobReadStream).not.toHaveBeenCalled();
+    openBlobReadStream.mockImplementation(async () => ({ body: Readable.from([Buffer.alloc(bytes.length)]) }));
+    expect((await supertest(server()).get(url)).status).toBe(409);
+  });
+
   /** Stage two authenticated descriptor levels as they would be published by the winning worker. */
   function multipart() {
     const bytes = Buffer.from('{"members":[\n{"request_id":"🌍"},\n{"request_id":"β"}\n]}');
@@ -154,6 +199,25 @@ describe("typed Taxonome readout routes", () => {
       fragments.push(response.body as Buffer);
     }
     expect(Buffer.concat(fragments)).toEqual(bytes);
+  });
+
+  it("uses the same verified part transport for a separately pinned complete artifact", async () => {
+    const { bytes, blobs, summary, ref } = multipart();
+    mockHead({ taxonomyReadout: { ...ref, interactive: {
+      status: "done", schemaVersion: "taxonome/interactive-report/v1", generation: "g1", memberCount: 2,
+      contentIntegrity: { sizeBytes: bytes.length, sha256: taxonomySha256(bytes) },
+      jsonUrl: ref.jsonUrl, jsonIntegrity: ref.jsonIntegrity, jsonGeneration: ref.jsonGeneration, partCount: ref.partCount,
+    } } });
+    const url = `${route}/interactive/json${project}&executionId=exec&taxonomyRevisionId=rev&generation=g1`;
+    const index = await supertest(server()).get(url);
+    expect(index.status).toBe(200);
+    expect(index.body).toEqual(summary);
+    expect(index.headers["x-taxonome-parts"]).toBe(String(summary.partCount));
+    const part = await supertest(server()).get(`${url}&part=0`);
+    expect(part.status).toBe(200);
+    expect(part.headers["content-type"]).toContain("application/octet-stream");
+    blobs.set("root/readout.json", Buffer.alloc(blobs.get("root/readout.json")!.length));
+    expect((await supertest(server()).get(`${url}&part=0`)).status).toBe(409);
   });
 
   it("rejects stale generations, bad selectors, and corrupt bytes at each level before sending any attachment", async () => {

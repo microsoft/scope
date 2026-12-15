@@ -4,6 +4,7 @@
   "assessment": {
     "state": "completed",
     "observed": true,
+    "reason": "The cited evidence establishes this fixture behavior.",
     "occurrences": [
       {
         "evidence": [

@@ -90,7 +90,7 @@ describe("generic taxonomy engine", () => {
         atif: repeated,
         expected: {
           state: "completed" as const,
-          observed: true as const,
+          observed: true as const, reason: "The cited evidence establishes this fixture behavior.",
           occurrences: [{
             evidence: [{ role: "step", path: "$.steps[2]" }],
           }],
@@ -100,7 +100,7 @@ describe("generic taxonomy engine", () => {
         atif: firstRequest,
         expected: {
           state: "completed" as const,
-          observed: false as const,
+          observed: false as const, reason: "The supplied fixture trajectory does not establish this behavior.",
         },
       },
     ];
@@ -114,7 +114,7 @@ describe("generic taxonomy engine", () => {
         return promptSuccess(observed
           ? {
               state: "completed",
-              observed: true,
+              observed: true, reason: "The cited evidence establishes this fixture behavior.",
               occurrences: [{
                 evidence: [{
                   role: "step",
@@ -122,7 +122,7 @@ describe("generic taxonomy engine", () => {
                 }],
               }],
             }
-          : { state: "completed", observed: false });
+          : { state: "completed", observed: false, reason: "The supplied fixture trajectory does not establish this behavior." });
       }),
     };
 
@@ -153,7 +153,7 @@ describe("generic taxonomy engine", () => {
     const executor = {
       evaluate: vi.fn(async (_element, _input, signal?: AbortSignal) => {
         expect(signal).toBe(controller.signal);
-        return promptSuccess({ state: "completed", observed: false });
+        return promptSuccess({ state: "completed", observed: false, reason: "The supplied fixture trajectory does not establish this behavior." });
       }),
     };
 
@@ -165,7 +165,7 @@ describe("generic taxonomy engine", () => {
     );
     expect(evaluation).toMatchObject({
       status: "succeeded",
-      result: { state: "completed", observed: false },
+      result: { state: "completed", observed: false, reason: "The supplied fixture trajectory does not establish this behavior." },
       input: {
         normalization: "scope/taxonome-normalized-atif/v1",
         trajectory_id: "engine-test-document",
@@ -202,7 +202,7 @@ describe("generic taxonomy engine", () => {
     );
     expect(negative).toMatchObject({
       status: "succeeded",
-      result: { state: "completed", observed: false },
+      result: { state: "completed", observed: false, reason: expect.any(String) },
     });
 
     const partial = structuredClone(complete);
@@ -298,7 +298,7 @@ describe("generic taxonomy engine", () => {
     const promptExecutor = {
       evaluate: vi.fn(async () => promptSuccess({
         state: "completed",
-        observed: false,
+        observed: false, reason: "The supplied fixture trajectory does not establish this behavior.",
       })),
     };
     const [withFallbackTask] = await evaluate(
@@ -314,7 +314,7 @@ describe("generic taxonomy engine", () => {
     const taxonomy = await neutralTaxonomy();
     const executor = {
       evaluate: vi.fn(async () => promptSuccess(
-        { state: "completed", observed: false },
+        { state: "completed", observed: false, reason: "The supplied fixture trajectory does not establish this behavior." },
         [
           { attempt: 1, kind: "initial", outcome: "invalid_output" },
           { attempt: 2, kind: "repair", outcome: "succeeded" },
@@ -343,7 +343,7 @@ describe("generic taxonomy engine", () => {
     const taxonomy = await neutralTaxonomy();
     const executor = {
       evaluate: vi.fn(async () => promptSuccess(
-        JSON.stringify({ state: "completed", observed: false }),
+        JSON.stringify({ state: "completed", observed: false, reason: "The supplied fixture trajectory does not establish this behavior." }),
       )),
     };
     const [evaluation] = await evaluate(
@@ -358,6 +358,27 @@ describe("generic taxonomy engine", () => {
         code: "invalid_output",
         validation_errors: [{ code: "schema_mismatch" }],
       },
+    });
+
+    expect(executor.evaluate).toHaveBeenCalledOnce();
+  });
+
+  it("rejects a reasonless fresh prompt result even when the executor reports success", async () => {
+    const taxonomy = await neutralTaxonomy();
+    const executor = {
+      evaluate: vi.fn(async () => promptSuccess({ state: "completed", observed: false })),
+    };
+    const [evaluation] = await evaluate(
+      { atif: simpleAtif(), taxonomy }, ["test-observation"], executor,
+    );
+    expect(evaluation).toMatchObject({
+      status: "failed",
+      error: { code: "invalid_output", validation_errors: [
+        expect.objectContaining({ code: "schema_mismatch", output_path: "$.reason" }),
+      ] },
+      implementation: { attempts: [
+        { attempt: 1, kind: "initial", outcome: "invalid_output" },
+      ] },
     });
     expect(executor.evaluate).toHaveBeenCalledOnce();
   });
@@ -465,9 +486,9 @@ describe("generic taxonomy engine", () => {
     const directory = await mkdtemp(join(tmpdir(), "taxonome-engine-invalid-"));
     try {
       const handlers = new HandlerRegistry();
-      const handler = vi.fn(() => ({
+      const handler = vi.fn<() => unknown>(() => ({
         state: "completed",
-        observed: true,
+        observed: true, reason: "The cited evidence establishes this fixture behavior.",
         occurrences: [{
           evidence: [{ role: "step", path: "$.steps[99]" }],
         }],
@@ -533,6 +554,20 @@ elements:
       }]);
       expect(handler).toHaveBeenCalledOnce();
       expect(executor.evaluate).toHaveBeenCalledOnce();
+
+      // Plugin code cannot use the persisted-read exception to omit a fresh reason.
+      handler.mockReturnValueOnce({ state: "completed", observed: false });
+      const [legacyShapedPlugin] = await evaluate(
+        { atif: simpleAtif(), taxonomy: deterministic }, ["invalid"], executor,
+      );
+      expect(legacyShapedPlugin).toMatchObject({
+        status: "failed",
+        error: { code: "invalid_output", validation_errors: [
+          expect.objectContaining({ code: "schema_mismatch", output_path: "$.reason" }),
+        ] },
+      });
+      expect(handler).toHaveBeenCalledTimes(2);
+      expect(executor.evaluate).toHaveBeenCalledOnce();
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -547,7 +582,7 @@ elements:
       ["test-observation", "test-observation"],
       {
         evaluate: async () =>
-          promptSuccess({ state: "completed", observed: false }),
+          promptSuccess({ state: "completed", observed: false, reason: "The supplied fixture trajectory does not establish this behavior." }),
       },
     )).rejects.toThrow("unique element selection");
   });

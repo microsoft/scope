@@ -18,10 +18,17 @@ const evidenceTypeSchema = z.enum([
   "scope.input_validation_issue",
 ]);
 
+const reasonSchema = z.string().min(1).max(2_000).regex(
+  /\S/,
+  "reason must contain non-whitespace text",
+);
+
+/** Fresh platform artifacts use the mandatory assessment-level reason contract. */
 const assessmentSchema = z.union([
   z.object({
     state: z.literal("completed"),
     observed: z.literal(true),
+    reason: reasonSchema,
     occurrences: z.array(
       z.object({
         evidence: z.array(
@@ -36,10 +43,11 @@ const assessmentSchema = z.union([
   z.object({
     state: z.literal("completed"),
     observed: z.literal(false),
+    reason: reasonSchema,
   }).strict(),
   z.object({
     state: z.enum(["indeterminate", "inapplicable"]),
-    reason: z.string().min(1).max(2_000),
+    reason: reasonSchema,
   }).strict(),
 ]);
 

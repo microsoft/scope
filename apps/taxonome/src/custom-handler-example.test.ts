@@ -38,7 +38,7 @@ describe("custom retry handler output contract", () => {
 
     const sample = {
       state: "completed",
-      observed: false,
+      observed: false, reason: "The supplied fixture trajectory does not establish this behavior.",
     } as const;
     expect(assessmentSchema.parse(sample)).toEqual(sample);
   });
@@ -98,7 +98,7 @@ describe("custom retry handler output contract", () => {
     const result = retryHandler.evaluate(input, { min_attempts: 2 });
     expect(result).toEqual({
       state: "completed",
-      observed: true,
+      observed: true, reason: expect.any(String),
       occurrences: [{
         evidence: [{
           role: "call",

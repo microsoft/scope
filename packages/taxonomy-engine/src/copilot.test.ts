@@ -436,7 +436,7 @@ describe("Ax custom SDK provider contract (offline)", () => {
       .mockResolvedValueOnce({
         content: `Observation: ${JSON.stringify({
           state: "completed",
-          observed: true,
+          observed: true, reason: "The cited evidence establishes this fixture behavior.",
           occurrences: [{
             evidence: [{ role: "step", path: "$.steps[99]" }],
           }],
@@ -447,7 +447,7 @@ describe("Ax custom SDK provider contract (offline)", () => {
         return {
           content: `Observation: ${JSON.stringify({
             state: "completed",
-            observed: true,
+            observed: true, reason: "The cited evidence establishes this fixture behavior.",
             occurrences: [{
               evidence: [{ role: "step", path: "$.steps[0]" }],
             }],
@@ -472,7 +472,7 @@ describe("Ax custom SDK provider contract (offline)", () => {
       },
       result: {
         state: "completed",
-        observed: true,
+        observed: true, reason: "The cited evidence establishes this fixture behavior.",
       },
     });
     expect(complete).toHaveBeenCalledTimes(2);
@@ -493,7 +493,7 @@ describe("Ax custom SDK provider contract (offline)", () => {
       .mockResolvedValueOnce({
         content: `Observation: ${JSON.stringify({
           state: "completed",
-          observed: false,
+          observed: false, reason: "The supplied fixture trajectory does not establish this behavior.",
         })}`,
       });
 
@@ -530,7 +530,7 @@ describe("Ax custom SDK provider contract (offline)", () => {
       .mockResolvedValueOnce({
         content: `Observation: ${JSON.stringify({
           state: "completed",
-          observed: true,
+          observed: true, reason: "The cited evidence establishes this fixture behavior.",
           occurrences: [{
             Evidence: [{ role: "step", path: "$.steps[0]" }],
           }],
@@ -545,7 +545,7 @@ describe("Ax custom SDK provider contract (offline)", () => {
         return {
           content: `Observation: ${JSON.stringify({
             state: "completed",
-            observed: true,
+            observed: true, reason: "The cited evidence establishes this fixture behavior.",
             occurrences: [{
               evidence: [{ role: "step", path: "$.steps[0]" }],
             }],
@@ -567,7 +567,7 @@ describe("Ax custom SDK provider contract (offline)", () => {
   it.each([
     {
       state: "completed",
-      observed: false,
+      observed: false, reason: "The supplied fixture trajectory does not establish this behavior.",
     },
     {
       state: "indeterminate",
@@ -626,7 +626,7 @@ describe("Ax custom SDK provider contract (offline)", () => {
     const complete = vi.fn()
       .mockResolvedValueOnce({
         content: `Observation: ${JSON.stringify(
-          JSON.stringify({ state: "completed", observed: false }),
+          JSON.stringify({ state: "completed", observed: false, reason: "The supplied fixture trajectory does not establish this behavior." }),
         )}`,
       })
       .mockResolvedValueOnce({
@@ -665,17 +665,20 @@ describe("Ax custom SDK provider contract (offline)", () => {
   });
 
   it.each([
+    ["legacy reasonless completed assessment", {
+      state: "completed", observed: false,
+    }],
     ["wrong envelope depth", {
-      observation: { state: "completed", observed: false },
+      observation: { state: "completed", observed: false, reason: "The supplied fixture trajectory does not establish this behavior." },
     }],
     ["extra assessment key", {
       state: "completed",
-      observed: false,
+      observed: false, reason: "The supplied fixture trajectory does not establish this behavior.",
       extra: true,
     }],
     ["wrong nested evidence shape", {
       state: "completed",
-      observed: true,
+      observed: true, reason: "The cited evidence establishes this fixture behavior.",
       occurrences: [{ evidence: { role: "step", path: "$.steps[0]" } }],
     }],
   ])("corrects %s through the shared assertion", async (_label, invalid) => {
@@ -695,7 +698,7 @@ describe("Ax custom SDK provider contract (offline)", () => {
       .mockResolvedValueOnce({
         content: `Observation: ${JSON.stringify({
           state: "completed",
-          observed: false,
+          observed: false, reason: "The supplied fixture trajectory does not establish this behavior.",
         })}`,
       });
 
@@ -845,7 +848,7 @@ describe("Ax custom SDK provider contract (offline)", () => {
         return {
           content: `Observation: ${JSON.stringify({
             state: "completed",
-            observed: true,
+            observed: true, reason: "The cited evidence establishes this fixture behavior.",
             occurrences: [{
               evidence: [
                 {
@@ -869,7 +872,7 @@ describe("Ax custom SDK provider contract (offline)", () => {
         return {
           content: `Observation: ${JSON.stringify({
             state: "completed",
-            observed: true,
+            observed: true, reason: "The cited evidence establishes this fixture behavior.",
             occurrences: [{
               evidence: [
                 {
@@ -911,7 +914,7 @@ describe("Ax custom SDK provider contract (offline)", () => {
       .mockResolvedValueOnce({
         content: `Observation: ${JSON.stringify({
           state: "completed",
-          observed: true,
+          observed: true, reason: "The cited evidence establishes this fixture behavior.",
           occurrences: [{
             evidence: [
               { role: "call", path: "$.steps[1]" },
@@ -929,7 +932,7 @@ describe("Ax custom SDK provider contract (offline)", () => {
         return {
           content: `Observation: ${JSON.stringify({
             state: "completed",
-            observed: false,
+            observed: false, reason: "The supplied fixture trajectory does not establish this behavior.",
           })}`,
         };
       });
@@ -973,7 +976,7 @@ describe("Ax custom SDK provider contract (offline)", () => {
       return {
         content: `Observation: ${JSON.stringify({
           state: "completed",
-          observed: true,
+          observed: true, reason: "The cited evidence establishes this fixture behavior.",
           occurrences: [{
             evidence: [{ role: "step", path }],
           }],

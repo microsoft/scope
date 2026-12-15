@@ -10,9 +10,16 @@ export type TaxonomyAssessment =
   | {
       state: "completed";
       observed: true;
+      /** Evaluator explanation; absent only on historical persisted results. */
+      reason?: string;
       occurrences: Array<{ evidence: TaxonomyEvidenceReference[] }>;
     }
-  | { state: "completed"; observed: false }
+  | {
+      state: "completed";
+      observed: false;
+      /** Evaluator explanation; absent only on historical persisted results. */
+      reason?: string;
+    }
   | { state: "indeterminate"; reason: string }
   | { state: "inapplicable"; reason: string };
 
@@ -75,9 +82,14 @@ function optionalString(
   return candidate;
 }
 
-function parseAssessment(value: unknown): TaxonomyAssessment {
+/** Historical-read boundary: preserve genuine reasons and never synthesize one. */
+function parsePersistedAssessment(value: unknown): TaxonomyAssessment {
   const assessment = object(value, "Taxonome assessment");
   const state = string(assessment, "state", "Taxonome assessment");
+  const reason = optionalString(assessment, "reason");
+  if (reason !== undefined && (reason.length === 0 || reason.length > 2_000)) {
+    throw new Error("Invalid Taxonome assessment.reason");
+  }
   if (state === "indeterminate" || state === "inapplicable") {
     return {
       state,
@@ -87,13 +99,16 @@ function parseAssessment(value: unknown): TaxonomyAssessment {
   if (state !== "completed" || typeof assessment.observed !== "boolean") {
     throw new Error("Invalid Taxonome assessment state");
   }
-  if (!assessment.observed) return { state, observed: false };
+  if (!assessment.observed) {
+    return { state, observed: false, ...(reason !== undefined ? { reason } : {}) };
+  }
   if (!Array.isArray(assessment.occurrences)) {
     throw new Error("Invalid Taxonome assessment occurrences");
   }
   return {
     state,
     observed: true,
+    ...(reason !== undefined ? { reason } : {}),
     occurrences: assessment.occurrences.map((candidate) => {
       const occurrence = object(candidate, "Taxonome occurrence");
       if (!Array.isArray(occurrence.evidence)) {
@@ -112,7 +127,7 @@ function parseAssessment(value: unknown): TaxonomyAssessment {
   };
 }
 
-/** Validates the browser boundary while retaining the typed result document. */
+/** Reads persisted API results, preserving completed reasons or historical absence. */
 export function parseTaxonomyRunResult(value: unknown): TaxonomyRunResult {
   const root = object(value, "Taxonome result");
   const run = object(root.run, "Taxonome result.run");
@@ -177,7 +192,7 @@ export function parseTaxonomyRunResult(value: unknown): TaxonomyRunResult {
     const input = object(evaluation.input, "Taxonome evaluation.input");
     const result =
       status === "succeeded"
-        ? parseAssessment(evaluation.result)
+        ? parsePersistedAssessment(evaluation.result)
         : undefined;
     const errorValue =
       status === "failed"

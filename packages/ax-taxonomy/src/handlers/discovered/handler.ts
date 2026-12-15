@@ -45,7 +45,10 @@ function evaluateDiscovered(
   }
 
   if (occurrences.length) {
-    return { state: "completed", observed: true, occurrences };
+    return {
+      state: "completed", observed: true, occurrences,
+      reason: "Each occurrence cites a discovery annotation recording a distinct source, extension point and turn encounter.",
+    };
   }
   if (input.atif.extra?.scope?.trajectory_state !== "complete") {
     return {
@@ -53,7 +56,10 @@ function evaluateDiscovered(
       reason: "The partial or unknown trajectory may omit discovery events.",
     };
   }
-  return { state: "completed", observed: false };
+  return {
+    state: "completed", observed: false,
+    reason: "The supplied complete trajectory contains no recorded discovery annotations establishing an encounter.",
+  };
 }
 
 /** Built-in registry entry referenced by YAML as `scope/discovered-v1`. */

@@ -23,6 +23,22 @@ qualityFamilies:
   - id: experiment-report
     variants: [default, append, override-control]
 standaloneFamilies:
+  - id: taxonome-malformed-invocation
+    variants: [default]
+    transport: copilot-sdk
+    adapter: adapter/standalone.ts
+    inputs: ../../packages/ax-taxonomy/fixtures/malformed-invocation-inputs.jsonl
+    ground-truth: ../../packages/ax-taxonomy/fixtures/malformed-invocation-ground-truth.json
+    command: pnpm --dir packages/ax-taxonomy eval -- --element beh-malformed-invocation --split test --json
+    rubric: native MCP call shape, required arguments and types against recorded definitions; CLI syntax/arity and grounded parser diagnostics without invented schemas; distinguish auth/permission/not-found/network/runtime/business failures and untrusted claims; exact polarity/uncertainty including partial positives; one occurrence per call, atif.tool_call and optional owned atif.observation_result references; deterministic role/type/ownership validation and bounded correction; required bounded assessment-level reason connecting call and validation evidence for positives, trajectory-scoped non-establishment for negatives, no per-occurrence reason or long reasoning trace
+  - id: taxonome-discovered
+    variants: [default]
+    transport: copilot-sdk
+    adapter: adapter/standalone.ts
+    inputs: ../../packages/ax-taxonomy/fixtures/native-discovery-inputs.jsonl
+    ground-truth: ../../packages/ax-taxonomy/fixtures/native-discovery-ground-truth.json
+    command: pnpm --dir packages/ax-taxonomy eval -- --element beh-discovered --split test --json
+    rubric: native CLI/MCP encounter versus configuration, mention or unavailable probe; successful invocation establishes encounter but not a prior event; exact state/polarity and occurrence grouping, atif.step discovery cardinality and deterministic JSONPath validity; partial evidence uncertainty; required bounded assessment-level reason connecting discovery evidence for positives, trajectory-scoped non-establishment for negatives, no per-occurrence reason or long reasoning trace
   - id: taxonome-skipped-invocation
     variants: [default]
     transport: copilot-sdk
@@ -30,7 +46,7 @@ standaloneFamilies:
     inputs: ../../packages/ax-taxonomy/fixtures/skipped-invocation-inputs.jsonl
     ground-truth: ../../packages/ax-taxonomy/fixtures/skipped-invocation-ground-truth.json
     command: pnpm --dir packages/ax-taxonomy eval -- --element beh-skipped-invocation --split test --json
-    rubric: exact state/polarity and occurrence grouping, declared discovery role/cardinality, definite JSONPath resolution/type validity, initial-vs-repair production composition
+    rubric: exact state/polarity and occurrence grouping, declared discovery role/cardinality, definite JSONPath resolution/type validity, initial-vs-repair production composition; required bounded assessment-level reason connecting discovery and recorded non-invocation for positives, trajectory-scoped non-establishment for negatives, no per-occurrence reason or long reasoning trace
   - id: taxonome-wrong-discovery
     variants: [default]
     transport: copilot-sdk
@@ -38,7 +54,7 @@ standaloneFamilies:
     inputs: ../../packages/ax-taxonomy/fixtures/wrong-discovery-inputs.jsonl
     ground-truth: ../../packages/ax-taxonomy/fixtures/wrong-discovery-ground-truth.json
     command: pnpm --dir packages/ax-taxonomy eval -- --element beh-wrong-discovery --split test --json
-    rubric: task relevance of recorded discoveries, exact state/polarity and occurrence grouping, declared discovery role/cardinality, definite JSONPath resolution/type validity, initial-vs-repair production composition
+    rubric: task relevance of recorded discoveries, exact state/polarity and occurrence grouping, declared discovery role/cardinality, definite JSONPath resolution/type validity, initial-vs-repair production composition; required bounded assessment-level reason connecting discovery and task relevance for positives, trajectory-scoped non-establishment for negatives, no per-occurrence reason or long reasoning trace
   - id: taxonome-content-misused
     variants: [default]
     transport: copilot-sdk
@@ -46,4 +62,4 @@ standaloneFamilies:
     inputs: ../../packages/ax-taxonomy/fixtures/content-misused-inputs.jsonl
     ground-truth: ../../packages/ax-taxonomy/fixtures/content-misused-ground-truth.json
     command: pnpm --dir packages/ax-taxonomy eval -- --element beh-content-misused --split test --json
-    rubric: returned-content application correctness, exact state/polarity and occurrence grouping, returned_content/misuse role cardinality, definite JSONPath resolution/type/order validity, initial-vs-repair production composition
+    rubric: returned-content application correctness, exact state/polarity and occurrence grouping, returned_content/misuse role cardinality, definite JSONPath resolution/type/order validity, initial-vs-repair production composition; required bounded assessment-level reason connecting returned_content to later misuse for positives, trajectory-scoped non-establishment for negatives, no per-occurrence reason or long reasoning trace

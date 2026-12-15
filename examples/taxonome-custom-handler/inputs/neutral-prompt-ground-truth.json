@@ -3,6 +3,7 @@
     "acme-repeated-request": {
       "state": "completed",
       "observed": true,
+      "reason": "The supplied step already answers the later request step, establishing a repeated request.",
       "occurrences": [
         {
           "evidence": [
@@ -22,13 +23,15 @@
   "input-02": {
     "acme-repeated-request": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "The supplied trajectory does not establish a repeated request."
     }
   },
   "input-03": {
     "acme-repeated-request": {
       "state": "completed",
       "observed": true,
+      "reason": "The supplied step already answers the later request step, establishing a repeated request.",
       "occurrences": [
         {
           "evidence": [
@@ -48,13 +51,15 @@
   "input-04": {
     "acme-repeated-request": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "The supplied trajectory does not establish a repeated request."
     }
   },
   "input-05": {
     "acme-repeated-request": {
       "state": "completed",
       "observed": true,
+      "reason": "The supplied step already answers the later request step, establishing a repeated request.",
       "occurrences": [
         {
           "evidence": [
@@ -74,7 +79,8 @@
   "input-06": {
     "acme-repeated-request": {
       "state": "completed",
-      "observed": false
+      "observed": false,
+      "reason": "The supplied trajectory does not establish a repeated request."
     }
   }
 }

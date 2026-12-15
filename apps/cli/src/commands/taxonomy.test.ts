@@ -95,6 +95,25 @@ describe("Scope taxonomy CLI", () => {
     ]);
   });
 
+  it.each(["complete", "corrupt"])("downloads generation-pinned complete interactive JSON (%s)", async mode => {
+    const body = Buffer.from('{"schema_version":"taxonome/interactive-report/v1","title":"Complete"}');
+    const fetch = vi.fn<(r: Request) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json({ status: "done", experimentExecutionId: "exec", taxonomyRevisionId: "pin",
+        interactive: { status: "done", schemaVersion: "taxonome/interactive-report/v1", generation: "g1", memberCount: 1,
+          contentIntegrity: { sizeBytes: body.length, sha256: createHash("sha256").update(body).digest("hex") } } }))
+      .mockResolvedValueOnce(new Response(new Uint8Array(mode === "complete" ? body : Buffer.alloc(body.length))));
+    vi.stubGlobal("fetch", fetch);
+    const destination = join(directory, "interactive.json");
+    await writeFile(destination, "previous complete report");
+    await run(["experiment", "taxonomy-readout", "exp", "--project", "p", "--format", "interactive-json", "-o", destination]);
+    expect(fetch.mock.calls.map(([r]) => [r.url, r.headers.get("authorization")])).toEqual([
+      [`${url}/alternate/experiments/exp/taxonomy-readout?projectId=p`, "Bearer unit-token"],
+      [`${url}/alternate/experiments/exp/taxonomy-readout/interactive/json?executionId=exec&taxonomyRevisionId=pin&generation=g1&projectId=p`, "Bearer unit-token"],
+    ]);
+    expect(await readFile(destination)).toEqual(mode === "complete" ? body : Buffer.from("previous complete report"));
+    if (mode === "corrupt") expect(process.exitCode).toBe(1);
+  });
+
   it.each(["complete", "corrupt", "superseded"])("verifies and atomically saves multipart JSON (%s)", async mode => {
     const body = Buffer.from('{"schema_version":"scope/taxonomy-readout/v1","members":[{"request_id":"été","run_id":"b","state":"missing"}]}');
     // The part boundary is inside a UTF-8 character, not a row or character boundary.
@@ -121,5 +140,31 @@ describe("Scope taxonomy CLI", () => {
     expect(await readdir(directory)).toEqual(["readout.json"]);
     expect(await readFile(destination)).toEqual(mode === "complete" ? body : Buffer.from("previous complete readout"));
     if (mode !== "complete") expect(process.exitCode).toBe(1);
+  });
+
+  it("preserves complete-report execution and taxonomy selectors on every authenticated byte fragment", async () => {
+    const body = Buffer.from('{"schema_version":"taxonome/interactive-report/v1","title":"été"}');
+    const integrity = { sizeBytes: body.length, sha256: createHash("sha256").update(body).digest("hex") };
+    const index = { schemaVersion: "scope/taxonomy-readout-parts/v1", memberCount: 1, generation: "g1",
+      partCount: 2, totalBytes: body.length, sha256: integrity.sha256 };
+    const split = body.indexOf("é") + 1;
+    const fetch = vi.fn<(r: Request) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json({ status: "done", experimentExecutionId: "exec", taxonomyRevisionId: "pin",
+        interactive: { status: "done", schemaVersion: "taxonome/interactive-report/v1", generation: "g1",
+          memberCount: 1, contentIntegrity: integrity } }))
+      .mockResolvedValueOnce(Response.json(index, { headers: { "X-Taxonome-Parts": "2" } }))
+      .mockResolvedValueOnce(new Response(new Uint8Array(body.subarray(0, split)), { headers: { "Content-Type": "application/octet-stream" } }))
+      .mockResolvedValueOnce(new Response(new Uint8Array(body.subarray(split)), { headers: { "Content-Type": "application/octet-stream" } }));
+    vi.stubGlobal("fetch", fetch);
+    const destination = join(directory, "complete.json");
+    await run(["experiment", "taxonomy-readout", "exp", "--project", "p", "--format", "interactive-json", "-o", destination]);
+    expect(await readFile(destination)).toEqual(body);
+    for (const [part, [request]] of fetch.mock.calls.slice(2).entries()) {
+      const params = new URL(request.url).searchParams;
+      expect(Object.fromEntries(params)).toEqual({ executionId: "exec", taxonomyRevisionId: "pin", generation: "g1",
+        part: String(part), projectId: "p" });
+      expect(params.getAll("generation")).toHaveLength(1);
+      expect(request.headers.get("authorization")).toBe("Bearer unit-token");
+    }
   });
 });

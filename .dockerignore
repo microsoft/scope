@@ -45,5 +45,6 @@ infra
 # Misc
 tmp
 *.md
+!apps/taxonome/report/index.md
 !README.md
 LICENSE

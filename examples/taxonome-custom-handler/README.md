@@ -53,8 +53,13 @@ result files render as `RESUMED` on the next invocation. `--json` keeps stdout
 as one summary document and sends plain scan/run/element lifecycle events to
 stderr.
 
-The prompt element uses the same taxonomy and current input contract. These
-commands use the first supported token environment override or the active
+The prompt element uses the same taxonomy and current input contract. Prompt
+elements and custom deterministic handlers must return an assessment-level
+`reason` on every new result (1–2000 characters). Positive reasons connect the
+cited evidence roles to the finding; negative reasons explain why the supplied
+trajectory does not establish it. Reasons are not per-occurrence fields.
+Historical-read compatibility never supplies a fallback reason to a plugin.
+The following commands use the first supported token environment override or the active
 GitHub CLI account (`gh auth login`):
 
 ```bash

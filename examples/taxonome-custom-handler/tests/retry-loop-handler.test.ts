@@ -67,6 +67,7 @@ describe("retry-loop deterministic handler", () => {
     expect(result).toEqual({
       state: "completed",
       observed: true,
+      reason: expect.any(String),
       occurrences: [{
         evidence: [{
           role: "call",
@@ -83,6 +84,7 @@ describe("retry-loop deterministic handler", () => {
     )).toEqual({
       state: "completed",
       observed: true,
+      reason: expect.any(String),
       occurrences: [{
         evidence: [{
           role: "call",

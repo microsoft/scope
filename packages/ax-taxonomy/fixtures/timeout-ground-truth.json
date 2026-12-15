@@ -3,6 +3,7 @@
     "beh-timeout": {
       "state": "completed",
       "observed": true,
+      "reason": "The call occurrence records a timeout or interrupted policy-threshold delay.",
       "occurrences": [
         {
           "evidence": [

@@ -7,11 +7,25 @@ RUN NPM_CONFIG_REGISTRY="${NPM_CONFIG_REGISTRY}" COREPACK_NPM_REGISTRY="${COREPA
 WORKDIR /app
 COPY pnpm-workspace.yaml pnpm-lock.yaml package.json ./
 COPY apps/portal/package.json apps/portal/
-RUN NPM_CONFIG_REGISTRY="${NPM_CONFIG_REGISTRY}" pnpm install --frozen-lockfile --filter portal --prod=false
+COPY packages/taxonome-report/package.json packages/taxonome-report/
+COPY packages/taxonomy-engine/package.json packages/taxonomy-engine/
+COPY packages/shared/package.json packages/shared/
+RUN NPM_CONFIG_REGISTRY="${NPM_CONFIG_REGISTRY}" pnpm install --frozen-lockfile --filter "portal..." --prod=false
+
+# Compile only trusted repository templates; no artifact Markdown is build input.
+FROM deps AS report-build
+COPY tsconfig.base.json ./
+COPY packages/taxonome-report/ packages/taxonome-report/
+COPY packages/taxonomy-engine/ packages/taxonomy-engine/
+COPY packages/shared/ packages/shared/
+COPY apps/taxonome/report/ apps/taxonome/report/
+COPY apps/taxonome/src/report-*.ts apps/taxonome/src/
+COPY apps/portal/src/styles/scope-theme.css apps/portal/src/styles/
+RUN pnpm --filter shared build && pnpm --filter taxonomy-engine build && pnpm --filter taxonome-report build
 
 # --- Dev stage: Vite dev server with HMR ---
 # Built from `deps` (not `builder`) so the dev image skips the production build.
-FROM deps AS dev
+FROM report-build AS dev
 ENV NODE_ENV=development
 COPY apps/portal/ apps/portal/
 WORKDIR /app/apps/portal
@@ -19,7 +33,7 @@ EXPOSE 80
 CMD ["npx", "vite", "--host", "0.0.0.0", "--port", "80"]
 
 # Stage 1: Build
-FROM deps AS builder
+FROM report-build AS builder
 # Version information (passed as build args, used by Vite at build time)
 ARG GIT_COMMIT=unknown
 ARG BUILD_TIME=unknown

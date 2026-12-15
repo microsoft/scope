@@ -13,7 +13,7 @@ import {
 import { apiFetch, readApiError, type ApiFetchInit } from "../utils/api-client.js";
 import { requireProjectId } from "../utils/config.js";
 import { errorText, successText } from "../utils/style.js";
-import { downloadPartitionedReadout } from "../utils/taxonomy-readout-download.js";
+import { downloadPartitionedReadout, downloadCompleteTaxonomyReadout } from "../utils/taxonomy-readout-download.js";
 
 async function request(
   baseUrl: string,
@@ -59,11 +59,16 @@ export function registerExperimentTaxonomyReadout(experiment: Command): void {
   withProjectOption(experiment.command("taxonomy-readout <id>")
     .description("Inspect, generate, or download the pinned Experiment's typed Taxonome readout")
     .addOption(new Option("--retry", "Queue generation or regeneration").conflicts("format"))
-    .addOption(new Option("--format <format>", "Download the completed artifact instead of status").choices(["json", "markdown"]))
+    .addOption(new Option("--format <format>", "Download the completed artifact instead of status").choices(["json", "markdown", "interactive-json"]))
     .option("-o, --output <path>", "Write the response to a file instead of stdout")
     .option("-u, --url <url>", "API base URL", getDefaultApiUrl()))
     .action(async (id, options) => {
       try {
+        if (options.format === "interactive-json") {
+          await downloadCompleteTaxonomyReadout(options.url, `/experiments/${encodeURIComponent(id)}/taxonomy-readout`,
+            requireProjectId(options.project), options.output);
+          return;
+        }
         const suffix = options.retry ? "/retry" : options.format ? `/${options.format}` : "";
         const path = `/experiments/${encodeURIComponent(id)}/taxonomy-readout${suffix}`;
         const projectId = requireProjectId(options.project);

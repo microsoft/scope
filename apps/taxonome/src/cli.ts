@@ -15,6 +15,7 @@ import {
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { Command, Option } from "commander";
+import { registerReportCommands } from "./report.js";
 import { parse as parseYaml, parseDocument, stringify as stringifyYaml } from "yaml";
 import {
   generateTaxonomyReport,
@@ -2058,6 +2059,8 @@ export function createCli(style: TaxonomeStyle = createTaxonomeStyle()): Command
       }))),
     );
   });
+
+  registerReportCommands(cli, loadExecutionTaxonomy);
 
   const readoutCommand = cli.command("readout <results...>")
     .description("Build deterministic counts from result files, directories, or quoted globs")

@@ -42,6 +42,45 @@ describe("parseTaxonomyRunResult", () => {
     });
   });
 
+  it.each([true, false])("preserves the evaluator reason for completed observed=%s", observed => {
+    const assessment = {
+      state: "completed", observed,
+      reason: observed
+        ? "The call occurrence records a timeout that interrupted progress."
+        : "The supplied call completes without establishing a timeout.",
+      ...(observed ? { occurrences: [{ evidence: [
+        { role: "call", path: "$.steps[1].tool_calls[0]" },
+      ] }] } : {}),
+    };
+    const input = {
+      ...result,
+      results: [{ ...result.results[0], result: assessment }],
+    };
+    expect(parseTaxonomyRunResult(input).results[0].result).toEqual(assessment);
+    expect(input.results[0].result).toEqual(assessment);
+  });
+
+  it.each([true, false])("keeps historical completed observed=%s reason absence explicit", observed => {
+    const assessment = {
+      state: "completed", observed,
+      ...(observed ? { occurrences: [{ evidence: [
+        { role: "call", path: "$.steps[1].tool_calls[0]" },
+      ] }] } : {}),
+    };
+    const parsed = parseTaxonomyRunResult({
+      ...result, results: [{ ...result.results[0], result: assessment }],
+    }).results[0].result;
+    expect(parsed).toEqual(assessment);
+    expect(parsed).not.toHaveProperty("reason");
+  });
+
+  it.each(["", "x".repeat(2_001), null, 42])("rejects malformed completed reasons %#", reason => {
+    expect(() => parseTaxonomyRunResult({
+      ...result,
+      results: [{ ...result.results[0], result: { state: "completed", observed: false, reason } }],
+    })).toThrow(/reason/);
+  });
+
   it.each([
     null,
     { ...result, results: null },

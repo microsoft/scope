@@ -146,6 +146,31 @@ config: {} # optional, validated by the selected handler
 | `requires_complete_trajectory` | A partial or unknown trajectory blocks the entire element evaluation and returns `indeterminate` before task/discovery checks or classifier execution. Missing trajectory state defaults to complete. |
 | `requires_task` | Task-context presence is required to assess relevance. Taxonome currently treats `extra.scope.task` or any nonempty user-step message text as task context. This is a presence heuristic, not a Scope Task ID lookup or semantic task extraction. |
 
+The canonical Ax catalog's Discovered, Skipped Invocation and Wrong Discovery
+are prompt elements with `requires_recorded_discovery: false`. They inspect native
+ATIF as well as authored annotations and declare `discovery: atif.step` (one
+step per occurrence). This is an explicit catalog role-contract change, not an
+alias or coercion from `scope.discovery`. A native call/result or help/listing
+is cited through its containing step; deterministic resolution still rejects
+call/result/annotation paths where `atif.step` is required. Historical pinned
+annotation-only contracts remain valid with their original handlers and digest.
+The generic opt-in `requires_recorded_discovery` shortcut is unchanged and MUST
+NOT be applied to these native-evidence classifiers.
+
+Canonical Malformed Invocation is also prompt-based, with native
+`call: atif.tool_call` (exactly one) and optional
+`validation: atif.observation_result` (at most one) per occurrence.
+`owned_by(validation, call)` requires any diagnostic result to resolve to that
+same call. Recorded definitions may support call-only findings; parser-based
+findings additionally cite their native diagnostic result. This explicitly
+replaces the catalog's former `scope.input_validation_issue` role without
+changing that shared type or the historical deterministic handler.
+No new evidence type is introduced. Structural validation guarantees types,
+paths and ownership, not that an error is semantically an input error.
+The classifier must not infer missing schemas, treat annotations as verdicts,
+or confuse operational/domain failures with malformed calls. It can retain
+partial-trace positives and must preserve uncertainty for insufficient evidence.
+
 An authored `output_schema` field is invalid and MUST produce an actionable
 diagnostic directing the author to `output.evidence_roles`.
 An authored element-level `evidence` field is obsolete and MUST direct the
@@ -179,11 +204,13 @@ type Assessment =
   | {
       state: "completed";
       observed: true;
+      reason: string;
       occurrences: Occurrence[];
     }
   | {
       state: "completed";
       observed: false;
+      reason: string;
     }
   | {
       state: "indeterminate" | "inapplicable";
@@ -204,14 +231,59 @@ Rules:
 
 - A positive assessment MUST have at least one occurrence.
 - Every occurrence MUST have at least one evidence reference.
-- `reason`, role names, and paths MUST be nonempty strings.
+- `reason`, role names, and paths MUST be nonempty strings. A newly produced
+  `reason` MUST contain non-whitespace text and MUST NOT exceed 2000 characters
+  (the existing indeterminate/inapplicable bound).
 - All objects reject undeclared properties.
-- Completed-negative assessments have only `state` and `observed`.
+- Completed-positive assessments have only `state`, `observed`, `reason`, and
+  `occurrences`; completed-negative assessments have only `state`, `observed`,
+  and `reason`.
 - Indeterminate/inapplicable assessments have only `state` and `reason`.
 - A producer MUST NOT emit confidence, rationale, diagnostics, copied source
   objects, duplicated issue payloads, arbitrary details, or execution errors.
 - `occurrences` count distinct semantic findings. Multiple references inside
   one occurrence remain one finding.
+- Every newly generated assessment MUST contain exactly one assessment-level
+  `reason`, including deterministic/plugin and precondition-shortcut results.
+  A positive reason MUST briefly explain why the citations establish the
+  behavior, concretely connecting its occurrences and evidence roles. A negative
+  reason MUST explain why the supplied trajectory does not establish it, without
+  universal absence claims. Unavailable-state reasons retain their existing
+  insufficient-evidence/inapplicability meaning. Reasons MUST NOT be long
+  reasoning traces, an alias named `rationale`, or per-occurrence explanations.
+
+### Historical-read compatibility boundary
+
+Persisted completed assessments from the previous experimental contract MAY
+omit `reason`. Consumers MUST preserve that genuine absence, the full original
+envelope/provenance, and all evidence semantics. They MUST NOT synthesize a
+default reason or generate an explanation at display time. This exception is
+for historical reads only, never fresh model, plugin, precondition or optimizer
+output. All closed-object, role, path, type, cardinality, ownership, ordering and
+exact-input checks continue to apply.
+
+The reference implementation names this boundary `persistedAssessmentSchema`,
+`persistedEvaluationSchema`, and `validatePersistedAssessment`; readout uses it.
+`evaluationSchema` remains a deprecated historical-read alias for existing
+report consumers. Fresh output uses `assessmentSchema`, `validateAssessment`,
+`validateParsedAssessment`, and `generatedEvaluationSchema`. `Assessment` and
+`GeneratedEvaluation` require reasons; persisted `Evaluation`/
+`SucceededEvaluation` use `PersistedAssessment` and may lack a completed reason.
+Ground-truth files follow the fresh schema, while semantic scoring does not
+require literal reason-text equality.
+
+The Scope platform's `TaxonomyRunResultResponseSchema` is a fresh-artifact
+boundary and likewise requires/preserves the assessment-level reason on both
+completed branches; its worker/API artifact parser must not reject that field
+as an extra property. Portal's `parsePersistedAssessment` is a browser
+historical-read boundary: it retains genuine completed reasons and leaves legacy
+reason absence absent, without replacing it or changing occurrence grouping.
+
+No artifact rewrite or taxonomy-version/digest change is required. The
+experimental v1 identifiers remain unchanged: the shared output schema and
+trusted wrapper change the prompt contract hash, invalidating old optimized
+artifacts/resume compatibility. Fresh/resume candidate validation still rejects
+reasonless output; historical readout does not require reevaluation.
 
 Two discoveries in one step are two occurrences when the element considers
 them distinct findings. One misuse finding with a returned result and three
@@ -944,6 +1016,7 @@ output:
 {
   "state": "completed",
   "observed": true,
+  "reason": "The call's owned input-validation issue records invalid arguments for that invocation.",
   "occurrences": [{
     "evidence": [
       {"role": "call", "path": "$.steps[0].tool_calls[0]"},
@@ -959,7 +1032,7 @@ strict selector descendant of the call path. The occurrence count is one.
 ### Negative and unavailable assessments
 
 ```json
-{"state":"completed","observed":false}
+{"state":"completed","observed":false,"reason":"The supplied trajectory's recorded call validation does not establish malformed input."}
 ```
 
 ```json

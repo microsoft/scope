@@ -4,6 +4,25 @@ A single-hue (230) neutral ramp + one action color. Every token is paired with
 **the only role it should fill**. Pick the lowest-luminance token that still meets
 the contrast rule for the role — never go darker "for emphasis".
 
+## Shared source and typography
+
+The canonical light/dark definitions live in
+`apps/portal/src/styles/scope-theme.css`. Portal imports them from
+`src/index.css`; its Tailwind configuration maps the semantic colors and
+the shared `--font-sans`/`--font-mono` stacks. The stacks match Tailwind's
+existing defaults. Keep new shared definitions in this stylesheet rather
+than creating a second report palette.
+
+Standalone Taxonome reports consume the same source. Their build bundles
+it into portable CSS; no Portal JavaScript, React, Tailwind runtime, remote
+font or Portal deployment is required. Native Vega resolves these tokens
+for marks, axes and text as well as HTML surfaces and controls.
+
+The full-color `--status-success`/`--status-danger` tokens promote existing
+Portal Tailwind emerald/red status hues: emerald-600/red-600 in light mode
+and emerald-400/red-400 in dark mode. They indicate verdicts, not actions;
+retain textual Lift/Drag labels instead of relying on color alone.
+
 ## Tokens
 
 | Token        | Hex      | HSB          | HSL              | Tailwind utility     | Role                          |
@@ -81,6 +100,8 @@ Brand color (`--brand-*`, the Lens teal) is the marketing/identity color and is 
 Don't `bg-[#abcdef]`. If the existing palette doesn't have what you need:
 
 1. Check whether an existing token would do at lower saturation. It usually will.
-2. If a genuinely new shade is needed, open a PR that adds a new token to `apps/portal/src/index.css`, names the role, and updates this doc.
+2. If a genuinely new shade is needed, open a PR that adds a new token to
+   `apps/portal/src/styles/scope-theme.css`, names the role, and updates this
+   doc.
 
 A small palette is the design system. New ad-hoc colors are not "freedom" — they're entropy.

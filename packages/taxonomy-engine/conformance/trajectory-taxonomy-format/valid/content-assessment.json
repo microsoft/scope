@@ -3,6 +3,7 @@
   "assessment": {
     "state": "completed",
     "observed": true,
+    "reason": "The returned content and later misuse step establish use inconsistent with the recorded result.",
     "occurrences": [
       {
         "evidence": [

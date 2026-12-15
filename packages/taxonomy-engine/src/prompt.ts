@@ -23,6 +23,11 @@ export const YAML_OBSERVATION_CONTRACT = `Return exactly one JSON object in the 
 Follow the shared assessment schema and the element's evidence-role contract.
 JSON property-name casing is significant; use the exact lowercase schema keys.
 Positive occurrences contain only role/path references into the supplied normalized ATIF.
+Every assessment requires one assessment-level reason (1–2000 characters), never a per-occurrence reason.
+For completed observed=true, briefly explain why the cited evidence establishes the behavior, concretely connecting the occurrences and their evidence roles.
+For completed observed=false, explain why the supplied trajectory does not establish the behavior; do not make universal absence claims.
+For indeterminate/inapplicable, retain the reason for insufficient evidence or inapplicability.
+Give a brief evidence-grounded explanation, not a long reasoning trace or chain of thought.
 Use absolute definite JSONPaths rooted at ATIF; array indices are positions, not step_id values.
 Satisfy every declared output constraint exactly; constraints are trusted structural requirements.
 Do not copy source objects, diagnostics, evidence payloads, confidence, rationale, or execution errors.
@@ -80,6 +85,7 @@ export const ASSESSMENT_OUTPUT_EXAMPLES = [
   {
     state: "completed",
     observed: true,
+    reason: "<why the cited occurrences and roles establish the behavior>",
     occurrences: [{
       evidence: [{
         role: "<declared-role>",
@@ -87,7 +93,7 @@ export const ASSESSMENT_OUTPUT_EXAMPLES = [
       }],
     }],
   },
-  { state: "completed", observed: false },
+  { state: "completed", observed: false, reason: "<why this supplied trajectory does not establish the behavior>" },
   { state: "indeterminate", reason: "<why evidence is insufficient>" },
 ] as const;
 
