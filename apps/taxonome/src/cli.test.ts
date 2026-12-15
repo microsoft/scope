@@ -260,15 +260,12 @@ describe("YAML/archive/plugin CLI process contract", () => {
     }
   });
 
-  it("requires --taxonomy and emits no success-shaped stdout on configuration errors", async () => {
-    const commands = [
-      [
-        "run",
-        "packages/ax-taxonomy/fixtures/timeout.atif.json",
-      ],
-      ["eval", "--inputs", "inputs.jsonl", "--ground-truth", "ground-truth.json"],
-      [
-        "optimize",
+  it.each([
+    { command: "run", args: ["packages/ax-taxonomy/fixtures/timeout.atif.json"] },
+    { command: "eval", args: ["--inputs", "inputs.jsonl", "--ground-truth", "ground-truth.json"] },
+    {
+      command: "optimize",
+      args: [
         "--inputs",
         "inputs.jsonl",
         "--ground-truth",
@@ -278,16 +275,14 @@ describe("YAML/archive/plugin CLI process contract", () => {
         "--output-dir",
         "optimized",
       ],
-      ["readout", "results.json"],
-    ];
-
-    for (const args of commands) {
-      await expect(runCli(args)).rejects.toMatchObject({
-        code: 1,
-        stdout: "",
-        stderr: expect.stringContaining("required option '--taxonomy"),
-      });
-    }
+    },
+    { command: "readout", args: ["results.json"] },
+  ])("$command requires --taxonomy and emits no success-shaped stdout", async ({ command, args }) => {
+    await expect(runCli([command, ...args])).rejects.toMatchObject({
+      code: 1,
+      stdout: "",
+      stderr: expect.stringContaining("required option '--taxonomy"),
+    });
   });
 
   describe("invalid file-list source combinations", () => {
@@ -551,16 +546,23 @@ describe("YAML/archive/plugin CLI process contract", () => {
     }
   });
 
-  it("preserves archive identity when the actual archive root is input", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "taxonome-archive-input-"));
-    try {
-      const archive = join(directory, "archive-root-input.json");
-      const plain = join(example, "inputs/run.atif.json");
+  describe("archive identity when the actual archive root is input", () => {
+    const plain = join(example, "inputs/run.atif.json");
+    let directory: string;
+    let archive: string;
+    let output: string;
+    let common: string[];
+    let firstSummary: unknown;
+
+    beforeAll(async () => {
+      // Both checks start from the same real two-input batch, not another test's output.
+      directory = await mkdtemp(join(tmpdir(), "taxonome-archive-input-"));
+      archive = join(directory, "archive-root-input.json");
+      output = join(directory, "results");
       const list = join(directory, "paths.txt");
-      const output = join(directory, "results");
       await createArchiveWithRoot(archive, "input");
       await writeFile(list, `${plain}\n${archive}\n`);
-      const common = [
+      common = [
         "run",
         "--files-from",
         list,
@@ -576,7 +578,12 @@ describe("YAML/archive/plugin CLI process contract", () => {
       ];
 
       const first = await runCli(common, example);
-      expect(JSON.parse(first.stdout)).toEqual({
+      firstSummary = JSON.parse(first.stdout);
+    });
+    afterAll(async () => { if (directory) await rm(directory, { recursive: true, force: true }); });
+
+    it("keeps the plain input distinct from the archive root in persisted records", async () => {
+      expect(firstSummary).toEqual({
         evaluated: 2,
         resumed: 0,
         failed: 0,
@@ -621,7 +628,9 @@ describe("YAML/archive/plugin CLI process contract", () => {
         selected_input: await realpath(plain),
       });
       expect(plainRecord!.results[0].input.archive_root).toBeUndefined();
+    });
 
+    it("resumes both inputs and reads the resulting batch without failures", async () => {
       const resumed = await runCli(common, example);
       expect(JSON.parse(resumed.stdout)).toEqual({
         evaluated: 0,
@@ -646,9 +655,7 @@ describe("YAML/archive/plugin CLI process contract", () => {
       expect(JSON.parse(readout.stdout)).toMatchObject({
         failed_runs: [],
       });
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+    });
   });
 
   it("runs a built-in deterministic YAML element without credentials or SDK calls", async () => {
@@ -1433,9 +1440,13 @@ output:
     }
   });
 
-  it("builds readout JSON/Markdown and verifies the loaded taxonomy digest", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "taxonome-readout-"));
-    try {
+  describe("readout from an evaluated CLI run", () => {
+    let directory: string;
+    let resultsPath: string;
+    let evaluated: { run: unknown; results: Record<string, unknown>[] };
+
+    beforeAll(async () => {
+      directory = await mkdtemp(join(tmpdir(), "taxonome-readout-"));
       const run = await runCli([
         "run",
         "inputs/run.atif.json",
@@ -1447,17 +1458,17 @@ output:
         "acme-retry-loop",
         "--json",
       ], example);
-      const evaluated = JSON.parse(run.stdout) as {
-        run: unknown;
-        results: unknown[];
-      };
-      const resultsPath = join(directory, "results.json");
-      const markdownPath = join(directory, "preview.md");
+      evaluated = JSON.parse(run.stdout);
+      resultsPath = join(directory, "results.json");
       await writeFile(resultsPath, JSON.stringify([{
         run: evaluated.run,
         results: evaluated.results,
       }]));
+    });
+    afterAll(async () => { if (directory) await rm(directory, { recursive: true, force: true }); });
 
+    it("builds the same readout JSON and Markdown as the shared renderer", async () => {
+      const markdownPath = join(directory, "preview.md");
       const { stdout } = await runCli([
         "readout",
         resultsPath,
@@ -1492,22 +1503,27 @@ output:
       });
       expect(report).toEqual(shared.report);
       expect(await readFile(markdownPath, "utf8")).toBe(shared.markdown);
+    });
 
-      evaluated.results[0] = {
-        ...(evaluated.results[0] as Record<string, unknown>),
+    it("rejects saved results that do not match the loaded taxonomy digest", async () => {
+      // Keep the valid fixture intact so either readout contract can run on its own.
+      const tamperedPath = join(directory, "tampered.json");
+      const results = [...evaluated.results];
+      results[0] = {
+        ...results[0],
         taxonomy: {
           id: "tampered",
           version: "1.0.0",
           digest: "0".repeat(64),
         },
       };
-      await writeFile(resultsPath, JSON.stringify([{
+      await writeFile(tamperedPath, JSON.stringify([{
         run: evaluated.run,
-        results: evaluated.results,
+        results,
       }]));
       await expect(runCli([
         "readout",
-        resultsPath,
+        tamperedPath,
         "--taxonomy",
         "taxonomy.yaml",
         "--inputs",
@@ -1519,9 +1535,7 @@ output:
         stdout: "",
         stderr: expect.stringContaining("does not match"),
       });
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+    });
   });
 
   it("emits JSON-only readouts even when an unrequested Markdown preview would exceed its limit", async () => {
