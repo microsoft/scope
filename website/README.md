@@ -71,7 +71,8 @@ Its custom [SVG overview](src/components/RoadmapOverview.astro) shares stage
 content between horizontal and stacked layouts, uses the site's theme tokens,
 and includes accessible descriptions of the milestones and feedback loop.
 The stacked layout uses compact rows with the same content as the full-size
-cards in the horizontal layout. The feedback arrow returns to
+cards in the horizontal layout, centered at 88% width and capped at 22.5rem
+to avoid oversized cards on narrow screens. The feedback arrow returns to
 outcome measurement so each candidate starts another evaluation cycle.
 
 The landing page places its Kubernetes infrastructure section before the

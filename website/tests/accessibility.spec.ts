@@ -158,6 +158,8 @@ test('homepage roadmap link opens an accessible, responsive visual', async ({ pa
 		const bounds = await diagram.boundingBox();
 		if (!bounds) throw new Error('Roadmap diagram has no visible bounds');
 		expect(bounds.height / bounds.width).toBeLessThan(2);
+		// Leave breathing room around the scaled cards instead of filling the column.
+		expect(bounds.width / width).toBeLessThanOrEqual(0.9);
 	}
 
 	// Hit-test painted SVG pixels: the accent belongs at the top, not outside rounded corners.
