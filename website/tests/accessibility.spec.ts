@@ -147,6 +147,18 @@ test('homepage roadmap link opens an accessible, responsive visual', async ({ pa
 
 	const width = await overview.evaluate((element) => element.clientWidth);
 	await expect(diagram).toHaveClass(width >= 672 ? /--wide/ : /--narrow/);
+	// Compact rows must retain every label and description from the wide cards.
+	const stageCopy = await overview.locator('svg').evaluateAll((diagrams) => diagrams.map(
+		(svg) => Array.from(svg.querySelectorAll('.stage'), (stage) =>
+			Array.from(stage.querySelectorAll('text'), (text) => text.textContent?.replace(/\s+/g, ' ').trim())),
+	));
+	expect(stageCopy[0]).toEqual(stageCopy[1]);
+	if (width < 672) {
+		// The complete mobile progression should fit in two reading-column widths.
+		const bounds = await diagram.boundingBox();
+		if (!bounds) throw new Error('Roadmap diagram has no visible bounds');
+		expect(bounds.height / bounds.width).toBeLessThan(2);
+	}
 
 	// Hit-test painted SVG pixels: the accent belongs at the top, not outside rounded corners.
 	const firstStage = diagram.locator('.stage').first();
@@ -159,13 +171,25 @@ test('homepage roadmap link opens an accessible, responsive visual', async ({ pa
 		const hitsAccent = (x: number) => document.elementFromPoint(
 			bounds.left + x, bounds.top + 2 * scale,
 		)?.classList.contains('card-accent');
+
+		// The return arrow must end beside the first card, restarting outcome measurement.
+		const feedback = stage.closest('svg')?.querySelector<SVGPathElement>('path.feedback');
+		const matrix = feedback?.getScreenCTM();
+		if (!feedback || !matrix) throw new Error('Roadmap is missing its feedback path');
+		const end = feedback.getPointAtLength(feedback.getTotalLength()).matrixTransform(matrix);
+		const feedbackGap = Math.hypot(
+			Math.max(bounds.left - end.x, 0, end.x - bounds.right),
+			Math.max(bounds.top - end.y, 0, end.y - bounds.bottom),
+		) / scale;
 		return {
 			leftCorner: hitsAccent(2 * scale),
 			rightCorner: hitsAccent(bounds.width - 2 * scale),
 			topCenter: hitsAccent(bounds.width / 2),
+			feedbackGap,
 		};
 	});
-	expect(accentEdges).toEqual({ leftCorner: false, rightCorner: false, topCenter: true });
+	expect(accentEdges).toMatchObject({ leftCorner: false, rightCorner: false, topCenter: true });
+	expect(accentEdges.feedbackGap).toBeLessThan(16);
 	await expectAccessible(page);
 });
 

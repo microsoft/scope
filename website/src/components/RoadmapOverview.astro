@@ -36,7 +36,7 @@ const steps = [
 // Share content across two SVG layouts so narrow screens retain readable labels.
 const layouts = [
 	{ id: 'wide', width: 1080, height: 456, cardWidth: 240 },
-	{ id: 'narrow', width: 360, height: 1060, cardWidth: 300 },
+	{ id: 'narrow', width: 360, height: 680, cardWidth: 300 },
 ];
 ---
 
@@ -58,8 +58,8 @@ const layouts = [
 					Measure outcomes is available today. The trajectory behavioral assessment
 					catalog and analysis are in progress, targeting mid-January 2027.
 					Future direction: suggest improvements, then optimize skills and MCP server descriptions by generating
-					and testing revisions. Evaluate changes and feed the results back into
-					behavioral assessment to automate the optimization loop.
+					and testing revisions. Return to outcome measurement and behavioral
+					assessment to evaluate changes and automate the optimization loop.
 				</desc>
 				<defs>
 					<linearGradient id={`${prefix}-card`} x1="0" y1="0" x2="1" y2="1">
@@ -91,32 +91,34 @@ const layouts = [
 				)}
 				{steps.map((step, index) => {
 					const x = wide ? 24 + index * 264 : 16;
-					const y = wide ? 124 : 124 + index * 230;
+					const y = wide ? 124 : 116 + index * 132;
+					const cardHeight = wide ? 200 : 116;
 
 					return (
 						<g transform={`translate(${x} ${y})`} class:list={['stage', `stage--${step.phase}`]}>
 							<defs>
 								<clipPath id={`${prefix}-card-clip-${index}`}>
-									<rect x="1" y="1" width={layout.cardWidth - 2} height="198" rx="17" />
+									<rect x="1" y="1" width={layout.cardWidth - 2} height={cardHeight - 2} rx="17" />
 								</clipPath>
 							</defs>
-							<rect width={layout.cardWidth} height="200" rx="18"
+							<rect width={layout.cardWidth} height={cardHeight} rx="18"
 								fill={`url(#${prefix}-card)`} class="card" />
 							<rect x="1" y="1" width={layout.cardWidth - 2} height="4" rx="2" class="card-accent"
 								clip-path={`url(#${prefix}-card-clip-${index})`} />
-							<rect x="20" y="22" width="36" height="36" rx="11" class="icon-tile" />
-							<path d={step.icon} transform="translate(26 28)" class="stage-icon" />
-							<text x={layout.cardWidth - 20} y="47" text-anchor="end" class="step-number">0{index + 1}</text>
-							<text x="20" y="88" class="stage-title">{step.title}</text>
-							<text x="20" y="116" class="stage-description">
+							<rect x={wide ? 20 : 16} y={wide ? 22 : 16}
+								width={wide ? 36 : 32} height={wide ? 36 : 32} rx="11" class="icon-tile" />
+							<path d={step.icon} transform={wide ? 'translate(26 28)' : 'translate(20 20)'} class="stage-icon" />
+							<text x={layout.cardWidth - 20} y={wide ? 47 : 30} text-anchor="end" class="step-number">0{index + 1}</text>
+							<text x={wide ? 20 : 60} y={wide ? 88 : 30} class="stage-title">{step.title}</text>
+							<text x="20" y={wide ? 116 : 80} class="stage-description">
 								<tspan x="20">{step.lines[0]}</tspan>
-								<tspan x="20" dy="21">{step.lines[1]}</tspan>
+								<tspan x="20" dy={wide ? 21 : 18}>{step.lines[1]}</tspan>
 							</text>
-							<circle cx="24" cy="174" r="3.5" class="status-dot" />
-							<text x="36" y="178" class="status">{step.status}</text>
+							<circle cx={wide ? 24 : 64} cy={wide ? 174 : 49} r="3.5" class="status-dot" />
+							<text x={wide ? 36 : 76} y={wide ? 178 : 53} class="status">{step.status}</text>
 							{index < steps.length - 1 && (
 								<path
-									d={wide ? `M${layout.cardWidth + 4} 100h16` : 'M150 205v20'}
+									d={wide ? `M${layout.cardWidth + 4} 100h16` : 'M150 121v8'}
 									class="connector"
 									marker-end={`url(#${prefix}-arrow)`}
 								/>
@@ -127,13 +129,13 @@ const layouts = [
 
 				<path
 					d={wide
-						? 'M936 336v26q0 24-24 24H432q-24 0-24-24v-26'
-						: 'M320 914h4q12 0 12-12V466q0-12-12-12h-4'}
+						? 'M936 336v26q0 24-24 24H168q-24 0-24-24v-26'
+						: 'M320 570h4q12 0 12-12V186q0-12-12-12h-4'}
 					class="feedback"
 					stroke={`url(#${prefix}-line)`}
 					marker-end={`url(#${prefix}-arrow)`}
 				/>
-				<text x={wide ? 672 : 166} y={wide ? 424 : 1042}
+				<text x={wide ? 540 : 166} y={wide ? 424 : 660}
 					text-anchor="middle" class="loop-label">
 					RE-EVALUATE. COMPARE. REFINE.
 				</text>
