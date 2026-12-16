@@ -130,6 +130,45 @@ test('infrastructure feature tiles align their graphics and copy', async ({ page
 	}
 });
 
+test('homepage roadmap link opens an accessible, responsive visual', async ({ page }) => {
+	await page.goto('/scope/');
+	const roadmapLink = page.getByRole('link', { name: 'See the roadmap', exact: true });
+	await expect(roadmapLink).toHaveAttribute('href', '/scope/introduction/roadmap/');
+	await roadmapLink.click();
+	await expect(page).toHaveURL(/\/scope\/introduction\/roadmap\/$/);
+
+	// Only the layout that fits the reading column should reach assistive technology.
+	const overview = page.locator('.roadmap-overview');
+	const diagram = overview.getByRole('img', { name: /Scope: from evidence to automated improvement/ });
+	await expect(diagram).toHaveCount(1);
+	await expect(diagram).toBeVisible();
+	await expect(diagram).toHaveAccessibleDescription(/trajectory behavioral assessment.*mid-January 2027/);
+	await expect(diagram).toHaveAccessibleDescription(/automate the optimization loop/);
+
+	const width = await overview.evaluate((element) => element.clientWidth);
+	await expect(diagram).toHaveClass(width >= 672 ? /--wide/ : /--narrow/);
+
+	// Hit-test painted SVG pixels: the accent belongs at the top, not outside rounded corners.
+	const firstStage = diagram.locator('.stage').first();
+	await firstStage.scrollIntoViewIfNeeded();
+	const accentEdges = await firstStage.evaluate((stage) => {
+		const card = stage.querySelector('rect.card');
+		if (!card) throw new Error('Roadmap stage is missing its card');
+		const bounds = card.getBoundingClientRect();
+		const scale = bounds.width / Number(card.getAttribute('width'));
+		const hitsAccent = (x: number) => document.elementFromPoint(
+			bounds.left + x, bounds.top + 2 * scale,
+		)?.classList.contains('card-accent');
+		return {
+			leftCorner: hitsAccent(2 * scale),
+			rightCorner: hitsAccent(bounds.width - 2 * scale),
+			topCenter: hitsAccent(bounds.width / 2),
+		};
+	});
+	expect(accentEdges).toEqual({ leftCorner: false, rightCorner: false, topCenter: true });
+	await expectAccessible(page);
+});
+
 for (const path of ['/', '/introduction/what-is-scope/', '/community/articles-and-talks/', '/community/contribute/', '/reference/api/']) {
 	test(`privacy links and landmarks on ${path}`, async ({ page }) => {
 		const externalRequests: string[] = [];

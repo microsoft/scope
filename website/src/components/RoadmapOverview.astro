@@ -1,0 +1,185 @@
+---
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+const steps = [
+	{
+		title: 'Measure outcomes',
+		lines: ['Repeatable experiments.', 'Evidence behind every result.'],
+		status: 'Available today',
+		phase: 'available',
+		icon: 'm5 12 4 4L19 6',
+	},
+	{
+		title: 'Assess behavior',
+		lines: ['Trajectory catalog & analysis.', 'Understand friction.'],
+		status: 'In progress / mid-Jan 2027',
+		phase: 'next',
+		icon: 'M4 17V7m8 10V3m8 14v-6',
+	},
+	{
+		title: 'Suggest improvements',
+		lines: ['Turn findings into ideas.', 'Identify what to change.'],
+		status: 'Future direction',
+		phase: 'future',
+		icon: 'm12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5Z',
+	},
+	{
+		title: 'Optimize surfaces',
+		lines: ['Skills & MCP descriptions.', 'Generate and test revisions.'],
+		status: 'Future direction',
+		phase: 'future',
+		icon: 'M20 7v5h-5M4 17v-5h5m-4-3a7 7 0 0 1 11-4l4 4M4 15l4 4a7 7 0 0 0 11-4',
+	},
+];
+
+// Share content across two SVG layouts so narrow screens retain readable labels.
+const layouts = [
+	{ id: 'wide', width: 1080, height: 456, cardWidth: 240 },
+	{ id: 'narrow', width: 360, height: 1060, cardWidth: 300 },
+];
+---
+
+<figure class="roadmap-overview not-content">
+	{layouts.map((layout) => {
+		const wide = layout.id === 'wide';
+		const prefix = `roadmap-${layout.id}`;
+
+		return (
+			<svg
+				class:list={['roadmap-graphic', `roadmap-graphic--${layout.id}`]}
+				viewBox={`0 0 ${layout.width} ${layout.height}`}
+				role="img"
+				aria-labelledby={`${prefix}-title`}
+				aria-describedby={`${prefix}-description`}
+			>
+				<title id={`${prefix}-title`}>Scope: from evidence to automated improvement</title>
+				<desc id={`${prefix}-description`}>
+					Measure outcomes is available today. The trajectory behavioral assessment
+					catalog and analysis are in progress, targeting mid-January 2027.
+					Future direction: suggest improvements, then optimize skills and MCP server descriptions by generating
+					and testing revisions. Evaluate changes and feed the results back into
+					behavioral assessment to automate the optimization loop.
+				</desc>
+				<defs>
+					<linearGradient id={`${prefix}-card`} x1="0" y1="0" x2="1" y2="1">
+						<stop offset="0%" stop-color="var(--scope-surface)" />
+						<stop offset="100%" stop-color="var(--scope-inset)" />
+					</linearGradient>
+					<linearGradient id={`${prefix}-line`}>
+						<stop stop-color="var(--scope-brand)" stop-opacity="0.35" />
+						<stop offset="100%" stop-color="var(--scope-brand)" />
+					</linearGradient>
+					<pattern id={`${prefix}-grid`} width="24" height="24" patternUnits="userSpaceOnUse">
+						<circle cx="1" cy="1" r="0.8" fill="var(--scope-muted)" opacity="0.16" />
+					</pattern>
+					<marker id={`${prefix}-arrow`} viewBox="0 0 10 10" refX="8" refY="5"
+						markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+						<path d="m2 1 4 4-4 4" class="arrowhead" />
+					</marker>
+				</defs>
+
+				<rect width="100%" height="100%" fill={`url(#${prefix}-grid)`} />
+				<text x={wide ? 24 : 20} y="32" class="eyebrow">THE SCOPE ROADMAP</text>
+				{wide ? (
+					<text x="24" y="77" class="headline">From evidence to improvement.</text>
+				) : (
+					<text x="20" y="66" class="headline">
+						<tspan x="20">From evidence</tspan>
+						<tspan x="20" dy="30">to improvement.</tspan>
+					</text>
+				)}
+				{steps.map((step, index) => {
+					const x = wide ? 24 + index * 264 : 16;
+					const y = wide ? 124 : 124 + index * 230;
+
+					return (
+						<g transform={`translate(${x} ${y})`} class:list={['stage', `stage--${step.phase}`]}>
+							<defs>
+								<clipPath id={`${prefix}-card-clip-${index}`}>
+									<rect x="1" y="1" width={layout.cardWidth - 2} height="198" rx="17" />
+								</clipPath>
+							</defs>
+							<rect width={layout.cardWidth} height="200" rx="18"
+								fill={`url(#${prefix}-card)`} class="card" />
+							<rect x="1" y="1" width={layout.cardWidth - 2} height="4" rx="2" class="card-accent"
+								clip-path={`url(#${prefix}-card-clip-${index})`} />
+							<rect x="20" y="22" width="36" height="36" rx="11" class="icon-tile" />
+							<path d={step.icon} transform="translate(26 28)" class="stage-icon" />
+							<text x={layout.cardWidth - 20} y="47" text-anchor="end" class="step-number">0{index + 1}</text>
+							<text x="20" y="88" class="stage-title">{step.title}</text>
+							<text x="20" y="116" class="stage-description">
+								<tspan x="20">{step.lines[0]}</tspan>
+								<tspan x="20" dy="21">{step.lines[1]}</tspan>
+							</text>
+							<circle cx="24" cy="174" r="3.5" class="status-dot" />
+							<text x="36" y="178" class="status">{step.status}</text>
+							{index < steps.length - 1 && (
+								<path
+									d={wide ? `M${layout.cardWidth + 4} 100h16` : 'M150 205v20'}
+									class="connector"
+									marker-end={`url(#${prefix}-arrow)`}
+								/>
+							)}
+						</g>
+					);
+				})}
+
+				<path
+					d={wide
+						? 'M936 336v26q0 24-24 24H432q-24 0-24-24v-26'
+						: 'M320 914h4q12 0 12-12V466q0-12-12-12h-4'}
+					class="feedback"
+					stroke={`url(#${prefix}-line)`}
+					marker-end={`url(#${prefix}-arrow)`}
+				/>
+				<text x={wide ? 672 : 166} y={wide ? 424 : 1042}
+					text-anchor="middle" class="loop-label">
+					RE-EVALUATE. COMPARE. REFINE.
+				</text>
+			</svg>
+		);
+	})}
+</figure>
+
+<style>
+	.roadmap-overview {
+		margin: 1.5rem 0 2.5rem;
+		overflow: hidden;
+		border: 1px solid var(--scope-border);
+		border-radius: 1.25rem;
+		background:
+			radial-gradient(ellipse at 75% 100%, color-mix(in srgb, var(--scope-brand) 12%, transparent), transparent 65%),
+			var(--scope-bg);
+		box-shadow: var(--scope-shadow);
+		container-type: inline-size;
+	}
+	.roadmap-graphic { display: block; width: 100%; height: auto; font-family: var(--sl-font); }
+	.roadmap-graphic--wide { display: none; }
+	.eyebrow { fill: var(--scope-brand); font-size: 11px; font-weight: 700; letter-spacing: 2px; }
+	.headline { fill: var(--scope-text); font-size: 30px; font-weight: 650; letter-spacing: -1px; }
+	.roadmap-graphic--narrow .headline { font-size: 26px; }
+	.card { stroke: var(--scope-border); }
+	.card-accent { fill: var(--scope-brand); opacity: 0.55; }
+	.stage--available .card-accent { fill: var(--scope-pass); }
+	.stage--future .card-accent { opacity: 0.2; }
+	.stage--next .card { stroke: var(--scope-brand); }
+	.icon-tile { fill: color-mix(in srgb, var(--scope-brand) 12%, var(--scope-surface)); }
+	.stage--available .icon-tile { fill: color-mix(in srgb, var(--scope-pass) 12%, var(--scope-surface)); }
+	.stage-icon { fill: none; stroke: var(--scope-brand); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+	.stage--available .stage-icon { stroke: var(--scope-pass); }
+	.step-number { fill: var(--scope-muted); font-size: 13px; font-family: var(--sl-font-mono); }
+	.stage-title { fill: var(--scope-text); font-size: 18px; font-weight: 650; letter-spacing: -0.5px; }
+	.stage-description { fill: var(--scope-muted); font-size: 13px; }
+	.status { fill: var(--scope-brand); font-size: 12px; font-weight: 600; }
+	.status-dot { fill: var(--scope-brand); }
+	.stage--available :is(.status, .status-dot) { fill: var(--scope-pass); }
+	.stage--future :is(.status, .status-dot) { fill: var(--scope-muted); }
+	.connector, .arrowhead { fill: none; stroke: var(--scope-brand); stroke-width: 1.6; }
+	.feedback { fill: none; stroke-width: 1.6; stroke-dasharray: 5 5; }
+	.loop-label { fill: var(--scope-brand); font-size: 10px; font-weight: 650; letter-spacing: 1.6px; }
+	@container (min-width: 42rem) {
+		.roadmap-graphic--wide { display: block; }
+		.roadmap-graphic--narrow { display: none; }
+	}
+</style>

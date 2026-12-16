@@ -102,6 +102,7 @@ export default defineConfig({
 					items: [
 						{ label: 'What is Scope?', slug: 'introduction/what-is-scope' },
 						{ label: 'Concepts', slug: 'introduction/concepts' },
+						{ label: 'Project roadmap', slug: 'introduction/roadmap' },
 					],
 				},
 				{

@@ -1,0 +1,99 @@
+---
+title: Project roadmap
+description: What Scope supports today and where the project is heading next.
+---
+
+import RoadmapOverview from '../../../components/RoadmapOverview.astro';
+
+Scope helps teams measure how coding agents use their products. Our direction
+is to connect that evidence to better agent experiences and, ultimately,
+**automate the optimization loop: evaluate, propose changes, test them, and
+iterate**.
+
+## Direction at a glance
+
+From measuring outcomes today to understanding trajectory friction, suggesting
+improvements, and automating optimization. The return arrow shows the goal:
+evaluate changes and use the evidence to guide the next revision.
+
+<RoadmapOverview />
+
+## Available today
+
+The foundation is a repeatable evaluation workflow, with evidence behind the
+results.
+
+| Capability | What you can do |
+| --- | --- |
+| Repeatable experiments | Reuse task prompts, versioned agent profiles, and starting codebases. Submit repeated runs and profile variations to evaluate different configurations. |
+| Product-specific evaluation | Define success with reusable criteria graphs, organize evaluation into gates, and use Judge feedback across iterations. |
+| Configurable environments | Attach MCP servers, skills, extensions, and provisioned resources, according to the selected worker's capabilities. |
+| Run evidence | Follow live logs and inspect iterations, criterion feedback, and workspace snapshots. |
+| Trajectory foundations | Generate ATIF trajectories from supported HAR captures and access the resulting artifacts from run details. Availability depends on the run's captured evidence and post-processing. |
+| Reports and automation | Generate run reports and use the Portal, CLI, or REST API to work with evaluations. |
+
+Start with [your first run](/getting-started/first-run/), learn about
+[agent profiles](/guides/defining-profiles/) and
+[criteria graphs](/guides/defining-criteria/), or explore
+[tools, skills, and extensions](/guides/mcp-skills-extensions/).
+For automation, see the [CLI guide](/guides/submitting-requests-cli/) and
+[REST API overview](/reference/rest-api/).
+
+These are implemented capabilities, not a guarantee that every deployment or
+worker enables every feature. See
+[coding agents and capabilities](/reference/workers/) for worker-specific
+support.
+
+## Next milestone: assess agent behavior
+
+**In progress. Target: mid-January 2027.**
+
+We're building a **trajectory behavioral assessment catalog, evaluation, and
+analysis workflow** into the CLI and Portal, alongside the outcome criteria
+teams use today.
+
+Trajectory capture is already part of Scope's foundations. This milestone
+builds on that evidence with structured behavioral assessments and analysis
+to help teams understand trajectories: how an agent approached a task, where
+it encountered friction, and what could improve the experience.
+
+The catalog and analysis provide the foundation for identifying friction and
+suggesting optimizations, connecting trajectory evidence to the automated
+optimization loop described below.
+
+## Future direction: automate the optimization loop
+
+Our goal is to move beyond reporting findings and automate the cycle of
+**evaluating agent behavior, proposing improvements, testing candidate
+changes, comparing results, and iterating**. Each round should use evaluation
+evidence to guide the next, rather than requiring teams to manually connect
+every step.
+
+The following items build toward that goal beyond the next milestone.
+Delivery dates are not set.
+
+### AI-assisted improvement suggestions
+
+Use evaluation findings to suggest improvements to a product's agentic
+experience. These evidence-informed suggestions are the first step toward
+automating the transition from identifying a problem to testing a change.
+
+### AI-assisted optimization of product surfaces
+
+Extend suggestions into an automated optimization loop for surfaces that
+agents consume, including **skills and MCP server descriptions**: generate
+candidate changes, re-run evaluations, compare them against the starting
+version, and use the results to guide further revisions.
+
+The ambition is not just to recommend a better surface, but to repeatedly
+test and refine it against the team's evaluation criteria.
+
+## How to read this roadmap
+
+The January date is a target, not a delivery commitment. Scope and timing may
+change as we learn from evaluations and community feedback. Future-direction
+items are not available features.
+
+To discuss a use case or suggest a priority, see
+[Contributing](/resources/contributing/) and
+[Support and security](/resources/support/).
