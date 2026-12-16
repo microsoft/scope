@@ -72,18 +72,23 @@ every step.
 The following items build toward that goal beyond the next milestone.
 Delivery dates are not set.
 
-### AI-assisted improvement suggestions
+### Automated improvement suggestions
 
 Use evaluation findings to suggest improvements to a product's agentic
 experience. These evidence-informed suggestions are the first step toward
 automating the transition from identifying a problem to testing a change.
 
-### AI-assisted optimization of product surfaces
+### Automated optimization of product surfaces
 
 Extend suggestions into an automated optimization loop for surfaces that
 agents consume, including **skills and MCP server descriptions**: generate
 candidate changes, re-run evaluations, compare them against the starting
 version, and use the results to guide further revisions.
+
+We plan to integrate the
+[GEPA (Genetic-Pareto) algorithm](https://arxiv.org/abs/2507.19457) into this
+loop, using reflection on execution feedback to propose and evaluate
+candidate revisions.
 
 The ambition is not just to recommend a better surface, but to repeatedly
 test and refine it against the team's evaluation criteria.
