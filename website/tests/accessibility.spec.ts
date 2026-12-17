@@ -130,6 +130,71 @@ test('infrastructure feature tiles align their graphics and copy', async ({ page
 	}
 });
 
+test('homepage roadmap link opens an accessible, responsive visual', async ({ page }) => {
+	await page.goto('/scope/');
+	const roadmapLink = page.getByRole('link', { name: 'See the roadmap', exact: true });
+	await expect(roadmapLink).toHaveAttribute('href', '/scope/introduction/roadmap/');
+	await roadmapLink.click();
+	await expect(page).toHaveURL(/\/scope\/introduction\/roadmap\/$/);
+
+	// Only the layout that fits the reading column should reach assistive technology.
+	const overview = page.locator('.roadmap-overview');
+	const diagram = overview.getByRole('img', { name: /Scope: from evidence to automated improvement/ });
+	await expect(diagram).toHaveCount(1);
+	await expect(diagram).toBeVisible();
+	await expect(diagram).toHaveAccessibleDescription(/trajectory behavioral assessment.*mid-January 2027/);
+	await expect(diagram).toHaveAccessibleDescription(/automate the optimization loop/);
+
+	const width = await overview.evaluate((element) => element.clientWidth);
+	await expect(diagram).toHaveClass(width >= 672 ? /--wide/ : /--narrow/);
+	// Compact rows must retain every label and description from the wide cards.
+	const stageCopy = await overview.locator('svg').evaluateAll((diagrams) => diagrams.map(
+		(svg) => Array.from(svg.querySelectorAll('.stage'), (stage) =>
+			Array.from(stage.querySelectorAll('text'), (text) => text.textContent?.replace(/\s+/g, ' ').trim())),
+	));
+	expect(stageCopy[0]).toEqual(stageCopy[1]);
+	if (width < 672) {
+		// The complete mobile progression should fit in two reading-column widths.
+		const bounds = await diagram.boundingBox();
+		if (!bounds) throw new Error('Roadmap diagram has no visible bounds');
+		expect(bounds.height / bounds.width).toBeLessThan(2);
+		// Leave breathing room around the scaled cards instead of filling the column.
+		expect(bounds.width / width).toBeLessThanOrEqual(0.9);
+	}
+
+	// Hit-test painted SVG pixels: the accent belongs at the top, not outside rounded corners.
+	const firstStage = diagram.locator('.stage').first();
+	await firstStage.scrollIntoViewIfNeeded();
+	const accentEdges = await firstStage.evaluate((stage) => {
+		const card = stage.querySelector('rect.card');
+		if (!card) throw new Error('Roadmap stage is missing its card');
+		const bounds = card.getBoundingClientRect();
+		const scale = bounds.width / Number(card.getAttribute('width'));
+		const hitsAccent = (x: number) => document.elementFromPoint(
+			bounds.left + x, bounds.top + 2 * scale,
+		)?.classList.contains('card-accent');
+
+		// The return arrow must end beside the first card, restarting outcome measurement.
+		const feedback = stage.closest('svg')?.querySelector<SVGPathElement>('path.feedback');
+		const matrix = feedback?.getScreenCTM();
+		if (!feedback || !matrix) throw new Error('Roadmap is missing its feedback path');
+		const end = feedback.getPointAtLength(feedback.getTotalLength()).matrixTransform(matrix);
+		const feedbackGap = Math.hypot(
+			Math.max(bounds.left - end.x, 0, end.x - bounds.right),
+			Math.max(bounds.top - end.y, 0, end.y - bounds.bottom),
+		) / scale;
+		return {
+			leftCorner: hitsAccent(2 * scale),
+			rightCorner: hitsAccent(bounds.width - 2 * scale),
+			topCenter: hitsAccent(bounds.width / 2),
+			feedbackGap,
+		};
+	});
+	expect(accentEdges).toMatchObject({ leftCorner: false, rightCorner: false, topCenter: true });
+	expect(accentEdges.feedbackGap).toBeLessThan(16);
+	await expectAccessible(page);
+});
+
 for (const path of ['/', '/introduction/what-is-scope/', '/community/articles/', '/community/talks/', '/community/contribute/', '/reference/api/']) {
 	test(`privacy links and landmarks on ${path}`, async ({ page }) => {
 		const externalRequests: string[] = [];

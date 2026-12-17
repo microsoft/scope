@@ -58,6 +58,24 @@ development, contribution, and support guidance live under
 
 Sidebar order is defined in `astro.config.mjs`, not by directory order.
 
+The [favicon](public/favicon.svg) uses the Portal's pulse artwork from
+[its default favicon](../apps/portal/public/favicon.svg), with the website
+header's purple stroke in light and dark browser themes.
+
+The [Project roadmap](src/content/docs/introduction/roadmap.mdx) lives under
+Introduction in the sidebar. It separates implemented capabilities from the
+next target milestone and undated future direction.
+Keep its capability claims grounded in product source and its targets distinct
+from delivery commitments. The homepage links to the roadmap from the hero's
+supporting note, without duplicating roadmap content or adding a section.
+Its custom [SVG overview](src/components/RoadmapOverview.astro) shares stage
+content between horizontal and stacked layouts, uses the site's theme tokens,
+and includes accessible descriptions of the milestones and feedback loop.
+The stacked layout uses compact rows with the same content as the full-size
+cards in the horizontal layout, centered at 88% width and capped at 22.5rem
+to avoid oversized cards on narrow screens. The feedback arrow returns to
+outcome measurement so each candidate starts another evaluation cycle.
+
 The landing page places its Kubernetes infrastructure section before the
 final Get started call to action in
 [Home.astro](src/components/Home.astro), styled with Kubernetes blue

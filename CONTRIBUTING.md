@@ -271,7 +271,11 @@ full-length commit SHA followed by the corresponding release version:
 ```
 
 When updating an action, update the SHA and version comment together. The
-dedicated **Pin GitHub Actions** check validates both through
+same pinning requirement applies to actions invoked by composite actions:
+check their nested `uses:` references, too. GitHub enforces this policy during
+job setup, even for steps that would be skipped.
+
+The dedicated **Pin GitHub Actions** check validates workflow pins through
 [pinact](https://github.com/suzuki-shunsuke/pinact), while
 `scripts/ci-workflow.test.ts` independently rejects mutable references and
 missing comments. If pinact is installed locally, run the same validation with:

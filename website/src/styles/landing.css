@@ -87,6 +87,8 @@ body:has(.scope-home) header.header { background: color-mix(in srgb, var(--scope
 .scope-btn--secondary { color: var(--scope-text); background: var(--scope-surface); border-color: var(--scope-border); }
 .scope-btn--secondary:hover { background: var(--scope-inset); }
 .scope-hero .scope-hero-note { margin-top: 1rem; color: var(--scope-muted); font-size: 0.75rem; }
+.scope-hero-note a { display: inline-flex; align-items: center; gap: 0.35rem; min-height: 24px; margin-inline-start: 0.5rem; color: var(--scope-brand); font-weight: 600; }
+.scope-hero-note a:hover { text-decoration: underline; text-underline-offset: 3px; }
 /* Each theme has its own showreel cut. The frame paints the active theme's poster, and the video
    stays transparent over it until it has a frame, so neither first paint nor a theme swap shows
    the other cut. The overlay controls use the landing tokens to stay readable over either video. */
