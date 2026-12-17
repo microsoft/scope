@@ -87,6 +87,25 @@ keeps migrations and the application on the same revision when
 {{- end -}}
 
 {{/*
+The db-migrate Job's name: "<release>-db-migrate-<hash>", where <hash> comes
+from the Job's rendered spec ("scope.dbMigrateJobSpec" in
+templates/jobs/db-migrate.yaml). Kubernetes rejects in-place changes to a
+Job's pod template, so any spec change (for example a new migration image)
+renders a new Job, which Helm creates while deleting the previous one. An
+unchanged spec keeps its name: retrying a timed-out install/upgrade reuses
+and waits for the existing Job instead of starting a second, concurrent
+migration run (migrations take no lock). Unlike a revision suffix, this also
+works for `helm template`-based tools, which always render revision 1. The
+release name is truncated (dropping any trailing "-" or ".") so
+"-db-migrate-<hash>" fits the 63-character Job-name limit.
+*/}}
+{{- define "scope.dbMigrateJobName" -}}
+{{- $hash := include "scope.dbMigrateJobSpec" . | sha256sum | trunc 10 -}}
+{{- $release := regexReplaceAll "[-.]+$" (include "scope.fullname" . | trunc 41) "" -}}
+{{- printf "%s-db-migrate-%s" $release $hash -}}
+{{- end -}}
+
+{{/*
 Name of the shared workload-identity ServiceAccount. Must match the Bicep
 template's federated subject.
 */}}

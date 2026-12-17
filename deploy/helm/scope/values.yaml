@@ -111,7 +111,7 @@ azure:
 # yet on a fresh install. The Azure provider fails the *entire* CSI mount if
 # any listed object is missing, which would otherwise block every pod that
 # mounts kv-secrets (api, judge, token-manager, scheduler, report-generator,
-# and the db-migrate hook) — not just the workers that actually need these.
+# and the db-migrate Job) — not just the workers that actually need these.
 # Once you've created the Key Vault secrets (see CONFIGURATION.md "Bring
 # your own secrets"), set these to the real object names with `helm upgrade`
 # to start syncing them.
@@ -296,6 +296,11 @@ workers:
 
 jobs:
   dbMigrate:
+    # Runs pending migrations as a regular release Job (see
+    # templates/jobs/db-migrate.yaml). API pods only report Ready once
+    # every required migration is applied, so if you disable this Job,
+    # apply migrations to the same database yourself or the API stays
+    # NotReady.
     enabled: true
     image:
       repository: scope-api
