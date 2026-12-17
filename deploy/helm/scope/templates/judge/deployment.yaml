@@ -42,7 +42,7 @@ spec:
             # (CRITERIA_DIR) is unused in prod since this image ships no
             # /app/config/criteria — kept only for parity with dev.
             - name: CRITERIA_API_URL
-              value: "http://api:{{ .Values.api.port }}"
+              value: {{ include "scope.apiUrl" . | quote }}
             - name: JUDGE_MODEL
               value: {{ .Values.judge.judgeModel | quote }}
             - name: FEEDBACK_MODEL

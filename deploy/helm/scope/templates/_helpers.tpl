@@ -40,6 +40,32 @@ Resource name for a given service component, e.g. "scope-api".
 {{- end -}}
 
 {{/*
+Port the portal container listens on. The portal image's nginx.conf
+(apps/portal/nginx.conf) hardcodes `listen 80;`, so this can't follow
+`portal.port`, which only sets the portal Service's port in front of it.
+*/}}
+{{- define "scope.portalContainerPort" -}}
+80
+{{- end -}}
+
+{{/*
+Port of the literal "api" Service (see templates/api/service.yaml). The
+portal image's nginx.conf proxies API routes to the fixed upstream
+`http://api:80`, so the Service must listen on 80; `api.port` only sets the
+API container's listen port behind it.
+*/}}
+{{- define "scope.apiServicePort" -}}
+80
+{{- end -}}
+
+{{/*
+In-cluster API base URL, through the "api" Service rather than `api.port`.
+*/}}
+{{- define "scope.apiUrl" -}}
+{{- printf "http://api:%s" (include "scope.apiServicePort" .) -}}
+{{- end -}}
+
+{{/*
 Fully qualified image reference, combining a registry with a service's
 image.repository/tag. Per-image `.image.registry` (used by the workers and
 the db-migrate job, which live on the Bicep-provisioned ACR rather than

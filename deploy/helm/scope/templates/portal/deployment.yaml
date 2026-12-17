@@ -26,8 +26,10 @@ spec:
           image: {{ include "scope.image" (dict "image" .Values.portal.image "context" .) }}
           imagePullPolicy: {{ .Values.global.imagePullPolicy }}
           ports:
+            # Fixed by the image's nginx.conf, not portal.port: the Service
+            # forwards portal.port to this named port, which the probes use.
             - name: http
-              containerPort: {{ .Values.portal.port }}
+              containerPort: {{ include "scope.portalContainerPort" . }}
           env:
             # Nginx serves purely static, pre-built assets — no Azure
             # identity, Key Vault secrets, or backend env vars are needed

@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -20,6 +21,7 @@ interface Container {
   command?: string[];
   args?: string[];
   restartPolicy?: string;
+  ports?: { name: string; containerPort: number }[];
   env?: { name: string; value: string }[];
   volumeMounts?: { name: string; mountPath: string }[];
   startupProbe?: Probe;
@@ -34,13 +36,34 @@ interface PodSpec {
   volumes?: { name: string; emptyDir?: object; csi?: object }[];
 }
 
+/** An Ingress path's backend: a Service and one of its ports. */
+interface IngressBackend {
+  service: { name: string; port: { number: number } };
+}
+
 interface Manifest {
   kind: string;
   metadata: { name: string; namespace: string; annotations?: Record<string, string> };
+  /** ConfigMap entries. */
+  data?: Record<string, string>;
   spec?: {
     strategy?: { rollingUpdate?: { maxUnavailable?: number | string } };
     template?: { spec: PodSpec };
+    /** Service ports; `targetPort` names a container port. */
+    ports?: { name: string; port: number; targetPort: string | number }[];
+    /** Ingress rules. */
+    rules?: { http: { paths: { backend: IngressBackend }[] } }[];
   };
+}
+
+/** Ports apps/portal/nginx.conf bakes into the portal image, which the chart must honor. */
+interface NginxContract {
+  /** Port nginx listens on inside the portal container. */
+  listenPort: number;
+  /** Service name every API `proxy_pass` targets. */
+  apiHost: string;
+  /** Service port every API `proxy_pass` targets. */
+  apiPort: number;
 }
 
 const { parseAllDocuments }: {
@@ -98,6 +121,38 @@ function migrationJob(manifests: Manifest[]): Manifest {
   const jobs = manifests.filter((manifest) => manifest.kind === "Job");
   expect(jobs).toHaveLength(1);
   return jobs[0];
+}
+
+/**
+ * Returns a rendered resource, failing if it is missing.
+ * @param kind Kubernetes kind, e.g. `Service`.
+ * @param name Exact `metadata.name`, including any release prefix.
+ */
+function resource(manifests: Manifest[], kind: string, name: string): Manifest {
+  const manifest = manifests.find((candidate) => candidate.kind === kind && candidate.metadata.name === name);
+  if (!manifest) throw new Error(`Missing ${kind}/${name}`);
+  return manifest;
+}
+
+/** Returns the Service backend of a single-path Ingress. */
+function ingressBackend(manifests: Manifest[], name: string): IngressBackend["service"] | undefined {
+  return resource(manifests, "Ingress", name).spec?.rules?.[0]?.http.paths[0]?.backend.service;
+}
+
+/** Reads the listen port and API upstream from the portal's nginx.conf, failing unless each is unique. */
+function nginxContract(): NginxContract {
+  const config = readFileSync("apps/portal/nginx.conf", "utf8");
+
+  // A single listen port, which the chart can't change.
+  const listenPorts = [...new Set([...config.matchAll(/^\s*listen\s+(\S+?)\s*;/gm)].map((match) => match[1]))];
+  expect(listenPorts).toEqual([expect.stringMatching(/^\d+$/)]);
+
+  // Every API route proxies to the same fixed host:port.
+  const upstreams = [...new Set([...config.matchAll(/^\s*proxy_pass\s+(\S+?)\s*;/gm)].map((match) => match[1]))];
+  expect(upstreams).toEqual([expect.stringMatching(/^http:\/\/[a-z0-9-]+:\d+$/)]);
+  const [apiHost, apiPort] = upstreams[0].slice("http://".length).split(":");
+
+  return { listenPort: Number(listenPorts[0]), apiHost, apiPort: Number(apiPort) };
 }
 
 describe.skipIf(helmMissing)("Scope Helm API migration readiness (requires helm on PATH)", () => {
@@ -226,4 +281,52 @@ describe.skipIf(helmMissing)("Scope Helm worker sidecars (requires helm on PATH)
       expect(spec.containers[0].env?.some((entry) => entry.name === "MCP_GATEWAY_URL")).toBe(false);
     });
   }
+});
+
+// The portal image's nginx.conf fixes both its own listen port and the API
+// upstream, so each port value may only move the other side of its Service.
+describe.skipIf(helmMissing)("Scope Helm port overrides (requires helm on PATH)", () => {
+  let nginx: NginxContract;
+  beforeAll(() => { nginx = nginxContract(); });
+
+  it("serves portal.port from the Service and ingress while the container keeps nginx's listen port", () => {
+    const manifests = render(
+      "--set", "portal.port=8081",
+      "--set", "portal.ingress.enabled=true", "--set", "portal.ingress.host=portal.example.test",
+    );
+
+    // The container and its probes stay where nginx listens.
+    const portal = pod(manifests, "portal").containers[0];
+    expect(portal.ports).toEqual([{ name: "http", containerPort: nginx.listenPort }]);
+    expect(portal.readinessProbe?.httpGet?.port).toBe("http");
+    expect(portal.livenessProbe?.httpGet?.port).toBe("http");
+
+    // Clients reach it on portal.port.
+    expect(resource(manifests, "Service", "scope-portal").spec?.ports).toEqual([
+      { name: "http", port: 8081, targetPort: "http" },
+    ]);
+    expect(ingressBackend(manifests, "scope-portal")).toEqual({ name: "scope-portal", port: { number: 8081 } });
+  });
+
+  it("runs the API on api.port behind the Service address the portal's nginx proxies to", () => {
+    const manifests = render(
+      "--set", "api.port=8080",
+      "--set", "api.ingress.enabled=true", "--set", "api.ingress.host=api.example.test",
+    );
+
+    // The API listens on PORT, so its container follows api.port.
+    const api = pod(manifests, "api").containers[0];
+    expect(api.ports).toEqual([{ name: "http", containerPort: 8080 }]);
+    expect(api.env).toContainEqual({ name: "PORT", value: "8080" });
+
+    // The Service keeps nginx's upstream address, and the ingress and every
+    // in-cluster client reach the API through it.
+    expect(resource(manifests, "Service", nginx.apiHost).spec?.ports).toEqual([
+      { name: "http", port: nginx.apiPort, targetPort: "http" },
+    ]);
+    expect(ingressBackend(manifests, "scope-api")).toEqual({ name: nginx.apiHost, port: { number: nginx.apiPort } });
+    const apiUrl = `http://${nginx.apiHost}:${nginx.apiPort}`;
+    expect(resource(manifests, "ConfigMap", "scope-common-env").data?.SCOPE_MT_API_URL).toBe(apiUrl);
+    expect(pod(manifests, "judge").containers[0].env).toContainEqual({ name: "CRITERIA_API_URL", value: apiUrl });
+  });
 });

@@ -23,8 +23,9 @@ spec:
             pathType: Prefix
             backend:
               service:
-                # Must match the literal "api" Service name (see api/service.yaml).
+                # Must match the literal "api" Service name and port (see
+                # api/service.yaml).
                 name: api
                 port:
-                  number: {{ .Values.api.port }}
+                  number: {{ include "scope.apiServicePort" . }}
 {{- end -}}

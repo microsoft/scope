@@ -134,6 +134,11 @@ api:
   image:
     repository: scope-api
     tag: ""
+  # Port the API process listens on inside its pod (its PORT env var and
+  # containerPort). The `api` Service in front of it always listens on 80:
+  # the portal image's nginx proxies API routes to the fixed upstream
+  # http://api:80 (apps/portal/nginx.conf), so in-cluster clients, the API
+  # ingress and `kubectl port-forward svc/api` use port 80 whatever this is.
   port: 80
   replicas: 1
   resources:
@@ -150,6 +155,10 @@ portal:
   image:
     repository: scope-portal
     tag: ""
+  # Port the portal Service listens on, which its ingress and
+  # `kubectl port-forward` use. The container itself always listens on 80,
+  # which the portal image's nginx hardcodes (apps/portal/nginx.conf); the
+  # Service forwards this port to it.
   port: 80
   replicas: 1
   resources:
