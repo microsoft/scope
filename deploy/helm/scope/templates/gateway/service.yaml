@@ -1,0 +1,17 @@
+{{- if .Values.gateway.enabled -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "scope.componentName" (dict "component" "gateway" "context" .) }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "scope.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+spec:
+  selector:
+    {{- include "scope.selectorLabels" (dict "component" "gateway" "context" .) | nindent 4 }}
+  ports:
+    - name: http
+      port: 18000
+      targetPort: http
+{{- end -}}

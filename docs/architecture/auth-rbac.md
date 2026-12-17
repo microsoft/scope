@@ -887,6 +887,16 @@ The remaining interactive CLI design is **deferred**:
 
 ### 8. Portal authentication
 
+- **Kind local full profile:** `scripts/kind-up.sh --full` uses the same
+  seeded `entra-local` emulator and certificate helper as Compose.
+  Public Portal MSAL settings target `https://localhost:8443`; the API
+  fetches JWKS over verified HTTPS at the in-cluster `entra-local`
+  Service using only the public development CA. The emulator's leaf key
+  is never mounted into the API, and the CA private key is never copied.
+  Per-tab `sessionStorage` is selected for this local Portal build.
+  All verification/enrollment/cache semantics below remain unchanged;
+  no Azure tenant, account, fabricated principal or auth bypass is added.
+  See the [Kind guide](../../website/src/content/docs/getting-started/local-kind.md).
 - MSAL (`@azure/msal-browser` + `@azure/msal-react`) uses **Auth Code + PKCE**
   redirect login. `MsalProvider` and `AuthProvider` are composed in
   [main.tsx](../../apps/portal/src/main.tsx). IdP settings are build-time

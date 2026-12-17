@@ -14,10 +14,18 @@ metadata:
     {{- include "scope.labels" . | nindent 4 }}
     app.kubernetes.io/component: api
 spec:
+  {{- if and .Values.local.enabled .Values.local.nodePorts.enabled }}
+  # Local mode: a fixed node port that scripts/kind-up.sh maps to the host's
+  # loopback (values.yaml `local.nodePorts`).
+  type: NodePort
+  {{- end }}
   selector:
     {{- include "scope.selectorLabels" (dict "component" "api" "context" .) | nindent 4 }}
   ports:
     - name: http
       port: {{ include "scope.apiServicePort" . }}
       targetPort: http
+      {{- if and .Values.local.enabled .Values.local.nodePorts.enabled }}
+      nodePort: {{ .Values.local.nodePorts.api }}
+      {{- end }}
 {{- end -}}

@@ -45,6 +45,22 @@ graph TB
     RoundRobin --> Store
 ```
 
+## Local Kind secret storage
+
+The Helm chart's opt-in local profile runs Lowkey Vault in the cluster
+with a PVC-backed `/import/export.json`, seeded for the release-prefixed
+vault Service URL. Token-manager uses that URL and Lowkey's local mock
+identity endpoint with `DefaultAzureCredential`; no real Azure login or
+managed identity is needed. The self-signed-certificate relaxation
+(`NODE_TLS_REJECT_UNAUTHORIZED=0`) is confined to the **local token-manager
+container**, not the shared environment or Azure deployments. Local
+backend/worker ServiceAccounts do not mount Kubernetes API tokens.
+
+No provider tokens are seeded or read from the operator's account. Users
+register their own keys when opting into AI tasks. This unauthenticated
+emulator setup is for an isolated local cluster only; see the
+[Kind guide](../../website/src/content/docs/getting-started/local-kind.md).
+
 ## Capability-Based Model
 
 The Token Manager uses a **capability-based model** where tokens are associated with the features they enable, rather than being tied to specific worker types. This allows flexible token reuse across services.

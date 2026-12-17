@@ -1,0 +1,20 @@
+# The published v0.1.1 image is amd64-only, but its compiled server, admin UI
+# and production dependencies are platform-independent JavaScript. Keep those
+# exact pinned assets and run them on the target architecture's Node runtime.
+ARG NODE_IMAGE=node:24-slim
+FROM --platform=linux/amd64 ghcr.io/cmaneu/entra-local@sha256:70584ef110914d100409cb3d63a63548ccdde10ca780f9751755f1482dec5d7e AS upstream
+
+FROM ${NODE_IMAGE}
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=8443 ORIGIN_MODE=compat
+WORKDIR /app
+COPY --from=upstream --chown=node:node /app/node_modules ./node_modules
+COPY --from=upstream --chown=node:node /app/dist ./dist
+COPY --from=upstream --chown=node:node /app/portal/dist ./portal/dist
+COPY --from=upstream --chown=node:node /app/package.json ./
+# Fail closed if a future image change introduces architecture-specific code.
+RUN node -e 'const fs=require("node:fs");const stack=["node_modules"];while(stack.length){const dir=stack.pop();for(const e of fs.readdirSync(dir,{withFileTypes:true})){const p=dir+"/"+e.name;if(e.isDirectory())stack.push(p);else if(e.isFile()){const fd=fs.openSync(p,"r");const magic=Buffer.alloc(4);fs.readSync(fd,magic,0,4,0);fs.closeSync(fd);if(e.name.endsWith(".node")||magic.toString("hex")==="7f454c46")throw new Error("Non-portable emulator dependency: "+p);}}}'
+RUN mkdir -p /app/data && chown node:node /app/data
+USER node
+EXPOSE 8443
+VOLUME ["/app/data"]
+CMD ["node", "dist/index.js"]

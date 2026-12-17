@@ -14,9 +14,15 @@ spec:
       {{- include "scope.selectorLabels" (dict "component" "report-generator" "context" .) | nindent 6 }}
   template:
     metadata:
+      {{- if .Values.local.enabled }}
+      annotations:
+        checksum/local-database: {{ .Values.local.database | sha256sum | quote }}
+      {{- end }}
       labels:
         {{- include "scope.selectorLabels" (dict "component" "report-generator" "context" .) | nindent 8 }}
+        {{- if not .Values.local.enabled }}
         azure.workload.identity/use: "true"
+        {{- end }}
     spec:
       serviceAccountName: {{ include "scope.serviceAccountName" . }}
       {{- with .Values.global.imagePullSecrets }}
@@ -38,12 +44,15 @@ spec:
           env:
             - name: REPORT_MODEL
               value: {{ .Values.workers.reportGenerator.reportModel | quote }}
+          {{- if not .Values.local.enabled }}
           volumeMounts:
             - name: kv-secrets
               mountPath: /mnt/secrets
               readOnly: true
+          {{- end }}
           resources:
             {{- toYaml .Values.workers.reportGenerator.resources | nindent 12 }}
+      {{- if not .Values.local.enabled }}
       volumes:
         - name: kv-secrets
           csi:
@@ -51,4 +60,5 @@ spec:
             readOnly: true
             volumeAttributes:
               secretProviderClass: {{ include "scope.componentName" (dict "component" "azure-kv" "context" .) }}
+      {{- end }}
 {{- end -}}

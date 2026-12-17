@@ -1,0 +1,73 @@
+{{- if .Values.workers.postProcessor.enabled -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "scope.componentName" (dict "component" "post-processor" "context" .) }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "scope.labels" . | nindent 4 }}
+    app.kubernetes.io/component: post-processor
+spec:
+  replicas: {{ .Values.workers.postProcessor.replicas }}
+  selector:
+    matchLabels:
+      {{- include "scope.selectorLabels" (dict "component" "post-processor" "context" .) | nindent 6 }}
+  template:
+    metadata:
+      {{- if .Values.local.enabled }}
+      annotations:
+        checksum/local-database: {{ .Values.local.database | sha256sum | quote }}
+      {{- end }}
+      labels:
+        {{- include "scope.selectorLabels" (dict "component" "post-processor" "context" .) | nindent 8 }}
+        {{- if not .Values.local.enabled }}
+        azure.workload.identity/use: "true"
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "scope.serviceAccountName" . }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        # Records this image's handler versions before any queue message is
+        # consumed (docker-compose's post-processor-register-version).
+        - name: register-version
+          image: {{ include "scope.image" (dict "image" .Values.workers.postProcessor.image "context" .) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          command: ["node", "dist/register-version.js"]
+          envFrom:
+            - secretRef:
+                name: {{ .Values.secrets.k8sSecretName }}
+      containers:
+        # Pure background Storage Queue consumer — no HTTP server/port, like
+        # report-generator (see apps/workers/post-processor/src/index.ts).
+        - name: post-processor
+          image: {{ include "scope.image" (dict "image" .Values.workers.postProcessor.image "context" .) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "scope.componentName" (dict "component" "common-env" "context" .) }}
+            - secretRef:
+                name: {{ .Values.secrets.k8sSecretName }}
+          env:
+            - name: AZURE_STORAGE_QUEUE_POSTPROCESSOR
+              value: post-processor-queue
+          {{- if not .Values.local.enabled }}
+          volumeMounts:
+            - name: kv-secrets
+              mountPath: /mnt/secrets
+              readOnly: true
+          {{- end }}
+          resources:
+            {{- toYaml .Values.workers.postProcessor.resources | nindent 12 }}
+      {{- if not .Values.local.enabled }}
+      volumes:
+        - name: kv-secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "scope.componentName" (dict "component" "azure-kv" "context" .) }}
+      {{- end }}
+{{- end -}}

@@ -9,6 +9,12 @@ To host a shared deployment on Kubernetes, see
 [Kubernetes self-hosting](/self-hosting/overview/).
 The default local workflow uses the GitHub Copilot worker.
 
+Prefer local Kubernetes? Follow
+[Local Kubernetes (Kind)](/getting-started/local-kind/) for an Azure-free
+Helm deployment with local backing services, optional local sign-in and
+the full Linux pipeline, served on stable loopback URLs. It never imports
+provider credentials.
+
 ## Prerequisites
 
 | Tool | Requirement |

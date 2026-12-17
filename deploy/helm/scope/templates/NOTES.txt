@@ -18,6 +18,37 @@ stay NotReady until it applies every required migration:
   kubectl -n {{ .Values.global.namespace }} logs job/{{ include "scope.dbMigrateJobName" . }}
 {{- end }}
 
+{{ if .Values.local.enabled -}}
+Local mode: MongoDB, Redis, Azurite and Lowkey Vault run in this namespace.
+No Azure login, CSI driver, workload identity or Key Vault is required.
+Use the isolated --kubeconfig and --context from scripts/kind-up.sh with
+every kubectl command above; do not switch your global context.
+{{- if .Values.local.nodePorts.enabled }}
+
+The Portal, API and sign-in Services use node ports {{ .Values.local.nodePorts.portal }}, {{ .Values.local.nodePorts.api }} and {{ .Values.local.nodePorts.entra }}.
+Clusters created by scripts/kind-up.sh map them to 127.0.0.1:5100, 3100 and
+8443 on the host, so the port-forwards above are not needed.
+{{- end }}
+{{- if .Values.local.entra.enabled }}
+
+Local sign-in:
+{{- if .Values.local.nodePorts.enabled }}
+  https://localhost:8443
+{{- else }}
+  kubectl -n {{ .Values.global.namespace }} port-forward --address 127.0.0.1 svc/entra-local 8443:8443
+{{- end }}
+Use the seeded fake Alice/Bob accounts, not a Microsoft cloud account.
+{{- else }}
+
+Without local.entra.enabled, the Portal and API are unauthenticated.
+{{- end }}
+
+This development deployment is not a production security boundary or sandbox.
+Keep port-forwards on 127.0.0.1. Provider credentials are never imported:
+register your own through the Portal only if you intend to run AI tasks.
+See website/src/content/docs/getting-started/local-kind.md for image loading,
+worker opt-in, upgrades, storage and cleanup.
+{{- else -}}
 Before this chart can fully start:
   1. Populate any bring-your-own secrets in Key Vault "{{ .Values.azure.keyVaultName }}"
      (github-token, anthropic-api-key, etc. — see values.yaml secrets.keyVaultSecretNames).
@@ -27,5 +58,6 @@ Before this chart can fully start:
 NOTE: The ACP coding-agent workers (coder-acp-copilot, coder-acp-claude-code)
 are NOT deployed by this chart. Build/push their images to your ACR and
 bring them online as a separate step — see "Phase 3" in README.md.
+{{- end }}
 
 See deploy/helm/scope/README.md for full install instructions.

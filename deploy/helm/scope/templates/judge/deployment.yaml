@@ -14,9 +14,15 @@ spec:
       {{- include "scope.selectorLabels" (dict "component" "judge" "context" .) | nindent 6 }}
   template:
     metadata:
+      {{- if .Values.local.enabled }}
+      annotations:
+        checksum/local-database: {{ .Values.local.database | sha256sum | quote }}
+      {{- end }}
       labels:
         {{- include "scope.selectorLabels" (dict "component" "judge" "context" .) | nindent 8 }}
+        {{- if not .Values.local.enabled }}
         azure.workload.identity/use: "true"
+        {{- end }}
     spec:
       serviceAccountName: {{ include "scope.serviceAccountName" . }}
       {{- with .Values.global.imagePullSecrets }}
@@ -49,10 +55,12 @@ spec:
               value: {{ .Values.judge.feedbackModel | quote }}
             - name: JUDGE_STRATEGY
               value: {{ .Values.judge.judgeStrategy | quote }}
+          {{- if not .Values.local.enabled }}
           volumeMounts:
             - name: kv-secrets
               mountPath: /mnt/secrets
               readOnly: true
+          {{- end }}
           readinessProbe:
             httpGet: { path: /health, port: http }
             initialDelaySeconds: 5
@@ -63,6 +71,7 @@ spec:
             periodSeconds: 20
           resources:
             {{- toYaml .Values.judge.resources | nindent 12 }}
+      {{- if not .Values.local.enabled }}
       volumes:
         - name: kv-secrets
           csi:
@@ -70,4 +79,5 @@ spec:
             readOnly: true
             volumeAttributes:
               secretProviderClass: {{ include "scope.componentName" (dict "component" "azure-kv" "context" .) }}
+      {{- end }}
 {{- end -}}

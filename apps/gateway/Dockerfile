@@ -7,6 +7,7 @@
 # therefore caused every CI build to recompile every crate from scratch.
 
 FROM rust:1.88-alpine AS chef
+ARG CARGO_BUILD_JOBS
 RUN apk add --no-cache musl-dev && cargo install cargo-chef --locked --version 0.1.68
 WORKDIR /build
 

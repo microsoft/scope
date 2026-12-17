@@ -1,0 +1,45 @@
+{{- if .Values.modelScanners.copilot.enabled -}}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "scope.componentName" (dict "component" "model-scanner-copilot" "context" .) }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "scope.labels" . | nindent 4 }}
+    app.kubernetes.io/component: model-scanner-copilot
+spec:
+  # Discovery needs provider keys registered through token-manager, so the
+  # default keeps this suspended (see values.yaml `modelScanners`).
+  suspend: {{ .Values.modelScanners.copilot.suspend }}
+  schedule: {{ .Values.modelScanners.copilot.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            {{- include "scope.selectorLabels" (dict "component" "model-scanner-copilot" "context" .) | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ include "scope.serviceAccountName" . }}
+          # Calls only the in-cluster API and token-manager.
+          automountServiceAccountToken: false
+          {{- with .Values.global.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: model-scanner
+              image: {{ include "scope.image" (dict "image" .Values.modelScanners.copilot.image "context" .) }}
+              imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+              env:
+                - name: API_URL
+                  value: {{ include "scope.apiUrl" . | quote }}
+                - name: TOKEN_MANAGER_URL
+                  value: "http://{{ include "scope.componentName" (dict "component" "token-manager" "context" .) }}:{{ .Values.tokenManager.port }}"
+              resources:
+                {{- toYaml .Values.modelScanners.copilot.resources | nindent 16 }}
+{{- end -}}

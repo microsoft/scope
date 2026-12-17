@@ -124,6 +124,100 @@ secrets:
     anthropicApiKey: ""
 
 # -----------------------------------------------------------------------------
+# Local (Azure-free) mode, for disposable development clusters such as Kind.
+# `local.enabled` is the chart's single mode switch: instead of the Azure
+# wiring above (Key Vault CSI sync, workload identity, Azure Redis/Storage),
+# it deploys namespace-local MongoDB, Redis, Azurite and Lowkey Vault and
+# generates the `secrets.k8sSecretName` Secret itself, so no `azure.*` value
+# is needed. Every other `local.*` value applies only when it is enabled.
+# scripts/kind-up.sh sets the required values with `--set` (see README.md
+# "Local Kind (no Azure)"). Never enable it on a shared or production
+# cluster: the emulators are unauthenticated and Azurite uses its public
+# development key.
+# -----------------------------------------------------------------------------
+local:
+  enabled: false
+  # Database every backend and the db-migrate Job share through the
+  # generated Secret. Changing it rolls the backends and reruns migrations.
+  database: requests-db
+  # Empty uses the cluster's default StorageClass (Kind supplies local-path).
+  storageClass: ""
+  # Fixed node ports for the Portal, API and local Entra Services. Clusters
+  # created by scripts/kind-up.sh map them to 127.0.0.1:5100, 3100 and 8443
+  # on the host (Kind extraPortMappings), so access needs no kubectl
+  # port-forward and survives pod replacement and container runtime
+  # restarts. Enable only with such a loopback-only mapping: otherwise node
+  # ports are reachable on every node address.
+  nodePorts:
+    enabled: false
+    portal: 30100
+    api: 30101
+    entra: 30443
+  mongodb:
+    image:
+      registry: docker.io
+      repository: library/mongo
+      tag: "7.0"
+    storage: 1Gi
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { cpu: "1", memory: 512Mi }
+  # Ephemeral: no volume, like docker-compose's redis service.
+  redis:
+    image:
+      registry: docker.io
+      repository: library/redis
+      tag: 7.4.2-alpine
+    resources:
+      requests: { cpu: 50m, memory: 32Mi }
+      limits: { cpu: 200m, memory: 128Mi }
+  azurite:
+    image:
+      registry: mcr.microsoft.com
+      repository: azure-storage/azurite
+      tag: "3.29.0"
+    storage: 1Gi
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: "1", memory: 512Mi }
+  lowkeyVault:
+    image:
+      registry: docker.io
+      repository: nagyesta/lowkey-vault
+      tag: 7.2.0-ubi10-minimal
+    storage: 1Gi
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { cpu: "1", memory: 768Mi }
+  # Local OIDC sign-in through the existing entra-local emulator: a seeded
+  # test tenant, apps and accounts, never a cloud tenant. Create the
+  # `tlsSecretName` leaf certificate Secret and the `caConfigMapName` public
+  # CA ConfigMap first (scripts/kind-up.sh does so from
+  # scripts/ensure-dev-certs.sh), and pair it with `portal.authEnabled` and a
+  # Portal image built for this tenant. The published image is amd64-only;
+  # the helper builds a native wrapper (scripts/kind/Dockerfile.entra-local)
+  # and overrides `image`.
+  entra:
+    enabled: false
+    image:
+      registry: ghcr.io
+      repository: cmaneu/entra-local
+      tag: "0.1.1"
+    storage: 1Gi
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 512Mi }
+    publicOrigin: https://localhost:8443
+    tenantId: 11111111-1111-1111-1111-111111111111
+    tlsSecretName: scope-entra-tls
+    caConfigMapName: scope-entra-ca
+    # Rolls the emulator and API when the certificate changes; the helper
+    # sets its SHA-256 fingerprint.
+    certRevision: ""
+    # Portal origins registered as single-page-app redirect URIs.
+    portalOrigins: ["http://localhost:5100", "http://127.0.0.1:5100"]
+
+# -----------------------------------------------------------------------------
 # Per-service configuration. Each service supports `enabled`, `image`,
 # `replicas`, and `resources`; resource defaults mirror the "mirrors prod
 # K8s" limits already documented in docker-compose.yml.
@@ -222,6 +316,21 @@ scheduler:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { cpu: 200m, memory: 256Mi }
 
+# Shared AI gateway (docker-compose's `gateway` service): records the coding
+# workers' model traffic as HAR files for post-processing. When enabled, both
+# ACP workers route model calls through it. Disabled by default and
+# currently requires `local.enabled` (its Azure Blob identity isn't
+# templated yet). Not published to GHCR — scripts/kind-up.sh builds it.
+gateway:
+  enabled: false
+  image:
+    repository: scope-gateway
+    tag: ""
+  replicas: 1
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { cpu: "1", memory: 512Mi }
+
 workers:
   reportGenerator:
     enabled: true
@@ -233,6 +342,22 @@ workers:
     resources:
       requests: { cpu: 250m, memory: 256Mi }
       limits: { cpu: "500m", memory: 512Mi }
+  # Post-processing worker (docker-compose's `post-processor`): consumes
+  # `post-processor-queue` after runs finish (see
+  # docs/architecture/post-processing.md). An init container registers its
+  # handler versions first. Disabled by default and not published to GHCR:
+  # set `image.registry` to wherever you push it (scripts/kind-up.sh loads it
+  # into Kind under `global.imageRegistry`).
+  postProcessor:
+    enabled: false
+    image:
+      registry: ""
+      repository: scope-post-processor
+      tag: ""
+    replicas: 1
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { cpu: "1", memory: 1Gi }
   # ACP coding-agent workers are intentionally disabled by default and kept
   # out of the main `helm install`. They are not published to GHCR (their
   # images need the Kubedock sidecar story in docs/architecture/kubedock.md,
@@ -302,6 +427,34 @@ workers:
       resources:
         requests: { cpu: 250m, memory: 256Mi }
         limits: { cpu: "500m", memory: 512Mi }
+
+# Model-scanner CronJobs (apps/model-scanners/): discover each provider's
+# models and register them through the API. Discovery needs provider keys
+# you register through token-manager (the Portal's **Secrets** tab), so they
+# are created suspended — trigger one with
+# `kubectl create job --from=cronjob/<release>-model-scanner-<provider>`, or
+# set `suspend: false`. Disabled by default and not published to GHCR.
+modelScanners:
+  copilot:
+    enabled: false
+    image:
+      repository: scope-model-scanner-copilot
+      tag: ""
+    schedule: "0 */6 * * *"
+    suspend: true
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: 250m, memory: 256Mi }
+  anthropic:
+    enabled: false
+    image:
+      repository: scope-model-scanner-anthropic
+      tag: ""
+    schedule: "0 */6 * * *"
+    suspend: true
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: 250m, memory: 256Mi }
 
 jobs:
   dbMigrate:

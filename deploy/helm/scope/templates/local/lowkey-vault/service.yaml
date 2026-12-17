@@ -1,0 +1,20 @@
+{{- if .Values.local.enabled -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "scope.componentName" (dict "component" "lowkey-vault" "context" .) }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "scope.labels" . | nindent 4 }}
+    app.kubernetes.io/component: lowkey-vault
+spec:
+  selector:
+    {{- include "scope.selectorLabels" (dict "component" "lowkey-vault" "context" .) | nindent 4 }}
+  ports:
+    - name: https
+      port: 8443
+      targetPort: https
+    - name: identity
+      port: 8080
+      targetPort: identity
+{{- end -}}
