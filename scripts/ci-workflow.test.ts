@@ -35,7 +35,11 @@ interface Job {
 }
 
 const workflow = parse(readFileSync(".github/workflows/ci.yml", "utf8")) as {
-  on: Record<string, unknown>;
+  on: {
+    push: { paths: string[] };
+    pull_request: { paths: string[] };
+    workflow_dispatch: null;
+  };
   permissions: Record<string, string>;
   jobs: Record<string, Job>;
 };
@@ -209,6 +213,59 @@ describe("Integration branch CI", () => {
     // GitHub resolves nested actions even when the upload step is skipped on PRs.
     expect(jobs.build.steps.some(({ uses }) => uses?.startsWith("actions/upload-pages-artifact@"))).toBe(false);
     expect(jobs.build.steps.indexOf(archive!)).toBeLessThan(jobs.build.steps.indexOf(upload!));
+  });
+});
+
+describe("CI path selection", () => {
+  it.each(["push", "pull_request"] as const)("%s keeps website-only changes out of application CI", (event) => {
+    const paths = workflow.on[event].paths;
+    // GitHub applies ordered exclusions per file, then runs if any file remains included.
+    const selects = (files: string[]) => files.some((file) => paths.reduce((included, pattern) => {
+      const excluded = pattern.startsWith("!");
+      const glob = excluded ? pattern.slice(1) : pattern;
+      return posix.matchesGlob(file, glob) ? !excluded : included;
+    }, false));
+
+    // Reproduce the website + Pages workflow + documentation combination from #1812.
+    const websiteChanges = [
+      ".github/workflows/static.yml",
+      "CONTRIBUTING.md",
+      "website/README.md",
+      "website/astro.config.mjs",
+      "website/public/favicon.svg",
+      "website/src/components/Home.astro",
+      "website/src/components/RoadmapOverview.astro",
+      "website/src/content/docs/introduction/roadmap.mdx",
+      "website/src/styles/landing.css",
+      "website/tests/accessibility.spec.ts",
+    ];
+    expect(selects(websiteChanges)).toBe(false);
+    expect(selects([".github/workflows/static.yml"])).toBe(false);
+    expect(selects(["website/src/components/Home.astro"])).toBe(false);
+
+    // The exclusion must not suppress mixed changes, shared tooling or the CLI installer.
+    for (const file of [
+      "apps/api/src/index.ts",
+      "packages/shared/src/index.ts",
+      ".github/workflows/ci.yml",
+      ".github/workflows/pin-actions.yml",
+      ".github/pinact.yaml",
+      "scripts/ci-workflow.test.ts",
+      "package.json",
+      "pnpm-lock.yaml",
+      "website/install-cli.sh",
+    ]) {
+      expect(selects([...websiteChanges, file]), file).toBe(true);
+    }
+
+    const site = parse(readFileSync(".github/workflows/static.yml", "utf8")) as {
+      on: Record<"push" | "pull_request", { paths: string[] }>;
+    };
+    for (const file of websiteChanges.filter((file) => file !== "CONTRIBUTING.md")) {
+      expect(site.on[event].paths.some((pattern) => posix.matchesGlob(file, pattern)), file).toBe(true);
+    }
+    expect(actionPinningWorkflow.on[event].paths.some((pattern) =>
+      posix.matchesGlob(".github/workflows/static.yml", pattern))).toBe(true);
   });
 });
 
