@@ -9,7 +9,7 @@ const talks = await getTalks();
 ---
 
 <div class="community-talks not-content">
-	{talks.map((talk) => <TalkCard talk={talk} />)}
+	{talks.map((talk) => <TalkCard talk={talk} headingLevel={2} />)}
 </div>
 
 <style>

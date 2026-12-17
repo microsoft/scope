@@ -1,0 +1,142 @@
+---
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+interface Props {
+	/** Unique ID shared by the heading, controls, and slide container. */
+	id: string;
+	/** Visible heading and accessible carousel name. */
+	label: string;
+	/** Number of server-rendered slides; controls need at least two. */
+	count: number;
+	/** Slide movement; defaults to horizontal. Reduced motion skips transitions. */
+	direction?: 'horizontal' | 'vertical';
+}
+
+const { id, label, count, direction = 'horizontal' } = Astro.props;
+---
+
+<scope-community-carousel class="scope-community__col" data-direction={direction} role="region" aria-roledescription="carousel" aria-labelledby={`${id}-heading`}>
+	<div class="community-carousel__header">
+		<h3 class="scope-community__label" id={`${id}-heading`}>{label}</h3>
+		{count > 1 && (
+			<div class="community-carousel__controls" data-carousel-controls hidden>
+				<button type="button" data-carousel-toggle aria-controls={id}>
+					<svg data-carousel-icon="pause" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+						<path d="M9 5v14M15 5v14" />
+					</svg>
+					<svg data-carousel-icon="play" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+						<path d="m9 5 10 7-10 7Z" />
+					</svg>
+				</button>
+				<span class="community-carousel__divider" aria-hidden="true"></span>
+				<button type="button" data-carousel-previous aria-label={`Previous ${label.toLowerCase()}`} title={`Previous ${label.toLowerCase()}`} aria-controls={id}>
+					<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+						<path d={direction === 'vertical' ? 'm6 14 6-6 6 6' : 'm14 6-6 6 6 6'} />
+					</svg>
+				</button>
+				<span data-carousel-position aria-live="off">1 / {count}</span>
+				<button type="button" data-carousel-next aria-label={`Next ${label.toLowerCase()}`} title={`Next ${label.toLowerCase()}`} aria-controls={id}>
+					<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+						<path d={direction === 'vertical' ? 'm6 10 6 6 6-6' : 'm10 6 6 6-6 6'} />
+					</svg>
+				</button>
+			</div>
+		)}
+	</div>
+	<div class="community-carousel__slides" id={id} data-carousel-track>
+		<slot />
+	</div>
+	<p class="sr-only" aria-live="polite" aria-atomic="true" data-carousel-announcement></p>
+	<slot name="all" />
+</scope-community-carousel>
+
+<script>
+	import '../../scripts/community-carousel';
+</script>
+
+<style>
+	scope-community-carousel {
+		display: block;
+		min-width: 0;
+	}
+	.community-carousel__header {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+	}
+	.community-carousel__controls:not([hidden]) {
+		display: inline-flex;
+		align-items: center;
+		padding: 0.125rem;
+		border: 1px solid var(--scope-border);
+		border-radius: 999px;
+		background: var(--scope-surface);
+		color: var(--scope-muted);
+		font: 0.65rem var(--sl-font-mono);
+	}
+	.community-carousel__controls button {
+		display: grid;
+		place-items: center;
+		width: 2rem;
+		height: 2rem;
+		padding: 0;
+		border: 0;
+		border-radius: 50%;
+		background: transparent;
+		color: inherit;
+		cursor: pointer;
+		transition: color 140ms, background-color 140ms;
+	}
+	.community-carousel__controls button:hover {
+		background: var(--scope-inset);
+		color: var(--scope-brand);
+	}
+	.community-carousel__controls button:focus-visible {
+		outline: 2px solid var(--scope-brand);
+		outline-offset: 2px;
+	}
+	[data-carousel-toggle][data-playing="true"] [data-carousel-icon="play"],
+	[data-carousel-toggle]:not([data-playing="true"]) [data-carousel-icon="pause"] {
+		display: none;
+	}
+	.community-carousel__divider {
+		width: 1px;
+		height: 0.875rem;
+		margin-inline: 0.2rem;
+		background: var(--scope-border);
+	}
+	[data-carousel-position] {
+		min-width: 2.75rem;
+		text-align: center;
+		font-variant-numeric: tabular-nums;
+	}
+	@media (pointer: coarse) {
+		.community-carousel__controls button {
+			width: 2.75rem;
+			height: 2.75rem;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.community-carousel__controls button {
+			transition: none;
+		}
+	}
+	.community-carousel__slides {
+		display: grid;
+		align-items: start;
+		overflow: clip;
+		overflow-clip-margin: 0.5rem;
+	}
+	/* Inactive slides reserve space, but remain invisible and inert. */
+	.community-carousel__slides :global([data-carousel-slide]) {
+		grid-area: 1 / 1;
+		min-width: 0;
+	}
+	.community-carousel__slides :global([data-carousel-slide][aria-hidden="true"]) {
+		visibility: hidden;
+		pointer-events: none;
+	}
+</style>

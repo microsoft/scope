@@ -3,7 +3,7 @@ title: Data collection and privacy
 description: What data Scope handles, why it is needed, and where it may be sent.
 ---
 
-Last updated: October 16, 2026
+Last updated: December 9, 2026
 
 Scope is deployable software. The organization operating your Scope
 deployment controls its data, chooses its connected services, and sets its
@@ -17,10 +17,21 @@ from any Scope deployment. Its theme preference is saved in your browser.
 The interactive landing-page example uses local mock data, and its
 showreel videos are served by the documentation site.
 
-Community videos are links to YouTube, not embedded players. Visiting a
-documentation page does not load a YouTube player or thumbnail. Following
-an article, event, or video link takes you to an external site governed by
-that site's privacy practices.
+Community videos are links to YouTube, not embedded players. Their
+thumbnails are served by this documentation site; visiting a page does
+not load a player, image, or script from YouTube. Following an article,
+event, or video link takes you to an external site governed by that
+site's privacy practices.
+
+On the homepage, articles slide vertically and recorded talks slide
+horizontally every 12 seconds while visible. Use **Pause**, **Previous**,
+and **Next** to browse at your own pace.
+Rotation pauses while you hover over a carousel or focus its controls.
+Keyboard browsing and manual navigation stop it until you select **Play**.
+Reduced-motion preferences disable automatic rotation by default and
+remove sliding transitions when navigating manually.
+This rotation runs locally in your browser, without saving a preference,
+adding cookies, or contacting another service.
 
 ### Optional website analytics
 

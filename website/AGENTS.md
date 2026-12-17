@@ -173,10 +173,10 @@ groups are spread via `...openAPISidebarGroups`.
 
 ### Articles & talks
 
-The `community/articles-and-talks` page and the "From the community"
+The `community/articles` and `community/talks` pages and the "From the community"
 section on the landing page are generated from two content
 collections. To add an entry, add one YAML file. No code changes are
-needed.
+needed. Published talks also need a local thumbnail under `src/assets/talks/`.
 
 - **Article**: `src/content/articles/<title-slug>.yaml`
   ```yaml
@@ -201,6 +201,7 @@ needed.
   date: 2026-09-21
   eventUrl: https://globalai.community/e/783bfa20  # GAIC event page
   youtubeId: SxaKOmqX-rk                          # omit while pending
+  thumbnail: ../../assets/talks/global-ai-new-york.jpg # required with youtubeId
   ```
 
 Take title, blog name, authors (name and position from the article's
@@ -214,9 +215,13 @@ fails `pnpm run build`. Article and event links are external, so the
 components open them in a new tab (`target="_blank"
 rel="noopener noreferrer"`) with a screen-reader "(opens in a new
 tab)" hint; keep that pattern for any new external link.
-Published videos use a labeled Watch on YouTube link, not an iframe
-or remote thumbnail, so visiting a page does not load a third-party
-player or its scripts.
+Published videos use a labeled Watch on YouTube link with a local thumbnail,
+not an iframe or remote thumbnail. Download the video's thumbnail into
+`src/assets/talks/` and reference it from the talk YAML; the schema requires
+`thumbnail` whenever `youtubeId` is present. Astro optimizes these local images,
+so visiting a page does not load a third-party player, image, or script.
+Keep Articles and Talks as separate sidebar entries. The old
+`community/articles-and-talks/` URL redirects to Articles.
 
 ### Contributors
 

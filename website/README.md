@@ -45,6 +45,7 @@ development, contribution, and support guidance live under
 │   │   └── remark-http-snippets.mjs # turns ```http blocks into multi-language tabs
 │   ├── scripts/
 │   │   ├── analytics.ts            # consent-gated website-only 1DS analytics
+│   │   ├── community-carousel.ts   # accessible, local article/talk rotation
 │   │   ├── flow-demo.ts             # progressive-enhancement example controller
 │   │   └── contributors*.ts         # contributor thanks: data helpers + custom element
 │   ├── styles/landing.css           # shared brand tokens + scoped landing styles
@@ -152,7 +153,34 @@ from the root pnpm workspace.
 
 - To list a new article or talk on the Community page, add one YAML
   file under `src/content/articles/` or `src/content/talks/`. See
-  "Articles & talks" in [AGENTS.md](AGENTS.md) for the fields.
+  "Articles & talks" in [AGENTS.md](AGENTS.md) for the fields. Articles
+  and Talks have separate pages and sidebar entries; the former combined
+  page redirects to Articles. For a published talk, download its thumbnail
+  into `src/assets/talks/` and set `thumbnail` to its relative path in the
+  YAML. Astro serves optimized thumbnails from the documentation site.
+
+The homepage community section starts with the latest three articles and
+the newest recorded talk, then rotates independently through groups of
+three articles and individual recordings every 12 seconds. Articles slide
+vertically and talks horizontally with a soft 500 ms transition; Previous
+reverses the direction. If no recording is available, it shows the newest
+upcoming talk instead. Pause/Play and
+Previous/Next controls use up/down chevrons for articles and left/right
+chevrons for talks. Icons have accessible names and hover tooltips, with
+larger targets on touch devices. They appear only when JavaScript is
+available and there is more than one group. Inactive slides reserve layout
+space but are invisible, inert, and excluded from assistive technology.
+
+Rotation pauses on mouse hover, outside the viewport, and while the
+browser tab is hidden. Following links with the keyboard or using manual
+navigation stops rotation until Play is selected. Controls also suspend
+rotation while focused. Reduced-motion preferences disable autoplay;
+visitors can still navigate manually or explicitly select Play, without
+animated transitions. Changes to that preference cancel movement in progress.
+Automatic changes do not move focus or trigger live announcements.
+Without JavaScript, the initial articles, talk, and links to the full
+pages remain available. Rotation uses no third-party widget, additional
+tracking, or saved browser preference.
 
 See [AGENTS.md](AGENTS.md) for conventions, the source-of-truth
 policy (everything factual must be grounded in this checkout's source),
@@ -279,11 +307,12 @@ The site-wide footer includes Microsoft's **Privacy & Cookies**,
 and generated API pages. Privacy choices are always visible; the static
 site does not infer a visitor's location.
 
-Community videos use labeled **Watch on YouTube** links instead of
-embedded players. No YouTube player, thumbnail, or YouTube script
-loads on page visit. Opening a video is an explicit navigation to
-YouTube, with a new-tab hint for screen readers. Inline event links
-remain underlined so they are not identified by color alone.
+Community videos use locally served thumbnails with labeled
+**Watch on YouTube** links instead of embedded players. No YouTube-hosted
+player, thumbnail, or script loads on page visit. Opening a video is an
+explicit navigation to YouTube, with a new-tab hint for screen readers.
+Inline event links remain underlined so they are not identified by color
+alone.
 
 #### Website analytics and consent
 
