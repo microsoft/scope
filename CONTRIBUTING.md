@@ -254,6 +254,12 @@ its ACP test images are built and loaded locally. Public CI requires no Azure/AC
 setup. PR test reporting and video
 uploads remain enabled, with missing video directories treated as no recordings.
 
+Website-only changes, including `.github/workflows/static.yml`, run the
+website's plugin tests, build, and accessibility/privacy checks instead of
+application CI. Workflow edits still receive action-pin validation. Changes
+to `website/install-cli.sh`, application code, or shared root tooling continue
+to select application CI, including when mixed with website edits.
+
 Changes to the CI workflow select the integration checks through a dedicated
 path filter. Run the focused workflow
 regressions with `pnpm exec vitest run scripts/ci-workflow.test.ts` and the real
