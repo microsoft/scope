@@ -23,6 +23,16 @@ not load a player, image, or script from YouTube. Following an article,
 event, or video link takes you to an external site governed by that
 site's privacy practices.
 
+On the homepage, articles slide vertically and recorded talks slide
+horizontally every 12 seconds while visible. Use **Pause**, **Previous**,
+and **Next** to browse at your own pace.
+Rotation pauses while you hover over a carousel or focus its controls.
+Keyboard browsing and manual navigation stop it until you select **Play**.
+Reduced-motion preferences disable automatic rotation by default and
+remove sliding transitions when navigating manually.
+This rotation runs locally in your browser, without saving a preference,
+adding cookies, or contacting another service.
+
 ### Optional website analytics
 
 The published documentation website uses Microsoft One Observability

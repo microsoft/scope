@@ -3,15 +3,17 @@
 // Licensed under the MIT License.
 
 import Byline from './Byline.astro';
-import { formatDate, getArticles, isoDate } from './community';
+import { formatDate, getArticles, isoDate, type Article } from './community';
 
 interface Props {
 	/** Show only the N most recent articles. */
 	limit?: number;
+	/** Render a selected group instead of loading the complete collection. */
+	articles?: Article[];
 }
 
-const { limit } = Astro.props;
-const all = await getArticles();
+const { limit, articles: selection } = Astro.props;
+const all = selection ?? await getArticles();
 const articles = limit === undefined ? all : all.slice(0, limit);
 ---
 

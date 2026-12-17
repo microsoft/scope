@@ -3,11 +3,16 @@
 // Licensed under the MIT License.
 
 import ArticleList from './ArticleList.astro';
+import CommunityCarousel from './CommunityCarousel.astro';
 import TalkCard from './TalkCard.astro';
-import { getTalks } from './community';
+import { getArticles, getTalks } from './community';
 
-const talks = await getTalks();
-const featured = talks.find((t) => t.data.youtubeId) ?? talks[0];
+const [articles, allTalks] = await Promise.all([getArticles(), getTalks()]);
+const articleGroups = Array.from({ length: Math.ceil(articles.length / 3) }, (_, index) =>
+	articles.slice(index * 3, index * 3 + 3),
+);
+const recordings = allTalks.filter((talk) => talk.data.youtubeId);
+const talks = recordings.length > 0 ? recordings : allTalks.slice(0, 1);
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 ---
 
@@ -18,18 +23,24 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 	</div>
 
 	<div class="scope-community__grid">
-		<div class="scope-community__col">
-			<h3 class="scope-community__label">Latest articles</h3>
-			<ArticleList limit={3} />
-			<a class="scope-text-link scope-community__all" href={`${base}/community/articles/`}>See all articles <span aria-hidden="true">&rarr;</span></a>
-		</div>
-		{
-			featured && (
-				<div class="scope-community__col">
-					<h3 class="scope-community__label">Featured talk</h3>
-					<TalkCard talk={featured} />
-					<a class="scope-text-link scope-community__all" href={`${base}/community/talks/`}>See all talks <span aria-hidden="true">&rarr;</span></a>
+		<CommunityCarousel id="community-articles" label="Articles" count={articleGroups.length} direction="vertical">
+			{articleGroups.map((group, index) => (
+				<div data-carousel-slide role="group" aria-roledescription="slide" aria-label={`${index + 1} of ${articleGroups.length}`} aria-hidden={index !== 0 ? 'true' : undefined} inert={index !== 0}>
+					<ArticleList articles={group} />
 				</div>
+			))}
+			<a slot="all" class="scope-text-link scope-community__all" href={`${base}/community/articles/`}>See all articles <span aria-hidden="true">&rarr;</span></a>
+		</CommunityCarousel>
+		{
+			talks.length > 0 && (
+				<CommunityCarousel id="community-talks" label="Talks" count={talks.length} direction="horizontal">
+					{talks.map((talk, index) => (
+						<div data-carousel-slide role="group" aria-roledescription="slide" aria-label={`${index + 1} of ${talks.length}`} aria-hidden={index !== 0 ? 'true' : undefined} inert={index !== 0}>
+							<TalkCard talk={talk} />
+						</div>
+					))}
+					<a slot="all" class="scope-text-link scope-community__all" href={`${base}/community/talks/`}>See all talks <span aria-hidden="true">&rarr;</span></a>
+				</CommunityCarousel>
 			)
 		}
 	</div>
