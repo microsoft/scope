@@ -232,7 +232,7 @@ export class DevProxyClient {
       const harFilePath = await this.getLatestHarFile();
       if (harFilePath) {
         const har = await parseHarFile(harFilePath);
-        return extractHarMetadata(har, harFilePath, log);
+        return await extractHarMetadata(har, harFilePath, log);
       }
       await log("warn", "No HAR file found after DevProxy recording");
     } catch (error) {

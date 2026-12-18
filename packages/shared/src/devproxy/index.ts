@@ -78,7 +78,7 @@ export function createProxyClient(): ProxyClient {
             // Write HAR to temp file so the upload pipeline can pick it up
             const harFilePath = join(tmpdir(), `gateway-${Date.now()}.har`);
             await writeFile(harFilePath, JSON.stringify(har), "utf-8");
-            const result = extractHarMetadata(har, harFilePath, log);
+            const result = await extractHarMetadata(har, harFilePath, log);
             // Clean up session on the gateway after collecting data
             try { await gw.deleteSession(); } catch { /* best effort */ }
             return result;
@@ -102,7 +102,7 @@ export function createProxyClient(): ProxyClient {
             // Rotate so subsequent exchanges go to iteration+1
             const newIter = await gw.rotateHar(iteration);
             await log("info", `Rotated HAR to iteration ${newIter}`);
-            return extractHarMetadata(har, harFilePath, log);
+            return await extractHarMetadata(har, harFilePath, log);
           }
           await log("warn", `No HAR data returned from gateway for iteration ${iteration}`);
         } catch (error) {
@@ -145,7 +145,7 @@ export function createProxyClient(): ProxyClient {
         const harFilePath = await dp.getLatestHarFile();
         if (harFilePath) {
           const har = await parseHarFile(harFilePath);
-          return extractHarMetadata(har, harFilePath, log);
+          return await extractHarMetadata(har, harFilePath, log);
         }
         await log("warn", "No HAR file found after DevProxy recording");
       } catch (error) {
