@@ -176,7 +176,7 @@ export class TaskPromptStore {
 
   /**
    * List active (non-deleted) task prompts.
-   * Supports pagination, optional substring search on text, and an optional
+   * Supports pagination, optional case-insensitive literal substring search on text, and an optional
    * `type` filter. Pass a `type` (e.g. `'select'` or `'agents.md'`) to scope the
    * list to a single type. With no `type`, all prompt types are returned — gate
    * prompts, non-gate types such as `agents.md`, and legacy untyped docs.
@@ -194,7 +194,11 @@ export class TaskPromptStore {
       filter.projectId = opts.projectId;
     }
     if (opts?.search) {
-      filter.text = { $regex: opts.search, $options: 'i' };
+      // Escape regex metacharacters so the search is a literal substring match:
+      // "C++" or "(" would otherwise be invalid patterns and fail the query, and
+      // "." would match any character.
+      const escaped = opts.search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      filter.text = { $regex: escaped, $options: 'i' };
     }
     if (opts?.type) {
       filter.type = opts.type;

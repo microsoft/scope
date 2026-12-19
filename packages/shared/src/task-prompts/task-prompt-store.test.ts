@@ -359,6 +359,22 @@ describe("TaskPromptStore", () => {
       expect(items[0].text).toBe("Azure deployment");
     });
 
+    it("treats search punctuation as literal text", async () => {
+      await store.findOrCreate(PID, "Port the C++ parser (draft)");
+      await store.findOrCreate(PID, "axb should not match a.b");
+      await store.findOrCreate(PID, "Rename a.b to c.d");
+
+      // Unescaped, "C++" and "(" are invalid patterns and the query throws.
+      const cpp = await store.getAll({ search: "C++" });
+      expect(cpp.items.map((i) => i.text)).toEqual(["Port the C++ parser (draft)"]);
+      const paren = await store.getAll({ search: "(draft" });
+      expect(paren.items.map((i) => i.text)).toEqual(["Port the C++ parser (draft)"]);
+
+      // Unescaped, "." matches any character, so "axb" would match "a.b" too.
+      const dotted = await store.getAll({ search: "a.b to" });
+      expect(dotted.items.map((i) => i.text)).toEqual(["Rename a.b to c.d"]);
+    });
+
     it("defaults to all prompt types (including agents.md and legacy untyped docs)", async () => {
       await store.findOrCreate(PID, "a task prompt");
       await store.findOrCreate(PID, "an agents file", "agents.md");
