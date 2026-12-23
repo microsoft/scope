@@ -122,6 +122,12 @@ export interface UpdateKeyRequest {
   enabled?: boolean;
   expiresAt?: string | null;
   comment?: string | null;
+  /**
+   * Azure AI Foundry keys only: swap the deployment/model name stored inside
+   * the secret without re-entering the endpoint or API key. Empty string or
+   * null clears the model.
+   */
+  model?: string | null;
 }
 
 /**

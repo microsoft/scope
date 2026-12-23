@@ -572,6 +572,8 @@ export interface UpdateKeyRequest {
   enabled?: boolean;
   expiresAt?: string | null;
   comment?: string | null;
+  /** Azure AI Foundry keys only: swap the deployment/model name. */
+  model?: string | null;
 }
 
 export const KEY_TYPE_LABELS: Record<KeyType, string> = {
