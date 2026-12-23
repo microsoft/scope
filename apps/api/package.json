@@ -25,7 +25,7 @@
     "dotenv": "^16.4.5",
     "express": "^4.21.0",
     "ioredis": "^5.4.1",
-    "mongodb": "^6.12.0",
+    "mongodb": "^7.9.0",
     "multer": "^2.2.0",
     "openapi3-ts": "^4.5.0",
     "shared": "workspace:*",
