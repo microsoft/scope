@@ -190,21 +190,28 @@ apiRoute(ctx.app, ctx.registry, {
       const now = new Date();
 
       if (existing && existing.deletedAt) {
-        // Un-delete: update the soft-deleted document
+        // Un-delete: update the soft-deleted document and clear omitted optional fields
+        const optionalFields = { description, systemPrompt, trigger, model, timeoutMs };
+        const setFields: Record<string, unknown> = {
+          name,
+          userPrompt,
+          updatedAt: now,
+        };
+        const unsetFields: Record<string, ""> = {
+          deletedAt: "",
+        };
+        for (const [key, value] of Object.entries(optionalFields)) {
+          if (value !== undefined) {
+            setFields[key] = value;
+          } else {
+            unsetFields[key] = "";
+          }
+        }
         await ctx.reportTemplateCollection.updateOne(
           { id },
           {
-            $set: {
-              name,
-              ...(description !== undefined ? { description } : {}),
-              userPrompt,
-              ...(systemPrompt !== undefined ? { systemPrompt } : {}),
-              ...(trigger !== undefined ? { trigger } : {}),
-              ...(model !== undefined ? { model } : {}),
-              ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-              updatedAt: now,
-            },
-            $unset: { deletedAt: "" },
+            $set: setFields,
+            $unset: unsetFields,
           }
         );
         const updated = await ctx.reportTemplateCollection.findOne({ id });
@@ -257,6 +264,7 @@ apiRoute(ctx.app, ctx.registry, {
       }
 
       const updateFields: Record<string, unknown> = { updatedAt: new Date() };
+      const unsetFields: Record<string, ""> = {};
       if (name !== undefined) updateFields.name = name;
       if (description !== undefined) updateFields.description = description;
       if (userPrompt !== undefined) {
@@ -269,7 +277,7 @@ apiRoute(ctx.app, ctx.registry, {
       if (systemPrompt !== undefined) {
         if (systemPrompt === null) {
           // Allow removing systemPrompt by setting to null
-          updateFields.systemPrompt = undefined;
+          unsetFields.systemPrompt = "";
         } else {
           if (!["append", "override"].includes(systemPrompt.mode)) {
             res.status(400).json({ error: "systemPrompt.mode must be 'append' or 'override'" });
@@ -285,7 +293,7 @@ apiRoute(ctx.app, ctx.registry, {
       if (trigger !== undefined) {
         if (trigger === null) {
           // Allow removing trigger (reverts to "always" behavior)
-          updateFields.trigger = undefined;
+          unsetFields.trigger = "";
         } else {
           const triggerError = validateTrigger(trigger);
           if (triggerError) {
@@ -298,7 +306,7 @@ apiRoute(ctx.app, ctx.registry, {
       if (model !== undefined) {
         if (model === null) {
           // Allow removing model (reverts to global REPORT_MODEL)
-          updateFields.model = undefined;
+          unsetFields.model = "";
         } else {
           const available = await ctx.modelCollection.find({ provider: "github-copilot", disappearedAt: { $exists: false } }).toArray();
           const validIds = available.map(m => m._id.split(":").slice(1).join(":"));
@@ -311,13 +319,18 @@ apiRoute(ctx.app, ctx.registry, {
       }
       if (timeoutMs !== undefined) {
         if (timeoutMs === null) {
-          updateFields.timeoutMs = undefined;
+          unsetFields.timeoutMs = "";
         } else {
           updateFields.timeoutMs = timeoutMs;
         }
       }
 
-      await ctx.reportTemplateCollection.updateOne({ projectId, id }, { $set: updateFields });
+      const updateQuery: Record<string, unknown> = { $set: updateFields };
+      if (Object.keys(unsetFields).length > 0) {
+        updateQuery.$unset = unsetFields;
+      }
+
+      await ctx.reportTemplateCollection.updateOne({ projectId, id }, updateQuery);
       const updated = await ctx.reportTemplateCollection.findOne({ projectId, id });
       res.json(updated);
     } catch (error) {
