@@ -34,7 +34,7 @@ describe("validateTrigger", () => {
     });
 
     // The request schema allows empty arrays, so this function is what rejects them.
-    it.each([undefined, "a", []])("rejects %j as the ID list", (ids) => {
+    it.each([[undefined], ["a"], [[]]])("rejects %j as the ID list", (ids) => {
       expect(validateTrigger({ type, [idsField]: ids })).toBe(
         `trigger.${idsField} must be a non-empty array of strings`,
       );
