@@ -4,17 +4,19 @@
  "baseline": "61f/716t (March, stale)",
  "tasks": {
   "t1": "2026-12-24",
-  "t2": "2026-12-23",
+  "t2": "2026-12-26",
   "t3": "2026-12-25",
   "t4": "2026-12-25",
   "t5": "2026-12-24",
-  "t6": "2026-12-23",
-  "t7": "2026-12-25"
+  "t6": "2026-12-26",
+  "t7": "2026-12-26"
  },
  "backlog": [
   "report-templates API route tests (bug #1831)",
   "resource-store",
-  "coverage.include missing in vitest.config.ts (awaiting maintainer)"
+  "coverage.include missing in vitest.config.ts (awaiting maintainer)",
+  "shared filter-aware mock collection (test-helpers createMockCollection ignores filters)",
+  "DependencyGraph tests (tracked by #369/PR #1571; don't duplicate)"
  ],
  "commented": [
   735,
@@ -30,7 +32,8 @@
   "ReportTemplateStore has no consumers",
   "#735: no vscode-electron worker or copilot_token plugin on main",
   "pure TS modules can be sanity-checked with plain Node 24 + small vitest shim (not a substitute for CI)",
-  "2026-12-25: opened draft PR for validate-trigger + run-duration tests; verify CI next run"
+  "2026-12-25: opened draft PR for validate-trigger + run-duration tests; verify CI next run",
+  "PR creation fails (Actions not permitted); create_pull_request falls back to issue (#1834) with pushed branch."
  ],
  "checkedOff": [],
  "ci": "Node22 pnpm10.29.1: install --frozen-lockfile; build; test:coverage (static check 2026-12-24)"
