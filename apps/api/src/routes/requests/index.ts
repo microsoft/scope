@@ -1884,6 +1884,7 @@ apiRoute(ctx.app, ctx.registry, {
         "run.status": 1,
         "run.outcome": 1,
         "run.turns.iteration": 1,
+        "run.turns.gate": 1,
         "run.turns.passed": 1,
         "run.turns.durationMs": 1,
         "run.turns.criteriaResults": 1,

@@ -83,6 +83,8 @@ export interface AnalyzableRun {
   outcome?: string;
   turns?: Array<{
     iteration: number;
+    /** Gate this turn ran in. Absent on turns recorded before gates (treated as "select"). */
+    gate?: string;
     passed: boolean;
     criteriaResults?: CriterionResult[];
     durationMs?: number;
@@ -165,17 +167,35 @@ function isTurnPassed(
 }
 
 /**
- * Get the iteration count where a run passed (last turn's iteration if passed)
- * @param selectedCriteria - If provided, determines pass based on these criteria
+ * Get the turn that decides whether a run passed, or undefined if it cannot pass.
+ *
+ * A succeeded run is decided by its last turn. A "finished" run used up its
+ * iterations without passing everything, so it can only pass on a selected subset.
+ * The selectable criteria belong to the Requirements ("select") gate, and a later
+ * gate's turns need not report them, so that gate's last turn decides.
+ * Any other outcome (e.g. "failed" on an error) never passes.
  */
-function getPassedIteration(run: AnalyzableRun, selectedCriteria?: string[]): number | null {
-  if (!run.turns || run.turns.length === 0) return null;
-  const lastTurn = run.turns[run.turns.length - 1];
-  return isTurnPassed(lastTurn, selectedCriteria) ? lastTurn.iteration : null;
+function getDecidingTurn(run: AnalyzableRun, selectedCriteria?: string[]) {
+  if (run.outcome === 'succeeded') return run.turns?.at(-1);
+
+  if (run.outcome === 'finished' && selectedCriteria && selectedCriteria.length > 0) {
+    return run.turns?.filter(turn => (turn.gate ?? 'select') === 'select').at(-1);
+  }
+
+  return undefined;
 }
 
 /**
- * Check if a run is considered "passed" (completed with final turn passed)
+ * Get the iteration count where a run passed (the deciding turn's iteration if passed)
+ * @param selectedCriteria - If provided, determines pass based on these criteria
+ */
+function getPassedIteration(run: AnalyzableRun, selectedCriteria?: string[]): number | null {
+  const turn = getDecidingTurn(run, selectedCriteria);
+  return turn && isTurnPassed(turn, selectedCriteria) ? turn.iteration : null;
+}
+
+/**
+ * Check if a run is considered "passed" (its deciding turn passed)
  */
 function isPassedRun(run: AnalyzableRun, selectedCriteria?: string[]): boolean {
   return getPassedIteration(run, selectedCriteria) !== null;
@@ -273,7 +293,7 @@ export function computeAnalysis(
     const task = groupRuns[0].scenario.task;  // Use task text from first run in group
     
     const completed = groupRuns.filter(r => r.status === 'done');
-    const passedRuns = completed.filter(r => r.outcome === 'succeeded' && isPassedRun(r, selectedCriteria));
+    const passedRuns = completed.filter(r => isPassedRun(r, selectedCriteria));
     const passedIterations = passedRuns
       .map(r => getPassedIteration(r, selectedCriteria))
       .filter((iter): iter is number => iter !== null);
@@ -345,7 +365,7 @@ export function computeAnalysis(
   for (const group of groups) {
     const tpId = group.taskPromptId;
     const groupRuns = groupMap.get(`${tpId}|||${group.workerType}`)!;
-    const passedRuns = groupRuns.filter(r => r.status === 'done' && r.outcome === 'succeeded').filter(r => isPassedRun(r, selectedCriteria));
+    const passedRuns = groupRuns.filter(r => r.status === 'done').filter(r => isPassedRun(r, selectedCriteria));
     const passedIterations = passedRuns
       .map(r => getPassedIteration(r, selectedCriteria))
       .filter((iter): iter is number => iter !== null);
@@ -357,7 +377,7 @@ export function computeAnalysis(
 
   // Compute summary
   const allCompleted = validRuns.filter(r => r.status === 'done');
-  const allPassed = allCompleted.filter(r => r.outcome === 'succeeded' && isPassedRun(r, selectedCriteria));
+  const allPassed = allCompleted.filter(r => isPassedRun(r, selectedCriteria));
   const allPassedIterations = allPassed
     .map(r => getPassedIteration(r, selectedCriteria))
     .filter((iter): iter is number => iter !== null);

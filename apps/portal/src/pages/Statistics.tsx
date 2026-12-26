@@ -1080,9 +1080,9 @@ export function Statistics() {
                       ariaLabel="About the requirements gate criteria filter"
                       text={
                         <>
-                          Keep only runs where <strong>every</strong> selected
-                          success criterion passed. Adding more criteria narrows
-                          the results (AND).
+                          Count a run as passed only if <strong>every</strong>{" "}
+                          selected success criterion passed (AND). Runs that lack
+                          a selected criterion are left out.
                         </>
                       }
                     />

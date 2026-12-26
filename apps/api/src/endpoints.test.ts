@@ -953,6 +953,44 @@ describe("API Endpoints", () => {
     });
   });
 
+  describe("GET /api/v1/analysis", () => {
+    it("loads each turn's gate so a later gate does not hide a passed criterion", async () => {
+      const result = (criterionId: string, passed: boolean) => ({ criterionId, passed, feedback: "", evaluated: true });
+      const cursor = {
+        project: vi.fn().mockReturnThis(),
+        sort: vi.fn().mockReturnThis(),
+        limit: vi.fn().mockReturnThis(),
+        toArray: vi.fn().mockResolvedValue([
+          {
+            _id: "r1",
+            scenario: { task: "Create an API", criteria: ["A"] },
+            workerType: "coder-acp-copilot",
+            run: {
+              status: "done",
+              outcome: "finished",
+              turns: [
+                { iteration: 1, gate: "select", passed: true, criteriaResults: [result("A", true)] },
+                { iteration: 2, gate: "build", passed: false, criteriaResults: [result("C", false)] },
+              ],
+            },
+          },
+        ]),
+      };
+      (mocks.collection.find as any).mockReturnValue(cursor);
+      // No stored task prompt: the run simply has no detected features.
+      (mocks.taskPromptCollection.find as any).mockReturnValue({
+        project: vi.fn().mockReturnThis(),
+        toArray: vi.fn().mockResolvedValue([]),
+      });
+
+      const res = await request(testServer()).get(`/api/v1/analysis?criteria=A&projectId=${TEST_PROJECT_ID}`);
+
+      expect(res.status).toBe(200);
+      expect(cursor.project).toHaveBeenCalledWith(expect.objectContaining({ "run.turns.gate": 1 }));
+      expect(res.body.summary).toMatchObject({ completedRuns: 1, passedRuns: 1 });
+    });
+  });
+
   describe("GET /api/v1/requests/facets", () => {
     it("returns absolute per-dimension counts with a derived total", async () => {
       (mocks.collection.aggregate as any).mockReturnValue({
