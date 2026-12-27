@@ -3,13 +3,13 @@
  "test": "pnpm test",
  "baseline": "61f/716t (March, stale)",
  "tasks": {
-  "t1": "2026-12-24",
+  "t1": "2026-12-27",
   "t2": "2026-12-26",
   "t3": "2026-12-25",
   "t4": "2026-12-25",
-  "t5": "2026-12-24",
+  "t5": "2026-12-27",
   "t6": "2026-12-26",
-  "t7": "2026-12-26"
+  "t7": "2026-12-27"
  },
  "backlog": [
   "report-templates API route tests (bug #1831)",
@@ -22,7 +22,7 @@
   735,
   1802
  ],
- "next5": 369,
+ "next5": "none pending; re-engage only on new human comments (#369 has open PR #1571, no comment needed)",
  "activityIssue": 1823,
  "notes": [
   "#399 likely superseded by main criteria-store.test.ts",
@@ -36,5 +36,5 @@
   "PR creation fails (Actions not permitted); create_pull_request falls back to issue (#1834) with pushed branch."
  ],
  "checkedOff": [],
- "ci": "Node22 pnpm10.29.1: install --frozen-lockfile; build; test:coverage (static check 2026-12-24)"
+ "ci": "Node22 pnpm10.29.1: install --frozen-lockfile; build; test:coverage; lint; pnpm build; headers:check; notice:check (static check 2026-12-27)"
 }
